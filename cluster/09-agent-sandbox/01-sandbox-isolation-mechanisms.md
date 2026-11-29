@@ -29,7 +29,7 @@
 
 | 原语 | 限的对象 | 语义 | 内核面变了吗 |
 | --- | --- | --- | --- |
-| namespaces | 资源视图 | 8 类：IPC/net/uts（kernel 3.0）、mnt/user/pid（3.8）、cgroup（4.6）、time（5.6）；各自隔离 IPC/网络栈/挂载点/PID/时钟/UID 映射/主机名 | 否，仍同一个 host 内核 |
+| namespaces | 资源视图 | 8 类：IPC/net/uts（3.0）、mnt/user/pid（3.8）、cgroup（4.6）、time（5.6）——**这些版本是 /proc/pid/ns/* handle 版本号（man7），非 namespace 引入版本**（如 mnt 实 2.4.19 引入）；各自隔离 IPC/网络栈/挂载点/PID/时钟/UID 映射/主机名 | 否，仍同一个 host 内核 |
 | cgroups v2 | 资源用量 | cpu.max 限 CPU 时间、memory 限字节、io 限带宽、pids 限进程数（recap 7.2） | 否 |
 | seccomp | syscall 可达面 | filter 按 syscall 号 + 参数放行/拒绝，return action 含 ALLOW/ERRNO/TRAP/KILL_PROCESS 等 | 否，放行的 syscall 仍进 host 内核 |
 | capabilities | 特权操作类 | root 特权拆成 per-thread 能力集（CAP_SYS_ADMIN 等） | 否 |
@@ -56,13 +56,13 @@ seccomp 的配置形态有两种：RuntimeDefault（运行时自带的 sane 默�
 
 翻译成人话：原语组合**减面不减内核**——可达面缩了，但执行隔离的仍是那个 workload 能直接对话的单体内核，边界宽度有一个随 workload 需求增长的下界。这个下界可以写成命题。
 
-**命题 1**（host 可达面的两种缩法）。设 $S_{\mathrm{app}}$ 为 workload 正常运行所需的 host syscall 集合， $S_{\mathrm{allow}}$ 为 seccomp 放行集合， $S_{\mathrm{jail}}$ 为 VM 路线 VMM 自身的 host syscall 白名单。则：(i) 原语组合路线 $S_{\mathrm{allow}} \supseteq S_{\mathrm{app}}$ ，可达面下界随 workload 需求增长；(ii) VM 路线 host 可达面 = $S_{\mathrm{jail}}$ ，与 guest workload 需求解耦（常量上界）；(iii) gVisor 路线 workload 的 host 可达面为空集（syscall 全部由 Sentry 处理）。
+**命题 1**（host 可达面的两种缩法）。设 $S_{\mathrm{app}}$ 为 workload 正常运行所需的 host syscall 集合， $S_{\mathrm{allow}}$ 为 seccomp 放行集合， $S_{\mathrm{jail}}$ 为 VM 路线 VMM 自身的 host syscall 白名单。则：(i) 原语组合路线 $S_{\mathrm{allow}} \supseteq S_{\mathrm{app}}$ ，可达面下界随 workload 需求增长；(ii) VM 路线 host 可达面 = $S_{\mathrm{jail}}$ ，与 guest workload 需求解耦（常量上界）；(iii) gVisor 路线 workload 的 host 可达面为空集（syscall 全部由 Sentry 处理；**例外 scope：nvproxy GPU ioctl 经 allowlist 放行到 host 内核模块，§3**）。
 
 $$
 S_{\mathrm{allow}} \supseteq S_{\mathrm{app}}, \qquad |S_{\mathrm{jail}}| = 24 \text{ syscalls} + 30 \text{ ioctls} \qquad (1)
 $$
 
-**证明**（路线：seccomp 下界 → VM 解耦 → gVisor 空集，三步）。其一，seccomp filter 若拒掉 $S_{\mathrm{app}}$ 中任一 syscall，workload 即无法运行，故放行集合必须包含 $S_{\mathrm{app}}$ ， $|S_{\mathrm{allow}}| \ge |S_{\mathrm{app}}|$ ——减面有下界，下界由 workload 定。其二，VM 路线 guest workload 的 syscall 由 guest 内核处理，到 host 只剩 VMM 自身的接口需求；Firecracker jailer 的 seccomp-bpf 白名单固定为 24 syscalls + 30 ioctls（其中 22 个是 KVM ioctl API 所需，[Agache et al., 2020](../references.md)，[A]，§3.4.1 逐字），guest 里跑什么 workload 都不改变这个数。其三，gVisor 的 no-passthrough 原则使 workload 的每个 syscall 都在 Sentry 内处理（§3 逐字引），workload 自身不产生任何 host syscall。∎
+**证明**（路线：seccomp 下界 → VM 解耦 → gVisor 空集，三步）。其一，seccomp filter 若拒掉 $S_{\mathrm{app}}$ 中任一 syscall，workload 即无法运行，故放行集合必须包含 $S_{\mathrm{app}}$ ， $|S_{\mathrm{allow}}| \ge |S_{\mathrm{app}}|$ ——减面有下界，下界由 workload 定。其二，VM 路线 guest workload 的 syscall 由 guest 内核处理，到 host 只剩 VMM 自身的接口需求；Firecracker jailer 的 seccomp-bpf 白名单固定为 24 syscalls + 30 ioctls（其中 22 个是 KVM ioctl API 所需，[Agache et al., 2020](../references.md)，[A]，§3.4.1 逐字），guest 里跑什么 workload 都不改变这个数。其三，gVisor 的 no-passthrough 原则使 workload 的每个 syscall 都在 Sentry 内处理（§3 逐字引），workload 自身不产生任何 host syscall（GPU workload 例外：nvproxy 把 allowlisted ioctl 放行到 host 内核模块，无 DMA 校验，§3——空集结论限非 GPU 路径）。∎
 
 全数字代入（口径注：224 来自 Tsai et al. EuroSys'16 对 Ubuntu 15.04 的调查，24 来自 jailer 白名单，两数不同源、同单位「syscall 个数」，作量级对照而非同机实测）：一个典型 Ubuntu 安装正常运行需要 **224 syscalls + 52 ioctls**，一个平凡 Linux 应用也要 15 syscalls（paper §2.1.1 引）；原语组合路线的放行面至少 224 起步，jailer 路线 host 只看到 24——可达面缩减 224/24 ≈ **9.3×**。QEMU 路线 VMM 自身可达 270 unique syscalls（paper §2.1.1），比 Firecracker 的 24 宽一个量级，这正是「VMM 代码面也是边界的一部分」的量化体现。
 
@@ -83,7 +83,7 @@ $$
  │ │ host Linux 内核（A 宽面直达；B/C 只见运行时自身面）    │ │
  │ └──────────────────────────────────────────────────────┘ │
  └──────────────────────────────────────────────────────────┘
- A 减面不减内核 / B workload host 可达面=∅ / C host 面=常量白名单
+ A 减面不减内核 / B workload host 面=∅（除 nvproxy ioctl） / C host 面=常量白名单
 ```
 
 > **提点**：命题 1 的三种缩法对应三种安全假设——A 假设「内核没有可利用缺陷」（面再窄也在同一内核里），B 假设「Sentry 与 host 内核不同时被攻破」（两层不共享代码），C 假设「KVM 边界 + jailer 白名单守得住」。假设越强（越不依赖单内核无缺陷），开销越大（§3/§5/§6），这就是隔离强度-开销权衡的结构来源。沙箱不是安全架构的替代品：gVisor 官方明确列出不保护范围——沙箱之前的高层组件、Spectre 类 CPU 侧信道（"gVisor only intercepts system calls and page faults"）、workload 自身内部 exploit（[gVisor, docs](../references.md)，[C]，intro 页）。
@@ -236,7 +236,7 @@ $$
 | Firecracker | ≤5（VMM threads） | 133 | 2956 | −0.84% |
 | gVisor | 18.7（Sentry） | 146.7 | 2680 | −10.10% |
 
-**命题 3**（密度损失由开销/working set 比决定）。密度损失 $1 - D_{\mathrm{iso}}/D_{\mathrm{runc}}$ 随 $m_{\mathrm{overhead}}/m_{\mathrm{w}}$ 增大而增大；working set 越小，固定开销的密度代价越大。**证明**（要点）：由式 (4)， $D \approx m_{\mathrm{node}}/(m_{\mathrm{w}} + m_{\mathrm{overhead}})$ ，损失比 $\approx m_{\mathrm{overhead}}/(m_{\mathrm{w}} + m_{\mathrm{overhead}})$ 对 $m_{\mathrm{w}}$ 单调减；代入 $m_{\mathrm{w}}$ = 32 MiB：runc $D$ = 10952、gVisor $D$ = 7756，损失从 10.10% 放大到 **29.18%**。∎ 读数：128 MiB 粒度下三条路线内存密度差 ≤10.1%——**隔离的价格主要不在内存密度，而在 syscall 延迟（§3）与启动路径（§5）**；但细粒度沙箱（32 MiB）会把 Sentry 固定开销放大成近三成密度损失，agent 沙箱若做得很小，gVisor 的常驻项要重新掂量。口径注：此账是内存承诺口径（FC demand fault paging 默认开，实际物理占用可低于承诺；paper §5.4 内存超卖实测 >20×、生产 10×），CPU 侧密度与超卖账归 9.2 §6。
+**命题 3**（密度损失由开销/working set 比决定）。密度损失 $1 - D_{\mathrm{iso}}/D_{\mathrm{runc}}$ 随 $m_{\mathrm{overhead}}/m_{\mathrm{w}}$ 增大而增大；working set 越小，固定开销的密度代价越大。**证明**（要点）：由式 (4) 取连续近似（忽略下取整）， $D \approx m_{\mathrm{node}}/(m_{\mathrm{w}} + m_{\mathrm{overhead}})$ ，损失比的**精确式**为 $1 - D_{\mathrm{iso}}/D_{\mathrm{runc}} \approx (m_{\mathrm{overhead}} - m_{\mathrm{runc}})/(m_{\mathrm{w}} + m_{\mathrm{overhead}})$ —— $m_{\mathrm{runc}}$ = runc empty 基线 3.9 MiB（式 (3) 的 $m_{\mathrm{runc}}$ 折 MiB），**基线减项不可省**：分子是正常数、分母随 $m_{\mathrm{w}}$ 增，故损失比对 $m_{\mathrm{w}}$ 单调减。若再忽略 $m_{\mathrm{runc}}$ 简化成 $m_{\mathrm{overhead}}/(m_{\mathrm{w}} + m_{\mathrm{overhead}})$ ，会**高估**损失（128 MiB：12.74% vs 精确 10.08%；32 MiB：36.88% vs 29.18%，误差方向恒正）。代入式 (4) 下取整： $m_{\mathrm{w}}$ = 128 MiB 损失 10.10%、 $m_{\mathrm{w}}$ = 32 MiB runc $D$ = 10952、gVisor $D$ = 7756，损失放大到 **29.18%**（下取整口径；连续精确式 10.08%/29.18%，差 <0.02 个百分点）。∎ 舍入注：密度值按精确 overhead（3.9026/18.6948 MiB）重算；若用表中圆整显示值 3.9/18.7 重算，32 MiB 行得 10953/7755（与 10952/7756 差 1，圆整口径所致），128 MiB 行不变（2981/2680）。读数：128 MiB 粒度下三条路线内存密度差 ≤10.1%——**隔离的价格主要不在内存密度，而在 syscall 延迟（§3）与启动路径（§5）**；但细粒度沙箱（32 MiB）会把 Sentry 固定开销放大成近三成密度损失，agent 沙箱若做得很小，gVisor 的常驻项要重新掂量。口径注：此账是内存承诺口径（FC demand fault paging 默认开，实际物理占用可低于承诺；paper §5.4 内存超卖实测 >20×、生产 10×），CPU 侧密度与超卖账归 9.2 §6。
 
 K8S 怎么把这些边界与开销接进平台？三个机制（[Kubernetes, pod-security](../references.md) + [Kubernetes, runtime-class](../references.md)，[C]）：
 
@@ -279,7 +279,7 @@ scheduling:
 
 | 维度 | 原语组合（runc+PSS） | gVisor | Kata（QEMU） | Firecracker |
 | --- | --- | --- | --- | --- |
-| host 可达面 | ⊇ S_app（224 起步） | workload 面 = ∅ | hypervisor 面 | jailer 24+30 |
+| host 可达面 | ⊇ S_app（224 起步） | workload 面 = ∅（除 nvproxy ioctl） | hypervisor 面 | jailer 24+30 |
 | syscall 开销 | native | systrap-opt ~4.3×（getpid） | guest native + VM exit | guest native + VM exit |
 | 常驻内存 | ~3.9 MiB 基线 | +18.7 MiB Sentry | guest kernel+agent（未披露统一值） | VMM ≤5 MiB |
 | 启动 | 容器级 | 容器级（Docker 主导） | VM 级 | ≤125 ms minimal / 150 ms production |
@@ -295,14 +295,14 @@ scheduling:
 
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
-| 原语组合减面不减内核：S_allow ⊇ S_app（224 起步）；VM 路线 host 面 = jailer 常量 24 syscalls + 30 ioctls（22 KVM）；gVisor workload host 面 = ∅；缩减 224/24 ≈ 9.3× | 式 (1)，命题 1 | §2、练习 2 |
+| 原语组合减面不减内核：S_allow ⊇ S_app（224 起步）；VM 路线 host 面 = jailer 常量 24 syscalls + 30 ioctls（22 KVM）；gVisor workload host 面 = ∅（除 nvproxy GPU ioctl）；缩减 224/24 ≈ 9.3× | 式 (1)，命题 1 | §2、练习 2 |
 | gVisor 开销三项分解：启动 + 常驻 + f_s·Δt；CPU 指令零额外开销；systrap-opt η_ov = 50000×778ns = 3.89%；ptrace 100k/s 不可持续（151.61%） | 式 (2)，命题 2 | §3、练习 3 |
 | gVisor 双表禁跨混：CSV 1939/38219/763 ns（ptrace 时代）vs blog 239/15400/2376/1017 ns（systrap）；blog 内比值 64.4×/9.9×/4.3× | §3 双表 | §3、练习 3 |
 | Sentry 固定开销 19602882.56 B ≈ 18.7 MiB；启动非主项（Docker 主导）；workload 结构：编译 1.53× / Redis 1.43× / TF 1.16× / ffmpeg 1.06× | 式 (3) | §3、练习 3 |
 | Kata VM-per-pod 双层边界：guest 内仍 ns/cgroup；GPU/TDX/SEV-SNP 仅 QEMU；shimv2 one shim per Pod | §4 矩阵 | §4 |
 | Firecracker 三口径分离：paper <5MB/125ms/150/s（v0.20.0）vs SPECIFICATION ≤5MiB/≤125ms/8CPU ms/>95%（CI-enforced）vs design.md 5/core/s；125 minimal/150 production | §5 三口径表 | §5、练习 1 |
 | jailer 第二道防线 24+30；egress 责任外置 host；快照多次 resume = insecure，VMGenID 只 reseed 内核 PRNG | §5 逐字 | §5、9.2 |
-| 密度 D = ⌊m_node/(m_w+m_overhead)⌋：128 MiB 脊 runc 2981/FC 2956/gVisor 2680（−10.10%）；32 MiB 放大到 −29.18%；价格主项不在内存密度 | 式 (4)，命题 3 | §6、练习 4 |
+| 密度 D = ⌊m_node/(m_w+m_overhead)⌋：128 MiB 脊 runc 2981/FC 2956/gVisor 2680（−10.10%）；32 MiB 放大到 −29.18%；损失精确式 (m_ov−m_runc)/(m_w+m_ov)，忽略 m_runc 高估（12.74%/36.88%）；价格主项不在内存密度 | 式 (4)，命题 3 | §6、练习 4 |
 | K8S 接线：PSS 三 profile + PSA enforce/audit/warn；sandboxed 无统一 profile；RuntimeClass overhead stable 1.24 进调度器（128+20=148 Mi） | §6 yaml | §6、练习 4 |
 
 ## 练习
@@ -326,5 +326,5 @@ scheduling:
 - [Firecracker, docs](../references.md)：Firecracker homepage + SPECIFICATION.md（key: firecracker-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——homepage <5MiB/125ms/150/s/5 devices + jailer second line 逐字；SPECIFICATION CI-enforced 8 CPU ms/≤5MiB/≤125ms/>95%；design.md 5/core/s（36 核 180/s）；三口径分离（§5）
 - [Kubernetes, pod-security](../references.md)：K8S PSS/PSA/seccomp docs（key: k8s-pod-security），[C] 官方规格披露·一手权威，2026-11-29 核实——三 profile 逐字 + Restricted 增量；PSA enforce/audit/warn label + enforce 只作用 Pod；sandboxed FAQ 无统一 profile 三句逐字；privileged always Unconfined（§6）
 - [Kubernetes, runtime-class](../references.md)：K8S RuntimeClass docs（key: k8s-runtime-class），[C] 官方规格披露·一手权威，2026-11-29 核实——handler 映射 CRI + 不存在 Failed；scheduling beta 1.16 交集/并集；overhead stable 1.24 进调度器逐字 + 选型句（§6）
-- [Linux man-pages](../references.md)：Linux 隔离原语 man pages（key: linux-isolation-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——namespaces.7 八类 + 内核版本 + user ns 3.8 非特权；seccomp.2 return actions；capabilities.7 per-thread + CAP_SYS_ADMIN overloaded（§2）
+- [Linux man-pages](../references.md)：Linux 隔离原语 man pages（key: linux-isolation-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——namespaces.7 八类 + **/proc/pid/ns/* handle 版本号（非引入版本，mnt 实 2.4.19 引入）** + user ns 3.8 起非特权可建；seccomp.2 return actions；capabilities.7 per-thread + CAP_SYS_ADMIN overloaded（§2）
 - [Linux kernel, cgroup v2](../references.md)：Linux cgroup v2 / K8S cgroups docs（key: cgroup-v2-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——cgroup 限量不限量内核面（recap 7.2，本章 §2 只取结论）

@@ -13,7 +13,7 @@
 | 口径 | 取值 | 来源 |
 | --- | --- | --- |
 | 平台版本 | agent-sandbox v1.0.12（controller 1.0.x）/ API agents.x-k8s.io/v1beta1；K8S v1.37；Firecracker v1.18.0；E2B SDK e2b@2.66.0 | [Kubernetes SIGs, agent-sandbox-repo](../references.md) + [E2B, runtime-repo](../references.md)，2026-11-29 核实 |
-| 池账脊 | $\lambda$ = 45 claims/s； $t_{\mathrm{boot}}$ = 46 s（官方 cold 42-50 s p50 区间中点，教学中点声明）；沙箱 request 0.1 vCPU（教学值） | [Kubernetes SIGs, agent-sandbox-docs](../references.md) performance-tuning.md（45/s Poisson、GKE cold 42-50 s） |
+| 池账脊 | $\lambda$ = 45 claims/s； $t_{\mathrm{boot}}$ = 46 s（官方 cold 42-50 s p50 区间中点，教学中点声明）；沙箱 request 0.1 vCPU（教学值） | [Kubernetes SIGs, agent-sandbox-docs](../references.md) performance-tuning.md（45/s Poisson 为 kops 1.35.6 PR-level；cold 42-50 s 为 GKE 1.36.2） |
 | 成本脊 | $c_{\mathrm{idle}}$ 由教学价 0.05 USD/vCPU-hour × 0.1 vCPU 折每秒； $P_{\mathrm{cold}}$ = 0.0001 USD/次（教学货币化，recap 5.2 的 $P$ 方法） | 教学假设，显式标注，非市场报价 |
 | 密度账 | 另取 E2B 默认 2 vCPU / 512 MiB 与 Firecracker 默认 1 vCPU / 128 MiB（官方默认口径，§6 换口径原因：密度账量的是官方默认沙箱规格，非池账脊的 0.1 vCPU）；脊节点 48 核 / 384 GiB（recap 9.1） | [E2B, docs](../references.md) + [Firecracker, repo](../references.md) |
 | 恢复账 | $t_{\mathrm{state}}$ / $t_{\mathrm{map}}$ / $N_{\mathrm{crit}}$ / $t_{\mathrm{fault}}$ 取教学参数（§4 逐处标注）；冷启动锚 125 ms 为 Firecracker minimal boot 官方值 | [Firecracker, repo](../references.md) + 教学构造 |
@@ -82,7 +82,7 @@ burst 300 claims/s 与 sustained 70-85/s/pool 为什么差一个量级？官方 
 | Burst warm adoption | 认领绑定（optimistic-lock claim binding + status update），**只 drain 不补货** | ~300 claims/s per cluster，p90 ≤ 200 ms（3600 claims / 12 s burst into 3700-replica pool） | etcd 写冲突 + watch 传播 |
 | Sustained | 认领 + 并发补货 | ~70-85 sandboxes/s **per SandboxWarmPool** | per-pool workqueue 串行 + expectations gate + kube-scheduler 默认 --kube-api-qps=50（pod scheduling ~70/s 上限） |
 
-burst 命中率账（只 drain）： $h = \min(1, K_{\mathrm{pool}}/B_{\mathrm{burst}})$ ， $B_{\mathrm{burst}}$ = burst claim 数。代入官方例：3600/3700 = **97.30%**，池剩 100。burst 速率 3600/12 = 300/s 与官方 ~300 claims/s 互证。sustained 的天花板不在认领而在补货：每池 workqueue 串行 + scheduler qps 50 → 单池 ~70-85/s，**要更高 sustained 吞吐只能分片多池**（§3.2）。冷启动对照（GKE live 集群，k8s 1.36.2，20× e2-standard-16）：Pod cold-start ~42-50 s p50；warm adoption p50 **92 ms**（sustained-tuned，p90 182 / p99 376 ms）——warm/cold 加速 42000/92 ≈ **456×** 到 50000/92 ≈ **543×**。口径注：cold 42-50 s 含调度+拉镜像（GKE 条件），warm 92 ms 只是认领绑定；k8s blog 另有「about a second」pod overhead 口径，条件不同（镜像/集群/是否含调度），**禁与 42-50 s 横比**。
+burst 命中率账（只 drain）： $h = \min(1, K_{\mathrm{pool}}/B_{\mathrm{burst}})$ ， $B_{\mathrm{burst}}$ = burst claim 数。代入官方例：3600/3700 = **97.30%**，池剩 100。burst 速率 3600/12 = 300/s 与官方 ~300 claims/s 互证。sustained 的天花板不在认领而在补货：每池 workqueue 串行 + scheduler qps 50 → 单池 ~70-85/s，**要更高 sustained 吞吐只能分片多池**（§3.2）。冷启动对照（GKE live 集群，k8s 1.36.2，20× e2-standard-16）：Pod cold-start ~42-50 s p50；warm adoption p50 **92 ms**（sustained-tuned，p90 182 / p99 376 ms；**kops k8s 1.35.6，e2-standard-16 control plane，45/s Poisson、4 pools**）——warm/cold 加速 42000/92 ≈ **456×** 到 50000/92 ≈ **543×**。口径注：cold 42-50 s 含调度+拉镜像（GKE 1.36.2 条件），warm 92 ms 只是认领绑定（kops 1.35.6 条件），**两者跨环境，比值仅量级示意、非严格同环境对比**；k8s blog 另有「about a second」pod overhead 口径，条件不同（镜像/集群/是否含调度），**禁与 42-50 s 横比**。
 
 > **坑**：把 burst ~300 claims/s 当 sustained 容量。触发条件：见官方 300/s 就以为单池能持续每秒补 300 个；现象：burst 是 drain 已 Ready 的池（不补货），sustained 受 per-pool workqueue + scheduler qps 限到 ~70-85/s，持续 300/s 会迅速 drain 池、后续 claim 撞 42-50 s 冷启动；规避：容量规划按 sustained 口径分片多池，burst 口径只用于「预蓄多少池扛突发」（命题 1 的 $B_{\mathrm{burst}}$ 用法）。
 
@@ -123,7 +123,7 @@ $$
 | Firecracker 本体 | 无数字披露 | 定性："very fast snapshot loading times"，memory file 留存全生命周期 | [Firecracker, repo](../references.md) snapshot-support.md |
 | AWS Lambda SnapStart | sub-second（optimal） | 逐字 "from several seconds to as low as sub-second, in optimal scenarios"；含 Lambda 缓存/加密/运行时层，**非 FC 裸 resume**；provisioned concurrency double-digit ms 是 warm 常驻对照、非 restore | [AWS, SnapStart](../references.md)（[C]） |
 | E2B × NVIDIA Vera | warm start 50 ms | Vera bare metal、**warm、sequential、低负载**（逐字 "These are not fleet-load latencies"）；command RT 3.8 ms；memory population 62.8 GB/s（逐字 "not complete sandbox startup"） | [E2B, Vera blog](../references.md)（[C] 企业披露口径） |
-| agent-sandbox | warm adoption p50 92 ms | K8S 编排层 claim 绑定（GKE 条件，§3.1），非 microVM resume | [Kubernetes SIGs, agent-sandbox-docs](../references.md) |
+| agent-sandbox | warm adoption p50 92 ms | K8S 编排层 claim 绑定（**kops k8s 1.35.6 条件**，§3.1），非 microVM resume；与 GKE cold 42-50 s 跨环境，比值仅量级示意 | [Kubernetes SIGs, agent-sandbox-docs](../references.md) |
 
 四层各量不同对象：FC 本体是机制（无数字）、SnapStart 是托管平台端到端（含平台层、optimal 条件）、Vera 50 ms 是特定硬件 warm sequential 低负载、agent-sandbox 92 ms 是 K8S 认领绑定。**冷启动对照也要同层**：FC 125 ms boot（minimal，9.1 §5）对 microVM 层，agent-sandbox cold 42-50 s（GKE）对 K8S Pod 层。
 
@@ -174,7 +174,7 @@ $$
 D = \min\left(\frac{o \cdot C_{\mathrm{node}}}{v_{\mathrm{cpu}}},\ \frac{m_{\mathrm{node}}}{m_{\mathrm{sandbox}}}\right) \qquad (5)
 $$
 
-符号： $D$ = 单 host 沙箱密度（recap 9.1 式 (4) 的内存单约束，本章扩为 CPU/内存双约束）； $o$ = CPU 超卖比（ $o=1$ 不超卖）。代入脊节点（48 核 / 393216 MiB，recap 9.1）与官方默认规格（换口径原因见 §1：密度账量官方默认沙箱）：
+符号： $D$ = 单 host 沙箱密度（recap 9.1 式 (4) 的内存单约束，本章扩为 CPU/内存双约束）； $o$ = CPU 超卖比（ $o=1$ 不超卖）。口径注（内存项忽略 overhead 的条件）：内存项 $m_{\mathrm{node}}/m_{\mathrm{sandbox}}$ 未另加隔离层常驻开销（VMM ≤5 MiB / Sentry 18.7 MiB，9.1 §3/§5）——本口径下 CPU 是紧约束（内存项 non-binding），加 overhead 使内存项变化 <4%（FC 5/128）到 <15%（gVisor 18.7/128），不改 min 结果；若内存转为紧约束（大内存沙箱或高超卖），内存项须加 $m_{\mathrm{overhead}}$ （9.1 式 (4) 口径）。代入脊节点（48 核 / 393216 MiB，recap 9.1）与官方默认规格（换口径原因见 §1：密度账量官方默认沙箱）：
 
 | 沙箱规格 | CPU 约束（ $o=1$ ） | 内存约束 | $D$（ $o=1$ ） | $D$（ $o=10$ ） |
 | --- | --- | --- | --- | --- |
@@ -247,7 +247,7 @@ roadmap 状态（[Kubernetes SIGs, agent-sandbox-docs](../references.md)，[C]�
 | --- | --- | --- |
 | agent-sandbox 是 orchestrator 非隔离：RuntimeClass 委托 gVisor/Kata；四 CRD Sandbox/Template/Claim/WarmPool（warm pool first-class）；controller 1.0.x / API v1beta1 | §2 Scope 逐字 | §2、9.1 |
 | 温池定尺寸 K=λ·t_boot（Little，residence 下界）：FC 8/s×125ms=1；脊 45/s×46s=2070；t_boot 是主导因子 | 式 (1)，命题 1 | §3、练习 2 |
-| 两 regime：burst drain ~300 claims/s p90≤200ms（h=3600/3700=97.30%）vs sustained ~70-85/s/pool（workqueue+scheduler qps 50）；warm p50 92ms vs cold 42-50s（456-543×） | §3.1 表 | §3、练习 1 |
+| 两 regime：burst drain ~300 claims/s p90≤200ms（h=3600/3700=97.30%）vs sustained ~70-85/s/pool（workqueue+scheduler qps 50）；warm p50 92ms（kops 1.35.6）vs cold 42-50s（GKE 1.36.2），跨环境比值 456-543× 仅量级示意 | §3.1 表 | §3、练习 1 |
 | 补货 watch-lag：r_eff=min(rate,batch)/L=100/15=6.67/s/pool，4 池 26.67<45 drain；须 rate≥168.75；分片 4×450>1×1800；env/volumeClaim 致 warm 失效 | 式 (2) | §3.2、练习 3 |
 | 恢复分解 t_restore=t_state+t_map+N_crit·t_fault：教学 825/7=117.9×（page cache）/86.8×（NVMe）；懒加载总页成本 655ms 摊执行期；E2B create=resume+userfaultfd+CoW；fork≤100 唯一性税；恢复延迟四层口径分离（FC 定性/SnapStart sub-second optimal/Vera 50ms warm sequential/agent-sandbox 92ms），禁裸归因 FC | 式 (3) | §4、练习 4 |
 | 温池 break-even 两 regime：pipeline P_cold>t_boot·c_idle（λ 消掉，margin 1.565×）；sparse λ>c_idle/P_cold=50/h；边界 78.26/h 连续；45/s 净 5.85 USD/h、18/h 净负 | 式 (4)，命题 2 | §5、练习 4 |
@@ -257,7 +257,7 @@ roadmap 状态（[Kubernetes SIGs, agent-sandbox-docs](../references.md)，[C]�
 
 ## 练习
 
-1.（计算 · [10]）Little 定尺寸与命中率（§3）：(a) FC paper 例 λ=8/s、t_boot=125 ms，算 K_pool；(b) 脊 λ=45/s、t_boot=46 s，算 K_pool；(c) burst 3600 claims into 3700 pool，算命中率与剩余；(d) warm p50 92 ms vs cold 42 s 的加速倍数。校验：(a) 1（paper §4.1.2 逐字「one pooled MicroVM per 8 creations per second」）；(b) 2070（Python 重算一致）；(c) 97.30%、剩 100；(d) 42000/92 ≈ 456.5。
+1.（计算 · [10]）Little 定尺寸与命中率（§3）：(a) FC paper 例 λ=8/s、t_boot=125 ms，算 K_pool；(b) 脊 λ=45/s、t_boot=46 s，算 K_pool；(c) burst 3600 claims into 3700 pool，算命中率与剩余；(d) warm p50 92 ms vs cold 42 s 的加速倍数。校验：(a) 1（paper §4.1.2 逐字「one pooled MicroVM per 8 creations per second」）；(b) 2070（Python 重算一致）；(c) 97.30%、剩 100；(d) 42000/92 ≈ 456.5（跨环境量级示意：warm kops 1.35.6 / cold GKE 1.36.2，§3.1 口径注）。
 
 2.（推导 · [20]）证命题 1（温池定尺寸）并讨论失效：(a) 证每沙箱在池停留 W ≥ t_boot（创建不可跳过）；(b) 由 Little K=λW 推 K_pool ≥ λ·t_boot，说明取等条件；(c) 证 burst 命中率 h=min(1, K_pool/B_burst)（只 drain 不补货），代入 3600/3700；(d) 边界反例：若补货速率跟不上 λ（r_eff×n_pools < λ），池会怎样，命题 1 的「全温路径」前提还成立吗。先预测 (b) 的取等条件再证。校验：(a) 命题 1 第一步；(b) ready 等待→0 取等（命题 1 第三步）；(c) 97.30%（§3.1）；(d) 池 drain、后续 claim 撞冷启动，前提不成立（§3.2 watch-lag 例）。
 
@@ -268,7 +268,7 @@ roadmap 状态（[Kubernetes SIGs, agent-sandbox-docs](../references.md)，[C]�
 ## 参考
 
 - [Kubernetes SIGs, agent-sandbox-repo](../references.md)：kubernetes-sigs/agent-sandbox repo（key: agent-sandbox-repo），教学参照·官方实现，v1.0.12 / API agents.x-k8s.io/v1beta1，2026-11-29 核实——Scope note orchestrator 逐字 + RuntimeClass 委托；四 CRD Sandbox/SandboxTemplate/SandboxClaim/SandboxWarmPool；SIG Apps；K8S 1.25+/1.29+ recommended；Router optional + SDK；RL & Evaluation 动机逐字（§2/§8）
-- [Kubernetes SIGs, agent-sandbox-docs](../references.md)：agent-sandbox 官方 docs/blog（key: agent-sandbox-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——performance-tuning.md 两 regime（burst ~300 claims/s p90≤200ms / sustained ~70-85/s/pool）+ warm p50 92ms vs cold 42-50s（GKE 条件）+ watch-lag 公式 + 分片经验律 + write-behind 250ms 权衡 + etcd ~10KB/object + warm adoption 失效（env/volumeClaimTemplates）；threat_model.md managed NetworkPolicy（禁 RFC1918+metadata）+ automount=false + Router SSRF 校验 + AllowAll caveat；roadmap.md Auto Suspend/Resume Planned；k8s blog「about a second」口径（§3/§7/§8）
+- [Kubernetes SIGs, agent-sandbox-docs](../references.md)：agent-sandbox 官方 docs/blog（key: agent-sandbox-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——performance-tuning.md 两 regime（burst ~300 claims/s p90≤200ms / sustained ~70-85/s/pool）+ **warm p50 92ms（kops k8s 1.35.6，L96/L168/L173）vs cold 42-50s（GKE 1.36.2，L100-102），跨环境比值仅量级示意** + watch-lag 公式 + 分片经验律 + write-behind 250ms 权衡 + etcd ~10KB/object + warm adoption 失效（env/volumeClaimTemplates）；threat_model.md managed NetworkPolicy（禁 RFC1918+metadata）+ automount=false + Router SSRF 校验 + AllowAll caveat；roadmap.md Auto Suspend/Resume Planned；k8s blog「about a second」口径（§3/§7/§8）
 - [E2B, docs](../references.md)：E2B 官方 docs（key: e2b-docs），[C] 官方规格披露·一手权威，2026-11-29/30 核实——persistence paused 无限期 + memory/filesystem 保留 + filesystem-only snapshot mode（resume 时 reboot，keepMemory 旧形式弃用）；lifecycle Hobby 1h/Pro 24h；billing 默认 2vCPU/512MiB、max 8、并发 Hobby 10/Pro 100-1100（§4/§6）
 - [E2B, runtime-repo](../references.md)：e2b-dev/runtime repo（key: e2b-runtime-repo），教学参照·官方实现，SDK e2b@2.66.0，2026-11-29/30 核实——「A sandbox is a resumed snapshot」逐字 + create=restore 非 boot + 「Fresh creates, resumes after a pause, and forks all take the same path」；userfaultfd lazy pages + CoW rootfs；控制/数据面永不混合；per-sandbox nftables egress + SNI/Host allow/deny；pause diff→对象存储 + resume 优先缓存 node + idle auto-pause；fork ≤100/request 原沙箱继续；envd Connect RPC+REST；Embed 单机（§4/§7）
 - [AWS, SnapStart](../references.md)：AWS Lambda SnapStart 官方 docs（key: aws-snapstart-docs），[C] 官方规格披露·一手权威，2026-11-30 核实——「from several seconds to as low as sub-second, in optimal scenarios」逐字 + FC MicroVM snapshot memory+disk 加密缓存；provisioned concurrency double-digit ms（warm 常驻对照、非 restore）；数字含 Lambda 平台层、非 FC 裸 resume，optimal 条件必带（§4 四层口径表）
