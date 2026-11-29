@@ -42,7 +42,7 @@ AIBrix（ByteDance，vllm-project/aibrix v0.8.0）与 production-stack 的侧重
 
 **KV cache offloading framework**（v0.3.0 起）：两层——L1 DRAM（默认，AIBrix Offloading Connector + optimized CUDA kernels）+ L2 distributed（InfiniStore / HPKV / Vineyard，跨引擎 KV reuse）。pluggable eviction（LRU / S3FIFO）；Connector interface（mput_mget / prefetch / rdma / gdr_put / gdr_get）；**KVCache CRD** 部署分布式 cache cluster（watcher Pod 记 Redis membership）。这是 inference 2.4 KV offload 分层账的平台落地——引擎侧 offload 语义 recap inference 2.4，本章只讲 KVCache CRD 怎么把分布式缓存集群编排出来。学术对照 MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）：elastic memory pool 管集群 CPU DRAM + GPU HBM、global prompt tree locality-aware 路由——机制参照，非生产部署选项（recap inference 8.4 §7）。
 
-**distributed inference 两路径**：RayClusterFleet / RayClusterReplicaSet（KubeRay，mirror Deployment/ReplicaSet）vs StormService（native PodSet，podGroupSize，无 KubeRay）。StormService 三层与 Replica/Pooled Mode recap 5.3 §2，本章不重复。
+**distributed inference 两路径**：RayClusterFleet / RayClusterReplicaSet（KubeRay，mirror Deployment/ReplicaSet）vs StormService（native PodSet，podGroupSize，无 KubeRay）。StormService 三层与 Replica/Pooled Mode recap 5.3 §2（Pooled Mode role 独立伸缩为设计意图，autoscaling 尚未落地 Issue #1260），本章不重复。
 
 **gateway plugins**：数据面 Envoy Gateway + gateway plugin（ext_proc）；router 本地高频 pod metrics cache（热路径不阻塞 live query）；gateway 副本经 Redis 共享 rate-limit counter + 可选 prefix index。路由策略组（load balancing / KV-aware / fairness / SLO-aware / session-affinity / pd）与命中率账归 6.2，本章只登记 ext_proc + Redis 共享 counter 是多模型治理（6.3 限流）的底座。**AI Engine Runtime sidecar**（mutating webhook 注入，`model.aibrix.ai/sidecar-injection: "true"`）：标准化引擎 metrics / 下载权重（HF/S3/TOS）/ LoRA load-unload / ModelClaim start-sleep-wake，**不代理推理流量**——这是 adapter 热加载与权重拉取的节点侧执行器（§4/§6）。
 
@@ -144,7 +144,7 @@ $`\mathrm{BW}_{\mathrm{eff}}`$ 取存储路径各跳（对象存储读 / 网络 
 | default loader | ~76 min（4560 s） | ~130 MB/s |
 | runai_streamer + Lustre striping | ~5 min（300 s） | ~2.0 GB/s |
 
-提升约 15×（ $76 / 5$，披露整数口径）。default 反推 ~130 MB/s 与官方披露 default loader ~124 MB/s 同量级；fast ~5 min 对应 ~2.0 GB/s，与披露 stripe1 读 ~2.0 GB/s 同量级。机制：striping 把单 OST 读分散到多 OST（Lustre stripe_count=-1），streamer 并行拉取，I/O 块大小也是旋钮（披露 dd 读：128 KiB ~228 MB/s / 1 MiB ~854 MB/s / 16 MiB ~1.6 GB/s；stripe1 ~2.0 vs stripe4 ~6.4 GB/s）——块越大、stripe 越多，有效带宽越高。
+提升约 14×（官方披露逐字「~76 min to ~5 min (~14×)」，精确 4575 s→318 s = 14.4×；表按 ~76/~5 min 整数分钟反推， $76 / 5 = 15.2$ 是整数除法派生比、非披露倍数）。default 反推 ~130 MB/s 与官方披露 default loader ~124 MB/s 同量级；fast ~5 min 对应 ~2.0 GB/s，与披露 stripe1 读 ~2.0 GB/s 同量级。机制：striping 把单 OST 读分散到多 OST（Lustre stripe_count=-1），streamer 并行拉取，I/O 块大小也是旋钮（披露 dd 读：128 KiB ~228 MB/s / 1 MiB ~854 MB/s / 16 MiB ~1.6 GB/s；stripe1 ~2.0 vs stripe4 ~6.4 GB/s）——块越大、stripe 越多，有效带宽越高。
 
 **存储编排机制清单**（[KServe, docs](../references.md)，[C]；[Dynamo, docs](../references.md)，[C]）：
 
@@ -153,7 +153,7 @@ $`\mathrm{BW}_{\mathrm{eff}}`$ 取存储路径各跳（对象存储读 / 网络 
 | LocalModelCache / LocalModelNamespaceCache | KServe | node 级 NVMe local PV 预拉，download job 预热（15–20 min→~1 min，端到端账归 5.2） |
 | Modelcar（OCI provider） | KServe | 模型作 OCI image，特定 tag（非 latest）→ IfNotPresent 用 node 本地缓存 |
 | KernelCache | KServe | torch.compile / CUDA graph artifact 作 immutable OCI，免重复编译 |
-| runai_streamer + Lustre striping | Dynamo | 并行拉取 + 多 OST 分散读（§6 反推 ~15×） |
+| runai_streamer + Lustre striping | Dynamo | 并行拉取 + 多 OST 分散读（§6 反推 ~14×） |
 | ModelExpress P2P | llm-d | seed HF download + receiver HBM pull，HBM→HBM 直传（端到端数字归 5.2） |
 | ModelWarmup | AIBrix | node-pinned Job 预拉 image/artifact |
 
@@ -177,7 +177,7 @@ $`\mathrm{BW}_{\mathrm{eff}}`$ 取存储路径各跳（对象存储读 / 网络 
 | 共享基座显存比 $M_{\mathrm{share}}/M_{\mathrm{full}} = 1/n_{\mathrm{model}} + W_{\mathrm{adp}}/W_{\mathrm{base}}$； $n_{\mathrm{model}}=100$ → 1.56%（节省 98.4%） | 命题 1、式 (1) | §5、练习 1/2 |
 | 共享前提 = 同 base + 低秩增量；不同基座 / 全模型微调节省消失 | 命题 1 边界反例 | §5 |
 | 权重常驻 GPU 数 ∝ 显存；教学 $c_{\mathrm{GPU}}=2$ 示例 100→1 GPU（146000→1460 USD/月） | §5 成本账 | §5、练习 3 |
-| $`t_{\mathrm{load}} = W / \mathrm{BW}_{\mathrm{eff}}`$，$`\mathrm{BW}_{\mathrm{eff}}`$ = 存储路径瓶颈；554 GiB 76→5 min 反推 130 MB/s→2.0 GB/s（~15×） | 式 (2)、§6 表 | §6、练习 4 |
+| $`t_{\mathrm{load}} = W / \mathrm{BW}_{\mathrm{eff}}`$，$`\mathrm{BW}_{\mathrm{eff}}`$ = 存储路径瓶颈；554 GiB 76→5 min 反推 130 MB/s→2.0 GB/s（官方 ~14×，精确 14.4×） | 式 (2)、§6 表 | §6、练习 4 |
 | 存储编排三路线：缓存命中（LocalModelCache/Modelcar）/ 抬远端带宽（streamer+striping）/ P2P HBM 直传 | §6 表 | §6 |
 
 ## 练习
@@ -188,7 +188,7 @@ $`\mathrm{BW}_{\mathrm{eff}}`$ 取存储路径各跳（对象存储读 / 网络 
 
 3.（计算 · [20]）成本账与驻留容量（§5，教学 $c_{\mathrm{GPU}} = 2$ USD/GPU-hour、730 h/月）：(a) $n_{\mathrm{model}} = 100$ 全副本 vs 共享的权重常驻 GPU 数与月成本；(b) 用 recap inference 5.4 式 (4) 求 $n_{\mathrm{hot}} = 100$ 与 $1000$ 的 adapter 驻留显存；(c) 判断 $n_{\mathrm{hot}} = 1000$ 能否全驻留单卡 H100 80 GB。先预测 (c) 再算。校验：(a) 100 vs 1 GPU、146000 vs 1460 USD/月；(b) 9.02 GB、90.2 GB；(c) 90.2 > 80 不能，须主存常驻 + LRU（recap inference 5.4）。
 
-4.（计算 · [30]）模型加载带宽账（式 (2)，Dynamo 披露 554 GiB）：(a) 求 $W$ 字节（ $2^{30}$ 口径）；(b) default ~76 min 与 fast ~5 min 各反推 $`\mathrm{BW}_{\mathrm{eff}}`$；(c) 求提升倍数；(d) 若 stripe4 读 ~6.4 GB/s，估加载时间并说明为什么实际 fast 路径是 ~5 min 而非更快。校验：(a) $5.949 \times 10^{11}$ B；(b) ~130 MB/s、~2.0 GB/s；(c) ~15×（76/5）；(d) ~1.5 min，实际 ~5 min 含 striping 之外的开销（streamer 并行度 / 网络 / H2D），与 §6 表一致。
+4.（计算 · [30]）模型加载带宽账（式 (2)，Dynamo 披露 554 GiB）：(a) 求 $W$ 字节（ $2^{30}$ 口径）；(b) default ~76 min 与 fast ~5 min 各反推 $`\mathrm{BW}_{\mathrm{eff}}`$；(c) 求官方披露提升倍数（注意整数除法 $76/5$ 与披露倍数的区别）；(d) 若 stripe4 读 ~6.4 GB/s，估加载时间并说明为什么实际 fast 路径是 ~5 min 而非更快。校验：(a) $5.949 \times 10^{11}$ B；(b) ~130 MB/s、~2.0 GB/s；(c) 官方 ~14×（精确 4575/318 = 14.4×； $76/5 = 15.2$ 为整数除法派生比、非披露倍数）；(d) ~1.5 min，实际 ~5 min 含 striping 之外的开销（streamer 并行度 / 网络 / H2D），与 §6 表一致。
 
 ## 参考
 

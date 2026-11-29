@@ -32,8 +32,8 @@ PD 分离的账，哪些已经算清、哪些是本章增量？inference 8.2/8.3
 | --- | --- | --- | --- | --- |
 | LWS DisaggregatedSet | `disaggregatedset.x-k8s.io/v1`，每 role 映射一个子 LWS | role 名（prefill/decode） | per-role RoleScaler `/scale`；ratio-preserving lockstep rollout | 由上层（llm-d 等）接 NIXL |
 | llm-d v1.0 | 单 InferencePool + DisaggregatedSet（或 2 LWS） | `llm-d.ai/role` 标签 + decode routing sidecar | per-role replicas / patch-prefill / patch-decode | NIXL（TCP 5600 side-channel）/ SGLang bootstrap 8998 |
-| Dynamo | DynamoGraphDeployment（DGD）`nvidia.com/v1beta1` | `subComponentType: prefill/decode` | prefill/decode 独立 replicas + planner 自动 | NIXL VRAM→VRAM；多机 Grove/LWS |
-| AIBrix | StormService→RoleSet→PodSet 三层 | role（prefill/decode）+ standard pod overflow | Pooled Mode role 独立伸缩 / Replica Mode 整 RoleSet | LMCache / NIXL（kvRole producer/consumer） |
+| Dynamo | DynamoGraphDeployment（DGD）`nvidia.com/v1beta1` | `ComponentType` 严格 enum（prefill/decode 一等值） | prefill/decode 独立 replicas + planner 自动 | NIXL VRAM→VRAM；多机 Grove/LWS |
+| AIBrix | StormService→RoleSet→PodSet 三层 | role（prefill/decode）+ standard pod overflow | Pooled Mode role 独立伸缩（设计意图，autoscaling 未落地 #1260）/ Replica Mode 整 RoleSet | LMCache / NIXL（kvRole producer/consumer） |
 
 四形态的共同底座是 LWS（LeaderWorkerSet）：把一组 Pod 当作一个 replication unit（leader + workers），提供组级滚动升级与 all-or-nothing 重启（recap 2.3 / 5.2，[LWS, repo](../references.md)，教学参照）。DisaggregatedSet 是 LWS 之上的多 role 编排层（KEP-766）：一个 DisaggregatedSet 编排多个子 LWS，每个 role 一个，子 LWS 命名 `<ds>-<slice>-<rev>-<role>`（用 label 选，勿硬编码名）。它补的三件事正是普通 Deployment 缺的：
 
@@ -65,7 +65,7 @@ DisaggregatedSet（KEP-766，role→子 LWS，ratio-preserving lockstep）
 
 llm-d v1.0 的落地形态是**单 InferencePool + role 标签 + decode routing sidecar**（[llm-d, docs](../references.md)，[C]）：prefill 与 decode Pod 同属一个 InferencePool（Gateway API 的 backend，recap 6.1），靠 `llm-d.ai/role=prefill|decode|prefill-decode` 标签区分；decode Pod 带一个 routing proxy sidecar，读 `x-llm-d-prefiller-host-port` header 把请求转给选中的 prefill。disagg-profile-handler 先跑 decode-profile 选 D，decider 判断 D 上 cached 多少、是否值得 disagg，若 uncached suffix 大再跑 prefill-profile 选 P，返回 P+D 对。vLLM nixlv2 默认两阶段（prefill 请求带 kv_transfer_params + max_tokens=1 抑制输出，取 transfer params 注入 decode 请求）；SGLang 并发（bootstrap_host/port/room 注入两请求）。工作负载底座用 DisaggregatedSet 或两个 LWS。
 
-Dynamo 用 DGD 的 `subComponentType: prefill/decode` 区分 role（§3 详）；AIBrix 用 StormService→RoleSet→PodSet 三层，Replica Mode（RoleSet 独立副本，已知 P/D ratio）vs Pooled Mode（role 独立伸缩，spec.mode=Pooled 时 replicas=1），另有 standard pod 作 overflow 安全阀 + prompt-length bucketing（[AIBrix, docs](../references.md)，[C]）。KServe LLMInferenceService 的 `spec.prefill` 建在 llm-d 层之上（recap 5.1），production-stack 用 helm modelSpec prefill/decode + router `--prefill/decode-model-labels`（归 5.4）。
+Dynamo 用 DGD 的 `ComponentType` 严格 enum（prefill/decode 一等值）区分 role（§3 详）；AIBrix 用 StormService→RoleSet→PodSet 三层，Replica Mode（RoleSet 独立副本，已知 P/D ratio）vs Pooled Mode（role 独立伸缩为设计意图，spec.mode=Pooled 时 replicas=1；autoscaling 尚未落地 Issue #1260，§4.3），另有 standard pod 作 overflow 安全阀 + prompt-length bucketing（[AIBrix, docs](../references.md)，[C]）。KServe LLMInferenceService 的 `spec.prefill` 建在 llm-d 层之上（recap 5.1），production-stack 用 helm modelSpec prefill/decode + router `--prefill/decode-model-labels`（归 5.4）。
 
 > **提点**：四形态不是互斥竞争，而是同一抽象的不同实现层——LWS/DisaggregatedSet 是工作负载底座（K8S SIG 标准），llm-d/Dynamo/AIBrix 是其上的编排与路由。选型先定底座（要不要 DisaggregatedSet 的 lockstep/RoleScaler），再定编排（路由 / planner / KV 管理）。GIE InferencePool（GA）+ LWS/DisaggregatedSet 正在成为事实标准底座（6.1 展开）。
 
@@ -73,7 +73,9 @@ Dynamo 用 DGD 的 `subComponentType: prefill/decode` 区分 role（§3 详）�
 
 一个 DGD 提交上去，operator 怎么把它变成一组会互相发现、能收请求、能报指标的 Pod？Dynamo 是引擎之上的编排层（不替换 vLLM/SGLang/TRT-LLM，recap inference 8.4 §4），其 K8S 承载由 Dynamo Operator + 一组 CRD 完成（[Dynamo, docs](../references.md)，[C]；[Dynamo, repo](../references.md)，教学参照）。
 
-CRD 族（均 `nvidia.com` 组）：**DynamoGraphDeployment**（DGD，`v1beta1`，一张推理图 = frontend + 若干 component）/ **DynamoComponentDeployment**（DCD，单组件）/ **DynamoGraphDeploymentRequest**（DGDR，`v1beta2` experimental，simulation-backed 搜索 + candidate flow，intent-based 部署）/ **DynamoWorkerMetadata**（K8S discovery 载体）/ **DynamoPoolRelay**（v1.7，cross-pool 路由，每 graph 2 个 active Relay pod）。operator 为图创建 `<name>-frontend` ClusterIP Service:8000 作入口。DGD 里 prefill/decode 组件以 `subComponentType` 区分，operator + router 按此路由。
+CRD 族（均 `nvidia.com` 组）：**DynamoGraphDeployment**（DGD，`v1beta1`，一张推理图 = frontend + 若干 component）/ **DynamoComponentDeployment**（DCD，单组件）/ **DynamoGraphDeploymentRequest**（DGDR，`v1beta2` experimental，simulation-backed 搜索 + candidate flow，intent-based 部署）/ **DynamoWorkerMetadata**（K8S discovery 载体）/ **DynamoPoolRelay**（v1.7，cross-pool 路由，每 graph 2 个 active Relay pod）。operator 为图创建 `<name>-frontend` ClusterIP Service:8000 作入口。DGD 里 prefill/decode 组件以 `ComponentType` 严格 enum 区分（v1beta1 一等值，pod label `nvidia.com/dynamo-component-type`），operator + router 按此路由。
+
+> **坑**：把 `subComponentType` 当 v1beta1 字段写。触发条件：照 disaggregated-serving/overview.md 示例抄 `subComponentType: prefill/decode`；现象：版本混用——该 docs 页示例仍是 `nvidia.com/v1alpha1`（`spec.services` map），`subComponentType` 是 v1alpha1 的 disaggregated serving workaround。事实（common.go@v1.7.0 L27-42 逐字）：**v1beta1 的 `ComponentType` 是严格 enum**（frontend/worker/prefill/decode/planner/epp/lpx），prefill/decode 是一等值，`spec.components` 是 list（每组件带 podTemplate）；v1alpha1 才用 `spec.services` map + `subComponentType`。规避：v1beta1 写 `ComponentType` enum，勿混 v1alpha1 workaround；docs overview 页滞后，以 deploy-with-dgd.md（v1beta1）+ 源码为准。
 
 **三通信平面**是 Dynamo 区别于「一组 Deployment」的关键——它把发现、请求、事件三类流量分到三条独立通道（[Dynamo, docs](../references.md)，[C]，architecture）：
 
@@ -96,7 +98,7 @@ Dynamo 三平面（K8S + operator 后端）
          │                              ▼                   │
          │                     ┌─────────────────┐  ┌─────────────────┐
          │                     │ prefill worker  │  │ decode worker   │
-         │                     │ subComponentType│  │ subComponentType│
+         │                     │ ComponentType   │  │ ComponentType   │
          │                     │ =prefill        │  │ =decode         │
          │                     └────────┬────────┘  └────────┬────────┘
          │   event plane: zmq(默认)/nats  │  KV events/FPM     │
@@ -141,7 +143,7 @@ planner 与 operator 的联动：planner 更新 desired worker counts → operat
 
 $$\mathrm{BW}_{\mathrm{KV}} = \lambda \cdot \kappa L T_{\mathrm{in}} \qquad (1)$$
 
-符号表：$`\mathrm{BW}_{\mathrm{KV}}`$ = P 池聚合 KV egress 带宽需求（GB/s）； $\lambda$ = 到达率； $\kappa L$ = 每 token KV 字节； $T_{\mathrm{in}}$ = 输入长。代入 8B 章脊（ $\kappa L = 131072$ B/token、 $T_{\mathrm{in}} = 4096$、 $\lambda = 10$）：每请求 KV 0.537 GB，聚合 5.37 GB/s = 42.9 Gbps；若 $n_P = 2$，每 P-GPU 份额 2.68 GB/s。这个份额必须由集群网络配置提供（§5）——RDMA 单 NIC 50 GB/s 远高于此，TCP fallback 则可能不够。per-GPU 完全隐藏的 egress 需求恒等于 $\mathrm{BW}^{\ast}$（recap inference 8.3 命题 2），本节式 (1) 是其实例级聚合读法（聚合 = per-GPU × 分片 GPU 数）。
+符号表：$`\mathrm{BW}_{\mathrm{KV}}`$ = P 池聚合 KV egress 带宽需求（GB/s）； $\lambda$ = 到达率； $\kappa L$ = 每 token KV 字节； $T_{\mathrm{in}}$ = 输入长。代入 8B 章脊（ $\kappa L = 131072$ B/token、 $T_{\mathrm{in}} = 4096$、 $\lambda = 10$）：每请求 KV 0.537 GB，聚合 5.37 GB/s = 42.9 Gbps；若 $n_P = 2$，每 P-GPU 份额 2.68 GB/s。这个份额必须由集群网络配置提供（§5）——RDMA 单 NIC 50 GB/s 远高于此，TCP fallback 则可能不够。per-GPU 完全隐藏的 egress 需求恒等于 $\mathrm{BW}^{\ast}$（recap inference 8.3 命题 2，**算力饱和口径**：prefill 处理率打满、与 $\lambda$ 无关）。式 (1) 与 $\mathrm{BW}^{\ast}$ 口径不同勿混：式 (1) 是到达率驱动的**实际聚合 egress**（网络须承载的持续负载，随 $\lambda$）， $\mathrm{BW}^{\ast}$ 是算力饱和时完全隐藏所需的 **per-GPU 峰值 egress**；仅当 P 池持续算力饱和（到达率 = P 池满负荷处理率、无空闲）时，式 (1) 除以 $n_P$ 才等于 $\mathrm{BW}^{\ast}$。本例 per-P-GPU 2.68 GB/s $\lt \mathrm{BW}^{\ast}$ 4.05 GB/s（8B 章脊，recap inference 8.3 §6.2），即 P 池未持续饱和——网络容量按式 (1) 聚合负载配，完全隐藏判据按 $\mathrm{BW}^{\ast}$ 核，两者勿混。
 
 ### 4.3 xPyD 运行态调节的平台接口
 
@@ -149,7 +151,7 @@ $$\mathrm{BW}_{\mathrm{KV}} = \lambda \cdot \kappa L T_{\mathrm{in}} \qquad (1)$
 
 - **DisaggregatedSet RoleScaler**：per-role `/scale` 子资源，HPA / KEDA target 某 role 独立伸缩（§2）；ratio-preserving lockstep 保证升级期配比不漂。
 - **Dynamo runtime xPyD**：worker 运行时加入（register discovery + 发布 RuntimeConfig 含 KV capacity）/ 移除（drain 活跃请求 + deregister），router 经 discovery 自动发现（recap inference 8.4 §4.1）；planner 按 SLA 自动调 desired counts（§3）。
-- **AIBrix Pooled Mode**：role 独立伸缩（spec.mode=Pooled），Replica Mode 则整 RoleSet 按已知 ratio 复制。
+- **AIBrix Pooled Mode**：role 独立伸缩是**设计意图**（spec.mode=Pooled），**autoscaling 尚未落地（官方 Warning：Issue #1260，spec.replicas>1 被拒）**——现只能手动调 RoleSet spec 各 role replicas 作替代；Replica Mode 则整 RoleSet 按已知 ratio 复制。
 - **llm-d**：per-role replicas 或 patch-prefill / patch-decode；官方 xPyD 示例 gpt-oss-120b 5k ISL / 250 OSL → 8 个 TP=1 prefill + 2 个 TP=4 decode（16 GPU，[llm-d, repo](../references.md)，教学参照）。
 
 为什么不能两池各按本地指标随便伸缩？因为配比偏离平衡线时 $R_{\mathrm{sys}} = \min(n_P g_P, n_D g_D)$ 受短板限制，长板池容量闲置（recap 8.2 命题 2）。ratio-preserving lockstep（DisaggregatedSet）或中心化 rate-matching（Dynamo planner / Beyond-the-Buzz integer solver，recap inference 8.2 §4）就是维持平衡的平台机制。独立伸缩接口（RoleScaler）须配 ratio 约束或外部控制器，否则配比漂移浪费容量。
@@ -216,14 +218,14 @@ grace period / 请求迁移的弹性理论 recap inference 8.5，本章只登记
 
 | 论断 | 依据 | 回指 |
 | --- | --- | --- |
-| PD 分离四形态：DisaggregatedSet（role→子 LWS）/ llm-d（单 InferencePool+role 标签+sidecar）/ Dynamo（DGD subComponentType）/ AIBrix（StormService→RoleSet→PodSet） | §2 对照表 | §2 |
+| PD 分离四形态：DisaggregatedSet（role→子 LWS）/ llm-d（单 InferencePool+role 标签+sidecar）/ Dynamo（DGD ComponentType enum）/ AIBrix（StormService→RoleSet→PodSet） | §2 对照表 | §2 |
 | DisaggregatedSet 补三件事：ratio-preserving lockstep rollout / per-role RoleScaler `/scale` / slices+subRoles | KEP-766/849/960/1022 | §2 |
 | Dynamo 三平面：discovery（DynamoWorkerMetadata+EndpointSlice vs etcd）/ request（tcp-nats）/ event（zmq-nats）；KV 数据面不走三平面 | §3 表 | §3 |
 | 多机组件须 Grove+KAI 或 LWS+Volcano，无则 operator 硬报错；rank 别名 DYNAMO_RANK | §3 | §3、recap 2.1 |
 | 整数部署最小 GPU 数 $n_{\mathrm{GPU}}^{\ast} = x^{\ast} a_P + y^{\ast} a_D$（ceil sizing）， $\ge R / \mathcal{G}^{\ast}$；粒度越大取整损失越大 | 命题 1、式 ceil | §4.1、练习 1/2 |
 | $a=1$ 部署 3 GPU（损失 7%）vs $a=4$ 部署 8 GPU（损失 22%、provisioning 2.87×） | 命题 1 数值例 | §4.1 |
 | KV 聚合 egress 需求 $`\mathrm{BW}_{\mathrm{KV}} = \lambda \kappa L T_{\mathrm{in}}`$；8B 4096/10rps → 5.37 GB/s = 42.9 Gbps | 式 (1) | §4.2、练习 3 |
-| xPyD 运行态调节四接口：RoleScaler / Dynamo runtime / AIBrix Pooled / llm-d patch；须配 ratio 约束防漂移 | §4.3 | §4.3 |
+| xPyD 运行态调节四接口：RoleScaler / Dynamo runtime / AIBrix Pooled（设计意图，autoscaling 未落地 #1260）/ llm-d patch；须配 ratio 约束防漂移 | §4.3 | §4.3 |
 | RDMA vs TCP fallback TTFT ~200–500 ms vs ~98 s（~200–500×）；GDR 免 bounce vs TCP 内核栈+host 中转 | §5.2 披露 + 机制 | §5.2、练习 4 |
 | KV 走 RDMA 须三层配置：RDMA 设备（rdma/ib / SR-IOV / DRA）+ GDR 前提（gpu 9.2）+ UCX_TLS；NVLink 不跨 Pod | §5.1 表 | §5.1 |
 | 升级 lockstep / 缩容 drain / scale-down 杀 in-flight / 请求迁移四机制各平台实现 | §6 表 | §6 |
@@ -244,9 +246,9 @@ grace period / 请求迁移的弹性理论 recap inference 8.5，本章只登记
 - [llm-d, docs](../references.md)：[C]（key: llmd-docs，官方规格披露·一手权威，v1.0，2026-11-29）——单 InferencePool + `llm-d.ai/role` 标签 + decode routing sidecar（`x-llm-d-prefiller-host-port`，vLLM nixlv2 两阶段 max_tokens=1 / SGLang bootstrap 并发）；disagg-profile-handler decider；NIXL TCP 5600 side-channel、NVLink 不跨 Pod；GKE DRANET RoCE hairpin+cross-rail
 - [llm-d, repo](../references.md)：教学参照·官方实现（key: llmd-repo，v1.0.0，2026-11-29）——DisaggregatedSet 需 LWS v0.11.1+ enableDisaggregatedSet；RDMA device plugin `rdma/ib` / SR-IOV `nvidia.com/sriov-rdma-vf` / DRA `dranet-rdma` DeviceClass；xPyD 示例 gpt-oss-120b 8P(TP1)+2D(TP4) 16 GPU；guides/env.sh pin LWS 1.0.0 / ROUTER v1.0.0
 - [LWS, repo](../references.md)：教学参照·官方实现（key: lws-repo，kubernetes-sigs/lws v1.0.0，2026-11-29）——DisaggregatedSet KEP-766（role→子 LWS、2-10 role ratio-preserving lockstep rollout、rolloutStrategy maxSurge 0/maxUnavailable 1）；DisaggregatedSetRoleScaler KEP-849（per-role `/scale`）；subRoles KEP-960 / scaling during rollout KEP-1022 / maxGroupRestarts KEP-820；LWS 组级滚动 + all-or-nothing restart
-- [Dynamo, docs](../references.md)：[C]（key: dynamo-docs，官方规格披露·一手权威，v1.7.0 独立路径，docs latest=v1.6.2 滞后，2026-11-29）——三通信平面 discovery（DynamoWorkerMetadata+EndpointSlice vs etcd）/ request（tcp 默认/nats）/ event（zmq 默认/nats）；multinode 须 Grove+KAI 或 LWS+Volcano（无则硬报错）；DGD `nvidia.com/v1beta1` subComponentType；RDMA vs TCP disagg ~200–500 ms vs ~98 s TTFT（~200–500×）；planner scale-down 杀 in-flight（min_endpoint 兜底）；请求迁移 `--migration-limit`
+- [Dynamo, docs](../references.md)：[C]（key: dynamo-docs，官方规格披露·一手权威，v1.7.0 独立路径，docs latest=v1.6.2 滞后，2026-11-29）——三通信平面 discovery（DynamoWorkerMetadata+EndpointSlice vs etcd）/ request（tcp 默认/nats）/ event（zmq 默认/nats）；multinode 须 Grove+KAI 或 LWS+Volcano（无则硬报错）；DGD `nvidia.com/v1beta1` `ComponentType` 严格 enum（prefill/decode 一等值，pod label `nvidia.com/dynamo-component-type`；`subComponentType` 是 v1alpha1 workaround，disagg overview docs 页示例仍 v1alpha1 滞后）；RDMA vs TCP disagg ~200–500 ms vs ~98 s TTFT（~200–500×）；planner scale-down 杀 in-flight（min_endpoint 兜底）；请求迁移 `--migration-limit`
 - [Dynamo, repo](../references.md)：教学参照·官方实现（key: dynamo-repo，ai-dynamo/dynamo v1.7.0，2026-11-29）——DGD/DCD/DGDR（v1beta2 experimental）/DynamoWorkerMetadata/DynamoPoolRelay CRD；operator 建 `<name>-frontend` ClusterIP Service:8000；DYNAMO_RANK/DYNAMO_LEADER_ADDRESS 别名；引擎兼容矩阵 vLLM/SGLang/TRT-LLM 独立版本
-- [AIBrix, docs](../references.md)：[C]（key: aibrix-docs，官方规格披露·一手权威，2026-11-29）——StormService→RoleSet→PodSet 三层（Replica/Pooled Mode、drain-before-delete `aibrix.ai/draining=true`、Volcano gang 集成）；PD routing prefill/decode + standard pod overflow + prompt-length bucketing
+- [AIBrix, docs](../references.md)：[C]（key: aibrix-docs，官方规格披露·一手权威，2026-11-29）——StormService→RoleSet→PodSet 三层（Replica/Pooled Mode、drain-before-delete `aibrix.ai/draining=true`、Volcano gang 集成）；**Pooled Mode autoscaling 尚未支持（Warning Issue #1260，spec.replicas>1 被拒，role 独立伸缩为设计意图，替代=手动调 RoleSet 各 role replicas）**；PD routing prefill/decode + standard pod overflow + prompt-length bucketing
 - [AIBrix, repo](../references.md)：教学参照·官方实现（key: aibrix-repo，v0.8.0，2026-11-29）——orchestration.aibrix.ai（StormService/RoleSet/PodSet）v1alpha1
 - [Grove, repo](../references.md)：教学参照·官方实现（key: grove-repo，ai-dynamo/grove v0.2.1-beta1，org 迁 NVIDIA/grove→ai-dynamo/grove，2026-11-29）——Network Topology Aware Gang Scheduling & Autoscaling；grove.io/v1beta1 storage + v1alpha1 served；Dynamo 1.7.0 req v0.2.0-beta1
 - [KAI, repo](../references.md)：教学参照·官方实现（key: kai-scheduler-repo，kai-scheduler/KAI-Scheduler v0.19.0，org 迁 NVIDIA/KAI-Scheduler→kai-scheduler/KAI-Scheduler，2026-11-29）——K8S-native AI 大规模调度器；Dynamo 1.6.x req ≥v0.17.0；Grove+KAI 承载多机 gang
