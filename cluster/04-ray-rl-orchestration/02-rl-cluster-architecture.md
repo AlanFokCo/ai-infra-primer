@@ -137,7 +137,7 @@ $$
 
 代入章脊（ $n_{\mathrm{prompt}} = 512$、 $G = 8$、 $`\bar{L}_{\mathrm{out}} = 4096`$、 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B、 $T_{\mathrm{iter}} \approx T_{\mathrm{roll}} = 83.9$ s，recap inference 9.3 §7）：每轮 token 数 $512 \times 8 \times 4096 = 1.678 \times 10^{7}$，experience 体积 $1.678 \times 10^{7} \times 9 \approx 1.51 \times 10^{8}$ B ≈ 151 MB； $`\mathrm{BW}_{\mathrm{exp}} = 151\ \mathrm{MB} / 83.9\ \mathrm{s} \approx 1.8`$ MB/s。对照链路（HybridFlow 测试床口径）：节点内 NVLink 600 GB/s = $6 \times 10^{5}$ MB/s、节点间 25 GB/s = $2.5 \times 10^{4}$ MB/s。**1.8 MB/s 比最慢链路还低约 4 个数量级**——experience 数据流根本打不满链路。
 
-> **口径注**（跨章互注）：本章 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B 为 experience **最小载荷**口径（response_ids 4 + rollout_log_probs 4 + response_mask 1）；4.4 §3.1 数据管线账用 $b_{\mathrm{tok}} = 12$ B（在此基础上加元数据 / 其他 3 B）。差异源于计入字段集不同——本章算组件间搬运的最小载荷下界，4.4 算含元数据的完整 buffer 载荷；两章各自章首声明，「文本 RL 数据面非带宽瓶颈」的结论一致，不互推。
+> **口径注**（跨章互注）：本章 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B 为 experience **最小载荷**口径（response_ids 4 + rollout_log_probs 4 + response_mask 1）；4.4 §3.1 数据管线账用 $b_{\mathrm{tok}} = 12$ B（在此基础上加元数据 / 其他 3 B）。差异源于计入字段集不同——本章算组件间搬运的最小载荷下界，4.4 算含元数据的完整 buffer 载荷；两章各自符号段声明，「文本 RL 数据面非带宽瓶颈」的结论一致，不互推。
 
 那瓶颈在哪？两处。其一，**driver 聚合内存**：v0 sync 把整批 DataProto 存在 driver 进程内存（[verl, docs](../references.md)，[C]，hybrid_flow 页），所有 experience 过 driver 一手，规模一大 driver 内存吃紧。其二，**往返延迟**：single-controller 每阶段 dispatch/collect 一次 RPC 往返，阶段数 × 单次延迟构成控制开销（控制模型机制归 training 8.5 §6，本章只登记数据流后果）。这两处都不是带宽问题，是**聚合点与延迟**问题——正是控制面/数据面分离的动机：把 experience 数据面从 driver 卸载到分布式 CPU 存储（TransferQueue，tag→meta server / value→storage units，4.4 详展），driver 只管控制消息。
 

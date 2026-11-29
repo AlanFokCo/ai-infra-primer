@@ -152,7 +152,7 @@ $$
 
 代入章脊（空节点， $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} = 8$）： $b = 8$、 $g = 1$ → $8 \times 1 = 8 \le 8$ ✓，一个 PG 恰好占满一节点——**这正是 verl 的「每节点一个 PG」放置**（4.2：`get_placement_groups` 按 `process_on_nodes` 每节点展开一个 STRICT_PACK PG）。 $b = 16$、 $g = 1$ → $16 > 8$ ✗，STRICT_PACK 建不出（须跨 2 节点，但硬约束禁止）；改 PACK（软）则 16 个 bundle 散到 2 节点——**这正是 OpenRLHF 整角色组一个 PACK PG 的放置**（4.2：`launcher.py` strategy=PACK）。两框架默认策略不同，建出的拓扑 locality 不同：verl 硬保节点内（rank↔节点对齐），OpenRLHF 允许跨节点散开。
 
-> **坑**：用总设备数 $A_{\mathrm{gpu}}$ 而非空闲数 $F_{\mathrm{gpu}}$ 判可建。触发条件：节点 allocatable=8 但已被其他 actor/PG 占 6 卡（ $F_{\mathrm{gpu}} = 8 - 6 = 2$），建 $b = 8, g = 1$ 的 PG；现象： $8 \le A_{\mathrm{gpu}} = 8$ 看似满足，但 $8 > F_{\mathrm{gpu}} = 2$，PG 实际 pending 建不出——iff 的充分性在占用节点失效。规避：判据一律用空闲数 $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} - U_{\mathrm{used}}$（式 (1)）；verl 每节点一 PG 的放置隐含「该节点 GPU 尚未被其他池预留」前提（§3 ResourcePoolManager 池间互斥）。
+> **坑**：用总设备数 $A_{\mathrm{gpu}}$ 而非空闲数 $F_{\mathrm{gpu}}$ 判可建。触发条件：节点 allocatable=8 但已被其他 actor/PG 占 6 卡（ $F_{\mathrm{gpu}} = 8 - 6 = 2$），建 $b = 8, g = 1$ 的 PG；现象： $8 \le A_{\mathrm{gpu}} = 8$ 看似满足，但 $8 > F_{\mathrm{gpu}} = 2$，PG 实际 pending 建不出——iff 的充分性在占用节点失效。规避：判据一律用空闲数 $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} - U_{\mathrm{used}}$（式 (1)）；verl 每节点一 PG 的放置隐含「该节点 GPU 尚未被其他池预留」前提（4.2 §3 ResourcePoolManager 池间互斥）。
 
 > **坑**：以为 PG bundle 序 = 物理 GPU rank 序。触发条件：按 bundle index 推断 NVLink 亲和；现象：placement-group 页 Note 逐字「adjacent bundles don't necessarily map to adjacent physical GPUs」——相邻 bundle 未必映射到相邻物理 GPU。规避：节点内 GPU 拓扑亲和须另靠拓扑标签（下文 topology_strategy）或框架自排（verl 按 node IP 排序 PG，4.2），不能假设 bundle 序携带物理 rank 信息。
 
