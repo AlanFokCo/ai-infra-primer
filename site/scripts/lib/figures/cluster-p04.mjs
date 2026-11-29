@@ -58,7 +58,8 @@ function kuberayTopology() {
 
   body.push(edge(sub, dash, { nodes, portFrom: sub.right, portTo: dash.left, pulse: true, dur: 1.3, delay: 0, uid: UID, eid: 's' }));
   body.push(arrowHead(dash.left[0], dash.left[1], 1, 0));
-  body.push(cap(250, 52, 'ray job submit --address=http://<name>-head-svc:8265', { mono: true, size: 8 }));
+  body.push(cap(36, 44, 'ray job submit --address=', { mono: true, size: 8 }));
+  body.push(cap(36, 54, 'http://<name>-head-svc:8265', { mono: true, size: 8 }));
 
   const svc = node({ id: 'svc', x: 300, y: 192, w: 384, h: 40, role: 'norm', title: '<name>-head-svc（ClusterIP）', sub: 'Service DNS 名不变 —— head Pod 可重建（§7 GCS FT）', mono: true, titleSize: 11, subSize: 7.5 });
   nodes.push(svc); body.push(svc.svg);
@@ -395,15 +396,15 @@ function ncclBroadcastGroup() {
   body.push(cap(384, 156, '② 每个 vLLM worker 收全量权重', { size: 8.5 }));
   body.push(cap(384, 172, 'world = 1 + 3×4 = 13 ranks', { mono: true, size: 8.5 }));
 
-  // broadcast bus：rank0 → 三引擎（下方走线避免穿卡）
-  const bus = 'M 92 132 V 212 H 634';
+  // broadcast bus：rank0 → 右缘单 riser 上行至 y140 空带再水平分配 + 短 stub（避免 riser 穿推理侧 caption）
+  const bus = 'M 92 132 V 212 H 660 V 140 H 430';
   body.push(`<path class="dia-edge strong" d="${bus}"/>`);
-  body.push(pathPulse(bus, { dur: 1.8, delay: 0.5 }));
-  [430, 532, 634].forEach((x, k) => {
-    body.push(`<path class="dia-edge strong" d="M ${x} 212 V 132"/>`);
+  body.push(pathPulse(bus, { dur: 2.2, delay: 0.5 }));
+  [430, 532, 634].forEach((x) => {
+    body.push(`<path class="dia-edge strong" d="M ${x} 140 V 132"/>`);
     body.push(arrowHead(x, 132, 0, -1));
-    if (k === 0) body.push(pathPulse(`M ${x} 212 V 132`, { dur: 0.9, delay: 1.4 }));
   });
+  body.push(pathPulse('M 634 140 V 132', { dur: 0.6, delay: 2.0 }));
   body.push(cap(250, 206, '② NCCL broadcast(src=0) · 512 MiB chunk', { mono: true, size: 8.5, anchor: 'middle' }));
 
   body.push(cap(36, 240, '路径开关（L158）：colocate_all ∧ ¬async → CUDA IPC（同卡零拷贝，packed buffer = max(512 MiB, 最大 tensor)）；否则 NCCL', { size: 9 }));
@@ -489,9 +490,9 @@ function arealAsyncTopology() {
   body.push(edge(rc, rw, { nodes, pulse: true, dur: 1.1, delay: 0.3, uid: UID, eid: 'gen' }));
   body.push(arrowHead(rw.left[0], rw.left[1], 1, 0));
   body.push(cap(410, 70, 'generate', { mono: true, size: 8, anchor: 'middle' }));
-  body.push(edge(rw, bf, { nodes, portFrom: [500, 100], portTo: [500, 148], pulse: true, dur: 1.0, delay: 0.6, uid: UID, eid: 'traj' }));
-  body.push(arrowHead(500, 148, 0, 1));
-  body.push(cap(510, 140, '轨迹+reward', { size: 8 }));
+  body.push(edge(rw, bf, { nodes, portFrom: [650, 100], portTo: [650, 148], pulse: true, dur: 1.0, delay: 0.6, uid: UID, eid: 'traj' }));
+  body.push(arrowHead(650, 148, 0, 1));
+  body.push(cap(660, 128, '轨迹+reward', { size: 8 }));
   body.push(edge(bf, tr, { nodes, portFrom: bf.left, portTo: tr.right, pulse: true, dur: 1.1, delay: 0.9, uid: UID, eid: 'batch' }));
   body.push(arrowHead(tr.right[0], tr.right[1], -1, 0));
   body.push(cap(410, 162, '攒够 batch', { size: 8, anchor: 'middle' }));
@@ -607,10 +608,9 @@ function rlDataPipelinePanorama() {
   body.push(cap(116, 228, 'response', { mono: true, size: 8 }));
   body.push(edge(rw, stor, { nodes, portFrom: rw.right, portTo: stor.left, pulse: true, dur: 1.2, delay: 0.9, uid: UID, eid: 'sc' }));
   body.push(arrowHead(stor.left[0], stor.left[1], 1, 0));
-  body.push(cap(236, 270, 'score', { mono: true, size: 8, anchor: 'middle' }));
+  body.push(cap(236, 258, 'score', { mono: true, size: 8, anchor: 'middle' }));
   body.push(edge(stor, tr, { nodes, portFrom: stor.right, portTo: tr.left, pulse: true, strong: true, dur: 1.2, delay: 1.2, uid: UID, eid: 'batch' }));
   body.push(arrowHead(tr.left[0], tr.left[1], 1, 0));
-  body.push(cap(522, 158, '采就绪 batch', { size: 8, anchor: 'middle' }));
   // 新权重回路（下方 + 左缘走线避免穿卡）
   const nw = 'M 622 196 V 340 H 20 V 168 H 36';
   body.push(`<path class="dia-edge strong" d="${nw}"/>`);
