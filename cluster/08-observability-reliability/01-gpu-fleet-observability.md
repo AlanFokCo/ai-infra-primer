@@ -8,7 +8,7 @@
 
 本章三个问题：
 
-1. **指标怎么认**——4.x 名字带单位后缀漂移，为什么 field-ID 才是稳定主键，七族指标各默认开不开（§2）；
+1. **指标怎么认**——4.x 名字带单位后缀漂移，为什么 field-ID 才是稳定主键，各族指标各默认开不开（§2）；
 2. **监控多贵**——采集→存储→告警流水线的开销账，采样频率/指标数/保留期怎么乘出磁盘（§3）；
 3. **告警可信吗**——MFU 怎么聚合成 fleet 口径，阈值告警的误报率怎么算、`for` 怎么压误报又拖慢真告警（§5-7）。
 
@@ -20,7 +20,7 @@
 
 ## 2. DCGM exporter 4.9.0 指标族：field-ID 主键注册表
 
-升级 DCGM 3.x→4.x 后，硬编码旧指标名的 dashboard 为什么静默缺数？因为 4.x 把名字全面改成带单位后缀，旧名被弃用或替换。recap 1.4 §5（不重述）：exporter 以 DaemonSet 每节点一 Pod 部署、NGC 镜像、须与配对 DCGM 版本运行、指标清单由 CSV 配置、默认启用 5 个 DCP profiling 指标。本节增量是把七族指标按 field-ID 主键登记全，并钉死两种漂移模式。
+升级 DCGM 3.x→4.x 后，硬编码旧指标名的 dashboard 为什么静默缺数？因为 4.x 把名字全面改成带单位后缀，旧名被弃用或替换。recap 1.4 §5（不重述）：exporter 以 DaemonSet 每节点一 Pod 部署、NGC 镜像、须与配对 DCGM 版本运行、指标清单由 CSV 配置、默认启用 5 个 DCP profiling 指标。本节增量是把核心七族（利用率/显存/温度/功耗/ECC/XID/NVLink）加辅助 field 按 field-ID 主键登记全（26 启用指标），并钉死两种漂移模式。
 
 **field-ID 是稳定主键，名字随版本漂移**——但漂移分两种模式，处置不同（NVIDIA/DCGM `dcgm_fields.h` 2026-11-30 核实）：
 
@@ -33,22 +33,25 @@
 
 > **坑**：把能耗 field 156 与 1611 当同一个（recap 1.4 §5）。触发条件：见「energy」就随便取一个；现象：156 `TOTAL_ENERGY_CONSUMPTION` 单位 mJ、1611 `GPU_ENERGY_JOULES_TOTAL` 单位 J，是两个不同 field，差 1000 倍；规避：按 ID + 单位核对，能耗积分用 1611（J，counter，自 driver reload）。
 
-七族注册表（field-ID 主键；「默认」指 4.9.0 `default-counters.csv` 是否启用，2026-11-30 核实，179 行中 27 行启用 = 26 指标 + 1 label）：
+全族注册表（field-ID 主键；「默认」指 4.9.0 `default-counters.csv` 是否启用，2026-11-30 核实，179 行中 27 行启用 = 26 指标 + 1 label `DCGM_FI_SYSTEM_DRIVER_VERSION`；下表「开」行恰 26 指标全列）：
 
 | 族 | field-ID | 4.9.0 CSV 名 | 语义 | 默认 |
 | --- | --- | --- | --- | --- |
 | 利用率 | 1613 / 1614 | `DCGM_FI_DEV_GPU_UTIL_RATIO` / `MEMORY_UTIL_RATIO` | NVML 口径粗粒度忙碌度（0-1） | 开 |
+| 利用率（编解码） | 1615 / 1616 | `DCGM_FI_DEV_ENC_UTIL_RATIO` / `DEC_UTIL_RATIO` | 编码器/解码器忙碌度（0-1） | 开 |
 | 利用率（PROF） | 1001 / 1004 / 1005 | `PROF_GR_ENGINE_UTIL_RATIO` / `TENSOR_UTIL_RATIO` / `DRAM_UTIL_RATIO` | GPM 计数器引擎/tensor/显存接口活跃比 | 开 |
 | 利用率（PROF） | 1002 / 1003 / 1007 / 1008 | `PROF_SM_UTIL_RATIO` / `SM_OCCUPANCY_RATIO` / `FP32` / `FP16` | SM 驻留/occupancy/FP pipe | 关 |
 | 显存 | 1625 / 1626 / 1627 / 1628 | `FB_CAPACITY_BYTES` / `FB_FREE_BYTES` / `FB_USED_BYTES` / `FB_RESERVED_BYTES` | 帧缓冲容量/空闲/已用/预留（B） | 开 |
 | 温度 | 140 / 150 | `MEMORY_TEMP_CELSIUS` / `GPU_TEMP_CELSIUS` | 显存/GPU 温度（°C） | 开 |
 | 功耗 | 155 / 1611 | `BOARD_POWER_WATTS` / `GPU_ENERGY_JOULES_TOTAL` | 板级功率（W）/ 累计能耗（J，counter） | 开 |
+| 时钟 | 1603 / 1604 | `DCGM_FI_DEV_SM_CLOCK_HERTZ` / `MEMORY_CLOCK_HERTZ` | SM/显存时钟（Hz） | 开 |
 | ECC | 310-313 | `ECC_SBE_VOL_TOTAL` / `DBE_VOL_TOTAL` / `SBE_AGG_TOTAL` / `DBE_AGG_TOTAL` | 单/双 bit 错误 volatile/aggregate 计数 | 关 |
 | XID | 230 | `DCGM_FI_DEV_XID_ERROR` | 最近一次 XID 错误码（gauge） | 开 |
 | NVLink | 1648 | `NVLINK_THROUGHPUT_BYTES_PER_SECOND` | 全 lane 聚合吞吐（B/s） | 开 |
 | NVLink 错误 | 409 / 429 / 439 | `NVLINK_CRC_FLIT_ERROR_TOTAL` / `REPLAY_ERROR_TOTAL` / `RECOVERY_ERROR_TOTAL` | CRC/replay/recovery 计数（recap gpu 11.3 §6） | 关 |
 | Row remap | 393 / 394 / 395 | `ROW_REMAP_UNCORRECTABLE_TOTAL` / `CORRECTABLE_TOTAL` / `FAILED` | remap 计数/失败标志（recap gpu 11.3 §3） | 开 |
 | PCIe | 202 / 1009 / 1010 | `PCIE_REPLAY_TOTAL` / `PROF_PCIE_TX_BYTES` / `PROF_PCIE_RX_BYTES` | PCIe 重传计数 / 收发字节率 | 开 |
+| vGPU | 526 | `DCGM_FI_DEV_VGPU_LICENSE_STATUS` | vGPU 许可证状态 | 开 |
 
 ECC 语义（CE 趋势信号 / UE 事件信号、volatile vs aggregate、SRAM histogram）recap gpu 11.3 §3，XID 分类与 recovery action 五档 recap gpu 11.3 §4，NVLink 三族计数器严重度阶梯 recap gpu 11.3 §6——本章只登记监控入口，不重述诊断码表。注意默认清单的取舍：**ECC 计数（310-313）与 NVLink 错误计数（409/429/439）默认注释掉**，默认开的是 row remap 计数（393-395）与 XID gauge（230）——要做 ECC 趋势告警须显式启用 310-313（§7）。
 
@@ -188,7 +191,7 @@ $$
 
 **推论**（独立样本下 `for` 压误报）：各样本独立时， `for` = $k$ 连续越限的误报概率降为 $p_{\mathrm{fa}}^{k}$ 。**证明留作练习 3**（路线提示： $k$ 个独立样本全越限的概率是各自概率之积）。代入： `for: 1m` （15 s 评估， $k = 4$ ）， $p_{\mathrm{fa}}^{4} = (4.29 \times 10^{-4})^{4} = 3.39 \times 10^{-14}$ ，日期望 $4096 \times 5760 \times 3.39 \times 10^{-14} \approx 8 \times 10^{-7}$ ≈ 0。误报风暴被压没。
 
-**代价与边界**。 `for` 把真告警也拖慢 $k \cdot t_{\mathrm{scrape}}$ （至少 1 min 才 firing）——检测时延进恢复总时间 $R_{\mathrm{detect}}$ （recap 3.4 §7），所以 `for` 是误报率与检测时延的权衡，不是免费午餐。两个边界：其一，**独立性假设失效**——同节点温度自相关（热惯性），连续样本不独立， $p_{\mathrm{fa}}^{k}$ 低估真实误报，持续漂移要么是真问题要么是基线移动（recap training 7.3 逐模型基线）；其二， `for` 压的是瞬时噪声越限，压不了持续越限——持续越限本就该报。所以阈值定在「正常基线 + 足够标准分」、 `for` 压瞬时抖动、持续越限走真告警，三者配合。
+**代价与边界**。 `for` 把真告警也拖慢 $k \cdot t_{\mathrm{scrape}}$ （至少 1 min 才 firing）——检测时延进恢复总时间 $R_{\mathrm{detect}}$ （recap 3.4 §7），所以 `for` 是误报率与检测时延的权衡，不是免费午餐。两个边界：其一，**独立性假设失效**——同节点温度自相关（热惯性），连续样本不独立， $p_{\mathrm{fa}}^{k}$ 低估真实误报，故 `for=4` 压至≈0 是独立假设下的**上界估计**（压误报效果的最优情形，实际残余误报更高、效果更弱），持续漂移要么是真问题要么是基线移动（recap training 7.3 逐模型基线）；其二， `for` 压的是瞬时噪声越限，压不了持续越限——持续越限本就该报。所以阈值定在「正常基线 + 足够标准分」、 `for` 压瞬时抖动、持续越限走真告警，三者配合。
 
 > **提点**：告警阈值不是全局常数。training 7.3 的基线原则（每模型按自身历史分位数）在 fleet 侧的对应是：逐作业/逐设备类定基线，再用式 (3)(4) 估误报。拿一个固定温度阈值套全 fleet，会在不同代际/不同散热条件的卡上产生系统性误报偏差。
 
@@ -207,7 +210,7 @@ $$
 | MFU ≠ u_GPU ≠ G | 时间口径 vs 算力口径 vs 有效时间；通信占 SM 不产 FLOPs | §5；training 4.4 recap |
 | serving 症状优先 | P99 TTFT/attainment 页人，温度原因开工单；histogram_quantile 聚合 | §6；inference 1.1 recap |
 | 误报 = 规模×采样×概率 | $E = n_{\mathrm{series}} (H/t_{\mathrm{scrape}}) p_{\mathrm{fa}}$ ；章脊 10123/天 | 式 (4)；命题 2 |
-| for 压误报拖真告警 | 独立下 $p_{\mathrm{fa}}^{k}$ ；代价检测时延进 $R_{\mathrm{detect}}$ ；相关噪声失效 | §7；练习 3 |
+| for 压误报拖真告警 | 独立下 $p_{\mathrm{fa}}^{k}$（压误报效果的上界估计）；代价检测时延进 $R_{\mathrm{detect}}$ ；相关噪声下效果更弱 | §7；练习 3 |
 
 ## 练习
 
