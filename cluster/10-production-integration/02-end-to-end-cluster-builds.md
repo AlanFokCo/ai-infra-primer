@@ -117,7 +117,7 @@ RL 集群 R（16 GPU 节点 / 128 GPU + CPU 沙箱池）
 
 两层 gang recap 4.1：Kueue 准入整个 RayCluster 的资源，Ray placement group 再原子预留 bundle——两层都 all-or-nothing，缺一层就会部分分配。verl 放置 recap 4.2：`RayResourcePool` + `ray.util.placement_group`（STRICT_PACK 默认，每节点一 PG），rollout/train 分池走 separate_async（官方基准 sync 22.79 h → separate_async 14.10 h，4.2 recap，不重推）。
 
-**reward 选型**（recap 4.4 三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（4.4 recap：规则/沙箱路径省 11 卡）。沙箱并发账 recap 4.4 式 (5)： $n_{\mathrm{sbx}}=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$（4.4 的并发 $C$ 译 $n_{\mathrm{sbx}}$，沿 9.3，避与容量 $C_{\mathrm{cap}}$ 混），章脊 $n_{\mathrm{sbx}}=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3 recap）；warm pool 预启动摊薄启动开销（9.2 recap：warm p50 92 ms vs cold 42–50 s，GKE 条件）。
+**reward 选型**（recap 4.4 三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（4.4 recap：规则/沙箱路径省 11 卡）。沙箱并发账 recap 4.4 式 (5)： $n_{\mathrm{sbx}}=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$（4.4 的并发 $C$ 译 $n_{\mathrm{sbx}}$，沿 9.3，避与容量 $C_{\mathrm{cap}}$ 混），章脊 $n_{\mathrm{sbx}}=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3 recap）；warm pool 预启动摊薄启动开销（9.2 recap：warm p50 92 ms（kops 1.35.6）vs cold 42–50 s（GKE 1.36.2），跨环境量级示意）。
 
 **weight sync wiring**（recap 4.3）：train 池每步把新权重广播给 rollout 池，走 NCCL group（verl checkpoint_engine）。7B bf16 权重 $2N_a=14$ GB/步，节点间带宽 25 GB/s 下界 0.56 s（recap training 8.5 式 (2)，不重推）。separate_async 模式 weight sync 与 rollout 重叠，版本 staleness 预算 recap 4.3（verl V1 threshold 8）。**这决定 rollout/train 池须同 DC 放置**——跨 DC 带宽骤降使 sync 时间膨胀、撞穿 staleness 预算（10.3 多集群边界的伏笔）。
 

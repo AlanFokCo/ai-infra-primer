@@ -125,8 +125,9 @@ const DIMENSIONS = [
     // W2 已交付（2026-11-29）：P3 训练作业编排容错 + P4 Ray RL 编排 8 章 live（累计 16 章/4 Part），断言翻 {16,4,50}。
     // W3 已交付（2026-11-29）：P5 推理服务平台 + P6 AI 网关 7 章 live（累计 23 章/6 Part），断言翻 {23,6,50}。
     // W4 已交付（2026-11-30）：P7 混部利用率 + P8 观测可靠性 6 章 live（累计 29 章/8 Part），断言翻 {29,8,50}。
-    // references.md 路径由 key 派生硬读（cluster/references.md，W4 回写 105 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
-    asserts: { chapters: 29, parts: 8, refsMin: 50 },
+    // W5 已交付（2026-11-30）：P9 Agent Sandbox + P10 生产合流 6 章 live（累计 35 章/10 Part，全书 35 章满），断言翻 {35,10,50}；W6 锁死 book-complete（全书 sweep + 五维合流，不再滚动）。
+    // references.md 路径由 key 派生硬读（cluster/references.md，W5 回写 107 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
+    asserts: { chapters: 35, parts: 10, refsMin: 50 },
   },
 ];
 

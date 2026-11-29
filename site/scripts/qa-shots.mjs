@@ -81,6 +81,9 @@ const PAGES = [
   // cluster 维度 W4 样章（P7/P8 落地代表章：干扰隔离推导重章 + fleet goodput 推导重章，spec §8）
   ['cluster-ch-interference-isolation', '/cluster/07-colocation/02-interference-isolation/'], // 推导重章（7.2【重】，CAT 容量守恒命题 1 + MBA 每核命题 2 + 干扰-利用率 Pareto 命题 3 + CPU suppress 命题 4 场景图）
   ['cluster-ch-fleet-goodput', '/cluster/08-observability-reliability/02-fleet-reliability-goodput/'], // 推导重章（8.2【重】，min-exp 形式证明 + fault domain + goodput 四项 disjoint + 备机 SLO 反解场景图）
+  // cluster 维度 W5 样章（P9/P10 落地代表章：隔离开销推导重章 + 端到端 SLO 分解公式/表格密，spec §8）
+  ['cluster-ch-sandbox-isolation', '/cluster/09-agent-sandbox/01-sandbox-isolation-mechanisms/'], // 推导重章（9.1【重】，隔离边界命题 1 + gVisor 拦截开销命题 2 + 密度命题 3 + Firecracker 三口径分离场景图）
+  ['cluster-ch-cluster-builds', '/cluster/10-production-integration/02-end-to-end-cluster-builds/'], // 公式/表格密（10.2，三参考架构 wiring + 分池守恒命题 1 + SLO 排队残差命题 2 + 成本账场景图）
 ];
 
 const VIEWPORTS = [
