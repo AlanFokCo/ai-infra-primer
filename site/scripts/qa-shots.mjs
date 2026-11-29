@@ -72,6 +72,9 @@ const PAGES = [
   ['cluster', '/cluster/'],
   ['cluster-ch-device-plugin', '/cluster/01-gpu-resource-model/01-device-plugin-resource-model/'], // 公式密（1.1，extended resources 三硬规则 + allocatable 命题 1 + CDI 四注入场景图）
   ['cluster-ch-fair-sharing', '/cluster/02-batch-scheduling/04-fair-sharing-multi-tenancy/'], // 推导重章（2.4【重】，DRF 五性质命题-证明骨架 + 9 CPU/18 GB 例 + 离散 GPU 桥）
+  // cluster 维度 W2 样章（P3/P4 落地代表章：checkpoint 推导重章 + RL 集群架构，spec §8）
+  ['cluster-ch-checkpoint', '/cluster/03-training-orchestration/03-checkpoint-orchestration/'], // 推导重章（3.3【重】，存储逐跳分解命题 1 瓶颈跳 + 争用 W≤τ J*≈27.3 + 频率-容量耦合 ×8.64 场景图）
+  ['cluster-ch-rl-cluster', '/cluster/04-ray-rl-orchestration/02-rl-cluster-architecture/'], // RL 集群架构（4.2，verl RayResourcePool 放置链 + colocate 谱系 + 异步重叠命题 1 + experience 带宽命题 2 场景图）
 ];
 
 const VIEWPORTS = [

@@ -18,7 +18,7 @@
 
 符号声明（spec §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $M$ = 被传输消息总字节（§6 recap 算例）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）； $n_{\mathrm{link}}$ = link 数； $I$ = 算术强度、 $F_{\mathrm{peak}}$ = 峰值 FLOPS、 $n_{\mathrm{SM}}$ = SM 数、 $c_{\mathrm{prec}}$ / $f_{\mathrm{prec}}$ = 每 SM 每周期 FLOPs / 精度类 boost 频率（recap 1.1 式 (1)，不重推）。局部符号： $p$ = 每 flit 出错概率（§6 教学模型）； $\phi$ = throttle 时间占比（§5）； $k$ = 失效 link 数（§6）； $X$ = 无 throttle 吞吐（§5）。 $N$ 专归参数量、 $B$ 专归 batch、 $T$ 专归序列长，本章不占用； $\alpha/\beta$ 通信模型见 9.3，本章不用。
 
-**边界声明**：本章交付 **GPU 硬件故障诊断增量**——ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族账（SECDED Hamming 界、Sideband 带宽不变）recap 2.1 §4 不重推；弹性容错系统设计 recap inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC），不重推；IB CRC/retry/链路降级带宽后果 recap 9.3 §6 不重推。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 维度**——本章只交付单卡/子系统级的诊断与处置动作，编排层不展开（新 seam）。代码 scope = 机制片段级（nvidia-smi/dcgmi 命令例，非模块走读）。测量口径沿全书：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方披露口径，非新跑 benchmark。
+**边界声明**：本章交付 **GPU 硬件故障诊断增量**——ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族账（SECDED Hamming 界、Sideband 带宽不变）recap 2.1 §4 不重推；弹性容错系统设计 recap inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC），不重推；IB CRC/retry/链路降级带宽后果 recap 9.3 §6 不重推。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）**——本章只交付单卡/子系统级的诊断与处置动作，编排层不展开（新 seam）。代码 scope = 机制片段级（nvidia-smi/dcgmi 命令例，非模块走读）。测量口径沿全书：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方披露口径，非新跑 benchmark。
 
 ## 2. 系统层已经兜住什么：弹性容错 recap
 
@@ -42,10 +42,10 @@
   ├─ serving：rerouting 到健康实例（inference 8.5 §6）
   ├─ training：隔离坏卡 → 换卡 → checkpoint 续训（training 7.4 §5-6）
   ▼
-集群级编排（节点 drain / 备机池 / 作业重调度）→ cluster 维度指针
+集群级编排（节点 drain / 备机池 / 作业重调度）→ cluster 3.4/8.2 指针
 ```
 
-> **提点**：机制与策略的分工在容错上同样成立——硬件侧交付「哪张卡、哪个子系统、什么动作」（机制，本章），系统层决定「何时迁请求、何时重启、何时续训」（策略，inference 8.5 / training 7.4），集群层编排节点级动作（cluster 维度）。三层各消费下一层的结论，而不是各读一遍原始日志。
+> **提点**：机制与策略的分工在容错上同样成立——硬件侧交付「哪张卡、哪个子系统、什么动作」（机制，本章），系统层决定「何时迁请求、何时重启、何时续训」（策略，inference 8.5 / training 7.4），集群层编排节点级动作（cluster 3.4/8.2）。三层各消费下一层的结论，而不是各读一遍原始日志。
 
 ## 3. ECC 错误：从 SECDED recap 到生产计数
 
@@ -292,7 +292,7 @@ straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续�
 - **温度趋势**：throttle 计数器时间占比 $\phi$ 持续上涨 = 散热劣化（风扇/冷板/气流），查冷却而非查 GPU（recap 11.1 液冷 cold plate + leak detection）；HW Power Brake 频发查供电（§5.3）。
 - **链路质量**：CRC/replay 错误率趋势上涨 + recovery 事件 = 物理层劣化（线缆/连接器/transceiver/seating/thermal，WORKFLOW_NVLINK_ERR 指引逐项），在升级成 XID 74/149 之前换缆。
 
-集群级故障编排——节点 drain 调度、备机池管理、作业重调度、K8S device plugin 健康上报——归 cluster 维度（新 seam，本章不展开）；本章交付的边界是单卡/子系统级的诊断结论与处置动作，编排层消费这些结论。
+集群级故障编排——节点 drain 调度、备机池管理、作业重调度、K8S device plugin 健康上报——归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）（新 seam，本章不展开）；本章交付的边界是单卡/子系统级的诊断结论与处置动作，编排层消费这些结论。
 
 ## 总结
 
@@ -332,4 +332,4 @@ straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续�
 - [NVIDIA, DCGM](../references.md)：NVIDIA/DCGM repo + docs（key: dcgm），教学参照 + 官方实现，2026-11-26 一手核实——diag r1-r4 时长与测试成员逐字表；dcgmi diag -r / -p 命令；field IDs（ECC 310-313 / SRAM 345-346 / row remap 392-396 / NVLink CRC 400 系列 · replay 420 系列 · recovery 430 系列 / 温度 140 · 150 / 能量 156 / PCIe replay 202）经 dcgm-api-field-ids 页逐项核实；Field Value Watches / Active Health Checks / Policy Notification；diag 边界（不替代 Field Diagnostic / 不服务 RMA）
 - [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威——p.38 ECC Memory Resiliency（SECDED + Sideband + L2/L1/RF 清单 + boot-time row remap，recap 锚 2.1 §4）；Table 3 FP32 66.9 TFLOPS / 1980 MHz（§5.2 实例，recap 1.1 §3）；p.47 NVLink 18 link × 25 GB/s 单向（§6.3，recap 7.1）
 - [NVIDIA, Inside Blackwell Ultra blog](../references.md)：NVIDIA Inside Blackwell Ultra blog（key: inside-blackwell-blog），[C] 开放技术博客、非闭源，2026-11-26 一手核实——Advanced RAS engine 逐字（AI-powered reliability system monitoring thousands of parameters to predict failures...）（§8.2 预防性维护产品化口径）
-- 跨维度指引（纯文字）：inference 8.5（弹性伸缩与容错：冗余 quota / rerouting / EP failover，recap 源）、training 7.4（checkpoint 与续训：五分量 / MTBF / 最优间隔，recap 源）、training 7.3（故障四分类与 SDC 统计，recap 源）；gpu 2.1 §4（ECC SECDED/Sideband 码族账）、1.1 §3（峰值频率账）、2.4（roofline）、7.1（NVLink link 几何）、9.3 §6-7（IB CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；集群级故障编排 → cluster 维度
+- 跨维度指引（纯文字）：inference 8.5（弹性伸缩与容错：冗余 quota / rerouting / EP failover，recap 源）、training 7.4（checkpoint 与续训：五分量 / MTBF / 最优间隔，recap 源）、training 7.3（故障四分类与 SDC 统计，recap 源）；gpu 2.1 §4（ECC SECDED/Sideband 码族账）、1.1 §3（峰值频率账）、2.4（roofline）、7.1（NVLink link 几何）、9.3 §6-7（IB CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；集群级故障编排 → cluster 3.4/8.2

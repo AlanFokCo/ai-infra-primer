@@ -52,7 +52,7 @@ C_cap = 2 GPU，两作业各需 2（死锁见证）
 
 把条件落到三组数字上（均已独立 Python 重算，见练习 4）： $C_{\mathrm{cap}} = 3$、三作业各需 2， $\sum (k_i - 1) = 3 \ge 3$，各持 1 卡死锁； $C_{\mathrm{cap}} = 2$、两作业各需 2， $\sum = 2 \ge 2$，死锁； $C_{\mathrm{cap}} = 4$、两作业各需 3， $\sum = 4 \ge 4$，各持 2 卡死锁。
 
-> **坑**（A-S1-1 纠正，勿重犯）：旧构造「 $C_{\mathrm{cap}} = 3$、两作业各需 2、各占 1」声称死锁，是错的。触发条件： $\sum (k_i - 1) = 2 \lt 3 = C_{\mathrm{cap}}$；现象：各占 1 后只占 2 卡、余 1 卡空闲，由 (A1) work-conserving 这张空卡必被某个作业的第 2 个 Pod 分走，该作业凑齐 2 卡完成——无死锁。规避：构造死锁必须先验式 (2)， $\sum (k_i - 1) \ge C_{\mathrm{cap}}$ 不满足就换实例（如三作业各需 2）。
+> **坑**（gang 死锁构造，勿重犯）：旧构造「 $C_{\mathrm{cap}} = 3$、两作业各需 2、各占 1」声称死锁，是错的。触发条件： $\sum (k_i - 1) = 2 \lt 3 = C_{\mathrm{cap}}$；现象：各占 1 后只占 2 卡、余 1 卡空闲，由 (A1) work-conserving 这张空卡必被某个作业的第 2 个 Pod 分走，该作业凑齐 2 卡完成——无死锁。规避：构造死锁必须先验式 (2)， $\sum (k_i - 1) \ge C_{\mathrm{cap}}$ 不满足就换实例（如三作业各需 2）。
 
 **gang 原子准入不变式**。gang 调度把准入单元从 Pod 抬到作业，维持一条不变式：
 
@@ -123,7 +123,7 @@ Volcano 架构与会话调度循环
 
 **actions 是调度阶段，plugins 是算法细节——两层，别混**。这是 Volcano 最容易被旧材料写错的地方。actions 共五个，每会话按配置顺序执行：enqueue（过滤满足条件的 job 入待调度队列，pending→inqueue）、allocate（预测 + 优化选节点并 bind）、preempt（**同队列内**高优抢占低优）、reclaim（**跨队列**按 queue weight/capacity 回收超出 deserved 的资源）、backfill（回填 pending 任务最大化利用）。默认配置是 `actions: "enqueue, allocate, backfill"`——preempt 与 reclaim 需显式加入才生效。
 
-> **坑**（A-S2-1 / R2 纠正）：把 allocate/preempt/reclaim/backfill 当成 plugins、或声称存在「share plugin」，都是错的。触发条件：照搬旧版任务清单措辞；现象：混淆调度阶段与算法插件，配置写错。规避：allocate/backfill/preempt/reclaim 是 **actions**；公平由 drf/proportion/capacity/fairshare 等 plugin 承担，**没有名为 share 的 plugin**。v1.16.1 repo `pkg/scheduler/plugins/` 共 **26 个注册 plugin**（factory.go L25-50 的 RegisterPluginBuilder 列）+ util 辅助目录，合计 27 个子目录（教学参照核实；util 不在注册列，勿把子目录数当 plugin 数），常用的是 gang / conformance / DRF / nodeorder / predicates / priority / proportion / binpack。
+> **坑**（Volcano actions/plugins，勿混淆）：把 allocate/preempt/reclaim/backfill 当成 plugins、或声称存在「share plugin」，都是错的。触发条件：照搬旧版任务清单措辞；现象：混淆调度阶段与算法插件，配置写错。规避：allocate/backfill/preempt/reclaim 是 **actions**；公平由 drf/proportion/capacity/fairshare 等 plugin 承担，**没有名为 share 的 plugin**。v1.16.1 repo `pkg/scheduler/plugins/` 共 **26 个注册 plugin**（factory.go L25-50 的 RegisterPluginBuilder 列）+ util 辅助目录，合计 27 个子目录（教学参照核实；util 不在注册列，勿把子目录数当 plugin 数），常用的是 gang / conformance / DRF / nodeorder / predicates / priority / proportion / binpack。
 
 plugins 为 actions 提供算法细节，按 tiers 分层。与本章相关的几个：gang plugin 检查队列已分配资源能否满足作业运行 minMember 个 Pod（Binding/Bound/Running/Allocated/Succeed/Pipelined 都计入 ready），不足则 evict/回收——这正是 §2 不变式 (3) 的实现侧；conformance plugin 保护 kube-system namespace 的任务不被抢占；priority plugin 在 job 层比 `job.spec.priorityClassName`、task 层比 priorityClassName→createTime→id；DRF/proportion 管多资源公平与队列份额（归 2.2 / 2.4）。
 

@@ -136,19 +136,19 @@ graph LR
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 3.1 Training Operator 与 JobSet | 01-training-operator-jobset.md | 未开始 |
-| 3.2 弹性训练编排 | 02-elastic-training-orchestration.md | 未开始 |
-| 3.3 Checkpoint 编排 | 03-checkpoint-orchestration.md | 未开始 |
-| 3.4 集群级故障检测与恢复编排 | 04-fault-detection-recovery-orchestration.md | 未开始 |
+| 3.1 Training Operator 与 JobSet | 01-training-operator-jobset.md | 已关闭 |
+| 3.2 弹性训练编排 | 02-elastic-training-orchestration.md | 已关闭 |
+| 3.3 Checkpoint 编排 | 03-checkpoint-orchestration.md | 已关闭 |
+| 3.4 集群级故障检测与恢复编排 | 04-fault-detection-recovery-orchestration.md | 已关闭 |
 
 ### Part 4 · Ray 集群与 RL 编排（W2）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 4.1 KubeRay 与 Ray 集群 on K8S | 01-kuberay-ray-cluster.md | 未开始 |
-| 4.2 RL 集群架构 | 02-rl-cluster-architecture.md | 未开始 |
-| 4.3 Weight Sync 与异步 RL 编排 | 03-weight-sync-async-rl-orchestration.md | 未开始 |
-| 4.4 RL 数据管线与 Reward 服务 | 04-rl-data-pipeline-reward-services.md | 未开始 |
+| 4.1 KubeRay 与 Ray 集群 on K8S | 01-kuberay-ray-cluster.md | 已关闭 |
+| 4.2 RL 集群架构 | 02-rl-cluster-architecture.md | 已关闭 |
+| 4.3 Weight Sync 与异步 RL 编排 | 03-weight-sync-async-rl-orchestration.md | 已关闭 |
+| 4.4 RL 数据管线与 Reward 服务 | 04-rl-data-pipeline-reward-services.md | 已关闭 |
 
 ### Part 5 · 推理服务平台（W3）
 
@@ -209,12 +209,26 @@ graph LR
 
 | W1 | 2026-11-29 | P1+P2 8 章（1.1-1.4 / 2.1-2.4，2.4【重】） | 4 writer（T2-T5）+ P1/P2 task reviewer + T6 adversarial + fix round 1 + scoped re-review + QUALITY design-eye（19 图：17 放行 + 2 redraw 修） | 0 | 8（P1×3 + P2×5，全修，scoped re-review 8/8 ADDRESSED，独立 Python 29/29） | raw 15（P1×3 / P2×6 / T6×6，跨报重复）逐条判定：高价值者 fix round 1 全修（gpu 7.2 式(4) / u_quota / t 时刻 / 练习 2c caveat / 顶点符号 / 大量 / α 重载 / w→Δ），余接受留 W2（MIG 0.08 教学假设 / r 复用符号微瑕 / schema additionalGids 等）；fix-introduced 1 minor（2.4「其实」→「实际」）T7 已修 | 0 | **放行（W2 开工放行）**。T6 档案 docs/reviews/cluster-w1-review-p1p2.md（强制重推导全 PASS：gang 死锁充要 + DRF 五性质 PDF Thm 逐条 + 拓扑弧计数）；refs 回写 forward+reverse 0 缺口（10 条被引累加 + 3 条反向修正：koordinator-docs 移除 2.4、kueue-repo/volcano-repo 移除 2.3——W0 预填未实际引用）+ T1 flag F1-F8 全执行（F1 必做：Volcano 26 注册 plugins + util = 27 子目录）+ glossary W1 新词 35 行（DRF 五性质族 / sharing incentive / DRS / Kueue 配额三字段等，101→136）；research errata：ComputeDomain CR group resource.nvidia.com/v1beta1（r1/W1-sources doc-side 对齐，章 1.3 已正确）；断言 {8,2,50}；全量 QA 绿（build:content cluster 8 章/2 Part/102 refs + 回归 models 51/training 39/inference 37/gpu 41，build 230 页零 KaTeX，pagefind 176 页/122788 词，check-links 230 页/6881 引用零断，qa-shots 49 样页×桌面移动 114 shots 全过，fig-check cluster-p01 11 图/p02 8 图注册审计 PASS，/cluster/ live 翻转）。 |
 
+| W2 | 2026-11-29 | P3+P4 8 章（3.1-3.4 / 4.1-4.4，3.3【重】） | 4 writer（T2-T5）+ P3/P4 task reviewer + T6 adversarial + fix round 1/2 + scoped re-review + QUALITY design-eye（21 图：17 放行 + 4 redraw 修） | 0 | 6（P3-M6 + P4-F1/F2/F3/F4 + T6-F1，全修，scoped re-review S2 6/6 ADDRESSED，独立 Python 全 PASS） | raw 20 去重 15（P3×7 / P4×4 / T6×9，跨报重复）逐条判定：高价值者 fix round 1 全修（bare p / C(T) 翻译注 / 中英夹写 / r3 leak / 呢 / 数千万月 / τ/2 口径 / 命题 4 归 5.4 / Q=Δ̄·b / 六 alpha gate / 62.5% 教学例 / 五层链 / z√Λ / bytes_tok 互注 / L409 归因 / 混合负载 / τ_t 舍入），trivial 残留（T6-F3 总结表 Unicode Δ̄ / N1 裸 §3→4.2 §3 / N3 措辞 / D1 3.1 内部 ID）fix round 2 全清 | 0 | **放行（W3 开工放行）**。T6 档案 docs/reviews/cluster-w2-review-p3p4.md（强制重推导 199 项独立 Python 全 PASS：3.1 E[F] 守恒 + 3.2 时间界 65s/break-even k*13.6 + 3.3 争用 J*27.3 耦合 8.64 + 3.4 Poisson 尾 + 4.1 STRICT_PACK 空闲反例 + 4.3 版本时钟 Little + 4.4 RM sizing；recap 全合规无越界，4.2 §5 vs 4.4 seam 清洁）；refs 回写 forward+reverse **0 缺口**（12 条被引累加 + areal-repo/openrlhf-repo += 4.4；**hybridflow += 4.3 only、vllm 不累加**——4.4 终文未引 hybridflow/vllm，T5 F2 flag 按实际文本反向修正，沿 W1 先例）+ T1 flag F-1..F-8 全执行 + F-T2-1..4（jobset 六 alpha gate + ElasticJobSet 精化 / trainer 双弹性 TODO + scale 子资源 + PET_NNODES）+ **2 新条目**（areal-2-report [A] 2607.01120v2 深引立 / vllm-weight-updates-docs [C] 四阶段协议，parse-check groups=10 entries=104）+ glossary W2 新词 21 行 + 3 行扩展（136→157）；断言 **{16,4,50}**；**W2 errata pointer-only 10 条**（gpu 11.1 ×3 / 11.3 ×5 / inference 8.5 L9+L162）multiset 验证逐行 math-span 保留 + 零数值删除（新增数字均章号指针）+ 回归 models 51/training 39/inference 37/gpu 41 不变；2.1 W1 内部 ID leak 清（internal-ID grep 全 cluster 0）；全量 QA 绿（build:content cluster **16 章/4 Part/104 refs/7.6 万 CJK** + 回归 models 51/345、training 39/87、inference 37/83、gpu 41/88，build **240 页**零 KaTeX，pagefind **184 页/126471 词**，check-links **240 页/7157 引用零断**，qa-shots **51 样页×桌面移动 118 shots 全过** + og.png 重生成，fig-check cluster-p03 9 图/p04 12 图 + 注册审计 21 图 PASS）。 |
+
 **跨维度指针 errata 记录**（spec §2 条款授权，仅限指针句的最小修订、不动公式数值；errata 编辑不跑 rewrite-gate）：
 
 | 日期 | 位置 | 修订 |
 | --- | --- | --- |
+| 2026-11-29 | gpu/11-system-integration/01-server-forms-mig.md:22（gpu 11.1 边界声明） | 「K8S device plugin、GPU 调度策略与多机集群编排归 cluster 维度」→「归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）」（MIG/vGPU/SR-IOV 硬件分区归本章 seam 保留） |
+| 2026-11-29 | gpu/11-system-integration/01-server-forms-mig.md:261（gpu 11.1 §7 边界指针） | 「……以及多机集群编排，归 cluster 维度」→「归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）」 |
+| 2026-11-29 | gpu/11-system-integration/01-server-forms-mig.md:306（gpu 11.1 总结表） | 「K8S device plugin/调度/多机编排归 cluster（纯文字指针）」→「归 cluster 1.1/1.2/2.x（纯文字指针）」 |
+| 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:21（gpu 11.3 边界声明） | 「集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 维度」→「归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）」 |
+| 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:45（gpu 11.3 指针行） | 「集群级编排（节点 drain / 备机池 / 作业重调度）→ cluster 维度指针」→「→ cluster 3.4/8.2 指针」 |
+| 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:48（gpu 11.3 提点块） | 「集群层编排节点级动作（cluster 维度）」→「（cluster 3.4/8.2）」 |
+| 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:295（gpu 11.3 总结） | 「集群级故障编排——……——归 cluster 维度（新 seam，本章不展开）」→「归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）（新 seam，本章不展开）」 |
+| 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:335（gpu 11.3 跨维度指引） | 「集群级故障编排 → cluster 维度」→「→ cluster 3.4/8.2」 |
+| 2026-11-29 | inference/08-distributed-and-pd/05-elasticity-and-fault-tolerance.md:9（inference 8.5 章脊） | 「训练侧弹性编排归 training 维度」→「训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2」 |
+| 2026-11-29 | inference/08-distributed-and-pd/05-elasticity-and-fault-tolerance.md:162（inference 8.5 §7 末句） | 「训练侧的弹性编排（作业调度、checkpoint、弹性训练恢复）归 training 维度」→「训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2」 |
 
-（W0 只盘点、无编辑；W1 起随章号生效的每次最小修订逐条记入上表。）
+（W0 只盘点、无编辑；W1 起随章号生效的每次最小修订逐条记入上表。**W2 执行 10 条 pointer-only errata**（gpu 11.1 ×3 / gpu 11.3 ×5 / inference 8.5 L9 章脊 + L162 末句），**multiset 验证逐行 math-span 保留 + 零数值删除**，新增数字均为章号指针（1.1/1.2/2.x、3.4/8.2、7.4/3.1/3.2）与平台名 token「K8S」；回归 models 51/training 39/inference 37/gpu 41 章数 git ls-tree 不变。inference 8.5 L9/L162 现文「归 training」不命中 cluster grep 模式，按内容 grep「训练侧弹性编排/训练侧的弹性编排」定位（盘点表位置键 + 章脊补入）。另 2.1 W1 内部 ID leak 清（L55「A-S1-1 纠正」→「gang 死锁构造」/ L126「A-S2-1 / R2 纠正」→「Volcano actions/plugins，勿混淆」，非跨维指针 errata，技术内容/源码锚保留，internal-ID grep 全 cluster 0）。）
+
+**W2 盘点执行状态**：上表 16 行活指针中 gpu 11.1 三行（L22/261/306，原标 W1）+ gpu 11.3 五行（L21/45/48/295/335）+ inference 8.5 L162（+ 章脊 L9 补入）共 9 行位置键已于 W2 执行（见 errata 表）。**残留留后续波次**：gpu 11.2 L21（目标 P3/P5，P5 未落地，W3）；gpu 10.1 L13 / 10.2 L134/L150 / 9.3 L13/L204（目标 P2/P3 已落地，本波 brief 未列，留 W3 errata 通道或 controller 裁定）；inference 5.3 L405（W3）。
 
 ## 跨维度指针盘点（W0）
 

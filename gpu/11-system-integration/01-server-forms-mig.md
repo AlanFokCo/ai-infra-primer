@@ -19,7 +19,7 @@
 
 符号声明（spec §4.3）： $n_{\mathrm{SM}}$ = 出货 SM 数； $n_{\mathrm{GPU}}$ = GPU 数（沿 7.1；裸 $n$ 专归 rank 数，本章不占用）； $s_{\mathrm{SM}}$ 、 $s_{\mathrm{mem}}$ = 一个 GI 包含的 SM 切片与 memory 切片数（本章局部）； $f_{\mathrm{SM}}$ 、 $f_{\mathrm{mem}}$ = 对应资源分数； $P_{\mathrm{rack}}$ = 机架（或机箱）铭牌最大功率； $P_{\mathrm{IT}}$ = IT 负载功率（TCO 账取铭牌 max）； $n_{\mathrm{shelf}}$ 、 $n_{\mathrm{PSU}}$ 、 $P_{\mathrm{PSU}}$ = power shelf 数、每 shelf PSU 数、单 PSU 容量； $\mathrm{PUE}$ = 电源使用效率（Power Usage Effectiveness）； $c_{\mathrm{elec}}$ = 电价（USD/kWh）； $h_{\mathrm{year}}$ = 年小时数； $C_{\mathrm{elec}}$ = 年电费（USD）； $\zeta_{\mathrm{air}}$ 、 $\zeta_{\mathrm{water}}$ = 空气 / 水的体积热容（J/(m³·K)）； $\Delta\theta$ = 冷却介质温升（K）； $Q_{\mathrm{air}}$ = 空气体积流量（m³/s）。 $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $M$ （消息字节）、 $\alpha/\beta$ （通信）、 $I/R$ （roofline）本章均不占用。
 
-**边界声明**：NVLink 五代几何与带宽乘法链、域聚合恒等式 recap 7.1，P2P 每对上界与 NUMA min 账 recap 7.2，均不重推导；GPUDirect P2P API 与 ACS/IOMMU 限制归 7.3，GDR 归 9.2，机间 fabric 归 10.x；**K8S device plugin、GPU 调度策略与多机集群编排归 cluster 维度**（边界：MIG/vGPU/SR-IOV 的硬件分区与虚拟化机制归本章，平台编排归 cluster），本章只给纯文字指针、不展开；profiling 归 11.2，XID/ECC 故障归 11.3；完整 TCO 与 USD/M tokens 成本模型归 inference 9.1 §7（指引）。代码 scope：机制片段级（nvidia-smi 命令片段，无 repo 走读）。测量口径：本机无 NVIDIA GPU，本章数值全部为官方披露（[C]/[B] 标注）或显式标注的教学假设，不新跑 benchmark（spec §6.2 口径）。
+**边界声明**：NVLink 五代几何与带宽乘法链、域聚合恒等式 recap 7.1，P2P 每对上界与 NUMA min 账 recap 7.2，均不重推导；GPUDirect P2P API 与 ACS/IOMMU 限制归 7.3，GDR 归 9.2，机间 fabric 归 10.x；**K8S device plugin、GPU 调度策略与多机集群编排归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）**（边界：MIG/vGPU/SR-IOV 的硬件分区与虚拟化机制归本章，平台编排归 cluster），本章只给纯文字指针、不展开；profiling 归 11.2，XID/ECC 故障归 11.3；完整 TCO 与 USD/M tokens 成本模型归 inference 9.1 §7（指引）。代码 scope：机制片段级（nvidia-smi 命令片段，无 repo 走读）。测量口径：本机无 NVIDIA GPU，本章数值全部为官方披露（[C]/[B] 标注）或显式标注的教学假设，不新跑 benchmark（spec §6.2 口径）。
 
 ## 2. 三种形态：基板、整机、机架
 
@@ -258,7 +258,7 @@ ls -l /sys/bus/pci/devices/0000:41:00.0/ | /usr/bin/grep virtfn
 
 每 VF 仅能创建一个 mdev（mediated device）设备（guide 逐字「Only one mdev device file can be created on a virtual function」）；mdev 经 VFIO（Virtual Function IO，用户态设备直通框架）直通给 VM（legacy mdev VFIO vs Ubuntu 24.04+ 的 vendor-specific VFIO）；MIG-backed 的 mdev 不跨 reboot 持久（GI 消失即失效）。正例：启 SR-IOV 后 virtfn0 指向 0000:41:00.4（guide 示例 BDF），一个 VF 一个 mdev 一个 vGPU；边界反例：手动写 sysfs 建 VF 不被支持——VF 生命周期必须由 sriov-manage 管理，否则 vGPU Manager 状态不一致。
 
-**边界指针（不展开）**：MIG 实例与 vGPU 是硬件侧的分区与虚拟化机制（本章交付）；把它们暴露为集群可调度资源——K8S device plugin、GPU 调度策略、多租户配额——以及多机集群编排，归 cluster 维度。本章边界止于「硬件怎么切、hypervisor 怎么接」，平台侧一律纯文字指引。
+**边界指针（不展开）**：MIG 实例与 vGPU 是硬件侧的分区与虚拟化机制（本章交付）；把它们暴露为集群可调度资源——K8S device plugin、GPU 调度策略、多租户配额——以及多机集群编排，归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）。本章边界止于「硬件怎么切、hypervisor 怎么接」，平台侧一律纯文字指引。
 
 ## 8. 服务器选型账与 TCO 电力成分
 
@@ -303,7 +303,7 @@ $$
 | B200 SM = 148（2 die × 74，物理 160）为 [B] 微基准口径（arXiv:2512.02189），官方 datasheet 不印；blog full config up to 160 varies by SKU | §6 口径注 | §6、1.1 |
 | MIG 部署代际漂移：Hopper+ enable 免 reset 且不持久 vs Ampere reset + InfoROM 持久；GI/CI 全代际不跨 reboot；P2P R570+ | §6 坑注 + 命令 | §6 |
 | vGPU 两模式：time-sliced（未分区、共享引擎、FRL 45/60 FPS）vs MIG-backed（每 GI 一 VM，仅 AI Enterprise）；SR-IOV：PF/VF + IOMMU 直通，每 VF 一 mdev，sriov-manage 唯一入口 | §7 对比表 | §7 |
-| 边界：硬件分区/虚拟化归 gpu 本章；K8S device plugin/调度/多机编排归 cluster（纯文字指针） | §7 边界段 | §1、§7 |
+| 边界：硬件分区/虚拟化归 gpu 本章；K8S device plugin/调度/多机编排归 cluster 1.1/1.2/2.x（纯文字指针） | §7 边界段 | §1、§7 |
 | TCO 电力成分 = 功率 × PUE × 8760 h × 电价；每 GPU 年电费 1452/2036/1679 USD（教学假设），约租金（2 USD/GPU-hour 口径）的 8–12% | 式 (4) | §8、练习 4、inference 9.1 §7 |
 
 ## 练习

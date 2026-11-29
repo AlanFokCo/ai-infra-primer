@@ -122,8 +122,9 @@ const DIMENSIONS = [
     ],
     // 建设期断言滚动：W0={0,0} → W1={8,2} → W2={16,4} → W3={23,6} → W4={29,8} → W5={35,10} → W6 锁死{35,10}
     // W1 已交付（2026-11-29）：P1 GPU 资源模型 + P2 批调度多租户 8 章 live，断言翻 {8,2,50}。
-    // references.md 路径由 key 派生硬读（cluster/references.md，T2 已建 102 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
-    asserts: { chapters: 8, parts: 2, refsMin: 50 },
+    // W2 已交付（2026-11-29）：P3 训练作业编排容错 + P4 Ray RL 编排 8 章 live（累计 16 章/4 Part），断言翻 {16,4,50}。
+    // references.md 路径由 key 派生硬读（cluster/references.md，W2 回写 104 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
+    asserts: { chapters: 16, parts: 4, refsMin: 50 },
   },
 ];
 
