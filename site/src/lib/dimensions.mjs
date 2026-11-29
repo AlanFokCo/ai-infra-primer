@@ -206,12 +206,73 @@ export const DIMENSIONS = {
       ],
     },
   },
+
+  cluster: {
+    key: 'cluster',
+    zh: '集群',
+    orderLabel: 'DIMENSION 05 / 05',
+    scope: 'K8S/Ray 平台编排：GPU 资源模型与容器化、批调度与多租户、训练作业编排与容错、Ray 集群与 RL 编排、推理服务平台、AI 网关、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流',
+    lede: 'K8S/Ray 平台编排层——workload 如何在机群上被放置、调度、编排、联动、隔离、观测：GPU 资源模型（device plugin/DRA/共享策略/GPU Operator）、批调度与多租户（gang/队列配额抢占/拓扑感知/DRF）、训练作业编排与容错（Training Operator/弹性/checkpoint/故障恢复）、Ray 集群与 RL 编排（KubeRay/weight sync/异步 RL）、推理服务平台与 AI 网关（KServe/autoscaling/PD 分离/Gateway API）、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流。公式级推导 + 平台官方 docs 与部署配置对照 + 资源/调度/容错/利用率/隔离开销的账；已交付公式只 recap 不重推导。',
+    ledgerNote: null, // 建设期由各章状态决定，占位为 null 时前台显示章数即可
+    depNoteShort: '十个 Part，三十五章。基础线 P1→P2，三条 workload 线 P3/P4/P5→P6，横切 P7/P8/P9，P10 合流。',
+    depNote:
+      '基础线 P1→P2（GPU 资源模型→批调度）打底。三条 workload 线从 P1/P2 分出：P1/P2→P3（训练作业编排与容错）、P1/P2→P4（Ray 集群与 RL 编排）、P1/P2→P5→P6（推理服务平台→AI 网关）。横切三件：P1/P2→P7（混部与利用率）、P3/P7→P8（可观测性与集群可靠性）、P1/P4→P9（Agent Sandbox）。P10 生产合流收 P6/P8/P9，兑现组件间怎么联动。',
+    prereqs: [
+      '<strong>training 维度相关章</strong>——4.1/5.x 并行算法与通信账（ring 消息量与 α-β）、7.3/7.4 中断统计与 checkpoint/MTBF/Young-Daly、8.5 RL 四模型与 weight sync resharding，或同等知识；本维度只 recap 一句 + 接 K8S/Ray 编排增量',
+      '<strong>inference 维度相关章</strong>——1.3/9.1 排队账与容量成本、8.2-8.4 PD goodput/KV 传输/Dynamo 成本模型、8.5 弹性触发账、9.3 rollout 引擎 sleep/wake，或同等知识；本维度只接部署形态/网关 plumbing/伸缩接线增量',
+      '<strong>gpu 维度相关章</strong>——7.x NVLink 域/NUMA、9.2 GDR 硬件路径、10.1 fabric 拓扑/收敛比、11.1-11.3 MIG 硬件分区/DCGM/XID 故障诊断，或同等知识；本维度只接平台侧策略配置/编排/放置增量',
+      '<strong>K8S 基础</strong>——Pod/Deployment/CRD/controller/scheduler 概念（读者假设已会，本维度不讲基本原理；1.1 留一节最小 recap）',
+      '<strong>Ray 基础</strong>——task/actor/object store/placement group 概念（同上；4.1 留一节最小 recap）',
+      '<strong>线性代数与概率论 + 配置级代码</strong>——同 models 维度；能读部署配置/CRD/编排接口级代码（helm values、RayJob yaml、resource pool config、device plugin 配置、scheduler plugin 接口），不做引擎模块全量走读',
+    ],
+    prereqNote: '章节自包含：每个公式附符号表；对 training / inference / gpu 的前置依赖一律纯文字交叉指引 + recap 一句（如「training 7.4 §4」），不重推导已交付公式。K8S/Ray 基本原理不展开（1.1/4.1 各留一节最小 recap）。',
+    firstChapter: { slug: '01-gpu-resource-model/01-device-plugin-resource-model', label: '从 1.1 开始读' },
+    graph: {
+      viewBox: '0 0 960 400',
+      aria: 'Part 依赖图：基础线 P1 到 P2，workload 线 P3/P4/P5 到 P6，横切 P7/P8/P9，P10 生产合流',
+      // 四列左→右流：P1/P2（基础，竖排）| P3/P4/P5/P7（四分支）| P8/P9/P6（二阶）| P10（合流）
+      // （spec §5 mermaid 17 边逐边对应；列距按 Noto Serif SC 700 13px 实测标题宽度定：
+      //  P1 标题尾端 x+148、P8 x+142 均伸入右列前空档，不与任何节点框相交；
+      //  P1→P9 长线从 P3/P4 框间空档（y68-120）穿过第二列，P7→P8 长线走第二/三列间空档）
+      nodes: [
+        { x: 10, y: 90, n: 1 }, { x: 10, y: 250, n: 2 },
+        { x: 230, y: 16, n: 3 }, { x: 230, y: 120, n: 4 },
+        { x: 230, y: 224, n: 5 }, { x: 230, y: 328, n: 7 },
+        { x: 480, y: 16, n: 8 }, { x: 480, y: 120, n: 9 }, { x: 480, y: 224, n: 6 },
+        { x: 760, y: 120, n: 10 },
+      ],
+      edges: [
+        // 基础线 P1→P2（资源模型→批调度，竖直）
+        { line: [56, 142, 56, 250] },
+        // P1 扇出（右缘出口按目标 y 单调，避免自交）
+        { path: 'M102 94 C 150 68, 185 36, 230 36' },            // P1→P3
+        { path: 'M102 104 C 240 94, 360 98, 480 136', label: { x: 268, y: 88, text: '沙箱前置' } }, // P1→P9（跨列长线）
+        { path: 'M102 114 C 150 122, 185 138, 230 138' },        // P1→P4
+        { path: 'M102 126 C 150 180, 185 242, 230 242' },        // P1→P5
+        { path: 'M102 138 C 150 250, 185 346, 230 346' },        // P1→P7
+        // P2 扇出（右缘出口按目标 y 单调）
+        { path: 'M102 256 C 160 180, 185 56, 230 56' },          // P2→P3
+        { path: 'M102 268 C 160 220, 185 158, 230 158' },        // P2→P4
+        { path: 'M102 280 C 150 272, 185 260, 230 260' },        // P2→P5
+        { path: 'M102 294 C 150 322, 185 366, 230 366' },        // P2→P7
+        // workload 线内部（水平）
+        { line: [322, 42, 480, 42] },                            // P3→P8
+        { line: [322, 146, 480, 146] },                          // P4→P9
+        { line: [322, 250, 480, 250] },                          // P5→P6
+        // 横切长线 P7→P8（混部→观测，走第二/三列间空档）
+        { path: 'M322 354 C 400 340, 420 60, 480 56', label: { x: 416, y: 190, text: '横切观测' } },
+        // P10 合流（P8/P9/P6 三线收口）
+        { path: 'M572 42 C 650 42, 690 132, 760 132' },          // P8→P10
+        { line: [572, 146, 760, 146] },                          // P9→P10
+        { path: 'M572 250 C 650 250, 690 160, 760 160' },        // P6→P10
+      ],
+    },
+  },
 };
 
 export const DIMENSION_ORDER = ['models', 'training', 'inference', 'gpu', 'cluster'];
 
-// 未上线维度的落地页占位文案（live=false 行）
-// gpu 已建 DIMENSIONS.gpu（W0 接入，live 由章数自动翻转），占位移除；cluster 2026-11-24 重定义为平台编排层
-export const FORTHCOMING = {
-  cluster: { zh: '集群', scope: 'K8S、容器、Agent Sandbox：平台编排层' },
-};
+// 未上线维度的落地页占位文案（live=false 行）。
+// 五维度均已建 DIMENSIONS.* UI 对象（gpu W0 / cluster W0 接入，live 由 manifest 章数自动翻转），
+// FORTHCOMING.cluster 占位已成死代码移除；保留空导出供 index.astro 兜底引用（现无 forthcoming 维度）。
+export const FORTHCOMING = {};

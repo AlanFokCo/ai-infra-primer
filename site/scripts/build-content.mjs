@@ -106,6 +106,24 @@ const DIMENSIONS = [
     // 收官锁死（2026-11-26，W7）：gpu 全书 41 章 / 11 Part 完成，断言永久锁定 {41,11,50}，不再滚动（book complete）。
     asserts: { chapters: 41, parts: 11, refsMin: 50 },
   },
+  {
+    key: 'cluster',
+    parts: [
+      { num: 1, dir: '01-gpu-resource-model', titleEn: 'GPU Resource Model & Containerization', titleZh: 'GPU 资源模型与容器化', tagline: 'device plugin 与 extended resources、GPU 共享策略（MIG/time-slicing/MPS）、DRA 拓扑感知分配、GPU Operator 与运行时栈', wave: 'W1' },
+      { num: 2, dir: '02-batch-scheduling', titleEn: 'Batch Scheduling & Multi-Tenancy', titleZh: '批调度与多租户', tagline: 'gang scheduling 与 Volcano、队列配额抢占（Kueue）、拓扑感知放置、DRF 公平共享与多租户隔离', wave: 'W1' },
+      { num: 3, dir: '03-training-orchestration', titleEn: 'Training Orchestration & Fault Tolerance', titleZh: '训练作业编排与容错', tagline: 'Training Operator 与 JobSet、弹性训练编排、checkpoint 编排、集群级故障检测与恢复编排', wave: 'W2' },
+      { num: 4, dir: '04-ray-rl-orchestration', titleEn: 'Ray Clusters & RL Orchestration', titleZh: 'Ray 集群与 RL 编排', tagline: 'KubeRay 与 Ray 集群 on K8S、RL 集群架构、weight sync 与异步 RL 编排、RL 数据管线与 reward 服务', wave: 'W2' },
+      { num: 5, dir: '05-serving-platform', titleEn: 'Serving Platform', titleZh: '推理服务平台', tagline: 'KServe 与 Serving CRD、autoscaling 弹性（HPA/KEDA）、PD 分离部署、production-stack 与多模型编排', wave: 'W3' },
+      { num: 6, dir: '06-ai-gateway', titleEn: 'AI Gateway', titleZh: 'AI 网关', tagline: 'Gateway API Inference Extension、路由与负载均衡、限流配额与多模型治理', wave: 'W3' },
+      { num: 7, dir: '07-colocation', titleEn: 'Colocation & Utilization', titleZh: '混部与利用率', tagline: '在离线混部架构（Koordinator/Katalyst）、干扰隔离与抑制、利用率账与潮汐调度', wave: 'W4' },
+      { num: 8, dir: '08-observability-reliability', titleEn: 'Observability & Reliability', titleZh: '可观测性与集群可靠性', tagline: 'GPU fleet 可观测性（DCGM/Prometheus）、fleet 可靠性与 goodput 账、容量规划与成本', wave: 'W4' },
+      { num: 9, dir: '09-agent-sandbox', titleEn: 'Agent Sandbox', titleZh: 'Agent Sandbox', tagline: '沙箱隔离机制（gVisor/Kata/Firecracker）、K8S Sandbox 编排、RL 与 Agent 沙箱', wave: 'W5' },
+      { num: 10, dir: '10-production-integration', titleEn: 'Production Integration', titleZh: '生产合流', tagline: '组件联动全景、端到端集群构建、集群选型与演进', wave: 'W5' },
+    ],
+    // 建设期断言滚动：W0={0,0} → W1={8,2} → W2={16,4} → W3={23,6} → W4={29,8} → W5={35,10} → W6 锁死{35,10}
+    // references.md 路径由 key 派生硬读（cluster/references.md，T2 已建 102 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
+    asserts: { chapters: 0, parts: 0, refsMin: 50 },
+  },
 ];
 
 function main() {
