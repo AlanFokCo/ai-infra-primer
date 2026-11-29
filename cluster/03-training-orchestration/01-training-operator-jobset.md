@@ -87,7 +87,7 @@ v1 走的是另一条链：PyTorchJob 控制器不经过 JobSet，直接按 `pyt
 
 **restartPolicy 四档**（`common_types.go` L179-188 逐字）：Always / OnFailure / Never / ExitCode。PyTorchJob 的默认值是 **OnFailure**（`pytorch_types.go:31` `PyTorchJobDefaultRestartPolicy = RestartPolicyOnFailure`）。ExitCode 档把「是否重试」的判定交给退出码分段，源码注释逐字：「1-127: permanent error, do not restart. 128-255: retryable error, will restart the pod.」所谓永久错误，是指配置错、代码 bug、OOM 这类重试也不会好的失败；可重试错误是抢占、瞬时网络抖动这类换个时机就能过的失败。正例：进程被 spot 抢占杀死，退出码 137（128+9）落在 128-255，ExitCode 档重启它。反例：训练脚本 import 一个不存在的模块，退出码 1 落在 1-127，ExitCode 档直接终止——重试三次只会把同一个错误犯三遍。
 
-> **坑**（B-S2-1 纠正，勿重犯）：给 PyTorchJob 写 `successPolicy` 字段会被 API 拒绝。触发条件：照搬 TFJob 的 yaml 或旧教程；现象：PyTorchJobSpec 只有 runPolicy / elasticPolicy / pytorchReplicaSpecs / nprocPerNode 四个字段，**successPolicy 是 TFJob-only**（`tensorflow_types.go:79`，PyTorchJob 无此字段）。规避：PyTorchJob 的成功判定走默认（全部副本完成），需要「部分副本成功即成功」的语义请迁 v2 + JobSet successPolicy（§5）。
+> **坑**（successPolicy 归属，勿误植）：给 PyTorchJob 写 `successPolicy` 字段会被 API 拒绝。触发条件：照搬 TFJob 的 yaml 或旧教程；现象：PyTorchJobSpec 只有 runPolicy / elasticPolicy / pytorchReplicaSpecs / nprocPerNode 四个字段，**successPolicy 是 TFJob-only**（`tensorflow_types.go:79`，PyTorchJob 无此字段）。规避：PyTorchJob 的成功判定走默认（全部副本完成），需要「部分副本成功即成功」的语义请迁 v2 + JobSet successPolicy（§5）。
 
 `runPolicy` 的字段与语义（`common_types.go` L195-250 逐字）：`cleanPodPolicy`（All/Running/None，默认 None，作业结束后清不清 Pod）、`ttlSecondsAfterFinished`（默认 infinite，完成后多久回收对象）、`activeDeadlineSeconds`（作业级超时）、`backoffLimit`（重试次数上限）、`schedulingPolicy`（minAvailable/queue/minResources/priorityClass/scheduleTimeoutSeconds，gang 声明，§7）、`suspend`（默认 false）、`managedBy`（`kubeflow.org/training-operator` 或 `kueue.x-k8s.io/multikueue`，immutable，多集群委派）。
 
@@ -181,7 +181,7 @@ $$
 
 规则的匹配条件有三类：`onJobFailureReasons`（BackoffLimitExceeded / DeadlineExceeded / PodFailurePolicy）、`onJobFailureMessagePatterns`（RE2 正则）、`targetReplicatedJobs`（空列表匹配全部）。
 
-> **坑**（B-S3 纠正，勿重犯）：JobSet **没有顶层 `restartPolicy` 字段**。触发条件：照搬 Deployment/Job 的写法或旧版任务清单；现象：重启策略写在 `spec.failurePolicy.restartStrategy`，枚举三档 **Recreate**（默认，删一个建一个）/ **BlockingRecreate**（先全删再建）/ **InPlaceRestart**（健康 Pod 原地重启 + 失败 Pod 重建）。规避：写 yaml 时认 `failurePolicy.restartStrategy` 这条路径；InPlaceRestart 受同名 feature gate 约束（alpha，默认关），且 webhook 强制子 Job `backoffLimit` 取最大值——它假设「Job 永不失败」，失败时回落 Recreate 语义（`jobset_types.go` L547-570 逐字）。
+> **坑**（restartStrategy 字段路径，勿误植）：JobSet **没有顶层 `restartPolicy` 字段**。触发条件：照搬 Deployment/Job 的写法或旧版教程；现象：重启策略写在 `spec.failurePolicy.restartStrategy`，枚举三档 **Recreate**（默认，删一个建一个）/ **BlockingRecreate**（先全删再建）/ **InPlaceRestart**（健康 Pod 原地重启 + 失败 Pod 重建）。规避：写 yaml 时认 `failurePolicy.restartStrategy` 这条路径；InPlaceRestart 受同名 feature gate 约束（alpha，默认关），且 webhook 强制子 Job `backoffLimit` 取最大值——它假设「Job 永不失败」，失败时回落 Recreate 语义（`jobset_types.go` L547-570 逐字）。
 
 三档 restartStrategy 的差别是重建的时序与范围，不是「重不重启」。Recreate 逐个删建，旧 Pod 与新 Pod 可能短暂共存；BlockingRecreate 保证旧一代全删干净才建新一代，避免两代 Pod 抢同一份资源；InPlaceRestart 只重启容器进程、不删健康 Pod，省掉 Pod 生命周期段（这一段值多少时间，3.2 §4 有账）。
 
