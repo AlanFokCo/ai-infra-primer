@@ -16,7 +16,7 @@ head Pod 里的 GCS 进程崩了，worker Pod 上正在跑的 actor 会不会被
 | 节点几何 | 8×H100 SXM 80 GB（recap cluster 1.1 / gpu 11.1，硬件几何不重推）；对照 CPU 节点 96 core | cluster 1.1 §5；CPU 数值教学假设 |
 | 池规模 | $n_{\mathrm{node}} = 4$、 $n_{\mathrm{GPU}} = 32$（同构，每节点 8 卡）；PG/autoscaler 例在此池上代入 | 本章 §5/§6，教学构造 |
 
-符号声明（cluster spec §4.3）： $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $A_{\mathrm{gpu}}$ = 单节点 allocatable GPU 计数（recap cluster 1.1 式 (1)，健康通告设备数）； $b$ = placement group 的 bundle 数； $g$ = 单 bundle 的 GPU 需求量； $D$ = pending 资源需求（GPU 数）； $r$ = workerGroup 当前 replicas； $g_{\mathrm{pod}}$ = 单 worker Pod 提供的 GPU 数。 $n$ 专归 rank 数（4.2/4.3 用），本章不占用； $N$（参数量）、 $B$（batch）、 $T$（序列长）、 $\rho$（排队利用率）、 $u_{\mathrm{GPU}}$（GPU 利用率）本章均不占用；bytes 不占字母。
+符号声明（cluster spec §4.3）： $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $A_{\mathrm{gpu}}$ = 单节点 allocatable GPU 计数（recap cluster 1.1 式 (1)，健康通告设备数）； $F_{\mathrm{gpu}}$ = 单节点空闲 GPU 数（ $= A_{\mathrm{gpu}} - U_{\mathrm{used}}$）； $U_{\mathrm{used}}$ = 节点已被其他 actor/PG 预留的 GPU 数； $b$ = placement group 的 bundle 数； $g$ = 单 bundle 的 GPU 需求量； $D$ = pending 资源需求（GPU 数）； $r$ = workerGroup 当前 replicas； $g_{\mathrm{pod}}$ = 单 worker Pod 提供的 GPU 数。 $n$ 专归 rank 数（4.2/4.3 用），本章不占用； $N$（参数量）、 $B$（batch）、 $T$（序列长）、 $\rho$（排队利用率）、 $u_{\mathrm{GPU}}$（GPU 利用率）本章均不占用；bytes 不占字母。
 
 **边界声明**：Ray task/actor/object store 的通用原理不展开（读者已会，§2 最小 recap）；RL 四模型/两引擎/weight sync 数学归 training 8.5（4.2 recap）；rollout 引擎 sleep/wake 归 inference 9.3（4.2 recap）；NVLink 域/NCCL 硬件机制归 gpu 7.x/8.x（本章 §5 topology_strategy 只 recap 域事实）；gang 死锁构造与原子准入不变式归 cluster 2.1（本章 recap 不重推）；Kueue 配额/cohort 借用归 cluster 2.2（本章只讲 Ray 集成）。代码 scope：配置级（RayCluster/RayJob yaml / placement group 配置 / autoscalerOptions），不做 Ray core 模块走读。测量口径：本机 macOS 无 K8S 集群与 GPU，本章数值全部为官方披露（[C] 标注）或显式标注的教学假设，全部数值账经独立 Python 重算；教学配置片段一律标「教学用，非生产配置」（spec §6.2）。
 
@@ -142,15 +142,17 @@ KubeRay RayCluster 拓扑（head/worker Pod + Service 网络）
 | SPREAD | 尽量每 bundle 独立节点 | 软 | 允许节点重叠 |
 | STRICT_SPREAD | 每 bundle 必须独立节点 | 硬 | 建 PG 失败 |
 
-**命题 1**（STRICT_PACK 节点容量约束）：一个含 $b$ 个 bundle、每 bundle 需 $g$ 张 GPU 的 PG，在 STRICT_PACK 下可建，当且仅当存在某节点其 allocatable GPU 满足
+**命题 1**（STRICT_PACK 节点容量约束）：一个含 $b$ 个 bundle、每 bundle 需 $g$ 张 GPU 的 PG，在 STRICT_PACK 下可建，当且仅当存在某节点其**空闲** GPU 数 $F_{\mathrm{gpu}}$ 满足
 
 $$
-b \cdot g \le A_{\mathrm{gpu}} \qquad (1)
+b \cdot g \le F_{\mathrm{gpu}} \qquad (1)
 $$
 
-**证明**（路线：STRICT_PACK 定义 → 同节点资源叠加 → 原子性，三步）：其一，STRICT_PACK 要求全部 $b$ 个 bundle 落在同一节点（策略定义）；其二，同节点上 $b$ 个 bundle 各预留 $g$ 张 GPU，共需 $b \cdot g$ 张，节点能容纳当且仅当 $b \cdot g \le A_{\mathrm{gpu}}$（allocatable = 健康通告设备数，recap cluster 1.1 式 (1)）；其三，PG 原子创建——不存在满足式 (1) 的节点时，整个 PG pending、不预留任何资源（原子性）。三步合并即充要条件。∎
+**符号**： $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} - U_{\mathrm{used}}$ = 节点空闲 GPU 数； $A_{\mathrm{gpu}}$ = allocatable 健康通告设备数（recap cluster 1.1 式 (1)）； $U_{\mathrm{used}}$ = 该节点已被其他 actor/PG 预留的 GPU 数（口径：Ray 逻辑资源预留，§4；空节点 $U_{\mathrm{used}} = 0$、 $F_{\mathrm{gpu}} = A_{\mathrm{gpu}}$）。**证明**（路线：STRICT_PACK 定义 → 同节点资源叠加 → 原子性，三步）：其一，STRICT_PACK 要求全部 $b$ 个 bundle 落在同一节点（策略定义）；其二，同节点上 $b$ 个 bundle 各预留 $g$ 张 GPU，共需 $b \cdot g$ 张，节点能容纳当且仅当 $b \cdot g \le F_{\mathrm{gpu}}$——**判据用空闲数而非总设备数 $A_{\mathrm{gpu}}$**，已预留的卡不能再被新 PG 预留；其三，PG 原子创建——不存在满足式 (1) 的节点时，整个 PG pending、不预留任何资源（原子性）。三步合并即充要条件。∎
 
-代入章脊（ $A_{\mathrm{gpu}} = 8$）： $b = 8$、 $g = 1$ → $8 \times 1 = 8 \le 8$ ✓，一个 PG 恰好占满一节点——**这正是 verl 的「每节点一个 PG」放置**（4.2：`get_placement_groups` 按 `process_on_nodes` 每节点展开一个 STRICT_PACK PG）。 $b = 16$、 $g = 1$ → $16 > 8$ ✗，STRICT_PACK 建不出（须跨 2 节点，但硬约束禁止）；改 PACK（软）则 16 个 bundle 散到 2 节点——**这正是 OpenRLHF 整角色组一个 PACK PG 的放置**（4.2：`launcher.py` strategy=PACK）。两框架默认策略不同，建出的拓扑 locality 不同：verl 硬保节点内（rank↔节点对齐），OpenRLHF 允许跨节点散开。
+代入章脊（空节点， $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} = 8$）： $b = 8$、 $g = 1$ → $8 \times 1 = 8 \le 8$ ✓，一个 PG 恰好占满一节点——**这正是 verl 的「每节点一个 PG」放置**（4.2：`get_placement_groups` 按 `process_on_nodes` 每节点展开一个 STRICT_PACK PG）。 $b = 16$、 $g = 1$ → $16 > 8$ ✗，STRICT_PACK 建不出（须跨 2 节点，但硬约束禁止）；改 PACK（软）则 16 个 bundle 散到 2 节点——**这正是 OpenRLHF 整角色组一个 PACK PG 的放置**（4.2：`launcher.py` strategy=PACK）。两框架默认策略不同，建出的拓扑 locality 不同：verl 硬保节点内（rank↔节点对齐），OpenRLHF 允许跨节点散开。
+
+> **坑**：用总设备数 $A_{\mathrm{gpu}}$ 而非空闲数 $F_{\mathrm{gpu}}$ 判可建。触发条件：节点 allocatable=8 但已被其他 actor/PG 占 6 卡（ $F_{\mathrm{gpu}} = 8 - 6 = 2$），建 $b = 8, g = 1$ 的 PG；现象： $8 \le A_{\mathrm{gpu}} = 8$ 看似满足，但 $8 > F_{\mathrm{gpu}} = 2$，PG 实际 pending 建不出——iff 的充分性在占用节点失效。规避：判据一律用空闲数 $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} - U_{\mathrm{used}}$（式 (1)）；verl 每节点一 PG 的放置隐含「该节点 GPU 尚未被其他池预留」前提（§3 ResourcePoolManager 池间互斥）。
 
 > **坑**：以为 PG bundle 序 = 物理 GPU rank 序。触发条件：按 bundle index 推断 NVLink 亲和；现象：placement-group 页 Note 逐字「adjacent bundles don't necessarily map to adjacent physical GPUs」——相邻 bundle 未必映射到相邻物理 GPU。规避：节点内 GPU 拓扑亲和须另靠拓扑标签（下文 topology_strategy）或框架自排（verl 按 node IP 排序 PG，4.2），不能假设 bundle 序携带物理 rank 信息。
 
@@ -228,7 +230,7 @@ Ray PG 已经是 gang（§5），为什么还要 Kueue？因为两层 gang 管�
 | head Service `<name>-head-svc` ClusterIP；端口 gcs 6379/dashboard 8265/client 10001；worker 经 Service DNS 连 head | §4 表 + 图 | §4 |
 | Ray 逻辑资源 float/分数（精度 0.0001）/CUDA_VISIBLE_DEVICES GPU 隔离/无 CPU 隔离；K8S extended resource 整数/requests=limits；KubeRay 翻译 Pod 资源→Ray 逻辑量 | §4 三差异 | §4、练习 1 |
 | PG bundle 须单节点容纳、原子创建；STRICT_PACK 硬/PACK 软（默认）/SPREAD 软/STRICT_SPREAD 硬 | §5 表 | §5 |
-| STRICT_PACK 可建当且仅当 ∃ 节点 $b \cdot g \le A_{\mathrm{gpu}}$；8 bundle×1 GPU 占满 8 卡节点（verl），16 bundle 须 PACK 散 2 节点（OpenRLHF） | 式 (1)、命题 1 | §5、练习 2 |
+| STRICT_PACK 可建当且仅当 ∃ 节点 $b \cdot g \le F_{\mathrm{gpu}}$（空闲数 = allocatable − 已占，非总设备数）；空节点 8 bundle×1 GPU 占满 8 卡（verl），16 bundle 须 PACK 散 2 节点（OpenRLHF）；占用节点反例见坑注 | 式 (1)、命题 1 | §5、练习 2 |
 | bundle 序 ≠ 物理 GPU rank 序；多节点 GPU 域靠 topology_strategy（alpha）+ nvidia.com/gpu.clique 标签 | §5 坑注 + topology 段 | §5、2.3 |
 | autoscaler 读逻辑需求非物理利用率；改 replicas 由 operator 建 Pod；Default 目标 $r^{\ast} = \min\lbrace \max, \max\lbrace \min, r + \lceil D/g_{\mathrm{pod}} \rceil \rbrace \rbrace$ | 式 (2)、命题 2 | §6、练习 3 |
 | 三层 autoscaling（actor/node/K8S node）；upscalingMode Conservative/Default/Aggressive；idleTimeoutSeconds 默认 60；V2 alpha（Ray 2.10/KubeRay 1.4） | §6 | §6 |
@@ -241,7 +243,7 @@ Ray PG 已经是 gang（§5），为什么还要 Kueue？因为两层 gang 管�
 
 1.（计算 · [10]）逻辑资源与 extended resource 翻译（§4）。(a) 一个 `nvidia.com/gpu: 8` 的 worker Pod，KubeRay 翻译成多少逻辑 GPU？(b) 两个 `num_gpus=0.5` 的 Ray actor 能否共享一张物理 GPU？K8S Pod 请求 `nvidia.com/gpu: 0.5` 是否合法？(c) Ray 节点默认 memory 与 object_store_memory 各占可用内存的百分比，后者能否用于调度？校验：(a) 8 逻辑 GPU（§4 翻译关系）；(b) Ray 可共享（分数资源）、K8S 0.5 非法（cluster 1.1 整数约束）；(c) 70%/30%，object_store_memory 非逻辑资源不可调度（resources 页）。
 
-2.（推导 · [20]）证明命题 1（STRICT_PACK 容量约束）并代入。(a) 从 STRICT_PACK 定义与 PG 原子性推出式 (1) 的充要条件；(b) 章脊 $A_{\mathrm{gpu}} = 8$ 下，判断 $b = 8, g = 1$ 与 $b = 16, g = 1$ 各能否 STRICT_PACK 建出；(c) 给边界反例： $b = 4, g = 3$ 能否建出，为什么；(d) 说明改 PACK 后 (b) 的 16 bundle 如何放置。校验：(b) 8✓/16✗（式 (1)）；(c) $4 \times 3 = 12 > 8$ ✗；(d) PACK 软约束散 2 节点（§5）；与 verl 每节点 PG / OpenRLHF 整组 PACK 对照（4.2）。
+2.（推导 · [20]）证明命题 1（STRICT_PACK 容量约束，空闲口径）并代入。(a) 从 STRICT_PACK 定义与 PG 原子性推出式 (1) 的充要条件，说明为什么判据用空闲数 $F_{\mathrm{gpu}}$ 而非总设备数 $A_{\mathrm{gpu}}$；(b) 空节点 $F_{\mathrm{gpu}} = A_{\mathrm{gpu}} = 8$ 下，判断 $b = 8, g = 1$ 与 $b = 16, g = 1$ 各能否建出；(c) 占用节点反例： $A_{\mathrm{gpu}} = 8$、 $U_{\mathrm{used}} = 6$（ $F_{\mathrm{gpu}} = 2$）， $b = 8, g = 1$ 用总设备数判与用空闲数判各得什么结论、哪个对；(d) 边界反例 $b = 4, g = 3$ 能否建出；(e) 改 PACK 后 (b) 的 16 bundle 如何放置。校验：(b) 8✓/16✗（式 (1)）；(c) 总设备数 $8 \le 8$ 误判可建、空闲数 $8 > 2$ 正确判不可建（§5 坑注）；(d) $4 \times 3 = 12 > 8$ ✗；(e) PACK 软约束散 2 节点（§5）；与 verl 每节点 PG / OpenRLHF 整组 PACK 对照（4.2）。
 
 3.（计算 · [20]）autoscaler 伸缩决策（式 (2)）。章脊 $g_{\mathrm{pod}} = 8$、bounds $[0, 10]$、 $r = 0$。先写出你对 (b) 的预测再算。(a) $D = 16$ 时目标 replicas；(b) $D = 100$ 时目标 replicas 与仍 pending 的 GPU 数；(c) 若 upscalingMode=Conservative 且当前已连接 worker Pod 为 0，扩容受什么限制；(d) 区分 RayJob spec `backoffLimit` 与 `submitterConfig.backoffLimit` 的默认值与语义。校验：(a) 2；(b) $r^{\ast} = 10$（80 卡）、余 20 卡 pending（maxReplicas 截断）；(c) Conservative pending Pod ≤ 已连接 Pod（§6）；(d) spec 默认 0/每次新建集群，submitterConfig 默认 2/提交重试（§3 坑注）。
 

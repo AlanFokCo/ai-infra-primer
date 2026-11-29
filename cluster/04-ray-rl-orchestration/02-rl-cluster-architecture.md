@@ -1,6 +1,6 @@
 # 4.2 RL 集群架构（RL Cluster Architecture）
 
-> 四个模型、两套引擎、一条每轮必走的权重同步边（training 8.5 已算清），落到机群上该怎么放？rollout 与训练共卡还是分卡，判据是什么？reward 模型与 replay buffer 该作为什么组件存在？本章交付 RL 集群的平台增量：组件拓扑（rollout pool / train pool / reward service / replay buffer 作为 Ray actor 或服务）、verl 的 RayResourcePool + placement_group 集群放置、colocate vs 分离的部署形态与放置决策、控制面/数据面联动、experience 数据流的带宽/延迟账，以及 KubeRay RayJob 部署 RL 作业的编排模式 | 前置：4.1（KubeRay 四 CRD / PG 四策略 / Ray 逻辑资源）、training 8.5（四模型显存账 / 两引擎 / weight sync resharding / hybrid 控制模型，recap 不重推）、inference 9.3（sleep/wake / colocate 判据命题 1，recap 不重推）；下游 4.3（weight sync 与异步 RL 编排）、4.4（RL 数据管线与 reward 服务） | 锚点：[Sheng et al., 2024](../references.md)（HybridFlow，arXiv:2409.19256，[A]）、[verl, repo](../references.md)（教学参照·官方实现，verl-project/verl v0.9.1）、[verl, docs](../references.md)（[C] 官方规格披露·一手权威）、[OpenRLHF, repo](../references.md)（教学参照·官方实现，v0.12.0）、[Hu et al., 2024](../references.md)（OpenRLHF，arXiv:2405.11143，[A]）、[KubeRay, repo](../references.md)（教学参照，v1.8.0）——repo@tag 与 docs 2026-11-29 一手核实（r4 报告 file:line 锚点）
+> 四个模型、两套引擎、一条每轮必走的权重同步边（training 8.5 已算清），落到机群上该怎么放？rollout 与训练共卡还是分卡，判据是什么？reward 模型与 replay buffer 该作为什么组件存在？本章交付 RL 集群的平台增量：组件拓扑（rollout pool / train pool / reward service / replay buffer 作为 Ray actor 或服务）、verl 的 RayResourcePool + placement_group 集群放置、colocate vs 分离的部署形态与放置决策、控制面/数据面联动、experience 数据流的带宽/延迟账，以及 KubeRay RayJob 部署 RL 作业的编排模式 | 前置：4.1（KubeRay 四 CRD / PG 四策略 / Ray 逻辑资源）、training 8.5（四模型显存账 / 两引擎 / weight sync resharding / hybrid 控制模型，recap 不重推）、inference 9.3（sleep/wake / colocate 判据命题 1，recap 不重推）；下游 4.3（weight sync 与异步 RL 编排）、4.4（RL 数据管线与 reward 服务） | 锚点：[Sheng et al., 2024](../references.md)（HybridFlow，arXiv:2409.19256，[A]）、[verl, repo](../references.md)（教学参照·官方实现，verl-project/verl v0.9.1）、[verl, docs](../references.md)（[C] 官方规格披露·一手权威）、[OpenRLHF, repo](../references.md)（教学参照·官方实现，v0.12.0）、[Hu et al., 2024](../references.md)（OpenRLHF，arXiv:2405.11143，[A]）、[KubeRay, repo](../references.md)（教学参照，v1.8.0）——repo@tag 与 docs 2026-11-29 一手核实（file:line 锚点 pin verl v0.9.1 / OpenRLHF v0.12.0）
 
 ## 1. recap 边界与本章口径
 
@@ -59,7 +59,7 @@ RL 集群组件拓扑（分离部署形态；共卡形态见 §4）
 
 ## 3. verl 集群放置：RayResourcePool + placement_group
 
-verl 怎么把「角色→资源池→物理卡」这条链落到 Ray 上？答案是 **RayResourcePool + `ray.util.placement_group`**（[verl, repo](../references.md)，教学参照，v0.9.1 `verl/single_controller/ray/base.py`；**无 RayPlacementGroup 类**，r4/spec B-S3 纠正）。所谓 ResourcePool，是指把一组进程绑定到一组预留资源的抽象；verl 用 Ray PG 实现资源预留，用 RayResourcePool 管理进程到 bundle 的映射。
+verl 怎么把「角色→资源池→物理卡」这条链落到 Ray 上？答案是 **RayResourcePool + `ray.util.placement_group`**（[verl, repo](../references.md)，教学参照，v0.9.1 `verl/single_controller/ray/base.py`；**无 RayPlacementGroup 类**，v0.9.1 全树核实）。所谓 ResourcePool，是指把一组进程绑定到一组预留资源的抽象；verl 用 Ray PG 实现资源预留，用 RayResourcePool 管理进程到 bundle 的映射。
 
 **放置链逐层**（file:line pin v0.9.1）：
 
@@ -78,8 +78,9 @@ bundle 的资源语义是关键增量：`{"CPU": max_colocate_count, "GPU": 1}` 
 
 ```python
 # verl resource_pool_spec：global_pool 每节点 8 进程，reward 独立池
+# 池间预留互斥（一节点只属一个池）：global 3 节点 + reward 1 节点 = 章脊 4 节点 32 卡
 resource_pool_spec = {
-    "global_pool": [8, 8, 8, 8],   # 4 节点 × 8 GPU，actor/critic/ref/rollout 共卡
+    "global_pool": [8, 8, 8],      # 3 节点 × 8 GPU，actor/critic/ref/rollout 共卡
     "reward_pool": [8],            # reward 独立 1 节点（enable_resource_pool=True）
 }
 mapping = {
@@ -90,13 +91,13 @@ mapping = {
 # 每节点一个 STRICT_PACK PG，bundle={"CPU":3,"GPU":1}（max_colocate_count=3）
 ```
 
-> **坑**：以为存在 RayPlacementGroup 类。触发条件：按旧材料写 `RayPlacementGroup`；现象：verl v0.9.1 全树无此类，实际是 RayResourcePool + `ray.util.placement_group`。规避：放置原语以 `single_controller/ray/base.py` 的 RayResourcePool/get_placement_groups 为准（r4/spec B-S3 纠正）。
+> **坑**：以为存在 RayPlacementGroup 类。触发条件：按旧材料写 `RayPlacementGroup`；现象：verl v0.9.1 全树无此类，实际是 RayResourcePool + `ray.util.placement_group`。规避：放置原语以 `single_controller/ray/base.py` 的 RayResourcePool/get_placement_groups 为准（v0.9.1 全树无 RayPlacementGroup 类）。
 
 > **提点**：rollout 最后 init（ray_trainer 页注释逐字「so that vllm can have a better estimation of kv cache memory」）——共卡下 KV 池估计依赖训练侧先占位。放置顺序也是资源账的一部分：先让训练引擎占住显存，推理引擎再估剩余 KV 池，避免高估。
 
 ## 4. colocate vs 分离：部署形态与集群放置决策
 
-共卡和分卡各有哪些形态？verl 同一框架内就有五档放置谱系（[verl, docs](../references.md)，[C]，v1_async_trainer / fully_async / one_step_off 页；r4 §2.3）：
+共卡和分卡各有哪些形态？verl 同一框架内就有五档放置谱系（[verl, docs](../references.md)，[C]，v1_async_trainer / fully_async / one_step_off 页）：
 
 | 档 | 形态 | 同步/异步 | 权重同步后端 | 版本口径 |
 | --- | --- | --- | --- | --- |
@@ -136,7 +137,9 @@ $$
 
 代入章脊（ $n_{\mathrm{prompt}} = 512$、 $G = 8$、 $`\bar{L}_{\mathrm{out}} = 4096`$、 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B、 $T_{\mathrm{iter}} \approx T_{\mathrm{roll}} = 83.9$ s，recap inference 9.3 §7）：每轮 token 数 $512 \times 8 \times 4096 = 1.678 \times 10^{7}$，experience 体积 $1.678 \times 10^{7} \times 9 \approx 1.51 \times 10^{8}$ B ≈ 151 MB； $`\mathrm{BW}_{\mathrm{exp}} = 151\ \mathrm{MB} / 83.9\ \mathrm{s} \approx 1.8`$ MB/s。对照链路（HybridFlow 测试床口径）：节点内 NVLink 600 GB/s = $6 \times 10^{5}$ MB/s、节点间 25 GB/s = $2.5 \times 10^{4}$ MB/s。**1.8 MB/s 比最慢链路还低约 4 个数量级**——experience 数据流根本打不满链路。
 
-那瓶颈在哪？两处。其一，**driver 聚合内存**：v0 sync 把整批 DataProto 存在 driver 进程内存（r4 §6.1），所有 experience 过 driver 一手，规模一大 driver 内存吃紧。其二，**往返延迟**：single-controller 每阶段 dispatch/collect 一次 RPC 往返，阶段数 × 单次延迟构成控制开销（控制模型机制归 training 8.5 §6，本章只登记数据流后果）。这两处都不是带宽问题，是**聚合点与延迟**问题——正是控制面/数据面分离的动机：把 experience 数据面从 driver 卸载到分布式 CPU 存储（TransferQueue，tag→meta server / value→storage units，4.4 详展），driver 只管控制消息。
+> **口径注**（跨章互注）：本章 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B 为 experience **最小载荷**口径（response_ids 4 + rollout_log_probs 4 + response_mask 1）；4.4 §3.1 数据管线账用 $b_{\mathrm{tok}} = 12$ B（在此基础上加元数据 / 其他 3 B）。差异源于计入字段集不同——本章算组件间搬运的最小载荷下界，4.4 算含元数据的完整 buffer 载荷；两章各自章首声明，「文本 RL 数据面非带宽瓶颈」的结论一致，不互推。
+
+那瓶颈在哪？两处。其一，**driver 聚合内存**：v0 sync 把整批 DataProto 存在 driver 进程内存（[verl, docs](../references.md)，[C]，hybrid_flow 页），所有 experience 过 driver 一手，规模一大 driver 内存吃紧。其二，**往返延迟**：single-controller 每阶段 dispatch/collect 一次 RPC 往返，阶段数 × 单次延迟构成控制开销（控制模型机制归 training 8.5 §6，本章只登记数据流后果）。这两处都不是带宽问题，是**聚合点与延迟**问题——正是控制面/数据面分离的动机：把 experience 数据面从 driver 卸载到分布式 CPU 存储（TransferQueue，tag→meta server / value→storage units，4.4 详展），driver 只管控制消息。
 
 buffer 载体的拓扑级对照（存储内部归 4.4）：
 
@@ -159,7 +162,7 @@ reward 该共卡还是独立服务？verl 给两种放置（[verl, docs](../refe
 
 ## 7. KubeRay RayJob 部署 RL 作业：编排模式
 
-RL 框架自带 K8S 部署模板吗？**三框架均无原生 KubeRay manifest**（r4 §2.9/§3.5/§7.2 全仓 grep 核实）：verl 官方 K8S 路径是 **SkyPilot on K8S**（`skypilot[kubernetes]`，`sky launch verl-ppo.yaml`）+ **CI 用 KubeRay RayJob**（`.github/workflows/nightly_ascend_multinode.yml` 的 RayJob submitter）；OpenRLHF 官方多节点是 **SLURM**（srun + pyxis 容器，repo/docs 零 K8S 命中）；AReaL `scheduler.type=ray` 可跑在任意 Ray 集群（含 KubeRay 起的），论文口径是 SLURM。
+RL 框架自带 K8S 部署模板吗？**三框架均无原生 KubeRay manifest**（verl v0.9.1 / OpenRLHF v0.12.0 / AReaL v2.1.1 全仓 grep 核实）：verl 官方 K8S 路径是 **SkyPilot on K8S**（`skypilot[kubernetes]`，`sky launch verl-ppo.yaml`）+ **CI 用 KubeRay RayJob**（`.github/workflows/nightly_ascend_multinode.yml` 的 RayJob submitter）；OpenRLHF 官方多节点是 **SLURM**（srun + pyxis 容器，repo/docs 零 K8S 命中）；AReaL `scheduler.type=ray` 可跑在任意 Ray 集群（含 KubeRay 起的），论文口径是 SLURM。
 
 **编排模式结论**：RL 框架普遍**只到 Ray 层**，K8S 承载经 KubeRay（RayCluster/RayJob）或 SkyPilot 间接完成，框架自身不感知 K8S。「RL 集群上 K8S」= 两层调度叠加：**K8S/Kueue 管 Pod 准入与配额（4.1 §8），Ray PG 管 bundle 原子预留与角色放置（§3）**。
 
@@ -196,7 +199,7 @@ spec:
               limits: {nvidia.com/gpu: 8}
 ```
 
-> **坑**：以为 RL 框架有开箱即用的 KubeRay helm chart。触发条件：找 verl/OpenRLHF 的官方 K8S 模板；现象：verl 只有 SkyPilot 示例 + CI RayJob，OpenRLHF 只有 SLURM 脚本。规避：K8S 承载须自己写 RayCluster/RayJob CRD（本节映射），或用 SkyPilot 间接起 Ray 集群；框架本身不感知 K8S（r4 §7.2）。
+> **坑**：以为 RL 框架有开箱即用的 KubeRay helm chart。触发条件：找 verl/OpenRLHF 的官方 K8S 模板；现象：verl 只有 SkyPilot 示例 + CI RayJob，OpenRLHF 只有 SLURM 脚本。规避：K8S 承载须自己写 RayCluster/RayJob CRD（本节映射），或用 SkyPilot 间接起 Ray 集群；框架本身不感知 K8S（verl multinode 页 / OpenRLHF multi-node 页）。
 
 ## 总结
 
@@ -220,14 +223,14 @@ spec:
 
 3.（推导 · [30]）证明命题 2（experience 带宽需求上界）并扩展。(a) 从每轮 token 数与每 token 字节推出式 (1)；(b) 代入章脊算 $`\mathrm{BW}_{\mathrm{exp}}`$ 并与 600 GB/s / 25 GB/s 比较，给出数量级差；(c) 若 $n_{\mathrm{prompt}}$ 与 $`\bar{L}_{\mathrm{out}}`$ 各翻倍， $`\mathrm{BW}_{\mathrm{exp}}`$ 如何变，是否仍远低于链路；(d) 论证为什么瓶颈是 driver 聚合内存与往返延迟而非带宽，并指出控制面/数据面分离如何缓解。校验：(b) ≈ 1.8 MB/s，比 25 GB/s 低约 4 个数量级（式 (1)）；(c) 翻 4 倍 ≈ 7.2 MB/s 仍 ≪ 链路；(d) 与 §5 两处瓶颈一致，TransferQueue 卸载数据面（4.4）。
 
-4.（代码 · [30]）KubeRay RayJob 部署映射（§7）。给定教学 RayJob 片段：(a) 指出 entrypoint/runtimeEnvYAML/entrypointNumCpus 各映射 verl 工作流的什么；(b) 为什么 head `num-cpus:"0"`、driver 不占 GPU；(c) `kueue.x-k8s.io/queue-name` label 触发哪层调度、与 Ray PG 放置如何分工；(d) 先预测再核对：verl/OpenRLHF 是否有原生 KubeRay helm chart，官方 K8S 路径各是什么。校验：(a) entrypoint=main_ppo、runtimeEnv=working_dir/pip、entrypointNumCpus=driver 资源（§7）；(b) head 不跑 actor（4.1 §7）、main_task 不调度到 head（hybrid_flow 页）；(c) Kueue 准入整集群 Pod + Ray PG 原子预留 bundle（4.1 §8）；(d) 无原生 chart，verl=SkyPilot+CI RayJob / OpenRLHF=SLURM（r4 §7.2）。
+4.（代码 · [30]）KubeRay RayJob 部署映射（§7）。给定教学 RayJob 片段：(a) 指出 entrypoint/runtimeEnvYAML/entrypointNumCpus 各映射 verl 工作流的什么；(b) 为什么 head `num-cpus:"0"`、driver 不占 GPU；(c) `kueue.x-k8s.io/queue-name` label 触发哪层调度、与 Ray PG 放置如何分工；(d) 先预测再核对：verl/OpenRLHF 是否有原生 KubeRay helm chart，官方 K8S 路径各是什么。校验：(a) entrypoint=main_ppo、runtimeEnv=working_dir/pip、entrypointNumCpus=driver 资源（§7）；(b) head 不跑 actor（4.1 §7）、main_task 不调度到 head（hybrid_flow 页）；(c) Kueue 准入整集群 Pod + Ray PG 原子预留 bundle（4.1 §8）；(d) 无原生 chart，verl=SkyPilot+CI RayJob / OpenRLHF=SLURM（verl multinode 页 / OpenRLHF multi-node 页）。
 
 ## 参考
 
 - [Sheng et al., 2024](../references.md)：HybridFlow: A Flexible and Efficient RLHF Framework（key: hybridflow），arXiv:2409.19256，[A]，2026-11-29 核实——single-controller/multi-controller hybrid 控制模型（recap，模块走读归 training 8.5 §6）、3D-HybridEngine 零冗余（recap training 8.5 §4）、测试床带宽两档（600 GB/s / 25 GB/s）；cluster 锚编排侧（§1/§4/§5）
-- [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo），教学参照·官方实现，tag 1876b06d，2026-11-29 核实（r4 file:line）——single_controller/ray/base.py RayResourcePool L113 / get_placement_groups L131（STRICT_PACK 默认、bundle {CPU:max_colocate_count,GPU:1} L146-148、每节点一 PG L151、IP 排序 L162）/ ResourcePoolManager L185（max_colocate_count=3 L192）/ _check_resource_available L226 / create_colocated_worker_cls L984 WorkerDict / spawn L714 / RayClassWithInitArgs L369（PlacementGroupSchedulingStrategy L398）；无 RayPlacementGroup 类；无原生 KubeRay manifest（SkyPilot + CI RayJob）（§3/§7）
+- [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo），教学参照·官方实现，tag 1876b06d，2026-11-29 核实（file:line pin v0.9.1 tarball）——single_controller/ray/base.py RayResourcePool L113 / get_placement_groups L131（STRICT_PACK 默认、bundle {CPU:max_colocate_count,GPU:1} L146-148、每节点一 PG L151、IP 排序 L162）/ ResourcePoolManager L185（max_colocate_count=3 L192）/ _check_resource_available L226 / create_colocated_worker_cls L984 WorkerDict / spawn L714 / RayClassWithInitArgs L369（PlacementGroupSchedulingStrategy L398）；无 RayPlacementGroup 类；无原生 KubeRay manifest（SkyPilot + CI RayJob）（§3/§7）
 - [verl, docs](../references.md)：verl 官方 docs（key: verl-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——hybrid_flow 两层 dataflow / 三 WorkerGroup / main_task 不调度到 head；v1_async_trainer 三模式 + 官方基准 sync 22.79 h / colocate_async 14.72 h / separate_async 14.10 h；reward_loop colocate 默认 / standalone 流式 + reward router；agent_loop wake/sleep；fully_async/one_step_off HEAD 迁 verl-recipe（pin v0.9.1）（§2/§4/§6）
-- [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo），教学参照·官方实现，2026-11-27，2026-11-29 核实（r4 file:line）——launcher.py L240/L251 strategy=PACK 软 + 分数 GPU num_gpus_per_actor=0.25；Distributed/Hybrid Engine 两档；NaiveReplayBuffer cpu_offload 默认；无原生 K8S/KubeRay（SLURM srun+pyxis）（§3/§4/§5/§7）
+- [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo），教学参照·官方实现，2026-11-27，2026-11-29 核实（file:line pin v0.12.0 tarball）——launcher.py L240/L251 strategy=PACK 软 + 分数 GPU num_gpus_per_actor=0.25；Distributed/Hybrid Engine 两档；NaiveReplayBuffer cpu_offload 默认；无原生 K8S/KubeRay（SLURM srun+pyxis）（§3/§4/§5/§7）
 - [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework（key: openrlhf），arXiv:2405.11143，[A]，2026-11-29 核实——分卡放置立场（70B+）、生成阶段 ~80% 墙钟时间（recap training 8.5 §1/§7）（§4）
 - [KubeRay, repo](../references.md)：kuberay-project/kuberay v1.8.0（key: kuberay-repo），教学参照·官方实现，2026-11-29 核实——RayJob submitter 包装 ray job submit、Kueue 原生支持（§7，详 4.1）
 - training 8.5（§2 四模型显存账 / §3 两引擎 / §4 weight sync resharding / §6 hybrid 控制模型模块走读 / §7 OpenRLHF 对照 / 练习 4 共卡分卡框架）、inference 9.3（§2 sleep/wake / §4 colocate 判据命题 1 $2r \lt s$ / §7 rollout 吞吐账）：纯文字 recap 指引，不重推、不重做模块走读（§1/§4/§5）
