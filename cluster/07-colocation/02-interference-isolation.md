@@ -16,7 +16,7 @@
 | 隔离旋钮 | CAT：BE way 数 $w_{\mathrm{BE}}$（在线 $w_{\mathrm{on}} = 16 - w_{\mathrm{BE}}$）；MBA：BE 节流比例 $f_{\mathrm{MBA}}$；CPU suppress 阈值 $\mathrm{thr}$ = 0.65 | Koordinator 默认 BE catRangeEndPercent 30 / cpuSuppressThresholdPercent 65（§3/§6） |
 | 官方披露数字 | memory QoS redis 51.32→47.25 ms / 149.0→161.9 MB/s；Performance Collector RSS 341→366 MiB；C-Koordinator 干扰预测 >90.3% / RT 改善 16.7-36.1% | §6/§8 标口径 |
 
-符号声明（spec §4.3）： $W_{\mathrm{LLC}}$ = LLC 总 way 数（16）； $w_{\mathrm{on}}$ / $w_{\mathrm{BE}}$ = 在线 / BE 分得 way 数； $\ell_{\mathrm{way}}$ = 每 way 容量（1 MiB）； $\omega_{\mathrm{on}}$ / $\omega_{\mathrm{BE}}$ = 在线 / BE working set（MiB）； $m_{\mathrm{on}}$ / $m_{\mathrm{BE}}$ = 在线 / BE cache miss 比例（章首局部声明，0-1）； $B_{\mathrm{core}}$ = 每核最大内存带宽（GB/s， $10^9$ B/s 口径）； $B_{\mathrm{peak}}$ = 内存控制器峰值带宽； $B_{\mathrm{BE}}$ = BE 聚合带宽上限； $n_{\mathrm{on}}$ / $n_{\mathrm{BE}}$ = 在线 / BE 核数； $f_{\mathrm{MBA}}$ = MBA 节流比例（0-1，章首局部声明）； $L_{\mathrm{on}}$ / $L_0$ / $L_{\mathrm{SLO}}$ = 在线实际 / 基线 / SLO 预算延迟（ms）； $A_{\mathrm{on}}$ = 在线 SLO 达标率（0-1，章首局部声明，区别于 inference 9.1 attainment 目标 $\theta$ ）； $k$ = 延迟惩罚系数（教学假设）； $\mathrm{TP_{BE}}$ = 离线吞吐（归一化）； $C_{\mathrm{node}}$ = 节点核数； $D_{\mathrm{on}}$ = 在线 CPU 用量（核）； $\mathrm{thr}$ = CPU suppress 阈值比例。 $u_{\mathrm{GPU}}$ = GPU 利用率（§7 recap 1.2，**禁裸 $u$** ）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet 规模； $n$ 专归 rank、 $\rho$ 专归排队、 $C_{\mathrm{cap}}$ 专归在线 request 容量（7.1），本章不占用；bytes 不占字母。
+符号声明（spec §4.3）： $W_{\mathrm{LLC}}$ = LLC 总 way 数（16）； $w_{\mathrm{on}}$ / $w_{\mathrm{BE}}$ = 在线 / BE 分得 way 数； $\ell_{\mathrm{way}}$ = 每 way 容量（1 MiB）； $\omega_{\mathrm{on}}$ / $\omega_{\mathrm{BE}}$ = 在线 / BE working set（MiB）； $m_{\mathrm{on}}$ / $m_{\mathrm{BE}}$ = 在线 / BE cache miss 比例（章首局部声明，0-1）； $B_{\mathrm{core}}$ = 每核最大内存带宽（GB/s， $10^9$ B/s 口径）； $B_{\mathrm{peak}}$ = 内存控制器峰值带宽； $B_{\mathrm{BE}}$ = BE 聚合带宽上限； $n_{\mathrm{on}}$ / $n_{\mathrm{BE}}$ = 在线 / BE 核数； $f_{\mathrm{MBA}}$ = MBA 节流比例（0-1，章首局部声明）； $L_{\mathrm{on}}$ / $L_0$ / $L_{\mathrm{SLO}}$ = 在线实际 / 基线 / SLO 预算延迟（ms）； $A_{\mathrm{on}}$ = 在线 SLO 达标率（0-1，章首局部声明，区别于 inference 9.1 attainment 目标 $\theta$ ）； $k$ = 延迟惩罚系数（教学假设）； $k_{\mathrm{rep}}$ = 共享 GPU 并发 replica 数（§7 recap 1.2 的 $k$ ，区别于本章 $k$ ）； $\mathrm{TP_{BE}}$ = 离线吞吐（归一化）； $C_{\mathrm{node}}$ = 节点核数； $D_{\mathrm{on}}$ = 在线 CPU 用量（核）； $\mathrm{thr}$ = CPU suppress 阈值比例。 $u_{\mathrm{GPU}}$ = GPU 利用率（§7 recap 1.2，**禁裸 $u$** ）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet 规模； $n$ 专归 rank、 $\rho$ 专归排队、 $C_{\mathrm{cap}}$ 专归在线 request 容量（7.1），本章不占用；bytes 不占字母。
 
 **边界声明**：MIG 硬件切分（GI/CI/SM slice/memory slice）与 GPU 共享算力守恒 recap 1.2（命题 1-3）+ gpu 11.1，**不重推硬件机制**；reclaim 资源账与 QoS 五类 recap 7.1，本章只讲隔离与干扰；抢占原生机制 recap 2.2；干扰指标（CPI/PSI）的采集与 fleet 观测归 8.1，本章讲检测-抑制闭环的平台动作。代码 scope：配置级（resctrl schemata / cgroup v2 接口 / Koordinator SLO ConfigMap 片段）。测量口径：本机无 K8S 集群与 GPU，数值全部为官方披露或显式教学假设，全部数值账经独立 Python 重算；「实测」项 = 讲机制 + 引官方披露，非新跑 benchmark（spec §6.2）。教学配置一律标「教学用，非生产配置」。
 
@@ -148,7 +148,7 @@ $$
 \mathrm{TP_{BE}} = \min\left(\frac{w_{\mathrm{BE}}}{W_{\mathrm{LLC}}},\ f_{\mathrm{MBA}}\right) \cdot \mathrm{TP_{max}} \qquad (5)
 $$
 
-**命题 3**（干扰-利用率单调权衡）。在式 (3)-(5) 模型下， $A_{\mathrm{on}}$ 对 $w_{\mathrm{BE}}$ 非增、 $\mathrm{TP_{BE}}$ 对 $w_{\mathrm{BE}}$ 与 $f_{\mathrm{MBA}}$ 非减；故在线达标率与离线吞吐不可同时最大化，Pareto 前沿由 $(w_{\mathrm{BE}}, f_{\mathrm{MBA}})$ 扫出。**证明**（路线：逐链单调性，三步）：其一， $w_{\mathrm{BE}}$ 增 → $w_{\mathrm{on}} = W_{\mathrm{LLC}} - w_{\mathrm{BE}}$ 减 → 式 (3) $m_{\mathrm{on}}$ 非减 → 式 (4) $L_{\mathrm{on}}$ 非减 → $A_{\mathrm{on}}$ 非增（达标率随延迟升而降）；其二， $w_{\mathrm{BE}}$ 增 → $w_{\mathrm{BE}}/W_{\mathrm{LLC}}$ 增， $f_{\mathrm{MBA}}$ 增 → 带宽 fraction 增，式 (5) min 的两项各非减 → $\mathrm{TP_{BE}}$ 非减；其三，两者对同一旋钮 $w_{\mathrm{BE}}$ 方向相反，故任一配置若再增 $w_{\mathrm{BE}}$ 必降 $A_{\mathrm{on}}$ 、再减必降 $\mathrm{TP_{BE}}$ ，无同时改进方向，Pareto 前沿成立。∎
+**命题 3**（干扰-利用率单调权衡）。在式 (3)-(5) 模型下， $A_{\mathrm{on}}$ 对 $w_{\mathrm{BE}}$ 非增、 $\mathrm{TP_{BE}}$ 对 $w_{\mathrm{BE}}$ 与 $f_{\mathrm{MBA}}$ 非减；故在线达标率与离线吞吐不可同时最大化，Pareto 前沿由 $(w_{\mathrm{BE}}, f_{\mathrm{MBA}})$ 扫出。**证明**（路线：逐链单调性，三步）：其一， $w_{\mathrm{BE}}$ 增 → $w_{\mathrm{on}} = W_{\mathrm{LLC}} - w_{\mathrm{BE}}$ 减 → 式 (3) $m_{\mathrm{on}}$ 非减 → 式 (4) $L_{\mathrm{on}}$ 非减 → $A_{\mathrm{on}}$ 非增（达标率随延迟升而降）；其二， $w_{\mathrm{BE}}$ 增 → $w_{\mathrm{BE}}/W_{\mathrm{LLC}}$ 增， $f_{\mathrm{MBA}}$ 增 → 带宽 fraction 增，式 (5) min 的两项各非减 → $\mathrm{TP_{BE}}$ 非减；其三，两者对同一旋钮 $w_{\mathrm{BE}}$ 方向相反（ $A_{\mathrm{on}}$ 非增、 $\mathrm{TP_{BE}}$ 非减），故前沿上再增 $w_{\mathrm{BE}}$ 则 $A_{\mathrm{on}}$ 不增、再减则 $\mathrm{TP_{BE}}$ 不增，无同时改进两者的方向，Pareto 前沿成立。单调是非严格的： $w_{\mathrm{BE}} \le 7$ 平台区 $L_{\mathrm{on}} \le L_{\mathrm{SLO}}$ 、 $A_{\mathrm{on}} \equiv 1.0$ 平坦，区内 $w_{\mathrm{BE}} < 7$ 的配置被 $w_{\mathrm{BE}} = 7$ 支配（同达标率、更高离线吞吐），前沿从平台区右端 $w_{\mathrm{BE}} = 7$ 起算（full-grid 见下）。∎
 
 全数字代入（脊节点 $W_{\mathrm{LLC}}$ = 16、 $\omega_{\mathrm{on}}$ = 12 MiB、 $L_0$ = 10 ms、 $L_{\mathrm{SLO}}$ = 15 ms、 $k$ = 2、 $\mathrm{TP_{max}}$ = 100），扫四组配置：
 
@@ -159,7 +159,7 @@ $$
 | 8 | 70% | 8 | 0.333 | 16.67 | 0.900 | 50.0 |
 | 12 | 100% | 4 | 0.667 | 23.33 | 0.643 | 75.0 |
 
-逐行读账。 $w_{\mathrm{BE}}$ = 2/4 时在线 $w_{\mathrm{on}}$ = 14/12 ≥ $\omega_{\mathrm{on}}$ = 12，working set 装得下、 $m_{\mathrm{on}}$ = 0、延迟 10 ms、达标率 1.0——在线满 SLO，但离线吞吐只有 12.5/25（隔离紧、离线饿）。 $w_{\mathrm{BE}}$ = 8 时在线 $w_{\mathrm{on}}$ = 8 < 12， $m_{\mathrm{on}}$ = 1 − 8/12 = 0.333、延迟 16.67 ms > 15 预算、达标率 15/16.67 = 0.9，离线吞吐升到 50。 $w_{\mathrm{BE}}$ = 12 时在线 $w_{\mathrm{on}}$ = 4， $m_{\mathrm{on}}$ = 0.667、延迟 23.33 ms、达标率 0.643，离线吞吐 75。**在线达标率从 1.0 单调降到 0.643，离线吞吐从 12.5 单调升到 75**——命题 3 的权衡逐格兑现。工程选点：若在线 SLO 是硬约束（ $A_{\mathrm{on}}$ ≥ 0.99），只能取 $w_{\mathrm{BE}}$ ≤ 4（达标率 1.0），离线吞吐封顶 25；若在线可容忍 10% 违约（ $A_{\mathrm{on}}$ ≥ 0.9），可取 $w_{\mathrm{BE}}$ = 8、离线吞吐 50。这组数字是教学模型（min 吞吐 + 线性延迟惩罚），不是实测；实测的干扰-延迟关系由 CPI/PSI 检测（§8）标定，模型给的是结构与方向。
+逐行读账。 $w_{\mathrm{BE}}$ = 2/4 时在线 $w_{\mathrm{on}}$ = 14/12 ≥ $\omega_{\mathrm{on}}$ = 12，working set 装得下、 $m_{\mathrm{on}}$ = 0、延迟 10 ms、达标率 1.0——在线满 SLO，但离线吞吐只有 12.5/25（隔离紧、离线饿）。 $w_{\mathrm{BE}}$ = 8 时在线 $w_{\mathrm{on}}$ = 8 < 12， $m_{\mathrm{on}}$ = 1 − 8/12 = 0.333、延迟 16.67 ms > 15 预算、达标率 15/16.67 = 0.9，离线吞吐升到 50。 $w_{\mathrm{BE}}$ = 12 时在线 $w_{\mathrm{on}}$ = 4， $m_{\mathrm{on}}$ = 0.667、延迟 23.33 ms、达标率 0.643，离线吞吐 75。**在线达标率从 1.0 非增到 0.643，离线吞吐从 12.5 非减到 75**（2 → 4 达标率平坦，非严格单调）——命题 3 的权衡逐格兑现。工程选点（full-grid 扫描 $w_{\mathrm{BE}}$ = 0..16，非仅表中四网格点）： $A_{\mathrm{on}} = 1.0$ 平台一直延续到 $w_{\mathrm{BE}}$ = 7（ $w_{\mathrm{on}}$ = 9、 $m_{\mathrm{on}}$ = 0.25、 $L_{\mathrm{on}}$ = 15.0 ms 恰触预算），故在线 SLO 硬约束（ $A_{\mathrm{on}}$ ≥ 0.99）的 $w_{\mathrm{BE}}$ 上界是 **7 而非 4**，离线吞吐封顶 $\min(7/16, 1) \times 100$ = **43.75**（ $f_{\mathrm{MBA}}$ = 100%）；若在线可容忍 10% 违约（ $A_{\mathrm{on}}$ ≥ 0.9），可取 $w_{\mathrm{BE}}$ = 8（ $A_{\mathrm{on}}$ = 0.9 恰达）、离线吞吐 50。表中 {2,4,8,12} 只是示意网格点，4 → 8 之间还有 5/6/7 三个满达标点，不可从 off-grid 表格泛化「只有 ≤4 满 SLO」。这组数字是教学模型（min 吞吐 + 线性延迟惩罚），不是实测；实测的干扰-延迟关系由 CPI/PSI 检测（§8）标定，模型给的是结构与方向。
 
 两个旋钮的分工并不对称。CAT（ $w_{\mathrm{BE}}$ ）主要经 LLC 驱逐影响在线（通道 2），MBA（ $f_{\mathrm{MBA}}$ ）主要经带宽争用影响在线（通道 3）：式 (5) 的 min 模型里两者都限离线吞吐，但式 (3)-(4) 的在线链只含 $w_{\mathrm{BE}}$ （miss 率）、不含 $f_{\mathrm{MBA}}$ ——这是因为脊负载假设在线 working set 装得下时 miss 为零、在线带宽需求低，MBA 对在线的边际影响小。若在线本身带宽敏感（working set 远超 LLC、miss 率高），MBA 也会经通道 3 拖慢在线，式 (4) 须补一项带宽争用惩罚。这是教学模型的口径边界：单通道（LLC）主导时 CAT 是主旋钮，双通道（LLC + 带宽）都紧时 CAT/MBA 须共配（§4 耦合），不能只拧一个。
 
@@ -189,7 +189,7 @@ GPU 混部的干扰通道（通道 5）怎么隔离？recap 1.2 已交付的平�
 | time-slicing r=10 | 80 | $u_{\mathrm{GPU}}$ = 0.80（统计复用） | 无/无/无/无 |
 | MPS r=4 | 32 | $u_{\mathrm{GPU}}$ = 0.32 | 逻辑/有/无/无 |
 
-GPU 共享干扰的两条子通道：**SM 争用**（time-slicing 公平分每进程 $1/k$ ，1.2 命题 1 算力守恒 $`\sum_i \mathrm{TP}_i \le \mathrm{TP}_{\mathrm{solo}}`$ ）与**显存带宽争用 + 共担 fault domain**（GPU 级致命错误波及卡上全部 replica，1.2 坑注）。MIG 把这两条子通道用物理切片隔断（每 GI 独立 SM slice + memory slice + 带宽 QoS），代价是 profile 粒度搁浅（1.2 §7：MIG single 显存搁浅 24 GB/卡 = 30%）；time-slicing 不隔断，换满统计复用（利用率 0.08→0.80）。**这与 §5 的 CAT/MBA 权衡同构**：硬隔离（MIG / CAT exclusive）保确定性、代价是搁浅或离线饿；软隔离（time-slicing / CAT shareable）保利用率、代价是干扰。GPU 侧的干扰检测（DCGM SM activity / 显存带宽）归 8.1，本章登记隔离边界与权衡结构，不重推 1.2 的守恒命题。
+GPU 共享干扰的两条子通道：**SM 争用**（time-slicing 公平分每进程 $1/k_{\mathrm{rep}}$ （ $k_{\mathrm{rep}}$ = 1.2 的并发 replica 数，区别于本章延迟惩罚系数 $k$ ），1.2 命题 1 算力守恒 $`\sum_i \mathrm{TP}_i \le \mathrm{TP}_{\mathrm{solo}}`$ ）与**显存带宽争用 + 共担 fault domain**（GPU 级致命错误波及卡上全部 replica，1.2 坑注）。MIG 把这两条子通道用物理切片隔断（每 GI 独立 SM slice + memory slice + 带宽 QoS），代价是 profile 粒度搁浅（1.2 §7：MIG single 显存搁浅 24 GB/卡 = 30%）；time-slicing 不隔断，换满统计复用（利用率 0.08→0.80）。**这与 §5 的 CAT/MBA 权衡同构**：硬隔离（MIG / CAT exclusive）保确定性、代价是搁浅或离线饿；软隔离（time-slicing / CAT shareable）保利用率、代价是干扰。GPU 侧的干扰检测（DCGM SM activity / 显存带宽）归 8.1，本章登记隔离边界与权衡结构，不重推 1.2 的守恒命题。
 
 ## 8. 干扰检测-抑制闭环与 SLO 保障
 
@@ -213,7 +213,7 @@ GPU 共享干扰的两条子通道：**SM 争用**（time-slicing 公平分每�
 
 闭环本身有时延预算。检测环（CPI 每 60 s 采 10 s 窗、PSI 每 10 s）决定干扰多久被发现，决策与抑制环（Koordlet QoS Manager 周期仲裁 + cgroup/resctrl 写入）决定多久压下去。若检测周期 10 s、抑制生效秒级，则从干扰发生到在线被保护约 10 s 量级——这段时间在线延迟已尖峰，故纯反应式闭环保的是「持续干扰不累积」，不是「瞬时尖峰不发生」。C-Koordinator 的预测式抑制（>90.3% 准确率）正是把检测环从「事后测 CPI」前移到「事前预测干扰」，压缩这 10 s 暴露窗。闭环时延进 goodput 的账归 8.2，本章登记结构。
 
-**SLO 保障的结构**。混部 SLO 保障不是「在线永远满 SLO」，而是「在线 SLO 达标率 ≥ 目标，代价是离线可用资源受限」——这正是 §5 命题 3 的权衡：选 $A_{\mathrm{on}}$ 目标（如 0.99）→ 反推隔离旋钮上限（ $w_{\mathrm{BE}}$ ≤ 4）→ 离线吞吐封顶（25）。检测-抑制闭环的作用是在负载抖动时把 $A_{\mathrm{on}}$ 拉回目标（动态收紧 BE），而非静态配置一次定死。SLO 目标的容量侧（在线该 request 多少、headroom 多少）归 8.3，干扰侧（隔离旋钮与闭环）归本章，两者合起来才是完整的混部 SLO 保障。
+**SLO 保障的结构**。混部 SLO 保障不是「在线永远满 SLO」，而是「在线 SLO 达标率 ≥ 目标，代价是离线可用资源受限」——这正是 §5 命题 3 的权衡：选 $A_{\mathrm{on}}$ 目标（如 0.99）→ 反推隔离旋钮上限（ $w_{\mathrm{BE}}$ ≤ 7，full-grid §5）→ 离线吞吐封顶（43.75）。检测-抑制闭环的作用是在负载抖动时把 $A_{\mathrm{on}}$ 拉回目标（动态收紧 BE），而非静态配置一次定死。SLO 目标的容量侧（在线该 request 多少、headroom 多少）归 8.3，干扰侧（隔离旋钮与闭环）归本章，两者合起来才是完整的混部 SLO 保障。
 
 > **提点**：检测-抑制闭环与 3.4 故障检测-恢复闭环同构（检测→决策→动作→验证），但对象不同——3.4 治「硬件故障」（GPU 掉卡/XID），本章治「性能干扰」（CPI 升/PSI pressure）；前者动作是 cordon/drain/重启，后者动作是 suppress/evict/收紧 resctrl。干扰不杀节点，只压离线。
 
@@ -226,7 +226,7 @@ GPU 共享干扰的两条子通道：**SM 争用**（time-slicing 公平分每�
 | miss 率 m=max(0,1−K/ω)：BE 4/16→0.75、在线 12/12→0；CAT 少 way→miss 升→带宽需求升（非带宽隔离） | §3 miss 账 + 坑注 | §3、练习 2 |
 | MBA 节时间（每核）：B_BE=n_BE·f_MBA·B_core=8×0.5×10=40 GB/s≤100 峰值；聚合随核数线性，百分比非全局帽 | 式 (2)，命题 2 | §4、练习 3 |
 | CAT-MBA 经 miss 率耦合：CAT 定需求、MBA 定供给，少 way+高 MBA=容量受限、多 way+低 MBA=带宽受限 | §4 耦合图 + 账 | §4、练习 3 |
-| 干扰-利用率单调权衡：A_on 对 w_BE 非增、TP_BE 非减；w_BE 2/4/8/12 → A_on 1/1/0.9/0.643、TP_BE 12.5/25/50/75，无同时最大化 | 式 (3)-(5)，命题 3 | §5、练习 4 |
+| 干扰-利用率单调权衡（非严格）：A_on 对 w_BE 非增、TP_BE 非减；网格 2/4/8/12 → A_on 1/1/0.9/0.643、TP_BE 12.5/25/50/75；full-grid 硬 SLO（A_on≥0.99）w_BE≤7、TP 封顶 43.75（平台区 w_BE<7 被 7 支配） | 式 (3)-(5)，命题 3 | §5、练习 4 |
 | CPU suppress 保在线有条件：D_on≤thr·C_node 时 BE 先压（16×0.65=10.4，D_on=8→BE 2.4）；D_on>阈值则 BE 压尽仍不保在线 | 命题 4 | §6、练习 4 |
 | memory QoS：wmarkMinAdj LS/LSR −25 / BE +50；redis 51.32→47.25 ms（−7.9%）/149.0→161.9 MB/s（+8.7%）企业披露 | §6 | §6 |
 | GPU 共享干扰 recap 1.2：MIG 四重隔离（搁浅 30%）vs time-slicing 零隔离（util 0.80）；与 CAT/MBA 权衡同构 | §7 表 | §7、1.2 |
@@ -240,7 +240,7 @@ GPU 共享干扰的两条子通道：**SM 争用**（time-slicing 公平分每�
 
 3.（计算 · [30]）MBA 聚合账与 CAT-MBA 耦合（§4）：(a) B_core=10 GB/s、n_BE=8、f_MBA=0.5，由式 (2) 算 B_BE，核对 ≤B_peak=100；(b) 在线 8 核 100% 的聚合帽，两者帽和与峰值的关系（同时饱和会怎样）；(c) 若 BE 扩到 16 核、f_MBA 不变，B_BE 变多少，要守住 40 GB/s 聚合帽 f_MBA 须调到多少；(d) BE 饱和访问率折合 100 GB/s，w_BE=4（m_BE=0.75）与 w_BE=12（m_BE=0.25）时带宽需求各多少，对照 B_BE=40 判断 BE stall 在哪侧。校验：(a) 40 GB/s≤100；(b) 80 GB/s，帽和 120>100 同时饱和争用（命题 2）；(c) 16×0.5×10=80 GB/s，守 40 须 f_MBA=40/(16×10)=0.25；(d) 需求 75/25 GB/s，75>40 带宽受限 stall、25<40 容量宽松（§4 耦合账）。
 
-4.（推导 · [40]）干扰-利用率权衡与在线保护综合：(a) 证命题 3（A_on 对 w_BE 非增、TP_BE 非减、Pareto 前沿），逐链写单调性；(b) 用 §5 表论证为什么在线 SLO 硬约束（A_on≥0.99）时离线吞吐封顶 25，若容忍 10% 违约（A_on≥0.9）离线吞吐可到多少；(c) 证命题 4（CPU suppress 在线保护）并代入 C_node=16、thr=0.65、D_on=8/10/12，指出边界反例；(d) 综合：设计一个「在线 A_on≥0.99 + CPU 不超阈值」的混部配置（w_BE/f_MBA/thr），说明 §5 权衡与 §6 保护如何同时满足，若在线用量 D_on 从 8 升到 12 配置须如何变。校验：(a) 与命题 3 三步证明一致；(b) w_BE≤4→TP_BE 25，A_on≥0.9→w_BE=8→TP_BE 50（§5 表）；(c) BE 限额 2.4/0.4/0，D_on=12>10.4 边界反例（命题 4）；(d) 与 §5 选点 + §6 条件一致，D_on 升须扩容或降载（容量归 8.3）。
+4.（推导 · [40]）干扰-利用率权衡与在线保护综合：(a) 证命题 3（A_on 对 w_BE 非增、TP_BE 非减、Pareto 前沿），逐链写单调性；(b) 用 §5 full-grid 论证为什么在线 SLO 硬约束（A_on≥0.99）时 w_BE 上界是 7（非 4）、离线吞吐封顶 43.75，若容忍 10% 违约（A_on≥0.9）离线吞吐可到多少；(c) 证命题 4（CPU suppress 在线保护）并代入 C_node=16、thr=0.65、D_on=8/10/12，指出边界反例；(d) 综合：设计一个「在线 A_on≥0.99 + CPU 不超阈值」的混部配置（w_BE/f_MBA/thr），说明 §5 权衡与 §6 保护如何同时满足，若在线用量 D_on 从 8 升到 12 配置须如何变。校验：(a) 与命题 3 三步证明一致；(b) w_BE≤7→TP_BE 43.75（f_MBA=100%，full-grid Python 重算），A_on≥0.9→w_BE=8→TP_BE 50（§5）；(c) BE 限额 2.4/0.4/0，D_on=12>10.4 边界反例（命题 4）；(d) 与 §5 选点 + §6 条件一致，D_on 升须扩容或降载（容量归 8.3）。
 
 ## 参考
 
