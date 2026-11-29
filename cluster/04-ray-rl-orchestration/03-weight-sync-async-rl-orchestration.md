@@ -234,7 +234,7 @@ step switching（V1 separate_async，experimental）把 trainer 步末等样本�
 | 单发送方 rank0 跨组单点；多发送方单 rank 死只影响其 shard | 命题 1 | §3.2、练习 3 |
 | AReaL 四组件完全解耦 + interruptible generation（丢旧 KV 重算前缀，轨迹跨版本）；论文 SLURM/SGLang v0.4.6/Megatron v0.11.0/75:25/RoCE 3.2 Tbps/2.77× | 论文 §4.1/§6/§7.1；repo v2.1.1 三调度器 | §4 |
 | AReaL 2.0 四服务微服务 + PairRegistry 版本配对 + agent_service 四 HTTP 服务 | repo areal/v2；报告 2607.01120 abs 核 | §4.3 |
-| 版本 backpressure Q = Δ·b（Little 版本单位）；AReaL 准入 cap Q ≤ η+1、staleness ≤ η | 命题 2、式 (2)(3)(4)；B=64/i=10/η=4 → N_r≤960/Q≤5 | §5、练习 2 |
+| 版本 backpressure Q = Δ̄·b（Little 版本单位）；AReaL 准入 cap Q ≤ η+1、staleness ≤ η | 命题 2、式 (2)(3)(4)；B=64/i=10/η=4 → N_r≤960/Q≤5 | §5、练习 2 |
 | staleness 四机制（准入 / 驱逐-回填 / 限速 / 队列深度+VLLMLock）；守恒 G = min(1,c/b) 机制无关 | 命题 3；b=1.25/c=1 → G=0.8 | §5.3、练习 4 |
 | 抢占顺序 remove→abort→sleep（先切路由再杀请求再释显存）；前缀重建 144× recap | dynamic_schedule L60-63；inference 9.3 §5 | §6 |
 
