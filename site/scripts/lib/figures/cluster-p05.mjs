@@ -47,12 +47,12 @@ function dualTrackCrd() {
 
   body.push(cap(36, 24, '双轨 CRD：LLMInferenceService（v1alpha2）建在 llm-d 上，router 声明自动建网关链路', { size: 12, color: 'var(--ink-soft)' }));
 
-  body.push(zone({ x: 36, y: 44, w: 250, h: 104, label: 'InferenceService v1beta1（predictive 轨）' }));
+  body.push(zone({ x: 36, y: 44, w: 250, h: 104, label: 'InferenceService v1beta1' }));
   [['predictor', 50, 66], ['transformer', 122, 74], ['explainer', 202, 66]].forEach(([t, x, w]) => {
     body.push(`<g class="dia-node dia-node-data"><rect x="${x}" y="76" width="${w}" height="26" rx="6"/></g>`);
     body.push(cap(x + w / 2, 93, t, { mono: true, size: 7.5, anchor: 'middle' }));
   });
-  body.push(cap(52, 118, 'LLM 仅基础单节点 · 多节点 Ray（仅 Standard）', { size: 8 }));
+  body.push(cap(52, 118, 'predictive 轨 · LLM 仅基础单节点 · 多节点 Ray', { size: 8 }));
   body.push(cap(52, 134, '无智能路由/PD 分离 · SGLang 须自定义 runtime', { size: 8 }));
 
   const llm = node({ id: 'llm', x: 340, y: 48, w: 344, h: 52, role: 'proj', title: 'LLMInferenceService（LLM 主线轨）', sub: 'serving.kserve.io/v1alpha2 · spec.router 声明', titleSize: 12, subSize: 8 });
@@ -127,7 +127,7 @@ function canarySlo() {
   body.push(`<path class="dia-edge strong" d="M360 220 L660 87"/>`);
   body.push(pathPulse('M360 220 L660 87', { dur: 2.2, delay: 0.4 }));
   body.push(`<line class="dia-edge dash" x1="360" y1="173.3" x2="660" y2="173.3" stroke="var(--seal)"/>`);
-  body.push(cap(500, 166, 'e_max = 0.2%（预算）', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(660, 188, 'e_max = 0.2%（预算）', { size: 8, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(`<line class="dia-edge dash" x1="465.3" y1="173.3" x2="465.3" y2="220" stroke="var(--seal)"/>`);
   body.push(cap(465, 248, 'w_max≈5.26%', { mono: true, size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(`<circle cx="560" cy="131.3" r="4.2" fill="var(--seal)"/>`);
@@ -349,9 +349,9 @@ function drainTimeline() {
 
   // 主轴 t 0..60 → x60..660（10 px/s），y210
   body.push(`<line class="dia-edge strong" x1="60" y1="210" x2="660" y2="210"/>`);
-  [[0, 60], [5, 110], [60, 660]].forEach(([t, x]) => {
+  [[0, 60, 56, 'end'], [5, 110, 106, 'end'], [60, 660, 664, 'start']].forEach(([t, x, lx, an]) => {
     body.push(`<line class="dia-edge" x1="${x}" y1="205" x2="${x}" y2="215"/>`);
-    body.push(cap(x, 202, `t=${t}`, { mono: true, size: 7, anchor: 'middle' }));
+    body.push(cap(lx, 202, `t=${t}`, { mono: true, size: 7, anchor: an }));
   });
   // readiness lane（上）
   body.push(`<path class="dia-edge" d="M60 210 V100 H100"/>`);
@@ -494,7 +494,7 @@ function dynamoThreePlanes() {
 
   const op = node({ id: 'op', x: 36, y: 48, w: 200, h: 48, role: 'op', title: 'Dynamo Operator', sub: 'watch DGD → reconcile DCD/Pod', titleSize: 10.5, subSize: 7.5 });
   nodes.push(op); body.push(op.svg);
-  body.push(cap(36, 112, '创建 <name>-frontend ClusterIP Service:8000 入口', { size: 8.5 }));
+  body.push(cap(150, 112, '创建 <name>-frontend ClusterIP Service:8000 入口', { size: 8.5 }));
   const fe = node({ id: 'fe', x: 36, y: 180, w: 150, h: 70, role: 'proj', title: 'Frontend', sub: '(router) · Service:8000', titleSize: 12, subSize: 8 });
   const pf = node({ id: 'pf', x: 460, y: 120, w: 220, h: 56, role: 'attn', title: 'prefill worker', sub: 'ComponentType=prefill（v1beta1 严格 enum）', titleSize: 11, subSize: 7.5 });
   const dc = node({ id: 'dc', x: 460, y: 280, w: 220, h: 56, role: 'norm', title: 'decode worker', sub: 'ComponentType=decode', titleSize: 11, subSize: 7.5 });

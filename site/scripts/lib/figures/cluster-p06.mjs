@@ -70,7 +70,7 @@ function eppExtProc() {
   body.push(`<path class="dia-edge strong" d="M310 172 C360 220 420 248 480 248"/>`);
   body.push(arrowHead(480, 248, 1, 0));
   body.push(pathPulse('M310 172 C360 220 420 248 480 248', { dur: 1.2, delay: 1.2 }));
-  body.push(cap(380, 232, '转发 podIP:port', { size: 8, anchor: 'middle' }));
+  body.push(cap(380, 262, '转发 podIP:port', { size: 8, anchor: 'middle' }));
   // pod → EPP（metrics 拉取）
   body.push(`<path class="dia-edge dash" d="M580 220 V124"/>`);
   body.push(arrowHead(580, 124, 0, -1));
@@ -317,7 +317,7 @@ function criticalHotShare() {
   body.push(`<line class="dia-edge dash" x1="169" y1="204" x2="169" y2="240" stroke="var(--seal)"/>`);
   body.push(cap(169, 254, 'f*=0.175', { mono: true, size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(`<circle cx="344" cy="75.4" r="4.2" fill="var(--seal)"/>`);
-  body.push(cap(344, 68, 'f=0.8 → ρ=3.2', { mono: true, size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(340, 68, 'f=0.8 → ρ=3.2', { mono: true, size: 8, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(cap(344, 56, '≥1 不稳定', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(150, 270, 'f=0.1→0.4 安全', { size: 7.5 }));
   [[0, 120], [0.5, 260], [1.0, 400]].forEach(([f, x]) => body.push(cap(x, 252, String(f), { mono: true, size: 7, anchor: 'middle' })));
@@ -411,7 +411,7 @@ function pdTwoStage() {
   });
   const donly = node({ id: 'donly', x: 400, y: 176, w: 280, h: 48, role: 'norm', title: '只发 D（省一跳 prefill + KV 传输）', sub: 'cache-hot decode worker 绕过 prefill（8.4 例外式）', titleSize: 9.5, subSize: 7 });
   nodes.push(donly); body.push(donly.svg);
-  body.push(edge(s2, donly, { nodes, pulse: true, dur: 1.0, delay: 0.5, uid: UID, eid: 'yes' }));
+  body.push(edge(s2, donly, { nodes, portFrom: s2.right, pulse: true, dur: 1.0, delay: 0.5, uid: UID, eid: 'yes' }));
   body.push(arrowHead(donly.left[0], donly.left[1], 1, 0));
   body.push(cap(330, 196, '是 → 只发 D', { size: 8.5, color: 'var(--seal-deep)' }));
 
@@ -506,7 +506,7 @@ function twoLevelQueue() {
   });
   const rej = node({ id: 'rej', x: 340, y: 112, w: 180, h: 52, role: 'attn', title: '拒绝（429 + Retry-After）', sub: 'η_rej = 1 − r/d（式 4）· d=2r → 50%', titleSize: 9.5, subSize: 7.5 });
   nodes.push(rej); body.push(rej.svg);
-  body.push(edge(q1, rej, { nodes, pulse: true, dur: 1.2, delay: 0.5, uid: UID, eid: 'rej' }));
+  body.push(edge(q1, rej, { nodes, portFrom: q1.right, pulse: true, dur: 1.2, delay: 0.5, uid: UID, eid: 'rej' }));
   body.push(arrowHead(rej.left[0], rej.left[1], 1, 0));
   body.push(cap(340, 184, '持续过载 d>r：排队无稳态（命题 3）', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(340, 200, 'B(t)=(d−r)t 线性涨 · 队首等待 B/r→∞', { size: 8.5 }));
