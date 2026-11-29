@@ -10,7 +10,7 @@
 
 符号声明（spec §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $k$ = 交换机端口数（radix，**本章局部声明，非 GEMM 归约维 $K$**）； $k_{\mathrm{down}}$ / $k_{\mathrm{up}}$ = leaf 下行（接 NIC）/上行（接 spine）端口数； $\rho$ = 收敛比（oversubscription ratio）； $n_{\mathrm{leaf}}$ / $n_{\mathrm{NIC}}$ = leaf 交换机数 / NIC 数（ $n$ 下标变体，沿 9.2）； $n_{\mathrm{tier}}$ = 交换机层级数； $r$ = 单端口线速（GB/s）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间一律 T 下标。
 
-**边界声明**：本章讲 **fabric 架构与拓扑的硬件/结构机制**（代码 scope = 机制片段级：NCCL net_ib 路由与 rail 策略 env 锚，非模块全量走读）。拓扑感知集合构建/SHARP/万卡实测归 10.2，a2a 拥塞 transport 展开归 10.3，点对点拓扑映射归 10.4；GDR 带宽账与多 NIC 聚合的 PCIe 前提 recap 9.2 命题 2 不重推，ring 消息量与带宽项 recap 8.2（training 4.1 源）不重推，拥塞控制机制 recap 9.3 不重推。平台编排（K8S 调度/容器网络）归 cluster 维度。**测量口径**沿 7.2：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方披露口径，非新跑 benchmark。
+**边界声明**：本章讲 **fabric 架构与拓扑的硬件/结构机制**（代码 scope = 机制片段级：NCCL net_ib 路由与 rail 策略 env 锚，非模块全量走读）。拓扑感知集合构建/SHARP/万卡实测归 10.2，a2a 拥塞 transport 展开归 10.3，点对点拓扑映射归 10.4；GDR 带宽账与多 NIC 聚合的 PCIe 前提 recap 9.2 命题 2 不重推，ring 消息量与带宽项 recap 8.2（training 4.1 源）不重推，拥塞控制机制 recap 9.3 不重推。平台编排（K8S 调度/容器网络）归 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）。**测量口径**沿 7.2：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方披露口径，非新跑 benchmark。
 
 ## 2. IB/RoCE fabric 架构：SM、LID/GID、交换机层级
 

@@ -10,7 +10,7 @@ PFC 已经让以太网链路层不丢包，RoCE 为什么还要再叠一层 DCQC
 
 符号声明（spec §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $\mathrm{RC}$ / $\mathrm{RT}$ = DCQCN 当前速率 / 目标速率（论文原名保留）； $w$ = DCQCN 降速权重（**论文原符号 $\alpha$，本章译 $w$—— $\alpha$ 在本章专归消息延迟，译名注见 §4**）； $g$ = 权重增益； $\mathrm{RAI}$ = 加性增量； $F$ = fast recovery 迭代次数阈值（无量纲计数）； $T_{\mathrm{rec}}$ / $\mathrm{BC}$ = 恢复阶段 timer / byte counter 双触发计数（论文原符号 T/BC，无量纲计数，T 译下标避免裸 T）； $T_{\mathrm{CNP}}$ / $T_{w}$ = CNP 生成间隔 / 权重 timer（论文原符号 N/K，译 T 下标避免占用 $N$）； $A$ / $C$ = 端口聚合到达率 / 服务率； $Q$ / $Q_{\mathrm{th}}$ = 队列占用 / pause 阈值； $\mathrm{IPD}$ = 包间延迟。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间一律 T 下标。
 
-**边界声明**：本章讲**拥塞控制与可靠性的硬件/协议机制**（代码 scope = 机制片段级：rdma-core QP 属性 + NCCL net_ib 超时锚，非模块全量走读）。fabric 拓扑与收敛比归 10.1，大规模 fabric 调优工程与拓扑感知集合归 10.2，a2a incast 的 transport 级展开归 10.3；GDR 带宽账 recap 9.2 不重推，ring 消息量与 α-β 模型 recap 8.1/8.2（training 4.1 源）不重推。平台编排（K8S 调度/容器网络）归 cluster 维度。**测量口径**沿 7.2：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方/论文披露口径，非新跑 benchmark。
+**边界声明**：本章讲**拥塞控制与可靠性的硬件/协议机制**（代码 scope = 机制片段级：rdma-core QP 属性 + NCCL net_ib 超时锚，非模块全量走读）。fabric 拓扑与收敛比归 10.1，大规模 fabric 调优工程与拓扑感知集合归 10.2，a2a incast 的 transport 级展开归 10.3；GDR 带宽账 recap 9.2 不重推，ring 消息量与 α-β 模型 recap 8.1/8.2（training 4.1 源）不重推。平台编排（K8S 调度/容器网络）归 cluster 2.1（gang 调度）/2.3（拓扑感知调度）。**测量口径**沿 7.2：本机无 NVIDIA GPU，数值账为 Python 独立重算 + 官方/论文披露口径，非新跑 benchmark。
 
 ## 2. 无损网络为什么还需要拥塞控制
 
@@ -201,7 +201,7 @@ NCCL 默认 `NCCL_IB_TIMEOUT` = 20（`src/transport/net_ib/connect.cc` L26，[NV
 
 调参调的是什么？三个旋钮，各管一层：**ECN 阈值**（ $K_{\min}$ / $K_{\max}$ / $P_{\max}$）管标记激进度——设得低则标记早、降速早、PFC 罕触发，但吞吐振荡风险涨；**PFC 优先级与 headroom**管无损兜底——哪个优先级无损、阈值与 headroom 怎么分缓冲（§3 式 (2)）；**rate limiter**（per-QP packet pacing，OFED Programming 页，[NVIDIA, networking docs](../references.md)，[C]）管注入上限——静态限速兜底突发。RoCE 侧 ECN 的 RP/NP 算法经 sysfs 配置（`/sys/class/net/<if>/ecn/roce_rp|roce_np/...`，per-device/port/priority，OFED ECN 页逐字）；PFC 经 `mlnx_qos --pfc` 设 8 优先级开关，DCBX/LLDP 自动协商。大规模 fabric 的调参工程（多作业干扰、拓扑与 rail 对齐、万卡实测）归 10.1/10.2，本章只交付旋钮的机制含义。
 
-**NIC 卸载**：拥塞控制与可靠传输都跑在 NIC 硬件——ConnectX-7 datasheet 逐字「Hardware-based congestion control」+「Hardware-based reliable transport」（[NVIDIA, connectx7](../references.md)，[C]）；ConnectX-8 进一步「advanced routing and telemetry-based congestion control」（[NVIDIA, connectx8](../references.md)，[C]）。加上 checksum/TSO（OFED Programming 页），数据面的协议处理、降速执行、重传定时器全部不占 CPU 与 GPU SM——这是 9.1 CPU offload 语义在拥塞控制上的延伸：GPU 只管提交请求与轮询完成，拥塞回路在 NIC 里自治闭合。平台编排层（K8S 调度/容器网络策略）归 cluster 维度，本章不展开。
+**NIC 卸载**：拥塞控制与可靠传输都跑在 NIC 硬件——ConnectX-7 datasheet 逐字「Hardware-based congestion control」+「Hardware-based reliable transport」（[NVIDIA, connectx7](../references.md)，[C]）；ConnectX-8 进一步「advanced routing and telemetry-based congestion control」（[NVIDIA, connectx8](../references.md)，[C]）。加上 checksum/TSO（OFED Programming 页），数据面的协议处理、降速执行、重传定时器全部不占 CPU 与 GPU SM——这是 9.1 CPU offload 语义在拥塞控制上的延伸：GPU 只管提交请求与轮询完成，拥塞回路在 NIC 里自治闭合。平台编排层（K8S 调度/容器网络策略）归 cluster 2.1（gang 调度）/2.3（拓扑感知调度），本章不展开。
 
 ## 总结
 

@@ -231,10 +231,21 @@ graph LR
 | 2026-11-29 | gpu/11-system-integration/03-faults-reliability.md:335（gpu 11.3 跨维度指引） | 「集群级故障编排 → cluster 维度」→「→ cluster 3.4/8.2」 |
 | 2026-11-29 | inference/08-distributed-and-pd/05-elasticity-and-fault-tolerance.md:9（inference 8.5 章脊） | 「训练侧弹性编排归 training 维度」→「训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2」 |
 | 2026-11-29 | inference/08-distributed-and-pd/05-elasticity-and-fault-tolerance.md:162（inference 8.5 §7 末句） | 「训练侧的弹性编排（作业调度、checkpoint、弹性训练恢复）归 training 维度」→「训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2」 |
+| 2026-11-30 | gpu/10-fabric-and-scale-communication/01-fabric-architecture-topology.md:13（gpu 10.1 边界声明） | 「平台编排（K8S 调度/容器网络）归 cluster 维度」→「归 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）」 |
+| 2026-11-30 | gpu/10-fabric-and-scale-communication/02-topology-aware-collectives-sharp.md:134（gpu 10.2 §7 SM 与调度交互） | 「作业级编排（K8S 调度 / device plugin）归 cluster 维度」→「归 cluster 2.1（gang 调度）/3.1（作业编排）」 |
+| 2026-11-30 | gpu/10-fabric-and-scale-communication/02-topology-aware-collectives-sharp.md:150（gpu 10.2 总结） | 「作业编排（K8S 调度）归 cluster」→「归 cluster 2.1（gang 调度）/3.1（作业编排）」（同行 models 4.5 重判历史注不动） |
+| 2026-11-30 | gpu/09-rdma-gpudirect/03-congestion-reliability.md:13（gpu 9.3 边界声明） | 「平台编排（K8S 调度/容器网络）归 cluster 维度」→「归 cluster 2.1（gang 调度）/2.3（拓扑感知调度）」 |
+| 2026-11-30 | gpu/09-rdma-gpudirect/03-congestion-reliability.md:204（gpu 9.3 NIC 卸载） | 「平台编排层（K8S 调度/容器网络策略）归 cluster 维度，本章不展开」→「归 cluster 2.1（gang 调度）/2.3（拓扑感知调度），本章不展开」 |
+| 2026-11-30 | gpu/11-system-integration/02-profiling-tuning.md:21（gpu 11.2 边界声明） | 「K8S 编排归 cluster」→「归 cluster P3（3.1）/P5（5.1）」 |
+| 2026-11-30 | inference/05-vllm/03-vllm-distributed.md:405（inference 5.3 跨维度指引） | 「（cluster 仅平台编排）」→「（cluster 平台编排 P1–P10）」 |
+| 2026-11-30 | cluster/06-ai-gateway/02-routing-load-balancing.md:214（cluster 6.2 参考行 dynamo-repo，W3 FR-1） | 「DGD subComponentType prefill/decode」→「DGD ComponentType enum prefill/decode（v1beta1）」（与 5.3 坑注/refs/glossary 一致：subComponentType=v1alpha1 workaround） |
+| 2026-11-30 | cluster/08-observability-reliability/03-capacity-planning-cost.md:220（cluster 8.3 §6 开场句，W5 D-2） | 反比律开场句「不是涨一倍吗——是涨 2.5 倍」→「不是涨 2.5 倍吗——是涨 2.0 倍」（0.8→0.4=0.8/0.4=2.0×；2.5× 是 1.0→0.4 口径，移入反问作 naive 猜测以保留对比；与 10.2 fix 一致；证明体 L228/总结 L304 已正确不动） |
 
 （W0 只盘点、无编辑；W1 起随章号生效的每次最小修订逐条记入上表。**W2 执行 10 条 pointer-only errata**（gpu 11.1 ×3 / gpu 11.3 ×5 / inference 8.5 L9 章脊 + L162 末句），**multiset 验证逐行 math-span 保留 + 零数值删除**，新增数字均为章号指针（1.1/1.2/2.x、3.4/8.2、7.4/3.1/3.2）与平台名 token「K8S」；回归 models 51/training 39/inference 37/gpu 41 章数 git ls-tree 不变。inference 8.5 L9/L162 现文「归 training」不命中 cluster grep 模式，按内容 grep「训练侧弹性编排/训练侧的弹性编排」定位（盘点表位置键 + 章脊补入）。另 2.1 W1 内部 ID leak 清（L55「A-S1-1 纠正」→「gang 死锁构造」/ L126「A-S2-1 / R2 纠正」→「Volcano actions/plugins，勿混淆」，非跨维指针 errata，技术内容/源码锚保留，internal-ID grep 全 cluster 0）。）
 
-**W2 盘点执行状态**：上表 16 行活指针中 gpu 11.1 三行（L22/261/306，原标 W1）+ gpu 11.3 五行（L21/45/48/295/335）+ inference 8.5 L162（+ 章脊 L9 补入）共 9 行位置键已于 W2 执行（见 errata 表）。**残留留后续波次**：gpu 11.2 L21（目标 P3/P5，P5 未落地，W3）；gpu 10.1 L13 / 10.2 L134/L150 / 9.3 L13/L204（目标 P2/P3 已落地，本波 brief 未列，留 W3 errata 通道或 controller 裁定）；inference 5.3 L405（W3）。
+**W6 执行 9 条 pointer-only errata**（gpu 10.1 ×1 / 10.2 ×2 / 9.3 ×2 / 11.2 ×1 / inference 5.3 ×1 = 7 活指针收窄 + cluster 6.2 L214 W3 FR-1 参考行纠正 + cluster 8.3 L220 W5 D-2 跨波反比律开场句纠正），**multiset 验证逐行 math-span 保留 + 零数值删除**（新增数字均章号/Part 指针 2.1/2.3/3.1/5.1/P3/P5/P1–P10、版本 token v1beta1、与 D-2 核准值 2.0；7 文件 whole-file math-span multiset 全保留，含 gpu 11.2 `$I$`）；回归 models 51/training 39/inference 37/gpu 41 章数 git ls-tree 不变（file set IDENTICAL）。**D-2 开场句 implementer 判断（flag 供 reviewer 裁定）**：brief 字面 2.5→2.0 会使「不是 X 吗——是 Y」对比坍塌（涨一倍=2.0×），故把反问 naive 猜测改为 2.5×（即证明体 L228「0.4 相对 1.0 是 2.5 倍」所纠正的 1.0→0.4 口径），保留对比结构与全部原数值 token（零删除），与 10.2 fix「（=0.8/0.4；1.0→0.4 才是 2.5 倍）」结构一致。**新发现同源残留（超本波 pointer-only scope，flag 供裁定）**：cluster 8.3 练习 4(a) 校验 L318「2.5 倍（ $=1/0.4$ ），0.06101 → 0.12203 USD/M」——题面 0.8→0.4（比值 2.0）而校验写 2.5×（=1/0.4），修它须改 math-span $=1/0.4$→$=0.8/0.4$，超零公式通道，留 controller 走正常 fix 通道裁定。
+
+**W2 盘点执行状态**：上表 16 行活指针中 gpu 11.1 三行（L22/261/306，原标 W1）+ gpu 11.3 五行（L21/45/48/295/335）+ inference 8.5 L162（+ 章脊 L9 补入）共 9 行位置键已于 W2 执行（见 errata 表）。**残留已于 W6 执行**：gpu 11.2 L21（目标 P3/P5）+ gpu 10.1 L13 / 10.2 L134/L150 / 9.3 L13/L204（目标 P2/P3）+ inference 5.3 L405（Part 范围）共 7 行已于 W6 收窄（见 errata 表）；W0 盘点 16 行活指针至此全部收窄完毕。
 
 ## 跨维度指针盘点（W0）
 

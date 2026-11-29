@@ -131,7 +131,7 @@ SHARP 交换机有了，NCCL 怎么用上？答案是 CollNet transport + NCCL-S
 
 **NVLink 域内多作业干扰**（recap inference 7.4，不重推）。DeepInfer doc L297 逐字（官方披露）：「Different jobs sharing NVLink within a supernode can interfere with one another and slow down. Using the whole supernode for a single EP group avoids that interference」——超节点 NVLink 是共享带宽，多作业 a2a 互相干扰；整超节点作单 EP 组把干扰内部化。这与 fabric 侧 rail 隔离同构：共享介质上，要么空间分区（rail/整超节点），要么时间分片（调度错开集合窗口）。
 
-**SM 与调度交互**。通信 kernel 占 SM（8.4 device dispatch；DeepEP V2.5「EP dispatch and combine require GPU SMs」，10.3），多作业并发时通信与计算争 SM。集合调度（何时发哪个集合）与计算重叠（training 5.3 DualPipe / inference Mega MoE recap）是压暴露时间的两手段；fabric 侧能管的是带宽隔离与拥塞调参（ECN threshold / PFC priority / rate limiter，9.3 调参概念 recap），SM 侧归 kernel 调度（11.2）。口径：本章管 fabric 带宽与拥塞的工程，作业级编排（K8S 调度 / device plugin）归 cluster 维度。
+**SM 与调度交互**。通信 kernel 占 SM（8.4 device dispatch；DeepEP V2.5「EP dispatch and combine require GPU SMs」，10.3），多作业并发时通信与计算争 SM。集合调度（何时发哪个集合）与计算重叠（training 5.3 DualPipe / inference Mega MoE recap）是压暴露时间的两手段；fabric 侧能管的是带宽隔离与拥塞调参（ECN threshold / PFC priority / rate limiter，9.3 调参概念 recap），SM 侧归 kernel 调度（11.2）。口径：本章管 fabric 带宽与拥塞的工程，作业级编排（K8S 调度 / device plugin）归 cluster 2.1（gang 调度）/3.1（作业编排）。
 
 ## 8. 万卡 all-reduce 测量账：nccl-tests 方法
 
@@ -147,7 +147,7 @@ SHARP 交换机有了，NCCL 怎么用上？答案是 CollNet transport + NCCL-S
 
 ## 9. 边界：本章不做什么
 
-fabric 工程收口，剩下的归谁？本章交付：拓扑检测部署口径与 rail 映射（§3）、分层 ring 流量/延迟账（命题 1）、SHARP 网内聚合与 NVLS 对照（命题 2，§4）、CollNet 集成与部署（§5）、调优旋钮（§6）、多作业干扰（§7）、万卡测量方法（§8）。以下各有专章：**fabric 拓扑族与收敛比**（fat-tree 1:1 / rail-optimized 推导 / 端口 radix 规模）归 10.1；**a2a 拥塞与 DeepEP 实现**归 10.3；**sendrecv 与 Ring Attention / CP** 归 10.4；**GDR 硬件机制**归 9.2；**拥塞控制机制**（DCQCN 式 / PFC storm / IB CCA）归 9.3；**NCCL 模块全量走读**归 8.4；**实测 drill-down**（Nsight timeline）归 11.2；**作业编排**（K8S 调度）归 cluster。models 4.5「硬件与网络侧（all-to-all 的带宽与拓扑）归 cluster 维度」按 gpu 维度边界裁定重判：a2a 带宽账归 8.1 / 10.3，拓扑检测与 rail 映射归本章（拓扑族与收敛比推导归 10.1）。代码 scope：机制片段级。
+fabric 工程收口，剩下的归谁？本章交付：拓扑检测部署口径与 rail 映射（§3）、分层 ring 流量/延迟账（命题 1）、SHARP 网内聚合与 NVLS 对照（命题 2，§4）、CollNet 集成与部署（§5）、调优旋钮（§6）、多作业干扰（§7）、万卡测量方法（§8）。以下各有专章：**fabric 拓扑族与收敛比**（fat-tree 1:1 / rail-optimized 推导 / 端口 radix 规模）归 10.1；**a2a 拥塞与 DeepEP 实现**归 10.3；**sendrecv 与 Ring Attention / CP** 归 10.4；**GDR 硬件机制**归 9.2；**拥塞控制机制**（DCQCN 式 / PFC storm / IB CCA）归 9.3；**NCCL 模块全量走读**归 8.4；**实测 drill-down**（Nsight timeline）归 11.2；**作业编排**（K8S 调度）归 cluster 2.1（gang 调度）/3.1（作业编排）。models 4.5「硬件与网络侧（all-to-all 的带宽与拓扑）归 cluster 维度」按 gpu 维度边界裁定重判：a2a 带宽账归 8.1 / 10.3，拓扑检测与 rail 映射归本章（拓扑族与收敛比推导归 10.1）。代码 scope：机制片段级。
 
 下游 recap 接口：10.3 recap §3 rail 映射 + §7 拥塞交互（a2a 放置）；10.4 recap §3 环映射（ring pass 拓扑）；11.2 recap §8 nccl-tests 方法（通信基准）。
 
