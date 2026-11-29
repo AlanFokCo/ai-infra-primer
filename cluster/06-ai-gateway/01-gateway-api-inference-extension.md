@@ -4,7 +4,7 @@
 
 ## 1. 同一请求落在不同实例，成本差 100 ms——网关缺了什么
 
-一条 4096 token 的请求，落在持有 3072 token 前缀 KV 的实例上，比落在冷实例省约 98 ms prefill 计算（本章脊口径，§6 推导）；落在积压 8192 non-cached token 的实例上，比落在空实例多等约 248 ms（§5）。K8S Service 的 round-robin 假设后端同质——任何实例处理任何请求的成本相同。LLM serving 打破了这个假设：前缀 KV 是特定实例的本地状态，队列深度是每实例的实时状态，两者对 Service 都不可见。
+一条 4096 token 的请求，落在持有 3072 token 前缀 KV 的实例上，比落在冷实例省约 98 ms prefill 计算（本章脊口径，§5 推导）；落在积压 8192 non-cached token 的实例上，比落在空实例多等约 248 ms（§5）。K8S Service 的 round-robin 假设后端同质——任何实例处理任何请求的成本相同。LLM serving 打破了这个假设：前缀 KV 是特定实例的本地状态，队列深度是每实例的实时状态，两者对 Service 都不可见。
 
 GIE（Gateway API Inference Extension，Gateway API 推理扩展）做的事不是发明新代理，而是把「选 endpoint」做成既有 Gateway API 上的标准扩展点：InferencePool CRD 声明「一组模型服务实例」，EPP（Endpoint Picker，端点选择器）经 ext_proc 协议做逐请求决策，网关按决策转发。它是 WG-Serving + SIG-Network 下的官方 Kubernetes 项目；截至 2026-11-29 最新 release v1.6.2，InferencePool API 为 v1 GA（since v1.0.0，2025-09-09，GitHub release 元数据核实）。
 
@@ -187,7 +187,7 @@ $$
 
 **符号**： $D_{\mathrm{tok}}$ = 等待队列 non-cached token 积压（教学值 8192）。口径注：这是新请求等待积压排空的**上界**——chunked prefill 让新请求交错进同一 iteration（inference 4.3 recap 指针），实际等待可更低；本式不重推排队论（ $\rho/W_q$ 账归 6.3 与 inference 1.3）。代入： $8192/32983 \approx 248.4$ ms——路由到空闲实例省约 248 ms，是 $t_{\mathrm{epp}}$ 的 124 倍。
 
-两笔收益相加：章脊请求的命中放大增量 85.87 ms（§6）加队列避免收益（0–248 ms，视负载分布），减 $t_{\mathrm{epp}} = 2$ ms，净收益恒正。**边界反例**： $T_{\mathrm{hit}} \lt 66$ token 的短请求且各实例负载同质（无队列差）→ 路由收益为零， $t_{\mathrm{epp}}$ 纯亏——这解释了为什么同质短请求 workload 下 lwepp 的 round-robin 未必差：智能路由的收益来自局部性与负载的不对称，不对称为零时决策开销白花。
+两笔收益相加：章脊请求的命中放大增量 85.87 ms（§6）加队列避免收益（0–248 ms，视负载分布），减 $t_{\mathrm{epp}} = 2$ ms，净收益恒正。**边界反例**： $T_{\mathrm{hit}} \lt 66$ token 的短请求且各实例负载同质（无队列差）→ 命中节省不足以覆盖决策开销，净收益非正（仅 $T_{\mathrm{hit}} = 0$ 时节省为零）， $t_{\mathrm{epp}}$ 纯亏——这解释了为什么同质短请求 workload 下 lwepp 的 round-robin 未必差：智能路由的收益来自局部性与负载的不对称，不对称为零时决策开销白花。
 
 ## 6. 网关级 prefix-aware：从「潜在命中」到「实际命中」
 
@@ -201,7 +201,7 @@ $$
 
 **符号**： $k$ = 持有目标前缀的实例数； $n_{\mathrm{inst}}$ = 池内实例数； $\Delta t_{\mathrm{hit}}$ = 单请求命中 TTFT 计算节省（理想口径，不含取 KV 与排队；跨机取 KV 带宽账 recap inference 2.4/8.3 指针）。prefix-aware 路由把请求送往持有前缀的实例（驱逐与 load gate 除外），落点概率 ≈ 1，期望节省 ≈ $\Delta t_{\mathrm{hit}}$ 。
 
-**命题 2**（网关级命中放大）：prefix-aware 相对均匀放置的期望 TTFT 节省增量为 $(1 - k/n_{\mathrm{inst}}) \cdot \Delta t_{\mathrm{hit}}$ ，对 $k$ 单调递减， $k = n_{\mathrm{inst}}$ 时为零。**证明**（要点）：期望线性，两种放置的节省只差落点概率（命中条件下单请求节省同为 $\Delta t_{\mathrm{hit}}$ ），差值 $= (1 - k/n_{\mathrm{inst}}) \Delta t_{\mathrm{hit}}$ ； $k = n_{\mathrm{inst}}$ 时两概率均为 1，增量为零。完整证明与驱逐边界留作练习 2。证毕。代入章脊（ $k = 1$ 、 $n_{\mathrm{inst}} = 8$ ）：RR 期望节省 $= 98.14/8 = 12.27$ ms，prefix-aware ≈ 98.14 ms，**增量 85.87 ms**；减 $t_{\mathrm{epp}} = 2$ ms 净收益 83.87 ms，收益/开销比 ≈ 42.9×。只计线性项的口径增量 81.50 ms，结论不变。
+**命题 2**（网关级命中放大）：prefix-aware 相对均匀放置的期望 TTFT 节省增量为 $(1 - k/n_{\mathrm{inst}}) \cdot \Delta t_{\mathrm{hit}}$ ，对 $k$ 单调递减， $k = n_{\mathrm{inst}}$ 时为零。**证明**（要点）：期望线性，两种放置的节省只差落点概率（命中条件下单请求节省同为 $\Delta t_{\mathrm{hit}}$ ），差值 $= (1 - k/n_{\mathrm{inst}}) \Delta t_{\mathrm{hit}}$ ； $k = n_{\mathrm{inst}}$ 时两概率均为 1，增量为零。完整证明与驱逐边界留作练习 2。证毕。代入章脊（ $k = 1$ 、 $n_{\mathrm{inst}} = 8$ ）：RR 期望节省 $= 98.14/8 = 12.27$ ms，prefix-aware ≈ 98.14 ms，**增量 85.87 ms**；减 $t_{\mathrm{epp}} = 2$ ms 净收益 83.87 ms。毛增量/开销比 ≈ 42.9×（85.87/2），净收益/开销比 ≈ 41.9（83.87/2），两口径勿混。只计线性项的口径增量 81.50 ms，结论不变。
 
 **边界反例**（ $k = n_{\mathrm{inst}}$ ）：共享存储路线（任何实例可取任何前缀 KV，DeepInfer 3FS，recap inference 2.2 §6）或广播预热（warmup）让全部实例持有前缀——落点概率恒 1，prefix-aware 路由增量为零，只剩 $t_{\mathrm{epp}}$ 开销。**路由价值来自局部性不对称**；不对称被共享存储消除时，路由问题退化为纯负载均衡（这是 DeepInfer「no prefix-affinity routing」披露成立的结构性原因，recap 指针）。
 
@@ -219,7 +219,7 @@ $$
 | Filter→Score→Pick = 硬约束/软偏好/选择；prefix index approx（本地 LRU）vs precise（KVEvents 全局） | llm-d router/epp + kv-management docs | §4 |
 | break-even 命中长度 T_be = t_epp·F_eff/(2N)：2 ms ↔ 66 token；attention 项使其为保守上界 | 式 (2)、命题 1 | §5、练习 1 |
 | 队列积压排空上界 D_tok/C_P：8192 token ≈ 248 ms ≫ t_epp | 式 (3) | §5 |
-| 网关级命中放大增量 (1−k/n_inst)·Δt_hit：k=1/n=8 → 85.87 ms，收益/开销 42.9×；k=n_inst 增量为零 | 式 (4)、命题 2 | §6、练习 2 |
+| 网关级命中放大增量 (1−k/n_inst)·Δt_hit：k=1/n=8 → 85.87 ms，毛增量/开销 42.9×（净比 41.9）；k=n_inst 增量为零 | 式 (4)、命题 2 | §6、练习 2 |
 | 亲和是软偏好：load gate/权重反转可压倒命中偏好（inference 8.4 命题 1 同原理，不重推） | scoring 例 0.505/0.410/0.390 | §4、练习 3 |
 | 生产披露：GKE TTFT −35%+/hit 35→70%、IBM ~98% hit（厂商口径，不与教学算例混算） | llm-d v1.0 blog | §6 |
 

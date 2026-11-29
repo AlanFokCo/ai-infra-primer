@@ -55,7 +55,7 @@
 
 亲和把热前缀请求集中到持有 KV 的实例，命中率升、负载也集中；负载均衡把请求摊平，负载平、命中率降（容量受压下）。这笔权衡有没有一个可判定的分界点？有——临界热份额。路线（3 步）：先给教学模型与三策略稳态表，再推纯亲和的负载上界与临界份额命题，最后算 KV 去重收益随 spill 消失。关键一步是热实例利用率对热份额线性，分界点有闭式。
 
-教学模型（显式假设）： $n_{\mathrm{inst}} = 8$ 、 $\lambda = 40$ req/s、 $\mu_{\mathrm{inst}} = 10$ req/s；请求 80% 共享热前缀 P（ $f = 0.8$ ）、20% 共享前缀 Q；**每实例缓存只驻留一个前缀**（容量受限教学口径——真实 KV 预算 60 GiB 可驻留 384 MiB 前缀上百份，容量压力来自长前缀 + 多会话 + running KV 共池，recap inference 2.1/2.2；此处压缩到单前缀使权衡可判定）；LRU 留多数派；稳态忽略预热（warmup）。三策略稳态：
+教学模型（显式假设）： $n_{\mathrm{inst}} = 8$ 、 $\lambda = 40$ req/s、 $\mu_{\mathrm{inst}} = 10$ req/s；请求 80% 共享热前缀 P（ $f = 0.8$ ）、20% 共享前缀 Q；**每实例缓存只驻留一个前缀**（容量受限教学口径——真实 KV 预算 60 GiB 可驻留 384 MiB 前缀上百份，容量压力来自长前缀 + 多会话 + running KV 共池，recap inference 2.1/2.2；此处压缩到单前缀使权衡可判定）；保留策略 stipulated 为「留多数派」（本书教学 stipulation，非严格 LRU 语义——严格 LRU 留最近使用者，Q 会在短暂窗口驻留并可被后续 Q 命中，h = 0.8 依赖此 stipulation）；稳态忽略预热（warmup）。三策略稳态：
 
 | 策略 | 命中率 h | ρ_max | 驻留 KV 份数 | 判定 |
 | --- | --- | --- | --- | --- |
@@ -63,7 +63,7 @@
 | 纯亲和（P→实例1，Q→实例2） | 1.0 | 3.2（≥1 不稳定） | 2（P、Q 各一） | 全命中 + 去重，但热实例过载 |
 | gated 亲和（ρ_gate=0.7） | 1.0 | 0.8 | 8（7P+1Q） | 全命中 + 负载封顶；去重收益随溢出（spill）消失 |
 
-round-robin 行的机制：每实例收到 P:Q = 4:1，单前缀容量 + LRU 留多数派 P，Q 请求几乎总 miss（h = f = 0.8）；负载 ρ_i = 40/(8×10) = 0.5 均匀。纯亲和行的机制：P 全落实例 1（32 req/s），Q 全落实例 2（8 req/s），全命中但负载集中。
+round-robin 行的机制：每实例收到 P:Q = 4:1，单前缀容量下保留多数派 P（stipulated，见上），Q 请求几乎总 miss（h = f = 0.8）；负载 ρ_i = 40/(8×10) = 0.5 均匀。纯亲和行的机制：P 全落实例 1（32 req/s），Q 全落实例 2（8 req/s），全命中但负载集中。
 
 **纯亲和的负载上界。** 热实例到达率 $f\lambda$ ，利用率
 
@@ -73,7 +73,7 @@ $$
 
 **命题 1**（临界热份额）：纯亲和 SLO-安全（ $\rho_{\mathrm{hot}} \le \rho_{\mathrm{gate}}$ ）当且仅当 $f \le f^{\ast} = \rho_{\mathrm{gate}} \thinspace \mu_{\mathrm{inst}} / \lambda$ ； $f^{\ast}$ 对 $\mu_{\mathrm{inst}}$ 线性、对 $\lambda$ 反比。**证明**（路线：单调 + 代入）：式 (1) 对 $f$ 严格单调增， $\rho_{\mathrm{hot}} \le \rho_{\mathrm{gate}}$ 解出 $f \le \rho_{\mathrm{gate}} \mu_{\mathrm{inst}}/\lambda$ ，取等即 $f^{\ast}$ 。证毕。代入： $f^{\ast} = 0.7 \times 10/40 = 0.175$ ；章脊 $f = 0.8 \gt 0.175$ ， $\rho_{\mathrm{hot}} = 3.2 \ge 1$ ——排队不稳定（ $\rho \lt 1$ 稳定性条件 recap inference 1.3 指针，不重推），纯亲和在此 workload 下**必然过载**，不是调参能救的。边界正例： $f = 0.1 \le f^{\ast}$ ， $\rho_{\mathrm{hot}} = 0.4$ 安全——热份额小时纯亲和全命中 + 去重 + 安全，亲和不是总错，取决于 $f$ 。
 
-**gated 亲和与 KV 去重账。** load gate 把热实例封顶在 $\rho_{\mathrm{gate}}$ ：实例 1 接 7 req/s P（命中），溢出 $32 - 7 = 25$ req/s P 摊到实例 3–8（6 台各 4.17 req/s，ρ ≈ 0.417，只收 P → 缓存 P → 命中）；Q 8 req/s 落实例 2（ρ = 0.8）。gate 只封顶热前缀 P 的粘性亲和——Q 的 ρ = 0.8 $\lt$ 1 稳定、不 spill，这是亲和保留的负载代价。h 仍 1.0，ρ_max = 0.8。代价在 KV 去重：单前缀 KV $V_{\mathrm{prefix}} = T_{\mathrm{hit}} \thinspace \kappa L = 3072 \times 128$ KiB = 384 MiB，
+**gated 亲和与 KV 去重账。** load gate 把热实例封顶在 $\rho_{\mathrm{gate}}$ ：实例 1 接 7 req/s P（命中），溢出 $32 - 7 = 25$ req/s P 摊到实例 3–8（6 台各 4.17 req/s，ρ ≈ 0.417，只收 P → 缓存 P → 命中）；Q 8 req/s 落实例 2（ρ = 0.8）。gate 只封顶热前缀 P 的粘性亲和——Q 的 ρ = 0.8 $\lt$ 1 稳定、不 spill，这是亲和保留的负载代价。（教学简化：真实 load gate 按实例作用、不分前缀——llm-d TTFT load gate 看实例 TTFT，超限即破该实例全部粘性亲和；此处为保 Q 命中可判定而只封顶 P。）h 仍 1.0，ρ_max = 0.8。代价在 KV 去重：单前缀 KV $V_{\mathrm{prefix}} = T_{\mathrm{hit}} \thinspace \kappa L = 3072 \times 128$ KiB = 384 MiB，
 
 $$
 V_{\mathrm{dup}} = n_{\mathrm{copies}} \cdot V_{\mathrm{prefix}} \qquad (2)
