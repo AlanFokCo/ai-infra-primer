@@ -170,6 +170,8 @@ spec:
 
 **路径三：Ray Train elastic**。Ray 2.60.1 的接口是 `ScalingConfig(num_workers=(min, max))` + `FailureConfig(max_failures)`（[Ray, docs](../references.md)，[C]，elastic-training 页逐字）。三条行为规则：「Ray Train always requests max_workers ... starts when min_workers is available」——**按 max 请求、按 min 起训**；失败时「restarts with fewer workers ... attempts again to bring the worker group back up to max_workers」；健康时「the controller considers resizing every **60 seconds**」（`elastic_resize_monitor_interval_s` 默认 60，可调）。K8S 承载经 KubeRay：workerGroupSpecs 的 `minReplicas` / `maxReplicas` 须与训练区间对齐，且集群须配 K8S 级 autoscaler（Cluster Autoscaler / Karpenter）才能为新 worker Pod 供节点；TPU 场景按整 slice 缩放（min/max 须为单 slice 主机数的倍数）。Ray Train 的弹性是**框架内建**的：resize 决策、worker 重启、rendezvous 都在 Ray 层闭环，K8S 只负责供 Pod——这与 v1「控制器注环境变量 + HPA 调副本」的分工不同。
 
+> **坑**（Ray 弹性的默认值陷阱）：`FailureConfig.max_failures` 默认 **0**，即禁用失败重试。触发条件：只写 `num_workers=(min,max)` 就以为弹性容错已开；现象：第一次 worker 失败整个 run 直接退出，区间声明形同虚设。规避：弹性训练必须显式设 `max_failures`（正整数限次，−1 无限），官方 elastic-training 页把「You should also set max_failures」与区间声明并列为启用条件。
+
 教学用 Ray Train 片段（**教学用，非优化实现**）：
 
 ```python
