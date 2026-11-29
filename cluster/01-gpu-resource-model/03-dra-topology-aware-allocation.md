@@ -10,7 +10,7 @@ device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。�
 
 符号声明（spec §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数（禁裸 $n$ 表 fleet）； $n_{\mathrm{job}}$ = 作业需求 GPU 数（每 rank 1 GPU 时等于 $n$，本章局部）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s），下标 local / cross 标本地 / 跨 socket NUMA； $f$ = 本地对齐口径下 H2D 时间占比（本章局部）； $r_{\mathrm{H2D}}$ = 跨 socket 与本地 H2D 有效带宽之比（本章局部，**非** gpu 10.1 收敛比——收敛比在 cluster 写文字或 $r_{\mathrm{sub}}$，见 2.3）； $R_{\mathrm{slow}}$ = 错配后总时间比（本章局部，区别于 training 7.4 $R$ = 重启成本，本章不 recap 该 $R$）。 $N$ 专归参数量、 $B$ 专归 batch、 $T$ 专归序列长，本章均不占用。
 
-**recap 声明**：gpu 7.1 §4 NVLink 域事实（HGX 8-GPU 域 / NVL72 72-GPU 域）与 gpu 7.2 §5 NUMA min 账（式 (1)）只 recap 忠实性核对，不重推；本章增量 = **分配策略**——把「避开跨 socket」从运维纪律变成调度器/准入层可执行的约束，以及跨节点 NVLink 域的 CR 编排。**边界声明**：MIG 硬件切分归 gpu 11.1、平台 MIG strategy 归 1.2；NVLink/MNNVL 硬件机制归 gpu 7.x/10.x；XID 码语义归 gpu 11.3；跨节点拓扑放置（Kueue TAS / Volcano network-topology）归 2.3；gang 调度归 2.1。**验证口径**（spec §6.2）：本机无 K8S 集群/GPU，yaml 片段均标教学用，数值账经独立 Python 重算；「实测」项 = 讲机制 + 引官方披露，非新跑 benchmark。
+**recap 声明**：gpu 7.1 §4 NVLink 域事实（HGX 8-GPU 域 / NVL72 72-GPU 域）与 gpu 7.2 §5 NUMA min 账（gpu 7.2 式 (4)，本章式 (1) recap）只忠实性核对，不重推；本章增量 = **分配策略**——把「避开跨 socket」从运维纪律变成调度器/准入层可执行的约束，以及跨节点 NVLink 域的 CR 编排。**边界声明**：MIG 硬件切分归 gpu 11.1、平台 MIG strategy 归 1.2；NVLink/MNNVL 硬件机制归 gpu 7.x/10.x；XID 码语义归 gpu 11.3；跨节点拓扑放置（Kueue TAS / Volcano network-topology）归 2.3；gang 调度归 2.1。**验证口径**（spec §6.2）：本机无 K8S 集群/GPU，yaml 片段均标教学用，数值账经独立 Python 重算；「实测」项 = 讲机制 + 引官方披露，非新跑 benchmark。
 
 ## 2. 从计数到声明：DRA API 与分配流程
 

@@ -8,7 +8,7 @@
 
 **本章口径**（章脊锁定）：GPU Operator **v26.7.3**（版本系已从 25.x 换到 26.7.x）、container toolkit **v1.20.2**、k8s-device-plugin **v0.20.2**、dcgm-exporter **4.9.0**（独立版本系）、DCGM **v4.7.0**、CDI spec **1.1.0**（repo tag v1.1.2）；平台支持矩阵 K8S **1.33–1.37**。fleet 口径： $n_{\mathrm{node}} = 100$ 节点 × 8 GPU = $n_{\mathrm{GPU}} = 800$（基数账教学参照）。启动路径各 stage 时长为**教学假设口径**（本机无集群，spec §6.2），机制与组件关系以官方 docs 为准。
 
-符号声明（spec §4.3）： $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数； $t_{\mathrm{boot}}$ 及各 stage 下标（sched/pull/inject/runtime/start/driver/advertise）= 启动路径各段时间（本章局部，单位 s）； $S$ = 指标序列基数（本章局部）； $k_{\mathrm{fields}}$ = 启用 field 数（本章局部）； $t_{\mathrm{scrape}}$ = Prometheus 抓取间隔（本章局部）； $u_{\mathrm{GPU}}$ = GPU 利用率（禁裸 $u$，inference 8.5 $u$ = quota 利用率、9.1 $u_P/u_D$ = 时价，本章不占用那些语义）。 $N$ 专归参数量、 $B$ 专归 batch、 $T$ 专归序列长，本章均不占用。
+符号声明（spec §4.3）： $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数； $t_{\mathrm{boot}}$ 及各 stage 下标（sched/pull/inject/runtime/start/driver/advertise）= 启动路径各段时间（本章局部，单位 s）； $S$ = 指标序列基数（本章局部）； $k_{\mathrm{fields}}$ = 启用 field 数（本章局部）； $t_{\mathrm{scrape}}$ = Prometheus 抓取间隔（本章局部）； $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**——inference 8.5 的 quota 利用率写 $u_{\mathrm{quota}}$、9.1 的时价 $u_P/u_D$ 本章均不出现）。 $N$ 专归参数量、 $B$ 专归 batch、 $T$ 专归序列长，本章均不占用。
 
 **recap 声明**：1.1 已交付 device plugin 注册/ListAndWatch/Allocate 与 CDI 基础、1.3 已交付 DRA 四 kinds 与 ComputeDomain 编排，本章只引用不重述；gpu 11.2 §9 已交付 DCGM（Data Center GPU Manager）三能力（Field Value Watches / Active Health Checks / Policy Notification）、PROF field 族语义与「active 周期占比 ≠ 字节口径带宽利用率」坑注、diag r1–r4 分级，本章只 recap 结论，增量 = **exporter 部署形态与指标主键纪律**。**边界声明**：XID 码语义归 gpu 11.3；故障信号 → cordon/drain 治理编排归 3.4；指标聚合 / fleet goodput 归 8.1/8.2；MIG（Multi-Instance GPU）strategy 配置归 1.2；DRA API 细节归 1.3；镜像预热 / 模型加载编排归 5.1/5.2。
 
@@ -26,13 +26,13 @@ containerd / CRI-O
   │     NVIDIA_VISIBLE_DEVICES envvar → libnvidia-container
   │     → 挂载设备节点 / 驱动库进容器
   └─  CDI：runtime 读 /etc/cdi/ 下 vendor JSON/YAML
-        → 对 OCI spec 施加 edits（deviceNodes/mounts/env/hooks…）
+        → 对 OCI spec 施加 containerEdits（deviceNodes/mounts/env/hooks 等七项）
   │ OCI runtime spec
   ▼
 runc → 容器进程（CUDA init：设备节点 + 驱动库就绪）
 ```
 
-legacy 路径的注入清单由 device plugin 的 `deviceListStrategy` 决定（v0.20.2，四策略）：`envvar`（默认，NVIDIA_VISIBLE_DEVICES）/ `volume-mounts` / `cdi-annotations` / `cdi-cri`（走 CRI `CDIDevices` 字段）。CDI（Container Device Interface，容器设备接口）的机制：vendor JSON（well-known path `/etc/cdi/vendor.json`）描述对容器 OCI spec 的 edits——deviceNodes / mounts / env / hooks / annotations / AdditionalGIDs / NetDevices；runtime 读 JSON、校验、变换 OCI spec，注入经 `--device vendor.com/class=name` 触发（[CNCF TAG-Runtime, cdi-spec](../references.md)，[C]，SPEC.md 逐字）。K8S 侧 DevicePluginCDIDevices gate **GA 1.31**（alpha 1.28 → beta 1.29）；**DRA 设备注入强制 CDI**（1.3）。版本门槛两档勿混：device-plugin docs 口径 containerd ≥1.7 / CRI-O ≥1.24 为 CDI-capable；DRA driver 前提口径 containerd ≥2.0 / CRI-O ≥1.27 为**默认启用**。
+legacy 路径的注入清单由 device plugin 的 `deviceListStrategy` 决定（v0.20.2，四策略）：`envvar`（默认，NVIDIA_VISIBLE_DEVICES）/ `volume-mounts` / `cdi-annotations` / `cdi-cri`（走 CRI `CDIDevices` 字段）。CDI（Container Device Interface，容器设备接口）的机制：vendor JSON（well-known path `/etc/cdi/vendor.json`）描述对容器 OCI spec 的 edits——containerEdits 按 SPEC.md@v1.1.2 schema 共七项：**env / deviceNodes / mounts / hooks / intelRdt / additionalGIDs / netDevices**（与 1.1 §6 同口径；intelRdt/additionalGIDs 自 v0.7.0、netDevices 自 v1.1.0 加入）。annotations 是 CDI spec 顶层/设备级元数据，**不属于 containerEdits**；SPEC.md prose 的四类列举「env, devices, mounts and hooks」滞后于 schema，设备节点字段名是 deviceNodes 非 devices（schema 核实见 1.1 §6 坑注）；runtime 读 JSON、校验、变换 OCI spec，注入经 `--device vendor.com/class=name` 触发（[CNCF TAG-Runtime, cdi-spec](../references.md)，[C]，SPEC.md 逐字）。K8S 侧 DevicePluginCDIDevices gate **GA 1.31**（alpha 1.28 → beta 1.29）；**DRA 设备注入强制 CDI**（1.3）。版本门槛两档勿混：device-plugin docs 口径 containerd ≥1.7 / CRI-O ≥1.24 为 CDI-capable；DRA driver 前提口径 containerd ≥2.0 / CRI-O ≥1.27 为**默认启用**。
 
 > **坑**：CDI spec 版本与 repo tag 混用。触发条件：引用 CDI 时写「v1.1.2 规范」；现象：repo tag v1.1.2 的 **spec 版本是 1.1.0**（v1.1.1/v1.1.2 仅 specs-go API 变更、无 spec 变更）；规避：规范引用写 spec 1.1.0，repo 锚写 tag v1.1.2，两者分列（r1 §2.6 核实）。
 
@@ -138,9 +138,9 @@ NFD（节点特征发现，不依赖 driver）
 
 **命题 2**（升级顺序 = 拓扑序）：上述组件依赖图是无环图（DAG，directed acyclic graph），有效升级顺序存在且必为该图的一个拓扑序；特别地，driver 升级须先于 toolkit / device-plugin / DCGM / GFD / MIG Manager，NFD 须先于 GFD。
 
-**证明**（路线：边的语义 → 无环 → 拓扑序存在，三步）：其一，每条边是接口消费关系——device-plugin 消费驱动的 NVML 与设备节点、toolkit 消费驱动用户态库、DCGM 消费驱动、GFD 消费 NVML 与 NFD 标签框架、dcgm-exporter 消费 DCGM field、validator 消费分配结果；消费单向（提供方不反向消费消费方的输出）。其二，单向消费关系不构成回路，故图无环。其三，DAG 必有拓扑序（反复取入度 0 顶点即得构造）；升级若违反某条边，消费方在提供方接口缺失/失效期间不可用，所以有效升级顺序必为拓扑序。∎
+**证明**（路线：边的语义 → 拓扑序见证证无环 → 有效序必尊边，三步）：其一，每条边是接口消费关系——device-plugin 消费驱动的 NVML 与设备节点、toolkit 消费驱动用户态库、DCGM 消费驱动、GFD 消费 NVML 与 NFD 标签框架、dcgm-exporter 消费 DCGM field、validator 消费分配结果。其二，给出显式顶点序 $\sigma$ = (NFD, driver, toolkit, device-plugin, DCGM, MIG Manager, GFD, dcgm-exporter, validator)，逐边核验尾先于头：driver → toolkit / device-plugin / DCGM / GFD / MIG Manager、toolkit → device-plugin、device-plugin → validator、DCGM → dcgm-exporter、NFD → GFD 九边全部前向；若图含有向环，则环上必有一条边在 $\sigma$ 中后向，矛盾，故图无环。（口径：逐边「消费单向」本身不排除长度 ≥3 的有向环，无环性由 $\sigma$ 见证成立，不由单边非对称推出。）其三，升级若违反某条边，消费方在提供方接口缺失/失效期间不可用，所以有效升级顺序必尊重全部边，即必为拓扑序；存在性由 $\sigma$ 见证。∎
 
-一个有效拓扑序（教学例）：NFD ∥ driver → toolkit → {device-plugin, DCGM, MIG Manager, GFD} → dcgm-exporter → validator。反例见证：device-plugin 先、driver 后——plugin 启动时 NVML init 失败，节点 allocatable = 0，GPU Pod 全部 pending（命题 2 的违反边后果）。
+$\sigma$ 的分层写法（教学例）：NFD ∥ driver → toolkit → {device-plugin, DCGM, MIG Manager, GFD} → dcgm-exporter → validator。反例见证：device-plugin 先、driver 后——plugin 启动时 NVML init 失败，节点 allocatable = 0，GPU Pod 全部 pending（命题 2 的违反边后果）。
 
 驱动 lifecycle 的机制约束：容器化驱动升级 = 换容器 + 内核模块重载；Linux 内核模块卸载要求无进程引用，所以**已有 CUDA 进程占用的节点不能原地重载模块**——生产实践是先 cordon/drain 再升级（教学运维建议；drain/备机/重调度编排归 3.4）。MIG Manager 侧同理：MIG 几何切换在 Ampere 卡需 GPU reset（1.2/1.3 §3），mig-parted ConfigMap（all-disabled / all-enabled / all-1g.10gb / all-balanced，device-filter 支持混合卡型）经节点标签触发，**几何配置先于分配**；ClusterPolicy 轨经 `spec.mig.strategy` JSON-patch 切换策略。
 
@@ -171,7 +171,7 @@ SM_UTIL_RATIO / SM_OCCUPANCY_RATIO / FP64/FP32/FP16 / NVLINK_TX/RX 及 *_TOTAL c
 | 1603 | SM_CLOCK | SM_CLOCK_HERTZ | 单位后缀 |
 | 1611 | — | GPU_ENERGY_JOULES_TOTAL | counter，driver reload 以来焦耳 |
 
-gpu 11.2 §9 表（2026-11-26 口径）用旧名与 156（TOTAL_ENERGY_CONSUMPTION，mJ）；1611 是 J 口径 counter——两 field 单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（r1 §5-4：CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1 research pass。
+gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 口径，2026-11-26 核实）；其设备 field 156（TOTAL_ENERGY_CONSUMPTION，mJ）与 1611（GPU_ENERGY_JOULES_TOTAL，J）是**两个不同 field**，单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（r1 §5-4：CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1 research pass。
 
 > **坑**：告警规则硬编码旧 field 名。触发条件：DCGM 3.x → 4.x 升级后规则仍写 DCGM_FI_PROF_GR_ENGINE_ACTIVE；现象：序列静默缺失，误判 GPU 故障；规避：规则/ dashboard 以 field-ID 为主键生成，或挂 1.x-compatibility-metrics.csv 过渡（repo 提供旧名兼容清单）。
 
@@ -225,7 +225,7 @@ XID 码语义归 gpu 11.3；「taint 从不 NoExecute」意味着 DRA 健康路�
 
 1.（计算 · [10]）启动路径账（式 (1)(2)，教学假设口径）：(a) 热节点五段各 0.2/20/0.05/0.3/0.5 s，总时间多少；(b) 镜像拉取占比多少；(c) 冷节点加 driver 60 s + advertise 2 s，总时间多少。校验：(a) 21.05 s；(b) 20/21.05 ≈ 95.0%；(c) 83.05 s，与 §2 代入逐数一致。
 2.（计算 · [20]）指标基数账（式 (3)，教学参照口径）：n_node = 100、每节点 8 GPU、k_fields = 30、t_scrape = 15 s。(a) 序列下界 S 多少；(b) samples/s 多少；(c) field 数翻倍后 S 与 rate 各多少；(d) 抓取间隔放宽到 30 s，rate 变多少？先预测 (c)(d) 的方向再算。校验：(a) 800 × 30 = 24000；(b) 1600/s；(c) 48000 / 3200/s（线性）；(d) 800/s（反比），与式 (3) 一致。
-3.（推导 · [30]）证明命题 2（升级顺序 = 拓扑序）：(a) 写出 driver → toolkit → device-plugin → validator 链上每条边的接口消费语义；(b) 论证图无环（消费单向性）；(c) 给出含 NFD/GFD/DCGM/exporter 的一个有效拓扑序；(d) 反例：device-plugin 先于 driver 升级，节点会发生什么、为什么。校验：(a) 边集与 §4 依赖图一致；(c) NFD 在 GFD 前、driver 在 toolkit 前、DCGM 在 exporter 前；(d) NVML init 失败 → allocatable 0 → GPU Pod pending，与 §4 见证一致。
+3.（推导 · [30]）证明命题 2（升级顺序 = 拓扑序）：(a) 写出 driver → toolkit → device-plugin → validator 链上每条边的接口消费语义；(b) 用 §4 给出的显式顶点序 σ 逐边核验前向，据此证无环（含有向环则环上必有后向边，矛盾；注意逐边消费单向本身不排除长度 ≥3 的有向环）；(c) 说明有效升级顺序为何必为拓扑序、存在性由谁见证；(d) 反例：device-plugin 先于 driver 升级，节点会发生什么、为什么。校验：(a) 边集与 §4 依赖图一致（九边）；(b) σ = (NFD, driver, toolkit, device-plugin, DCGM, MIG Manager, GFD, dcgm-exporter, validator) 九边全前向；(d) NVML init 失败 → allocatable 0 → GPU Pod pending，与 §4 见证一致。
 4.（代码 · [30]）双轨与 exporter 配置走读（§3/§5）：(a) 写出 ClusterPolicy → GPUCluster 切换的 helm 命令（version 与两个 deployCR 键须正确）；(b) 说明 GPUCluster 的 scope/命名单例约束、ComputeDomain API 在哪轨、uninstall 时该 CR 的命运；(c) 写出 dcgm-exporter DaemonSet 骨架（CSV 配置挂载 + runtimeClassName），解释 utility pod 为何也须走 RuntimeClass nvidia。校验：(a) --version=v26.7.3、clusterPolicy.deployCR=false、gpuCluster.deployCR=true，与官方 docs 逐字一致；(b) cluster-scoped、名必须 gpu-cluster、仅 DRA 轨、resource policy 保留；(c) CDI 模式 nvidia runtime 不得为 default（device-plugin README CDI 节）。
 
 ## 参考
