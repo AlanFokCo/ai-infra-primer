@@ -1,6 +1,6 @@
 # 6.3 限流、配额与多模型治理（Rate Limiting, Quota, and Multi-Model Governance）
 
-> 一个 agent 请求消耗 18432 token，一个 chatbot 请求只消耗 1280——按请求数限流为什么保护不了后端？本章回答四个问题：token bucket 的桶容量与补充速率各管什么账（突发上界 $b + r\tau$、空桶等待 $k/r$）；限流准入把引擎排队延迟搬到哪里、持续过载为什么必须拒绝而非排队；多租户多模型怎么按主导份额公平分容量（recap 2.4 DRF）；按 token 计费为什么不按资源归属就会交叉补贴（recap inference 9.1 USD/M） | 前置：6.1（InferencePool/EPP）、6.2（路由）、2.2（队列配额抢占）、2.4（DRF）；recap inference 1.3（M/M/1/Kingman/attainment）、9.1（容量成本 USD/M）——排队账与成本通式不重推 | 锚点：Envoy rate limit docs（[Envoy, rate-limit-docs](../references.md)，[C] 官方规格披露·一手权威，local/global token bucket 机制 2026-11-29 核实）、llm-d docs/repo（[llm-d, docs](../references.md)，[C]；[llm-d, repo](../references.md)，教学参照 + 官方实现，InferenceObjective priority/flowControl）、AIBrix docs（[AIBrix, docs](../references.md)，[C]，vtc-basic/Redis 共享 counter）、DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011 无 arXiv）、KServe docs（[KServe, docs](../references.md)，[C]，Envoy AI Gateway TPS 集成）
+> 一个 agent 请求消耗 18432 token，一个 chatbot 请求只消耗 1280——按请求数限流为什么保护不了后端？本章回答四个问题：token bucket 的桶容量与补充速率各管什么账（突发上界 $b + r\tau$、空桶等待 $k/r$）；限流准入把引擎排队延迟搬到哪里、持续过载为什么必须拒绝而非排队；多租户多模型怎么按主导份额公平分容量（recap 2.4 DRF）；按 token 计费为什么不按资源归属就会交叉补贴（recap inference 9.1 USD/M） | 前置：6.1（InferencePool/EPP）、6.2（路由）、2.2（队列配额抢占）、2.4（DRF）；recap inference 1.3（M/M/1/Kingman/attainment）、9.1（容量成本 USD/M）——排队账与成本通式不重推 | 锚点：Envoy rate limit docs（[Envoy, rate-limit-docs](../references.md)，[C] 官方规格披露·一手权威，local/global token bucket 机制 2026-11-29 核实）、llm-d docs/repo（[llm-d, docs](../references.md)，[C]；[llm-d, repo](../references.md)，教学参照 + 官方实现，InferenceObjective priority/flowControl）、AIBrix docs（[AIBrix, docs](../references.md)，[C]，vtc-basic/Redis 共享 counter）、DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011 无 arXiv）、Agent Router docs（[Agent Router, docs](../references.md)，[C]，原 Envoy AI Gateway，token-based 限流一手）
 
 ## 1. 问题与章脊口径：按请求限流为什么不够
 
@@ -50,7 +50,7 @@ $$
 - **local rate limit**（HTTP local rate limit filter）：进程内 token bucket，参数 `max_tokens`（ $b$）/`tokens_per_fill`/`fill_interval`（后两者之比即 $r$）；无令牌返回 429 + `x-envoy-ratelimited` 头，可选 `Retry-After`（值为距下一令牌可用的秒数，下限 1 s）。桶默认每 Envoy 进程共享（`local_rate_limit_per_downstream_connection` 可改每连接）。**多副本陷阱**： $N$ 个网关副本各持一个桶，聚合速率是配置值的 $N$ 倍；`local_cluster_rate_limit` 按副本数缩放每请求成本，把聚合速率拉回配置值（官方机制）。
 - **global rate limit**（HTTP rate limit filter）：经 gRPC 调外部 rate limit service（`rate_limit_service`），按 descriptor（如 tenant_id/model_name 组合）查计数，任一 descriptor over limit 即 429；`failure_mode_deny` 决定 RLS 故障时 fail-closed 还是 fail-open。计数集中（AIBrix 用 Redis 共享 rate-limit counter，[AIBrix, docs](../references.md)，[C]），跨副本一致，代价是每请求一次 RLS 往返。
 
-**按 LLM token 计费的关键一步**：通用 token bucket 的「令牌」是抽象单位（默认每请求 1 个），要做按 LLM token 限流，须把每请求成本设成该请求的 token 数。Envoy AI Gateway 的 token-per-second（TPS）backend rate limiting 正是从 LLM 响应的 usage 元数据取 token 用量计费（[KServe, docs](../references.md)，[C]，Envoy AI Gateway 集成页，2026-11-29 核实）。教学配置（教学用，非生产配置；桶参数语义沿 Envoy local rate limit，按 LLM token 计成本的接线归 AI Gateway 层）：
+**按 LLM token 计费的关键一步**：通用 token bucket 的「令牌」是抽象单位（默认每请求 1 个，即 request-based），要做按 LLM token 限流，须把每请求成本设成该请求的 token 数。Envoy Agent Router（原 Envoy AI Gateway，2026-09-10 入 AAIF 更名；CRD/API group/CLI 不改名，产品名仅 prose 变更）的 usage-based rate limiting 走 Envoy Gateway Global Rate Limit API，从 LLM 响应的 input/output/total token 元数据取用量、**token 响应完成后计费**（输出 token 数须待生成结束才确定）、超限返回 429（[Agent Router, docs](../references.md)，[C] 官方规格披露·一手权威，2026-11-29 核实）。KServe 0.21 docs 仍称「Envoy AI Gateway」（prose 滞后，[KServe, docs](../references.md)，[C]）。教学配置（教学用，非生产配置；桶参数语义沿 Envoy local rate limit，按 LLM token 计成本的接线归 Agent Router 层）：
 
 ```yaml
 # 教学用，非生产配置；max_tokens/tokens_per_fill/fill_interval 语义沿 Envoy local rate limit
@@ -181,7 +181,7 @@ $$
 
 代入（份额 recap 9.1 §3/§4）：chatbot $8 \times 0.454 + 90 \times 0.032 = 6.512$ USD/h；agent $8 \times 0.546 + 90 \times 0.968 = 91.488$ USD/h；合计 $98$ USD/h 守恒。折成单位成本：chatbot $102400$ token/s $= 368.64$ M/h， $6.512/368.64 = 0.0177$ USD/M；agent $368640$ token/s $= 1327.1$ M/h， $91.488/1327.1 = 0.0689$ USD/M。**agent 每 token 成本是 chatbot 的 3.9 倍**。
 
-**交叉补贴账**。平摊 0.0578 USD/M 对照归属成本：chatbot 平摊/归属 $= 0.0578/0.0177 = 3.27$（平摊多收 3.3 倍），agent $= 0.0578/0.0689 = 0.84$（平摊少收 16%）。**平摊让 chatbot 补贴 agent**——轻负载多付、重负载少付。按资源归属计费（式 (6)）才把成本压到真实消耗上。这与 §4 DRF 同源：DRF 按主导资源份额分容量，计费按主导资源份额分成本，两者都是「按最痛的那项资源算账」，而非按单一标量（token 数/总量）平摊。
+**交叉补贴账**。平摊 0.0578 USD/M 对照归属成本：chatbot 平摊/归属 $= 0.0578/0.0177 = 3.27$（平摊为归属的 3.3 倍），agent $= 0.0578/0.0689 = 0.84$（平摊为归属的 0.84 倍）。**平摊让 chatbot 补贴 agent**——轻负载平摊价高于归属价、重负载平摊价低于归属价。按资源归属计费（式 (6)）才把成本压到真实消耗上。这与 §4 DRF 同源：DRF 按主导资源份额分容量，计费按主导资源份额分成本，两者都是「按最痛的那项资源算账」，而非按单一标量（token 数/总量）平摊。
 
 > **口径注**（归属规则非唯一）：式 (6) 的「prefill 按 FLOPs 份额、decode 按 KV 份额」是教学归属规则，非唯一会计口径——也可按 GPU·时间或按段独立 sizing 归属。关键不在选哪条规则，而在**成本须按资源消耗结构归属**：9.1 已证两段主导不同账（chatbot 主导 prefill 线性项、agent 主导 decode KV），任何抹掉结构的平摊都会产生交叉补贴。真实 TCO 还须加存储/网络/运维（9.1 口径，本章只计 GPU 租金）。
 
@@ -192,7 +192,7 @@ $$
 | 按请求限流不保护后端：同 100 req/s，agent token 负载是 chatbot 14.4 倍；计量单位须对齐资源消耗 | §1、 $k_a/k_c = 14.4$ | §1、练习 1 |
 | token bucket 突发上界 $A(\tau) \le b + r\tau$；长期速率 $r$、突发窗 $b/r$（桶平衡证明） | 式 (1)、命题 1 | §2、练习 1 |
 | 空桶等待 $w = (k-\beta)/r$，大请求等待 $\propto$ token 成本； $b \lt k_{\max}$ 永久拒绝（Envoy 逐字） | 式 (2)、命题 2 | §2、练习 2 |
-| local（进程内桶，多副本 $N$ 倍陷阱）vs global（RLS + Redis 一致，每请求往返）；按 LLM token 计费归 AI Gateway TPS | §2 | §2 |
+| local（进程内桶，多副本 $N$ 倍陷阱）vs global（RLS + Redis 一致，每请求往返）；按 LLM token 计费归 Agent Router usage-based（响应完成后计费） | §2 | §2 |
 | 限流准入整形 $\lambda_{\mathrm{adm}} = \min(\lambda, r/\mathrm{E}[k])$，把 $\rho$ 压在 attainment 上界 0.722 下 | §3、recap 9.1 | §3、练习 3 |
 | 突发 $\le b$ 桶吸收零 SLO 损失（ $b_B = 368640$ 恰吸 1 s $2\times$ 突发）；正常 $W_q \approx 0.066$ s（recap 代入） | §3、式 (2) | §3、练习 3 |
 | 持续过载排队无稳态 $B(t) = (d-r)t$，必须拒绝 $\eta_{\mathrm{rej}} = 1 - r/d$（ $d=2r$ 拒 50%） | 式 (3)(4)、命题 3 | §3、练习 3 |
@@ -200,7 +200,7 @@ $$
 | 多模型 DRF：资源 = 模型容量向量， $s_i = \max_j a_{ij}/c_j$，例 $s_A = s_B = 2/3$（recap 2.4 不重证） | 式 (5) | §4、练习 4 |
 | 网关优先级 = 请求准入排序非 GPU 抢占；请求级是延迟工具、批级是吞吐工具（recap 2.2）；优先级不借配额 | §5 | §5 |
 | 成本按资源归属（prefill 按 FLOPs 份额、decode 按 KV 份额）；agent 0.0689 vs chatbot 0.0177 USD/M（3.9 倍） | 式 (6) | §6、练习 4 |
-| 平摊 0.0578 交叉补贴：chatbot 多付 3.3 倍、agent 少付 16%；归属与 DRF 同源（recap 9.1 USD/M） | §6 | §6、练习 4 |
+| 平摊 0.0578 交叉补贴：chatbot 平摊为归属的 3.3 倍、agent 平摊为归属的 0.84 倍；归属与 DRF 同源（recap 9.1 USD/M） | §6 | §6、练习 4 |
 
 ## 练习
 
@@ -210,7 +210,7 @@ $$
 
 3.（计算 · [30]）限流 SLO 全账（章脊，先预测再算）。租户 B $r_B = 368640$ token/s、 $b_B = 368640$ token。(a) 正常态每 GPU $\rho = 25/35.6$，用 inference 1.3 式 (9) 算 $W_q$；(b) $2\times$ 突发持续 1 s，验证超额 token 恰等于 $b_B$（零拒绝）；(c) 先预测持续 $2\times$ 过载 10 s 的等待方向，再用式 (3) 算积压与排空时间；(d) 用式 (4) 算长期拒绝分数。校验：(a) $W_q \approx 0.066$ s；(b) 超额 $368640 = b_B$；(c) 积压 $3.6864 \times 10^6$ token、排空 10 s（等待线性涨）；(d) 50%，与 §3 逐数一致。
 
-4.（计算 · [30]）多模型 DRF 与成本归属（式 (5)(6)）。(a) $c_1 = c_2 = 10 \times 10^4$ token/s，A 单位 ⟨2,1⟩、B 单位 ⟨1,2⟩（ $\times 10^4$），progressive filling 求终态分配与 $s_A, s_B$；(b) 用式 (6) 算 chatbot/agent 归属成本与 USD/M（份额 recap 9.1：prefill 45.4%/54.6%、decode KV 3.2%/96.8%）；(c) 对照平摊 0.0578 USD/M，判定交叉补贴方向。校验：(a) $s_A = s_B = 2/3$、两模型各 10/10 饱和，与 2.4 式 (1) 代入一致；(b) 归属成本和 $= 98$ USD/h 守恒、chatbot 0.0177 / agent 0.0689 USD/M；(c) chatbot 平摊多付 3.3 倍、agent 少付 16%，与 §6 一致。
+4.（计算 · [30]）多模型 DRF 与成本归属（式 (5)(6)）。(a) $c_1 = c_2 = 10 \times 10^4$ token/s，A 单位 ⟨2,1⟩、B 单位 ⟨1,2⟩（ $\times 10^4$），progressive filling 求终态分配与 $s_A, s_B$；(b) 用式 (6) 算 chatbot/agent 归属成本与 USD/M（份额 recap 9.1：prefill 45.4%/54.6%、decode KV 3.2%/96.8%）；(c) 对照平摊 0.0578 USD/M，判定交叉补贴方向。校验：(a) $s_A = s_B = 2/3$、两模型各 10/10 饱和，与 2.4 式 (1) 代入一致；(b) 归属成本和 $= 98$ USD/h 守恒、chatbot 0.0177 / agent 0.0689 USD/M；(c) chatbot 平摊为归属的 3.3 倍、agent 平摊为归属的 0.84 倍，与 §6 一致。
 
 ## 参考
 
@@ -219,7 +219,8 @@ $$
 - [llm-d, repo](../references.md)：llm-d/llm-d v1.0.0（key: llmd-repo），教学参照 + 官方实现，2026-11-29 核实——InferenceObjective `llm-d.ai/v1`（priority + poolRefs/poolSelector，承接 GIE 移除的 InferenceModel）；InferenceModelRewrite `llm-d.ai/v1alpha2`（模型名重写 → 流量切分/canary）（§5/§6）
 - [GIE, docs](../references.md)：Gateway API Inference Extension 官方 docs（key: gie-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——InferencePool `inference.networking.k8s.io/v1` GA v1.0.0；InferenceModel 已移除（§5/§6）
 - [AIBrix, docs](../references.md)：AIBrix 官方 docs（key: aibrix-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——fairness 路由策略 vtc-basic；Envoy Gateway + gateway plugin ext_proc + Redis 共享 rate-limit counter（§2/§4）
-- [KServe, docs](../references.md)：KServe 官方 docs（key: kserve-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——Envoy AI Gateway 集成 token-per-second（TPS）backend rate limiting（从 LLM usage 元数据取 token 用量）（§2）
+- [Agent Router, docs](../references.md)：Agent Router（原 Envoy AI Gateway，2026-09-10 入 AAIF 更名）usage-based rate limiting 官方 docs（key: agent-router-docs，T7 新立条目），[C] 官方规格披露·一手权威，2026-11-29 核实——token-based 限流（Envoy Gateway Global Rate Limit API、input/output/total token 元数据、x-ai-eg-model header、CEL 自定义 token cost、token 响应完成后计费、超限 429、QuotaPolicy provider 预算 vs usage-based per-client allowance）；更名公告逐字「product name changes in prose only」，CRD/API group/CLI 不改名（AIGatewayRoute/AIServiceBackend/BackendSecurityPolicy/aigateway.envoyproxy.io group/aigw）；aigateway.envoyproxy.io 301→theagentrouter.ai（§2）
+- [KServe, docs](../references.md)：KServe 官方 docs（key: kserve-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——Envoy AI Gateway（现 Agent Router）集成页，prose 仍旧名（token-based 限流机制一手锚见 agent-router-docs）（§2）
 - [production-stack, repo](../references.md)：vllm-project/production-stack vllm-stack-0.1.14（key: production-stack-repo），教学参照 + 官方实现，2026-11-29 核实——LoraAdapter CRD（LoRA 多模型适配）（§6）
 - [production-stack, docs](../references.md)：vLLM production-stack 官方 docs（key: production-stack-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——routingLogic 路由策略（§6）
 - [Ghodsi et al., 2011](../references.md)：Dominant Resource Fairness（key: drf），[B] 无 arXiv，标 USENIX 原始出处，NSDI 2011，2026-11-29 核实——主导份额定义、五性质（2.4 已重推，本章 recap 代入多模型容量向量，不重证）（§4/§6）
