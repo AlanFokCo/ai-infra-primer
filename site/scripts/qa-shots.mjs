@@ -68,6 +68,10 @@ const PAGES = [
   // gpu 维度 W6 样章（P11 系统集成与生产落地代表章：公式密 + 推导重章，spec §8）
   ['gpu-ch-server-forms-mig', '/gpu/11-system-integration/01-server-forms-mig/'], // 公式密（11.1，MIG 切片几何命题 2 + N+N 供电命题 1 + 散热介质账 + TCO 三形态表）
   ['gpu-ch-profiling-tuning', '/gpu/11-system-integration/02-profiling-tuning/'], // 推导重章（11.2，三段账 + 四因子分解命题 1 + 带宽饱和加速命题 2 + achieved roofline 场景图）
+  // cluster 维度 W1 样章（P1/P2 落地代表章：index + 公式密 + 推导重章，spec §8）
+  ['cluster', '/cluster/'],
+  ['cluster-ch-device-plugin', '/cluster/01-gpu-resource-model/01-device-plugin-resource-model/'], // 公式密（1.1，extended resources 三硬规则 + allocatable 命题 1 + CDI 四注入场景图）
+  ['cluster-ch-fair-sharing', '/cluster/02-batch-scheduling/04-fair-sharing-multi-tenancy/'], // 推导重章（2.4【重】，DRF 五性质命题-证明骨架 + 9 CPU/18 GB 例 + 离散 GPU 桥）
 ];
 
 const VIEWPORTS = [

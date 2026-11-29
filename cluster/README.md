@@ -118,19 +118,19 @@ graph LR
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 1.1 Device Plugin 与 GPU 资源模型 | 01-device-plugin-resource-model.md | 未开始 |
-| 1.2 GPU 共享与分区策略 | 02-gpu-sharing-partitioning-strategies.md | 未开始 |
-| 1.3 DRA 与拓扑感知分配 | 03-dra-topology-aware-allocation.md | 未开始 |
-| 1.4 GPU Operator 与运行时栈 | 04-gpu-operator-runtime-stack.md | 未开始 |
+| 1.1 Device Plugin 与 GPU 资源模型 | 01-device-plugin-resource-model.md | 已关闭 |
+| 1.2 GPU 共享与分区策略 | 02-gpu-sharing-partitioning-strategies.md | 已关闭 |
+| 1.3 DRA 与拓扑感知分配 | 03-dra-topology-aware-allocation.md | 已关闭 |
+| 1.4 GPU Operator 与运行时栈 | 04-gpu-operator-runtime-stack.md | 已关闭 |
 
 ### Part 2 · 批调度与多租户（W1）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 2.1 Gang Scheduling 与 Volcano | 01-gang-scheduling-volcano.md | 未开始 |
-| 2.2 队列、配额与抢占 | 02-queues-quota-preemption.md | 未开始 |
-| 2.3 拓扑感知调度 | 03-topology-aware-scheduling.md | 未开始 |
-| 2.4 公平共享与多租户隔离 | 04-fair-sharing-multi-tenancy.md | 未开始 |
+| 2.1 Gang Scheduling 与 Volcano | 01-gang-scheduling-volcano.md | 已关闭 |
+| 2.2 队列、配额与抢占 | 02-queues-quota-preemption.md | 已关闭 |
+| 2.3 拓扑感知调度 | 03-topology-aware-scheduling.md | 已关闭 |
+| 2.4 公平共享与多租户隔离 | 04-fair-sharing-multi-tenancy.md | 已关闭 |
 
 ### Part 3 · 训练作业编排与容错（W2）
 
@@ -206,6 +206,8 @@ graph LR
 | 波次 | 日期 | 覆盖章节 | 审查轮次 | S1 | S2 | S3 | 未关闭 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | W0 | 2026-11-29 | spec 本身（10 Part/35 章大纲）+ 脚手架 | builder-check ×1 + 四路独立对抗审查 ×1（A P1-P2/B P3-P4/C P5-P8/D P9-P10+设计）+ 逐任务 fresh reviewer ×3（T2T3/T4T5 合并） | 2→0（全修） | 9（raw 10 去重，全修） | 33（逐条判定：高价值者已修，余接受留对应波 writer brief） | 0 | **放行（W1 开工放行）**。spec 四路档案 docs/reviews/cluster-spec-review-{a,b,c,d}.md + builder-check 档案 docs/reviews/cluster-w0-builder-check.md；脚手架全绿：references 10 Part 102 条 + 术语表（parse-check groups=10 entries=102）；README 35 章进度表 + 17 边依赖图 + 16 行指针盘点；lint cluster 分支 + 168 章回归全过；STYLE_GUIDE 五维度泛化 5 行条款零漂移；站点 DIMENSIONS cluster 断言 {0,0,50} + 12 字段 UI 对象 + 17 边 graph + FORTHCOMING.cluster 移除 + cluster/根 README 全 scope；全量 QA 绿（build:content cluster 0 章/0 Part/102 refs + 回归 models 51/training 39/inference 37/gpu 41，build 218 页零 KaTeX，pagefind 168 页/119251 词，check-links 218 页/6589 引用零断，qa-shots 46 样页×桌面移动 108 shots 全过，dist 无 /cluster/ live W1）。 |
+
+| W1 | 2026-11-29 | P1+P2 8 章（1.1-1.4 / 2.1-2.4，2.4【重】） | 4 writer（T2-T5）+ P1/P2 task reviewer + T6 adversarial + fix round 1 + scoped re-review + QUALITY design-eye（19 图：17 放行 + 2 redraw 修） | 0 | 8（P1×3 + P2×5，全修，scoped re-review 8/8 ADDRESSED，独立 Python 29/29） | raw 15（P1×3 / P2×6 / T6×6，跨报重复）逐条判定：高价值者 fix round 1 全修（gpu 7.2 式(4) / u_quota / t 时刻 / 练习 2c caveat / 顶点符号 / 大量 / α 重载 / w→Δ），余接受留 W2（MIG 0.08 教学假设 / r 复用符号微瑕 / schema additionalGids 等）；fix-introduced 1 minor（2.4「其实」→「实际」）T7 已修 | 0 | **放行（W2 开工放行）**。T6 档案 docs/reviews/cluster-w1-review-p1p2.md（强制重推导全 PASS：gang 死锁充要 + DRF 五性质 PDF Thm 逐条 + 拓扑弧计数）；refs 回写 forward+reverse 0 缺口（10 条被引累加 + 3 条反向修正：koordinator-docs 移除 2.4、kueue-repo/volcano-repo 移除 2.3——W0 预填未实际引用）+ T1 flag F1-F8 全执行（F1 必做：Volcano 26 注册 plugins + util = 27 子目录）+ glossary W1 新词 35 行（DRF 五性质族 / sharing incentive / DRS / Kueue 配额三字段等，101→136）；research errata：ComputeDomain CR group resource.nvidia.com/v1beta1（r1/W1-sources doc-side 对齐，章 1.3 已正确）；断言 {8,2,50}；全量 QA 绿（build:content cluster 8 章/2 Part/102 refs + 回归 models 51/training 39/inference 37/gpu 41，build 230 页零 KaTeX，pagefind 176 页/122788 词，check-links 230 页/6881 引用零断，qa-shots 49 样页×桌面移动 114 shots 全过，fig-check cluster-p01 11 图/p02 8 图注册审计 PASS，/cluster/ live 翻转）。 |
 
 **跨维度指针 errata 记录**（spec §2 条款授权，仅限指针句的最小修订、不动公式数值；errata 编辑不跑 rewrite-gate）：
 

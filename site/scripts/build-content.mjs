@@ -121,8 +121,9 @@ const DIMENSIONS = [
       { num: 10, dir: '10-production-integration', titleEn: 'Production Integration', titleZh: '生产合流', tagline: '组件联动全景、端到端集群构建、集群选型与演进', wave: 'W5' },
     ],
     // 建设期断言滚动：W0={0,0} → W1={8,2} → W2={16,4} → W3={23,6} → W4={29,8} → W5={35,10} → W6 锁死{35,10}
+    // W1 已交付（2026-11-29）：P1 GPU 资源模型 + P2 批调度多租户 8 章 live，断言翻 {8,2,50}。
     // references.md 路径由 key 派生硬读（cluster/references.md，T2 已建 102 条 ≥ refsMin:50）；Part 目录缺失 try/catch 跳过。
-    asserts: { chapters: 0, parts: 0, refsMin: 50 },
+    asserts: { chapters: 8, parts: 2, refsMin: 50 },
   },
 ];
 

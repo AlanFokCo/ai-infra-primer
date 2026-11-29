@@ -188,7 +188,7 @@ r1/r2 已核 file:line（采信）：koordinator apis/extension/resource.go L26-
 
 **平台支持**（platform-support.html）：Ubuntu 26.04/24.04/22.04 等 **K8S 1.33—1.37**（OpenShift/VKS/RKE2/K3s/k0s/MicroK8s/NKP 列）。
 
-**ComputeDomain 编排链**（1.3，r1 同日核 + W1 docs site 200）：ComputeDomain CR（compute-domain.nvidia.com）→ per-domain DaemonSet（nvidia-imex）→ ComputeDomainClique CR → per-channel ResourceClaimTemplate（DeviceClass compute-domain-default-channel.nvidia.com）→ kubelet plugin 注入 /dev/nvidia-caps-imex-channels/chan* + /imexd socket；IMEX channel mknod 重启不持久（IMEX guide，r1）；GB200 NVL72=36 Grace+72 Blackwell（r1）。
+**ComputeDomain 编排链**（1.3，r1 同日核 + W1 docs site 200）：ComputeDomain CR（resource.nvidia.com/v1beta1——W1 closeout errata：compute-domain.nvidia.com 是 DRA driver 名非 CR group，章 1.3 据 v0.5.1 api.go:27 纠正，r1 原记已同步修）→ per-domain DaemonSet（nvidia-imex）→ ComputeDomainClique CR → per-channel ResourceClaimTemplate（DeviceClass compute-domain-default-channel.nvidia.com）→ kubelet plugin 注入 /dev/nvidia-caps-imex-channels/chan* + /imexd socket；IMEX channel mknod 重启不持久（IMEX guide，r1）；GB200 NVL72=36 Grace+72 Blackwell（r1）。
 
 ## 3. P1/P2 章级 ⟨verify⟩ 销项表（spec §5 全量 19 标记 / 13 项，全销）
 

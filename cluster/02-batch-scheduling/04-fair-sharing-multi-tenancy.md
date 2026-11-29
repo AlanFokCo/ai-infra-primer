@@ -16,7 +16,7 @@
 
 **为什么不能平分总量**（asset fairness 反例，论文 §5.1）。所谓资产公平（asset fairness），是指把不同资源按价值折算成单一资产、再平分总资产。设 1 CPU 值 2 GB（9 CPU + 18 GB 总价 36 GB 当量），A 任务 ⟨1,4⟩ 值 6、B 任务 ⟨3,1⟩ 值 7。asset fairness 解 $\max(x,y)$ s.t. $x+3y \le 9$、 $4x+y \le 18$、 $6x=7y$，得 $x \approx 2.52$、 $y \approx 2.16$。问题：B 只拿到约 2.16 个任务，其 CPU 份额 $3 \times 2.16/9 \approx 0.72$、内存份额 $2.16/18 = 0.12$——但按「平分」直觉 B 该拿一半资源。论文 §5.1 指出 asset fairness 可让某用户拿到少于 $1/n_{\mathrm{user}}$ 的总资源，**违反 sharing incentive**（用户还不如独占 $1/n_{\mathrm{user}}$ 集群）。所以平分总量/总资产都不对。
 
-另一条候选路线是微观经济学的竞争性均衡（CEEI, Competitive Equilibrium from Equal Incomes）：给每用户 $1/n_{\mathrm{user}}$ 的预算，让其在完全竞争市场里交易资源，均衡价下市场出清。CEEI 是 envy-free + Pareto 的，但**不 strategy-proof**。机制原因在于市场出清假设：为把每种资源恰好分光，均衡会偏向「多要冷门资源」的用户——用户可虚报自己其实不用的冷门资源需求（如把零内存需求报成正内存需求），抬高自己的总分配。论文 §5.2 的 9 CPU/18 GB 例里 CEEI 解 $\max(x \cdot y)$ s.t. $x+3y \le 9$、 $4x+y \le 18$（Nash 积最大化），两约束同时绑定得 $x = 45/11 \approx 4.09$、 $y = 18/11 \approx 1.64$——B 只拿 1.64 任务。CEEI 不 strategy-proof 是论文 §6.1.2 的一般结论（市场出清允许谎报冷门资源抬高分配），并非 DRF 那样可证明谎报无益。DRF 放弃市场出清、改用主导份额 max-min，正是为了堵住这条谎报通道（§4 命题 5）。
+另一条候选路线是微观经济学的竞争性均衡（CEEI, Competitive Equilibrium from Equal Incomes）：给每用户 $1/n_{\mathrm{user}}$ 的预算，让其在完全竞争市场里交易资源，均衡价下市场出清。CEEI 是 envy-free + Pareto 的，但**不 strategy-proof**。机制原因在于市场出清假设：为把每种资源恰好分光，均衡会偏向「多要冷门资源」的用户——用户可虚报自己实际不用的冷门资源需求（如把零内存需求报成正内存需求），抬高自己的总分配。论文 §5.2 的 9 CPU/18 GB 例里 CEEI 解 $\max(x \cdot y)$ s.t. $x+3y \le 9$、 $4x+y \le 18$（Nash 积最大化），两约束同时绑定得 $x = 45/11 \approx 4.09$、 $y = 18/11 \approx 1.64$——B 只拿 1.64 任务。CEEI 不 strategy-proof 是论文 §6.1.2 的一般结论（市场出清允许谎报冷门资源抬高分配），并非 DRF 那样可证明谎报无益。DRF 放弃市场出清、改用主导份额 max-min，正是为了堵住这条谎报通道（§4 命题 5）。
 
 **主导份额定义**（DRF 的核心，论文 §4）。所谓主导份额（dominant share），是指用户各资源份额的最大值：
 
