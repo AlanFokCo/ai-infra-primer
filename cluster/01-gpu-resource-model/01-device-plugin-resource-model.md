@@ -139,7 +139,9 @@ Allocate 返回之后，容器里的进程凭什么能打开 GPU？AllocateRespo
 
 两条 CDI 路的完全限定名处理都要求 DevicePluginCDIDevices gate 在 kubelet 与 kube-apiserver 两侧启用（alpha 1.28 → beta 1.29 → GA 1.31，[Kubernetes, device plugins](../references.md)，[C]）。
 
-所谓 CDI（Container Device Interface，容器设备接口），是指用 vendor JSON 描述「对容器 OCI spec 做哪些编辑」的规范：设备安装软件把 JSON 写到 well-known 路径（`/etc/cdi/vendor.json`），runtime 读 JSON、校验设备存在、按 `containerEdits` 变换 OCI spec（[CNCF, CDI spec](../references.md)，[C]，spec 1.1.0 逐字；edits 四类：env / devices / mounts / hooks）。设备以完全限定名引用，格式 `vendor.com/class=name`——K8S docs 的示例是 `vendor.com/gpu=gpudevice1`，NVIDIA 场景即 `nvidia.com/gpu=<设备名>`。正例：CDI JSON 声明 kind `nvidia.com/gpu`、设备 `0` 的 containerEdits 挂 `/dev/nvidia0`，runtime 收到 `nvidia.com/gpu=0` 即执行该编辑；边界反例：引用一个 JSON 里不存在的设备名，runtime 必须报错而非静默跳过（spec 逐字「Container runtimes should surface an error when a non-existent kind is requested」）。
+所谓 CDI（Container Device Interface，容器设备接口），是指用 vendor JSON 描述「对容器 OCI spec 做哪些编辑」的规范：设备安装软件把 JSON 写到 well-known 路径（`/etc/cdi/vendor.json`），runtime 读 JSON、校验设备存在、按 `containerEdits` 变换 OCI spec（[CNCF, CDI spec](../references.md)，[C]，spec 1.1.0）。containerEdits 按 SPEC.md@v1.1.2 的 schema 共七项：env / deviceNodes / mounts / hooks / intelRdt / additionalGIDs / netDevices（intelRdt 与 additionalGIDs 自 v0.7.0、netDevices 自 v1.1.0 加入）。设备以完全限定名引用，格式 `vendor.com/class=name`——K8S docs 的示例是 `vendor.com/gpu=gpudevice1`，NVIDIA 场景即 `nvidia.com/gpu=<设备名>`。正例：CDI JSON 声明 kind `nvidia.com/gpu`、设备 `0` 的 containerEdits 挂 `/dev/nvidia0`，runtime 收到 `nvidia.com/gpu=0` 即执行该编辑；边界反例：引用一个 JSON 里不存在的设备名，runtime 必须报错而非静默跳过（spec 逐字「Container runtimes should surface an error when a non-existent kind is requested」）。
+
+> **坑**：按 SPEC prose 的四类列举实现 containerEdits。触发条件：读 SPEC.md@v1.1.2 prose L223「env, devices, mounts and hooks」当作完整字段集；现象：漏 intelRdt/additionalGIDs/netDevices 三项（schema 实含七项），且设备节点字段名误写 devices（schema 为 deviceNodes）；规避：口径以同文件 schema 为准——prose L223 四类列举滞后，本书与 1.4 一律按 schema 七项；另注意 annotations 是 CDI spec 顶层/设备级字段（AllocateResponse 的 annotations 是 K8S 侧注入字段，同名不同层），**不属于 containerEdits**。
 
 CDI 注入路径示意（envvar 与 cdi-cri 两条路对照）：
 
@@ -151,7 +153,7 @@ AllocateResponse
   └─ cdi-cri 路：CDIDevices = [nvidia.com/gpu=0]
         └─► kubelet 经 CRI 转发 ──► containerd/CRI-O
               └─► 读 /etc/cdi/nvidia.json
-                    └─► containerEdits（devices/mounts/env/hooks）──► 容器
+                    └─► containerEdits（deviceNodes/mounts/env/hooks 等七项）──► 容器
 ```
 
 教学 CDI spec 片段（教学用，非生产配置；字段名据 CDI spec 1.1.0）：
@@ -165,21 +167,21 @@ AllocateResponse
       "name": "0",
       "containerEdits": {
         "deviceNodes": [
-          {"hostPath": "/dev/nvidia0", "containerPath": "/dev/nvidia0"}
+          {"path": "/dev/nvidia0", "hostPath": "/dev/nvidia0"}
         ]
       }
     }
   ],
   "containerEdits": {
     "deviceNodes": [
-      {"hostPath": "/dev/nvidiactl", "containerPath": "/dev/nvidiactl"},
-      {"hostPath": "/dev/nvidia-uvm", "containerPath": "/dev/nvidia-uvm"}
+      {"path": "/dev/nvidiactl", "hostPath": "/dev/nvidiactl"},
+      {"path": "/dev/nvidia-uvm", "hostPath": "/dev/nvidia-uvm"}
     ]
   }
 }
 ```
 
-逐字段读：kind 是 vendor 前缀 + 设备类（两段，`/` 分隔）；devices[].name 是类内设备名；设备级 containerEdits 只对该设备生效，顶层 containerEdits 对引用该 kind 下任何设备的容器都生效——`/dev/nvidiactl` 与 `/dev/nvidia-uvm` 是所有 GPU 容器共需的控制设备，放顶层。实际 NVIDIA CDI spec 由 nvidia-container-toolkit 生成（含驱动库 mount 与 hook，归 1.4），此处只示意结构。
+逐字段读：kind 是 vendor 前缀 + 设备类（两段，`/` 分隔）；devices[].name 是类内设备名；设备级 containerEdits 只对该设备生效，顶层 containerEdits 对引用该 kind 下任何设备的容器都生效——`/dev/nvidiactl` 与 `/dev/nvidia-uvm` 是所有 GPU 容器共需的控制设备，放顶层。deviceNodes 的 `path` 是容器内路径（必填）、`hostPath` 是 host 路径（缺省取 path）——勿与 mounts 的 hostPath/containerPath 字段名混用。实际 NVIDIA CDI spec 由 nvidia-container-toolkit 生成（含驱动库 mount 与 hook，归 1.4），此处只示意结构。
 
 CDI 路径的三条前提（v0.20.2 docs/cdi.md 逐字）：containerd ≥1.7 / CRI-O ≥1.24；**nvidia runtime 不得为 default runtime**（仍须安装并配置为可用 runtime）；创建关联 nvidia runtime 的 RuntimeClass，device plugin 与 DCGM exporter 等 utility pod 都经 `runtimeClassName: nvidia` 显式选择。配置侧对应 `flags.plugin.deviceListStrategy: cdi-cri`（注意嵌套在 `plugin` 段内——配置文件是 plugin 与 GFD 共享的，`plugin` 段内选项专属 plugin）。
 
@@ -217,7 +219,7 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 | 8 卡坏 2 → capacity 8 / allocatable 6；3 卡 Pod 落 2 个余 0；CPU 对照 96−2=94 减项来源不同 | 式 (1)(2) 代入 | §5、练习 1 |
 | 仅计 GPU 账：调度拟合当且仅当 Σg_req ≤ allocatable；fleet allocatable = n_GPU − ΣU_bad（32−2=30） | 式 (2)(3) | §5、练习 2 |
 | unhealthy 不驱逐已分配 Pod（docs 逐字）；迁移靠 3.4 故障编排 | §5 坑注 | §5、3.4 |
-| Allocate 注入五类字段；deviceListStrategy 四策略 envvar/volume-mounts/cdi-annotations/cdi-cri；CDI spec 1.1.0 vendor JSON → OCI edits，GA 1.31 | §6 策略表 + 注入图 | §6、练习 3 |
+| Allocate 注入五类字段；deviceListStrategy 四策略 envvar/volume-mounts/cdi-annotations/cdi-cri；CDI spec 1.1.0 vendor JSON → OCI edits（containerEdits schema 七项，prose 四类列举滞后），GA 1.31 | §6 策略表 + 注入图 + 坑注 | §6、练习 3 |
 | CDI 三前提：containerd ≥1.7 / CRI-O ≥1.24、nvidia runtime 非 default、RuntimeClass 显式选择；配置嵌套 flags.plugin 段 | §6 前提段 | §6、1.4 |
 | 健康读侧：PodResources List/GetAllocatableResources Stable 1.28、Get Stable 1.36（gate 表口径）、ResourceHealthStatus beta 1.36 | §7 接口清单 | §7、3.4/8.1 |
 | 整数计数不能表达设备身份/属性组合（命题 2 反例）；DRA GA 1.34/锁死 1.35，DRAExtendedResource GA 1.37 桥接 | 命题 2 | §8、练习 4、1.3 |
@@ -226,13 +228,13 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 
 1.（计算 · [10]）资源账代入（式 (1)(3)）：(a) 8 卡节点 2 卡 unhealthy，capacity 与 allocatable 各是多少；(b) allocatable 6 时请求 3 GPU 的 Pod 最多落几个、余量多少；(c) 请求量 1500m 与 3000m 哪个合法、为什么；(d) 4 节点 × 8 卡、仅 1 节点坏 2 卡的 fleet allocatable。校验：(a) capacity 8 不变（docs「Capacity count … will not change」）、allocatable 6；(b) 2 个余 0；(c) 1500m = 1.5 非整数非法、3000m = 3 合法；(d) 32 − 2 = 30，式 (3)。
 2.（推导 · [20]）证明调度拟合推论（式 (2)）：(a) 必要性——从设备独占分配与整数计数出发，论证 Σg_req > A_gpu 时必有 Pod 分不到设备；(b) 充分性——仅计 GPU 账时，论证整数请求之和 ≤ A_gpu 则存在可行分配（提示：kubelet 逐容器 Allocate，设备计数逐一扣减）；(c) 构造反例说明若允许分数请求（如 0.5），「计数扣减」论证在哪一步失效；(d) 写出 U_bad = 0 的特例并说明其含义。校验：(d) 退化为 A_gpu = C_gpu（式 (1) 特例）；(c) 与 §3 整数约束互证——分数请求在 API 层即被拒，到不了 Allocate；(a)(b) 与 docs「PENDING state as long as the resource request cannot be satisfied」一致。
-3.（代码 · [30]）CDI 注入路径走读（§6）：给定教学配置 `flags.plugin.deviceListStrategy: cdi-cri` 与 §6 的 CDI JSON 片段，(a) 写出容器请求设备 0 时的完全限定名；(b) 列出 runtime 将执行的 OCI edits（设备级与顶层各哪些设备节点）；(c) 对照 envvar 路：同一分配在 NVIDIA_VISIBLE_DEVICES 里是什么形式的值、由谁消费；(d) 解释为什么 cdi-cri 路要求 nvidia runtime 不得为 default runtime，而 device plugin 自身仍须 runtimeClassName: nvidia。校验：(a) 格式 vendor.com/class=name（K8S docs 示例 vendor.com/gpu=gpudevice1）；(b) containerEdits 四类 env/devices/mounts/hooks（CDI spec 1.1.0 逐字），/dev/nvidiactl 与 /dev/nvidia-uvm 在顶层；(d) 与 docs/cdi.md 三前提逐条对照。
+3.（代码 · [30]）CDI 注入路径走读（§6）：给定教学配置 `flags.plugin.deviceListStrategy: cdi-cri` 与 §6 的 CDI JSON 片段，(a) 写出容器请求设备 0 时的完全限定名；(b) 列出 runtime 将执行的 OCI edits（设备级与顶层各哪些设备节点）；(c) 对照 envvar 路：同一分配在 NVIDIA_VISIBLE_DEVICES 里是什么形式的值、由谁消费；(d) 解释为什么 cdi-cri 路要求 nvidia runtime 不得为 default runtime，而 device plugin 自身仍须 runtimeClassName: nvidia。校验：(a) 格式 vendor.com/class=name（K8S docs 示例 vendor.com/gpu=gpudevice1）；(b) containerEdits schema 七项 env/deviceNodes/mounts/hooks/intelRdt/additionalGIDs/netDevices（SPEC.md@v1.1.2 schema；prose L223 四类列举滞后，§6 坑注），/dev/nvidiactl 与 /dev/nvidia-uvm 在顶层；(d) 与 docs/cdi.md 三前提逐条对照。
 4.（推导 · [30]）表达力边界构造（命题 2）：(a) 复述命题 2 的见证构造（请求 A/B 的计数表示与合法分配集合）；(b) 构造第三个请求 C =「2 张 GPU 且显存各 ≥40 GB 且同 NUMA」，说明 extended resources 为什么表达不了、nodeSelector + 标签能部分绕过但缺什么（提示：标签是节点级而非设备级）；(c) 用 DRA 标准属性名（resource.kubernetes.io/numaNode 等）写 DeviceClass CEL 选择器的骨架（只写属性引用与约束形式，完整 API 归 1.3）；(d) 说明 DRAExtendedResource（GA 1.37）如何让存量 nvidia.com/gpu: 2 请求由 DRA 后端满足。校验：(c) 属性名与 K8S DRA 标准设备属性页一致（numaNode/pciBusID/pcieRoot）；(d) DeviceClass.extendedResourceName 字段（[Kubernetes, DRA](../references.md)）；版本锚 GA 1.34/锁死 1.35/DRAExtendedResource GA 1.37。
 
 ## 参考
 
 - [Kubernetes, device plugins](../references.md)：K8S device plugins 框架与 extended resources docs（key: k8s-device-plugins），[C] 官方规格披露·一手权威，2026-11-29 一手核实——框架 Stable v1.26 / API v1beta1；Registration/ListAndWatch/Allocate/GetPreferredAllocation/PreStartContainer 接口语义；socket 硬编码路径与 kubelet 重启重注册；unhealthy 逐字（allocatable 减、capacity 不变、已分配 Pod 不驱逐）；extended resources 整数/requests=limits/不可 overcommit/设备不跨容器共享逐字；PATCH node status 通告通道与 ~1 编码；PodResources API（List/GetAllocatableResources Stable 1.28、Get Stable 1.36 gate 表口径）与 ResourceHealthStatus beta 1.36；DevicePluginCDIDevices alpha 1.28 → beta 1.29 → GA 1.31；CDI 完全限定名示例 vendor.com/gpu=gpudevice1（§2-§8）
 - [NVIDIA, k8s-device-plugin](../references.md)：NVIDIA/k8s-device-plugin repo（key: k8s-device-plugin-repo），教学参照·官方实现，v0.20.2（2026-11-17 release），2026-11-29 核实（README/docs/cdi.md/docs/gpu-feature-discovery/README.md 经 GitHub contents API 逐字核对）——deviceListStrategy 四策略与 flags.plugin 嵌套结构；CDI 三前提与 NVML Unknown error 问题；不请求 GPU 暴露全部 GPU 的 WARNING；MIG strategy 与共享策略（1.2 主用）（§4/§6）
-- [CNCF, CDI spec](../references.md)：CDI 规范（key: cdi-spec），[C] 官方规格披露·一手权威，spec 版本 1.1.0 / repo tag v1.1.2（SPEC.md 逐字「This is CDI spec version 1.1.0」），2026-11-29 核实——vendor JSON well-known 路径 /etc/cdi/vendor.json；kind 两段命名；containerEdits 四类 env/devices/mounts/hooks；不存在 kind 须报错逐字；设备安装/runtime 注入两流程（§6）
+- [CNCF, CDI spec](../references.md)：CDI 规范（key: cdi-spec），[C] 官方规格披露·一手权威，spec 版本 1.1.0 / repo tag v1.1.2（SPEC.md 逐字「This is CDI spec version 1.1.0」），2026-11-29 核实——vendor JSON well-known 路径 /etc/cdi/vendor.json；kind 两段命名；containerEdits schema 七项 env/deviceNodes/mounts/hooks/intelRdt/additionalGIDs/netDevices（prose L223 四类列举滞后，以 schema 为准；deviceNodes 字段 path/hostPath）；annotations 属 spec 顶层/设备级非 containerEdit；不存在 kind 须报错逐字；设备安装/runtime 注入两流程（§6）
 - [Kubernetes, DRA](../references.md)：K8S DRA docs（key: k8s-dra），[C] 官方规格披露·一手权威，2026-11-29 核实——DRA GA 1.34、v1.35 gate 锁死（feature-gates 表）；DRAExtendedResource GA 1.37 桥接 extendedResourceName；四 kinds 与 CEL 过滤（1.3 详展，本章 §8 定位对比）（§8）
 - [Kubernetes, scheduler framework](../references.md)：K8S Scheduler Framework docs（key: k8s-scheduler-framework），[C] 官方规格披露·一手权威，2026-11-29 核实——kube-scheduler 逐 Pod 调度循环与扩展点（§2 最小 recap 的概念锚，原理不展开）（§2）
