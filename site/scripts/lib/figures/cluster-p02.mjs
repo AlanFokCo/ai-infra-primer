@@ -149,7 +149,7 @@ function cohortBorrowTwoPhase() {
   const body = [];
   const nodes = [];
 
-  body.push(cap(36, 24, 'Kueue cohort 借用两阶段：lendingLimit 卡借出端、borrowingLimit 卡借入端 —— 借用零和（Σa ≤ Σq = 16）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, 'Kueue cohort 借用两阶段：lendingLimit 卡借出端、borrowingLimit 卡借入端 —— 借用零和（Σa ≤ Σq_quota = 16）', { size: 12, color: 'var(--ink-soft)' }));
 
   body.push(zone({ x: 36, y: 48, w: 648, h: 180, label: 'cohort team-ab（16 GPU = nominal 8 + 8）· API kueue.x-k8s.io/v1beta2' }));
   const ta = node({ id: 'ta', x: 52, y: 84, w: 280, h: 64, role: 'proj', title: 'team-a-cq · nominal 8', sub: 'lendingLimit ℓ_A = 2（最多借出 2，留 6 给自己）', titleSize: 12, subSize: 8.5 });
@@ -163,7 +163,7 @@ function cohortBorrowTwoPhase() {
   body.push(cap(52, 208, 'a_B = 8 + 2 = 10（不是 12 —— ℓ_A 替 A 保留 6 卡）', { mono: true, size: 9, color: 'var(--seal-deep)', weight: '650' }));
 
   const ph2 = node({ id: 'ph2', x: 36, y: 252, w: 300, h: 56, role: 'norm', title: 'phase2：A 提交 6 卡作业', sub: '自有可用 8 − 2 = 6 → a_A = 6', titleSize: 11.5, subSize: 9 });
-  const cons = node({ id: 'cons', x: 368, y: 252, w: 316, h: 56, role: 'attn', title: 'Σa = 6 + 10 = 16 = Σq 饱和', sub: 'A 直接准入 · 无需 reclaim（式 2 硬约束）', mono: true, titleSize: 12, subSize: 8.5 });
+  const cons = node({ id: 'cons', x: 368, y: 252, w: 316, h: 56, role: 'attn', title: 'Σa = 6 + 10 = 16 = Σq_quota 饱和', sub: 'A 直接准入 · 无需 reclaim（式 2 硬约束）', mono: true, titleSize: 12, subSize: 8.5 });
   nodes.push(ph2, cons); body.push(ph2.svg, cons.svg);
   body.push(edge(ph2, cons, { nodes, pulse: true, dur: 1.3, delay: 1.0, uid: UID, eid: 'c' }));
   body.push(arrowHead(cons.left[0], cons.left[1], 1, 0));

@@ -276,7 +276,7 @@ function isolationUtilization() {
   const rows = [
     ['独占全卡（none）', 8, '8（1×）', 0.08, '0.08', '全/全/全/全', '8×8 = 64/640 GB = 10%', 'soft'],
     ['MIG single 7×1g', 56, '56（7×）', 0.08, '0.08', '有/有/有/有', 'SM 侧仍 0.08（占空比保持）· 搁浅 24 GB/卡', 'warm'],
-    ['time-slicing r=10', 80, '80（10×）', 0.80, '0.80', '无/无/无/无', 'Σu = 0.8 ≤ 1 无争用（命题 2）· 显存无强制', 'seal'],
+    ['time-slicing r=10', 80, '80（10×）', 0.80, '0.80', '无/无/无/无', 'Σu_GPU = 0.8 ≤ 1 无争用（命题 2）· 显存无强制', 'seal'],
     ['MPS r=4', 32, '32（4×）', 0.32, '0.32', '逻辑/有/无/无', '上限 20 GB · 25% 强制 · 无错误隔离', 'soft'],
   ];
   rows.forEach(([name, dens, dlab, u, ulab, iso, note, tone], i) => {
@@ -298,7 +298,7 @@ function isolationUtilization() {
   body.push(cap(196, 332, '7×2 GB profile 圆整 + 10 GB 第 8 slice 空闲；节点级 448/640 = 70%，192 GB 不可用', { size: 8.5 }));
 
   body.push(cap(36, 358, '① 不可信多租户 / 延迟 SLO 敏感 → MIG：带宽 QoS 与错误隔离是硬需求，30% 显存搁浅是隔离的价格', { size: 9.5 }));
-  body.push(cap(36, 376, '② 可信批处理 / 开发机 / 突发轻载 → TS：replicas = min(⌊1/u⌋, ⌊Mem_gpu/Mem_req⌋) = min(12,10) = 10', { size: 9.5 }));
+  body.push(cap(36, 376, '② 可信批处理 / 开发机 / 突发轻载 → TS：replicas = min(⌊1/u_GPU⌋, ⌊Mem_gpu/Mem_req⌋) = min(12,10) = 10', { size: 9.5 }));
   body.push(cap(36, 394, '③ 可信进程 · 需显存硬上限 · 卡无 MIG → MPS（实验性自担风险）/ HAMi（软件配额）；要错误隔离回 MIG 或整卡', { size: 9.5 }));
 
   return scene(720, 410, body, { label: '隔离利用率权衡：独占密度 8 利用率 0.08，MIG 密度 56 利用率 0.08 四重隔离搁浅 30% 显存，time-slicing 密度 80 利用率 0.80 零隔离，MPS 密度 32 利用率 0.32 配额强制；选型三规则' }).svg();

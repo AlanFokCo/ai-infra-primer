@@ -86,7 +86,7 @@ cohort team-ab（16 GPU = nominal 8 + 8）
   phase1: a_A = 0, a_B = 8 + min(4, 2) = 10
           B 借 2（受 ℓ_A=2 限，非 b_B=4）
   phase2: A 提交 6 卡作业，自有可用 8 − 2 = 6
-          a_A = 6, a_B = 10 → Σa = 16 = Σq 守恒饱和
+          a_A = 6, a_B = 10 → Σa = 16 = Σq_quota 守恒饱和
           A 无需 reclaim 直接准入
 ```
 

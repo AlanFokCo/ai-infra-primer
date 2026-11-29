@@ -92,7 +92,7 @@ v0.5.1、两个 kubelet plugin（gpu-kubelet-plugin + compute-domain-kubelet-plu
 
 三个默认开的 CD 相关 gate 在两页官方文档里阶段标注不一致（Beta vs GA），但「默认开」一致；gate 阶段以 driver reference/feature-gates.md 为准（Operator docs 自身声明以 driver 参考页为权威）。alpha 项有互斥约束：DynamicMIG × {PassthroughSupport, NVMLDeviceHealthCheck, MPSSupport}、PassthroughSupport × NVMLDeviceHealthCheck、MPSSupport × NVMLDeviceHealthCheck（feature-gates.md 互斥表）。
 
-> **坑**：拿 repo README 当成熟度事实源。触发条件：v0.5.1 tarball README 仍写「GPU 分配侧非官方支持、GPU kubelet plugin Helm 默认禁用」；现象：与同 tag docs site（全 GPU/静态 MIG 默认启用）及 Operator docs（GA、always enabled）直接冲突；规避：README 视为 stale，成熟度以 docs site + Operator docs 为准（r1 §5-2 裁定，2026-11-29）。
+> **坑**：拿 repo README 当成熟度事实源。触发条件：v0.5.1 tarball README 仍写「GPU 分配侧非官方支持、GPU kubelet plugin Helm 默认禁用」；现象：与同 tag docs site（全 GPU/静态 MIG 默认启用）及 Operator docs（GA、always enabled）直接冲突；规避：README 视为 stale，成熟度以 docs site + Operator docs 为准（本书核实，2026-11-29）。
 
 前提矩阵（prerequisites.md，v0.5.1 tarball 逐行核实）：
 
@@ -280,7 +280,7 @@ spec:
 
 > **坑**：以为 ComputeDomain 会等齐域内全部节点才放 Pod。触发条件：默认 `IMEXDaemonsWithDNSNames=true` 下 `numNodes: 0`；现象：各 IMEX daemon 立即启动、不等 peer，workload Pod 在本地 daemon 就绪后即放行——**域完整性不由平台保证**，workload 须自己实现并查询「多少 worker 在线」的 source of truth 再触发跨节点显存共享（api 注释逐字）；规避：成员完整性交给 gang 调度（2.1）/ rendezvous（3.2）层，ComputeDomain 只管 fabric 可达。`numNodes` 非零仅用于自动更新全局 Status（ready daemon 数 = numNodes 时 Ready），不 gate daemon 启动。
 
-前提标签：ComputeDomain 要求 GFD 产 `nvidia.com/gpu.clique` 节点标签（= GPUFabric ClusterUUID + CliqueID，如 `7b968a6d-c8aa-45e1-9e07-e1e51be99c31.1`，k8s-device-plugin repo GFD 口径），workload 以 nodeAffinity 选域内节点。硬件范围以 prerequisites 为准：**Grace Blackwell MNNVL**（GB200/GB300 NVL72）；concepts 页「or H100 NVLink configurations」句与前提矩阵不一致，存疑待 NVIDIA 澄清（r1 §5-3 裁定）。
+前提标签：ComputeDomain 要求 GFD 产 `nvidia.com/gpu.clique` 节点标签（= GPUFabric ClusterUUID + CliqueID，如 `7b968a6d-c8aa-45e1-9e07-e1e51be99c31.1`，k8s-device-plugin repo GFD 口径），workload 以 nodeAffinity 选域内节点。硬件范围以 prerequisites 为准：**Grace Blackwell MNNVL**（GB200/GB300 NVL72）；concepts 页「or H100 NVLink configurations」句与前提矩阵不一致，存疑待 NVIDIA 澄清（本书核实）。
 
 域规模账（本章增量，放置决策的算术依据）：
 

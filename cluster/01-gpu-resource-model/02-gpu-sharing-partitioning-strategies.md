@@ -208,7 +208,7 @@ MIG single（7×1g.10gb）      time-slicing（replicas=10）    MPS（replicas=
 | 几何先于通告：MIG Manager/mig-parted 配几何，plugin 只暴露；per-node 配置经 nvidia.com/device-plugin.config 标签 | §3 部署段 | §3、1.4 |
 | 超卖 advertise 账：C_adv = C_gpu × n_replica（8×10=80）；renameByDefault → .shared；failRequestsGreaterThanOne=true 推荐 | 式 (1) + 配置 | §4、练习 1 |
 | 算力守恒：k 饱和 replica 总吞吐 ≤ TP_solo，公平分各 1/k（100 req/s → k=4 各 25）；n_replica 不在上界中 | 式 (2)，命题 1 | §4.1、练习 2 |
-| 无争用当且仅当 Σu_GPU,i ≤ 1（流体口径）；u=0.08×10=0.8 无争用，u=0.3×10=3.0 → 吞吐 1/3、减速 3× | 式 (3)(4)，命题 2 | §4.2、练习 3/4 |
+| 无争用当且仅当 Σu_GPU,i ≤ 1（流体口径）；u_GPU=0.08×10=0.8 无争用，u_GPU=0.3×10=3.0 → 吞吐 1/3、减速 3× | 式 (3)(4)，命题 2 | §4.2、练习 3/4 |
 | replica 设计上界 = min(floor(1/u_GPU,i), floor(Mem_gpu/Mem_req)) = min(12,10) = 10；显存项是需求预算非隔离保证 | 式 (5)，命题 3 | §4.3、练习 3 |
 | time-slicing 零隔离：全显存可见、同一 fault domain（GPU 级错误共担）、公平分按进程非按 replica、节点级统一不可 per-GPU | §4 坑注 ×2 + 节点约束 | §4、7.2 |
 | MPS：v0.15.0 起实验性；与 time-slicing 互斥、MIG 卡不支持、仅全 GPU；显存等分 + 算力限额（80/4=20 GB、25%）；有内存保护无错误隔离 | §5 三边界 + 配额 | §5、练习 4、gpu 11.1 Table 3 |
@@ -220,7 +220,7 @@ MIG single（7×1g.10gb）      time-slicing（replicas=10）    MPS（replicas=
 
 1.（计算 · [10]）advertise 账代入（式 (1)、§3）：(a) 8 GPU 节点 time-slicing replicas=10 的通告计数与资源名（renameByDefault=true 时）；(b) MIG single 每卡 7×1g.10gb 的通告计数与三个 GFD 标签值（strategy/count/product 形式）；(c) mixed 每卡 4g.40gb+3g.40gb 的资源名与各自计数，并核对切片守恒；(d) single 节点上请求 nvidia.com/mig-1g.10gb 会发生什么。校验：(a) 80、nvidia.com/gpu.shared（README 示例）；(b) 56，标签形式对照 GFD README 的 A100 示例（count=56、product 含 MIG-1g.5gb、strategy=single）；(c) SM 4+3=7/7、显存 4+4=8/8（gpu 11.1 §6 组合）；(d) 资源名不存在、不命中（§3 边界反例）。
 2.（推导 · [20]）证明命题 1（算力守恒）：(a) 写出每请求 GPU 时间 w 与饱和吞吐的关系 TP_solo = 1/w；(b) 用 GPU 时间供给守恒推导式 (2)，说明上界何时取等；(c) 代入 TP_solo=100 req/s、k=4 与 k=10 的每 replica 上界；(d) 解释为什么 n_replica 不出现在上界中、k=1 时退化为独占。校验：(c) 25 与 10 req/s、总和 100（Python 重算一致）；(b) 公平分依据 README「equal share of time to all of the GPU processes」逐字；(d) k=1 时式 (2) 取等 TP_1 = TP_solo。
-3.（推导 · [30]）证明命题 3（replica 设计上界）并代入：(a) 由命题 2 推争用项 floor(1/u_GPU,i)；(b) 论证显存项 floor(Mem_gpu/Mem_req) 是需求预算上界（无强制口径）；(c) 说明两项独立、取 min 的构造（任一项越界即违反对应约束），代入 u=0.08、Mem_req=8 GB、Mem_gpu=80 GB；(d) u=0.3 时上界变多少、哪一项成为瓶颈；(e) 对照 MPS：显存项的语义从预算变成硬配额，式 (5) 哪部分不变、哪部分加强。校验：(c) min(12,10)=10 与 README 示例 replicas=10 一致；(d) floor(1/0.3)=3，争用项瓶颈；(e) §5 配额强制逐字（等分上限）。
+3.（推导 · [30]）证明命题 3（replica 设计上界）并代入：(a) 由命题 2 推争用项 floor(1/u_GPU,i)；(b) 论证显存项 floor(Mem_gpu/Mem_req) 是需求预算上界（无强制口径）；(c) 说明两项独立、取 min 的构造（任一项越界即违反对应约束），代入 u_GPU=0.08、Mem_req=8 GB、Mem_gpu=80 GB；(d) u_GPU=0.3 时上界变多少、哪一项成为瓶颈；(e) 对照 MPS：显存项的语义从预算变成硬配额，式 (5) 哪部分不变、哪部分加强。校验：(c) min(12,10)=10 与 README 示例 replicas=10 一致；(d) floor(1/0.3)=3，争用项瓶颈；(e) §5 配额强制逐字（等分上限）。
 4.（计算 · [30]）隔离-利用率权衡账（§7，脊负载教学假设）：(a) 四种配置的每节点密度与倍数；(b) MIG single 的每卡显存使用率、搁浅量（profile 圆整 + 空闲切片两项）与节点级 unused；(c) time-slicing 与独占的物理利用率对比（u_GPU），并说明 MIG 的 SM 侧利用率为什么仍是 0.08；(d) MPS replicas=4 的显存/算力上限与 sum_u；(e) 为「不可信多租户推理」与「内部开发机」各选一种策略，用 (b)(c) 的数值说明理由。先预测 (c) 中哪种配置利用率最高再算。校验：(a) 8/56/80/32；(b) 56/80=70%、搁浅 7×2+10=24 GB/卡（30%）、节点 640−448=192 GB；(c) 0.80 vs 0.08（10 倍），MIG 占空比保持（§7 读表）；(d) 20 GB、25%、0.32；(e) 与 §7 决策规则一致。
 
 ## 参考
@@ -228,7 +228,7 @@ MIG single（7×1g.10gb）      time-slicing（replicas=10）    MPS（replicas=
 - [NVIDIA, k8s-device-plugin](../references.md)：NVIDIA/k8s-device-plugin repo（key: k8s-device-plugin-repo），教学参照·官方实现，v0.20.2（2026-11-17 release），2026-11-29 核实（README / docs/gpu-feature-discovery/README.md 经 GitHub contents API 逐字核对）——migStrategy none/single/mixed 与 mixed 资源名格式；single 同构假设与 GFD 标签覆写示例（8×7=56）；time-slicing replicas 超卖（8×10=80 示例）、renameByDefault/failRequestsGreaterThanOne 语义与 UnexpectedAdmissionError 逐字、无隔离/全显存可见/同一 fault domain 逐字、equal share of time 逐字、节点级统一约束、可 time-slice 资源含 mixed MIG；MPS 实验性（v0.15.0 WARNING）/互斥 NOTE/MIG 卡不支持 NOTE/仅全 GPU、显存等分 + 算力限额逐字；sharing-strategy/mps.capable/device-plugin.config 标签；v0.20.0 -me/+me.all/+gfx 与 packed/distributed（§2-§5/§7）
 - [NVIDIA, GPU Operator docs](../references.md)：NVIDIA GPU Operator 官方 docs（key: gpu-operator-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——gpu-operator-mig 页：ClusterPolicy spec.mig.strategy 切换、mig-parted ConfigMap 预设（all-disabled/all-enabled/all-1g.10gb/all-balanced）与 device-filter、MIG Manager 几何先于分配（§3）
 - [NVIDIA, MPS docs](../references.md)：NVIDIA MPS 官方 docs（key: nvidia-mps-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——多进程共享 GPU 的 CUDA 层机制（空间并发、地址空间）指针；device-plugin 侧配额语义以 README 为准（§5）
-- [HAMi, HAMi repo](../references.md)：Project-HAMi/HAMi repo（key: hami），教学参照·官方实现，v2.11.0（2026-11-04，W0 GitHub API 核实），2026-11-29——异构 GPU 共享、HAMI-core（vCUDA）CUDA API 拦截、Volcano GPUVirtualization 集成；vGPU/SR-IOV 硬件机制指针 gpu 11.1（§6）
+- [HAMi, HAMi repo](../references.md)：Project-HAMi/HAMi repo（key: hami），教学参照·官方实现，v2.11.0（2026-11-04，GitHub API 核实），2026-11-29——异构 GPU 共享、HAMI-core（vCUDA）CUDA API 拦截、Volcano GPUVirtualization 集成；vGPU/SR-IOV 硬件机制指针 gpu 11.1（§6）
 - [Kubernetes, device plugins](../references.md)：K8S device plugins 框架 docs（key: k8s-device-plugins），[C] 官方规格披露·一手权威，2026-11-29 核实——extended resources 整数语义与设备不跨容器共享（1.1 交付，本章 §4 超卖与其关系）；allocatable/capacity 语义（§3/§4）
 - [Kubernetes, DRA](../references.md)：K8S DRA docs（key: k8s-dra），[C] 官方规格披露·一手权威，2026-11-29 核实——DRA 侧共享与 ConsumableCapacity（beta 1.36）定位指针，NVIDIA driver MPSSupport/TimeSlicingSettings alpha 归 1.3（§5/§1 边界）
 - [Volcano, docs](../references.md)：Volcano 官方 docs（key: volcano-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——GPUVirtualization 特性集成 HAMI-core（§6 指针；调度记账归 P2）

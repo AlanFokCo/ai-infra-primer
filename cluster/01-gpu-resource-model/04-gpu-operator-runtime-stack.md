@@ -34,7 +34,7 @@ runc → 容器进程（CUDA init：设备节点 + 驱动库就绪）
 
 legacy 路径的注入清单由 device plugin 的 `deviceListStrategy` 决定（v0.20.2，四策略）：`envvar`（默认，NVIDIA_VISIBLE_DEVICES）/ `volume-mounts` / `cdi-annotations` / `cdi-cri`（走 CRI `CDIDevices` 字段）。CDI（Container Device Interface，容器设备接口）的机制：vendor JSON（well-known path `/etc/cdi/vendor.json`）描述对容器 OCI spec 的 edits——containerEdits 按 SPEC.md@v1.1.2 schema 共七项：**env / deviceNodes / mounts / hooks / intelRdt / additionalGIDs / netDevices**（与 1.1 §6 同口径；intelRdt/additionalGIDs 自 v0.7.0、netDevices 自 v1.1.0 加入）。annotations 是 CDI spec 顶层/设备级元数据，**不属于 containerEdits**；SPEC.md prose 的四类列举「env, devices, mounts and hooks」滞后于 schema，设备节点字段名是 deviceNodes 非 devices（schema 核实见 1.1 §6 坑注）；runtime 读 JSON、校验、变换 OCI spec，注入经 `--device vendor.com/class=name` 触发（[CNCF TAG-Runtime, cdi-spec](../references.md)，[C]，SPEC.md 逐字）。K8S 侧 DevicePluginCDIDevices gate **GA 1.31**（alpha 1.28 → beta 1.29）；**DRA 设备注入强制 CDI**（1.3）。版本门槛两档勿混：device-plugin docs 口径 containerd ≥1.7 / CRI-O ≥1.24 为 CDI-capable；DRA driver 前提口径 containerd ≥2.0 / CRI-O ≥1.27 为**默认启用**。
 
-> **坑**：CDI spec 版本与 repo tag 混用。触发条件：引用 CDI 时写「v1.1.2 规范」；现象：repo tag v1.1.2 的 **spec 版本是 1.1.0**（v1.1.1/v1.1.2 仅 specs-go API 变更、无 spec 变更）；规避：规范引用写 spec 1.1.0，repo 锚写 tag v1.1.2，两者分列（r1 §2.6 核实）。
+> **坑**：CDI spec 版本与 repo tag 混用。触发条件：引用 CDI 时写「v1.1.2 规范」；现象：repo tag v1.1.2 的 **spec 版本是 1.1.0**（v1.1.1/v1.1.2 仅 specs-go API 变更、无 spec 变更）；规避：规范引用写 spec 1.1.0，repo 锚写 tag v1.1.2，两者分列（本书核实）。
 
 > **坑**：cdi-annotations/cdi-cri 模式下把 nvidia runtime 设为 default runtime。触发条件：沿用 legacy 习惯把 nvidia-container-runtime 配成容器引擎默认；现象：与 CDI 注入路径冲突（device-plugin docs 明示 nvidia runtime **不得为 default runtime**，仍须安装可用）；规避：CDI 模式经 RuntimeClass `nvidia` 显式选择，**DCGM exporter 等 utility pod 同样须走 RuntimeClass**（v0.20.2 README CDI 节）。
 
@@ -162,7 +162,7 @@ validator 双轨：ClusterPolicy 轨 nvidia-operator-validator、GPUCluster 轨 
 
 SM_UTIL_RATIO / SM_OCCUPANCY_RATIO / FP64/FP32/FP16 / NVLINK_TX/RX 及 *_TOTAL counter 族默认注释掉——启用更多 field 要付 multiplexing 与基数两笔账（下文）。
 
-**field-ID 是稳定主键，名字随版本漂移**（r1 §2.7 / §5-4 核实）：
+**field-ID 是稳定主键，名字随版本漂移**（本书核实）：
 
 | ID | 旧名 / 弃用名 | 4.x 名 | 注 |
 | --- | --- | --- | --- |
@@ -171,7 +171,7 @@ SM_UTIL_RATIO / SM_OCCUPANCY_RATIO / FP64/FP32/FP16 / NVLINK_TX/RX 及 *_TOTAL c
 | 1603 | SM_CLOCK | SM_CLOCK_HERTZ | 单位后缀 |
 | 1611 | — | GPU_ENERGY_JOULES_TOTAL | counter，driver reload 以来焦耳 |
 
-gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 口径，2026-11-26 核实）；其设备 field 156（TOTAL_ENERGY_CONSUMPTION，mJ）与 1611（GPU_ENERGY_JOULES_TOTAL，J）是**两个不同 field**，单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（r1 §5-4：CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1 research pass。
+gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 口径，2026-11-26 核实）；其设备 field 156（TOTAL_ENERGY_CONSUMPTION，mJ）与 1611（GPU_ENERGY_JOULES_TOTAL，J）是**两个不同 field**，单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1 research pass。
 
 > **坑**：告警规则硬编码旧 field 名。触发条件：DCGM 3.x → 4.x 升级后规则仍写 DCGM_FI_PROF_GR_ENGINE_ACTIVE；现象：序列静默缺失，误判 GPU 故障；规避：规则/ dashboard 以 field-ID 为主键生成，或挂 1.x-compatibility-metrics.csv 过渡（repo 提供旧名兼容清单）。
 

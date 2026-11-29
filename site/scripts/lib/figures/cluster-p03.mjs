@@ -307,8 +307,8 @@ function ckptContentionWindow() {
   const rows = [
     ['J=1', 2.84, 'soft', 'W₁ = 2.84 s'],
     ['J=20', 56.7, 'soft', '56.7 s ≤ τ 可持续'],
-    ['J=27', 76.7, 'warm', '76.7 s ≤ τ（临界内）'],
-    ['J=28', 79.5, 'seal', '79.5 s > τ 发散'],
+    ['J=27', 76.5, 'warm', '76.5 s ≤ τ（临界内）'],
+    ['J=28', 79.4, 'seal', '79.4 s > τ 发散'],
     ['J=30', 85.1, 'seal', '85.1 s > τ 发散'],
   ];
   rows.forEach(([lab, w, tone, note], i) => {
