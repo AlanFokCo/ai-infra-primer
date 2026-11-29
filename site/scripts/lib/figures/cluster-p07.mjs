@@ -3,7 +3,7 @@
 // 脉冲渐变：用页面级 PULSE_GRAD_DEFS 的固定 id（Chapter.astro 注入），不自建 per-scene defs。
 // 所有 pulse delay < 3.5s（fig-check 截图时刻语义完整）；sig-cell --i ≤ 2.6。kit edge 显式 portFrom 避端口变异穿卡。
 // 图晚于章 fix（W4 章 fix 闭环 S2 全 addressed 后产图）：caption 与章正文同步——
-// reclaim 简化式 (1−u)·C_cap·s_safe ↔ 实现式 limit−reservation（量级一致口径不同，reservation 是预测量）/
+// reclaim 简化式 (1−u_CPU)·C_cap·s_safe ↔ 实现式 limit−reservation（量级一致口径不同，reservation 是预测量）/
 // 7.2 hard-SLO（A_on≥0.99）TP ceiling 43.75（w_BE=7 非 4，full-grid 平台区 w_BE<7 被 7 支配）/
 // CAT 12+4=16 守恒（CBM 0x0fff/0xf000）/ MBA 8×0.5×10=40 GB/s（每核节流非全局帽）/
 // 7.3 ROI 边际口径 savings 18432 / 净 16124.8（384 专用训练卡，card-equiv fleet 4096→3712，非 fleet 平均除 19777.1）/
@@ -156,7 +156,7 @@ function reclaimFlow() {
   const UID = 'c7c';
   const body = [];
   const nodes = [];
-  body.push(cap(36, 24, 'reclaim 资源流：在线 unused → 离线 —— 简化式 (1−u)·C_cap·s_safe vs 实现式 limit−reservation', { size: 11.5, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, 'reclaim 资源流：在线 unused → 离线 —— 简化式 (1−u_CPU)·C_cap·s_safe vs 实现式 limit−reservation', { size: 11.5, color: 'var(--ink-soft)' }));
 
   body.push(cap(36, 52, '脊节点 allocatable 96 核（教学）：在线 request 80 = usage 20 + 闲置 60', { size: 9.5 }));
   // 96 核条（unit 6.75 px/核）：usage 20 / 闲置 60 / 未分配 16
@@ -198,7 +198,7 @@ function reclaimFlow() {
   body.push(cap(36, 398, 'reclaim 是条件超卖：条件是「在线持续低载」；超卖改变准入计数，不是物理供给（与 1.2 time-slicing advertise 策略层同构）', { size: 9.5 }));
   body.push(cap(36, 416, '坑：把 batch-cpu 48000 当多出 48 核物理算力 —— 在线回升时离线被抢占/驱逐反复重启；离线作业必须可抢占/可续跑（checkpoint 归 3.3）', { size: 9.5 }));
   body.push(cap(36, 434, 'memory 阈值 65 / policy usage（request 只回收未分配）；N-sigma v2 取节点级 v1 与逐 Pod 之和较大者（更保守）', { size: 9 }));
-  return scene(720, 452, body, { label: 'reclaim 资源流在线 unused 到离线：脊节点 96 核在线 request 80 等于 usage 20 加闲置 60，闲置乘安全系数 0.8 得 R_batch 48 核即 batch-cpu 48000 milli 给离线 BE；简化式 1 减 u 乘 C_cap 乘 s_safe 与实现式 limit 减 reservation 量级一致口径不同，reservation 是预测量；N-sigma Peak 35 mid 45 小于 batch 48 更保守；阈值 96 乘 0.6 等于 57.6；命题 1 承诺 128 大于物理 96 但物理用量 68 小于等于 96 条件超卖；GPU R_GPU 75.2 兑现走共享策略非 batch-gpu' }).svg();
+  return scene(720, 452, body, { label: 'reclaim 资源流在线 unused 到离线：脊节点 96 核在线 request 80 等于 usage 20 加闲置 60，闲置乘安全系数 0.8 得 R_batch 48 核即 batch-cpu 48000 milli 给离线 BE；简化式 1 减 u_CPU 乘 C_cap 乘 s_safe 与实现式 limit 减 reservation 量级一致口径不同，reservation 是预测量；N-sigma Peak 35 mid 45 小于 batch 48 更保守；阈值 96 乘 0.6 等于 57.6；命题 1 承诺 128 大于物理 96 但物理用量 68 小于等于 96 条件超卖；GPU R_GPU 75.2 兑现走共享策略非 batch-gpu' }).svg();
 }
 
 /* ============================================================
@@ -626,13 +626,13 @@ function tidalSwitch() {
   // 昼 bar y136
   body.push(`<rect class="dia-bar dia-bar-ink" x="52" y="136" width="154" height="20" rx="3"/>`);
   body.push(`<rect class="dia-bar dia-bar-seal" x="206" y="136" width="460" height="20" rx="3"/>`);
-  body.push(cap(129, 172, '推理 1024（u=0.5）', { mono: true, size: 8, anchor: 'middle' }));
-  body.push(cap(436, 172, '训练 3072（u=0.85）', { mono: true, size: 8, anchor: 'middle' }));
+  body.push(cap(129, 172, '推理 1024（u_GPU=0.5）', { mono: true, size: 8, anchor: 'middle' }));
+  body.push(cap(436, 172, '训练 3072（u_GPU=0.85）', { mono: true, size: 8, anchor: 'middle' }));
   // 夜 bar y196
   body.push(`<rect class="dia-bar dia-bar-ink" x="52" y="196" width="38" height="20" rx="3"/>`);
   body.push(`<rect class="dia-bar dia-bar-seal" x="90" y="196" width="576" height="20" rx="3"/>`);
-  body.push(cap(71, 232, '推理 256（u=0.4）', { mono: true, size: 8, anchor: 'middle' }));
-  body.push(cap(378, 232, '训练 3840（u=0.85）', { mono: true, size: 8, anchor: 'middle' }));
+  body.push(cap(71, 232, '推理 256（u_GPU=0.4）', { mono: true, size: 8, anchor: 'middle' }));
+  body.push(cap(378, 232, '训练 3840（u_GPU=0.85）', { mono: true, size: 8, anchor: 'middle' }));
   // 释放 768 卡箭头（昼推理右段 → 夜训练）
   const rel = 'M206 156 C260 176 128 178 128 196';
   body.push(`<path class="dia-edge dash" d="${rel}" style="stroke:var(--seal)"/>`);
@@ -656,7 +656,7 @@ function tidalSwitch() {
 
   body.push(cap(36, 412, 'ASI SpotGPU 是潮汐 + 抢占一手实例：HP/LP 两级 + Standby + 抢占成本感知，分配率 68%→93%，午夜空闲 standby 峰值约 10000 GPU-hours', { size: 9 }));
   body.push(cap(36, 430, '坑：「训推共调度」是集群间配额调整（平台层），非单引擎内混跑训推（RL rollout，inference 9.3/training 8.5）；本章潮汐是卡归属切换', { size: 9, color: 'var(--seal-deep)' }));
-  return scene(720, 448, body, { label: '潮汐调度昼夜训推切换整机粒度：时间轴昼 08 到 20 夜 20 到 08，昼推理 1024 u 0.5 训练 3072 u 0.85，夜 20:00 释放 768 卡推理缩到 256 u 升到 0.4 训练扩到 3840；推理 busy 守恒夜 1024 乘 0.1 乘 12 等于 1228.8 GPU h 等于集中 256 乘 0.4 乘 12，收益全来自训练侧新增 ΔB 768 乘 0.85 乘 12 等于 7833.6；单机混部软隔离免迁移付干扰成本适合频繁短窗，整机潮汐独占无干扰付迁移成本适合干扰敏感严 SLO；ASI SpotGPU 潮汐加抢占分配率 68 到 93' }).svg();
+  return scene(720, 448, body, { label: '潮汐调度昼夜训推切换整机粒度：时间轴昼 08 到 20 夜 20 到 08，昼推理 1024 u_GPU 0.5 训练 3072 u_GPU 0.85，夜 20:00 释放 768 卡推理缩到 256 u_GPU 升到 0.4 训练扩到 3840；推理 busy 守恒夜 1024 乘 0.1 乘 12 等于 1228.8 GPU h 等于集中 256 乘 0.4 乘 12，收益全来自训练侧新增 ΔB 768 乘 0.85 乘 12 等于 7833.6；单机混部软隔离免迁移付干扰成本适合频繁短窗，整机潮汐独占无干扰付迁移成本适合干扰敏感严 SLO；ASI SpotGPU 潮汐加抢占分配率 68 到 93' }).svg();
 }
 
 /* ============================================================
@@ -741,7 +741,7 @@ function tidalRoiMarginal() {
   body.push(cap(52, 280, '关键：新增工作按它所在 tier 的边际成本估 —— 训练工作只在训练卡上跑（u_train=0.85），不按含低利用率推理的 fleet 平均', { size: 8.3, color: 'var(--seal-deep)' }));
 
   body.push(cap(36, 306, '同构固定需求成本-利用率：C(ū) = D·u_P/ū（式 6，inference 9.1 式 12 利用率改写）—— 利用率越高、所需卡越少、成本越低', { size: 9.5 }));
-  body.push(cap(36, 324, '坑：潮汐改 workload mix（卡从低 u 推理挪到高 u 训练），式 (6)「同构、同需求」前提已破，须改用边际口径（式 7）', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 324, '坑：潮汐改 workload mix（卡从低 u_GPU 推理挪到高 u_GPU 训练），式 (6)「同构、同需求」前提已破，须改用边际口径（式 7）', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(36, 342, '坑：把企业披露利用率直接换算省卡 ——「ByteDance 23%→60%」是核心集群整体利用率企业口径（含 CPU/GPU 混合、workload 增长、口径未明）', { size: 9 }));
   body.push(cap(36, 360, '非固定需求下纯利用率提升；式 (6)/(7) 换算只在「需求固定、口径一致、同价」假设下成立；企业数字只作方向性一手证据，禁横比', { size: 9 }));
   body.push(cap(36, 384, '三路径：混部（reclaim，干扰 SLO 损失 7.2）/ 共享（MIG/time-slicing/MPS 1.2，碎片 FGD 减未分配至多 49%）/ 弹性（5.2，冷启动 + 冗余 quota）', { size: 9 }));
@@ -809,7 +809,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '07-colocation/01-colocation-architecture',
     afterHeading: /^## 4\. /,
-    title: 'reclaim 资源流：(1−u)·C_cap·s_safe=48 核 ↔ 实现式 limit−reservation · 命题 1 守恒（承诺 128>96，物理 68≤96）',
+    title: 'reclaim 资源流：(1−u_CPU)·C_cap·s_safe=48 核 ↔ 实现式 limit−reservation · 命题 1 守恒（承诺 128>96，物理 68≤96）',
     svg: reclaimFlow,
   },
   {

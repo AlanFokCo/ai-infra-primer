@@ -135,11 +135,11 @@ function mfuFleetWeighted() {
   body.push(cap(36, 52, 'MFU_fleet = Σ n_j·P_peak,j·MFU_j / Σ n_j·P_peak,j（式 2，权重 = 峰值算力占比）', { mono: true, size: 9.5 }));
 
   body.push(zone({ x: 36, y: 76, w: 316, h: 110, label: '作业 A：1024 卡 H100（989.5 TFLOPS）MFU 0.45' }));
-  body.push(cap(52, 112, '峰值权重 n·P = 1024×989.5 = 1,013,248', { mono: true, size: 8 }));
+  body.push(cap(52, 112, '峰值权重 n_j·P_j = 1024×989.5 = 1,013,248', { mono: true, size: 8 }));
   body.push(cap(52, 130, '有效 FLOPs 率 = ×0.45 = 455,961.6', { mono: true, size: 8 }));
   body.push(cap(52, 154, 'H100 每卡峰值 989.5 TFLOPS（BF16 dense）', { size: 8 }));
   body.push(zone({ x: 368, y: 76, w: 316, h: 110, label: '作业 B：512 卡 B200（2250 TFLOPS）MFU 0.40' }));
-  body.push(cap(384, 112, '峰值权重 n·P = 512×2250 = 1,152,000', { mono: true, size: 8 }));
+  body.push(cap(384, 112, '峰值权重 n_j·P_j = 512×2250 = 1,152,000', { mono: true, size: 8 }));
   body.push(cap(384, 130, '有效 FLOPs 率 = ×0.40 = 460,800', { mono: true, size: 8 }));
   body.push(cap(384, 154, 'B200 每卡峰值是 H100 的 2.27 倍 → 权重应更大', { size: 8, color: 'var(--seal-deep)' }));
 
@@ -230,7 +230,7 @@ function minExponential() {
   body.push(cap(36, 288, 'Monte Carlo（20 万样本）：独立 E[min] 1.25037 vs 理论 1.25000（0.030%）；率相加与期望倒数均通过', { size: 9 }));
   body.push(cap(36, 306, '提点：可迁移结论是「率相加」非「时间相加」—— 多一个独立失效通道就往总率加一项（§4 域事件正是这样加进来）', { size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(36, 324, 'M1 口径：含软件/计划内维护的「折算到单卡中断等效间隔」，非纯硬件寿命；纯硬件通道（60%）M1\'≈8.66 GPU·年，不可互换', { size: 8.5 }));
-  return scene(720, 342, body, { label: 'min-of-independent-exponentials 命题 1：Y 大于 t 等价所有 X_i 大于 t，独立性分解为乘积 Prod e 的负 λ_i t，指数相乘等于指数相加得 e 的负 Sum λ t，生存函数积分得 E[Y] 等于 1 除 Sum λ；n 8 λ 0.1 得 E[Y] 1.25s 单卡 10s 恰好 1/8；规模律 λ_fleet 等于 n_GPU λ_fail MTBF_fleet 等于 M1 除 n_GPU，M1 1.640e8 GPU s 约 5.20 GPU 年；两个缩放指数 MTBF 正比 1/n 而 T* 正比 1/根号 n，8 倍 MTBF 10012 到 1251.5 而 T* 77.5 到 27.4；无记忆性命题 2 剩余寿命与役龄无关磨损型 Weibull 是边界反例；率相加非时间相加' }).svg();
+  return scene(720, 342, body, { label: 'min-of-independent-exponentials 命题 1：Y 大于 t 等价所有 X_i 大于 t，独立性分解为乘积 Prod e 的负 λ_i t，指数相乘等于指数相加得 e 的负 Sum λ t，生存函数积分得 E[Y] 等于 1 除 Sum λ；n 8 λ 0.1 得 E[Y] 1.25s 单卡 10s 恰好 1/8；规模律 λ_fleet 等于 n_GPU λ_fail MTBF_fleet 等于 M1 除 n_GPU，M1 1.640e8 GPU s 约 5.20 GPU 年；两个缩放指数 MTBF 正比 1/n_GPU 而 T* 正比 1/根号 n_GPU，8 倍 MTBF 10012 到 1251.5 而 T* 77.5 到 27.4；无记忆性命题 2 剩余寿命与役龄无关磨损型 Weibull 是边界反例；率相加非时间相加' }).svg();
 }
 
 /* ============================================================
@@ -364,7 +364,7 @@ function sparePoolSlo() {
   body.push(zone({ x: 368, y: 242, w: 316, h: 102, label: '读数三条' }));
   body.push(cap(384, 278, '期望是均值，SLO 要尾（备 4 缺口 37%）', { size: 8 }));
   body.push(cap(384, 296, '边际递减：6→8 +2.27pp，8→10 +0.34，10→12 +0.04', { size: 7.4 }));
-  body.push(cap(384, 316, '备机等待可超六环：n=4 时 E[W]=1336s = 4.5×R', { size: 7.8, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 316, '备机等待可超六环：n_spare=4 时 E[W]=1336s = 4.5×R', { size: 7.8, color: 'var(--seal-deep)' }));
   body.push(cap(384, 334, '先配备机再谈压 R', { size: 8, color: 'var(--seal-deep)' }));
 
   body.push(cap(36, 364, 'headroom 三层不可互挪：备机池（进 G 经 R_eff）/ 弹性余量（serving 侧不进训练 G）/ 拓扑碎片余量（间接）；备机只借可即时抢占离线', { size: 8.5 }));
@@ -479,7 +479,7 @@ function tcoFiveItems() {
   body.push(cap(384, 226, '这个差是 §6 break-even 的全部来源', { size: 7.8, color: 'var(--seal-deep)' }));
 
   body.push(cap(36, 258, 'Ṫ_cap = 176×2.0408×4710.4×3600/1e6 ≈ 6090.8 M tokens/h（式 5）；满载 USD/M = 297.30/6090.8 = 0.04881', { mono: true, size: 8.3 }));
-  body.push(cap(36, 276, '对照租金 0.0578（9.1 值）→ 自建满载便宜 15.5%；但满载是上界，实际 u<1 时分母缩小单位成本上升（§6 反比律）', { size: 9 }));
+  body.push(cap(36, 276, '对照租金 0.0578（9.1 值）→ 自建满载便宜 15.5%；但满载是上界，实际 u_GPU<1 时分母缩小单位成本上升（§6 反比律）', { size: 9 }));
   body.push(cap(36, 294, '口径注：在线池自身 272.53/6090.8 = 0.04474（更低），与 fleet 口径差 overhead 192/176 = 1.0909；收入 38 USD/GPU-h 非成本禁互代', { size: 8.3 }));
   body.push(cap(36, 312, 'token 计数沿 9.1 全 token（输入+输出含命中）；换仅输出分母缩 7.67 倍 USD/M 同比例涨，跨系统比价先对齐', { size: 8.5 }));
   return scene(720, 330, body, { label: 'TCO 五项分解到有效时价：硬件折旧 7812.5 占 57.60% 等于 250000 除 4 除 8，电力 1452 占 10.70% 等于 11616 除 8，网络存储 2000 占 14.74%，运维 1500 占 11.06%，机房 800 占 5.90%，合计 13564.5 USD 每年每 GPU；u_eff 等于 13564.5 除 8760 等于 1.5485 USD/GPU-h，fleet 年 192 乘 13564.5 等于 2604384 约 2.60M，c_fix 297.30 USD/h；满载 USD/M 等于 297.30 除 6090.8 等于 0.04881 对照租金 0.0578 便宜 15.5%，在线池自身 0.04474 差 overhead 1.0909；降 TCO 主杠杆延折旧或提利用率非省电费' }).svg();
@@ -529,7 +529,7 @@ function inverseLawBreakEven() {
   const body = [];
   body.push(cap(36, 24, '利用率-成本反比律 + 自建-租用 break-even：USD/M ∝ 1/u_GPU —— 纯 GPU 0.7742 / fleet 含 overhead 0.8446', { size: 11.5, color: 'var(--ink-soft)' }));
 
-  // 反比曲线 u 0.3..1 → x80..640；USD/M y=240−1000·usd
+  // 反比曲线 u_GPU 0.3..1 → x80..640；USD/M y=240−1000·usd
   const X = (u) => 80 + 560 * u, Y = (c) => 240 - 1000 * c;
   body.push(`<line class="dia-edge strong" x1="80" y1="240" x2="640" y2="240"/>`);
   body.push(`<line class="dia-edge" x1="80" y1="240" x2="80" y2="60"/>`);
@@ -552,7 +552,7 @@ function inverseLawBreakEven() {
   body.push(cap(X(0.4), Y(0.12203) + 34, '0.4 → 0.12203（2.5×）', { size: 7.5, anchor: 'middle' }));
 
   body.push(cap(36, 292, 'u_be = u_eff/u_P = 1.5485/2 = 0.7742（式 9 纯 GPU）；× C_cap/C_online 1.0909 = 0.8446（式 10 fleet）', { mono: true, size: 8.5 }));
-  body.push(cap(36, 310, '两路线对账：USD/M 侧反解 c_fix/(u·Ṫ_cap)=0.0577917 → u=0.8446 闭合；自建须 u≥84.5% 才比教学租金 2 划算，只算在线池 77.4%', { size: 8.8 }));
+  body.push(cap(36, 310, '两路线对账：USD/M 侧反解 c_fix/(u_GPU·Ṫ_cap)=0.0577917 → u_GPU=0.8446 闭合；自建须 u_GPU≥84.5% 才比教学租金 2 划算，只算在线池 77.4%', { size: 8.8 }));
   body.push(cap(36, 328, '备机与 headroom 把门槛抬高 7pp —— 可靠性冗余不是免费的，直接进 break-even；0.4 相对 1.0 单位成本 2.5×（=1/0.4）', { size: 9, color: 'var(--seal-deep)' }));
 
   body.push(zone({ x: 36, y: 344, w: 316, h: 102, label: '采购窗口（式 11）' }));
@@ -602,7 +602,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '08-observability-reliability/02-fleet-reliability-goodput',
     afterHeading: /^## 3\. /,
-    title: 'min-of-independent-exponentials（命题 1）：率相加、E[Y]=1/Σλ · 规模律 M1/n · MTBF∝1/n 而 T*∝1/√n',
+    title: 'min-of-independent-exponentials（命题 1）：率相加、E[Y]=1/Σλ · 规模律 M1/n_GPU · MTBF∝1/n_GPU 而 T*∝1/√n_GPU',
     svg: minExponential,
   },
   {
@@ -658,7 +658,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '08-observability-reliability/03-capacity-planning-cost',
     afterHeading: /^## 6\. /,
-    title: '反比律 + break-even：USD/M∝1/u · 纯 GPU 0.7742 / fleet 0.8446 · 采购窗口 6.7 天 · u_GPU 与 G 两轴不可互替',
+    title: '反比律 + break-even：USD/M∝1/u_GPU · 纯 GPU 0.7742 / fleet 0.8446 · 采购窗口 6.7 天 · u_GPU 与 G 两轴不可互替',
     svg: inverseLawBreakEven,
   },
 ];

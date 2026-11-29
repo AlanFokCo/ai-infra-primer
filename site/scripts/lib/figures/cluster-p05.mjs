@@ -677,10 +677,10 @@ function sharedBase() {
   body.push(`<rect class="dia-bar dia-bar-soft" x="36" y="322" width="600" height="16" rx="3"/>`);
   body.push(`<rect class="dia-bar dia-bar-seal" x="36" y="322" width="9.4" height="16" rx="3"/>`);
   body.push(cap(644, 334, '1.56%', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 354, 'n=10 → 10.56% · n=1000 → 0.66% · 节省天花板 1 − W_adp/W_base = 99.44%', { mono: true, size: 9 }));
+  body.push(cap(36, 354, 'n_model=10 → 10.56% · n_model=1000 → 0.66% · 节省天花板 1 − W_adp/W_base = 99.44%', { mono: true, size: 9 }));
 
   body.push(cap(36, 376, '成本账（教学 c_GPU=2 USD/GPU-h · 730 h/月）：权重常驻 100 GPU → 1 GPU，146000 → 1460 USD/月', { size: 9.5 }));
-  body.push(cap(36, 394, '边界反例：不同基座无法共享（式 1 不适用）；全模型微调 W_adp→W_base 比值→1/n+1，节省消失 —— 前提是同 base + 低秩增量', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 394, '边界反例：不同基座无法共享（式 1 不适用）；全模型微调 W_adp→W_base 比值→1/n_model+1，节省消失 —— 前提是同 base + 低秩增量', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(36, 412, '口径注：权重常驻显存账，忽略 KV/激活；实际 GPU 数还受吞吐容量约束（按 SLO 配副本，recap 9.1）', { size: 9.5 }));
   body.push(cap(36, 430, 'n_hot=1000 → 90.2 GB 超 H100 80 GB：大 n_model 必然主存常驻 + LRU 换入；prefix cache 按 adapter 分区（extra keys 含 lora）', { size: 9.5 }));
   body.push(cap(36, 448, '集群接口：LoraAdapter CRD（production-stack）/ ModelAdapter CRD + sidecar load-unload（AIBrix）/ ModelClaim sleep-wake', { size: 9.5 }));
@@ -816,7 +816,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '05-serving-platform/04-production-stack-multi-model',
     replacesBlock: 0,
-    title: '多模型共享基座：M_share/M_full=1/n+W_adp/W_base，n=100→1.56%（节省 98.4%）',
+    title: '多模型共享基座：M_share/M_full=1/n_model+W_adp/W_base，n_model=100→1.56%（节省 98.4%）',
     svg: sharedBase,
   },
   {

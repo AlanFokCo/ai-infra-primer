@@ -374,7 +374,7 @@ function sessionAffinity() {
   body.push(cap(36, 210, 'P_sticky = K·m = 8×256 = 2048 token（每轮只 prefill 新消息，历史全命中）', { mono: true, size: 9 }));
   body.push(`<rect class="dia-bar dia-bar-seal" x="36" y="222" width="57" height="16" rx="3"/>`);
   body.push(cap(101, 234, '2048', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 256, 'P_uniform = K·m + (1−1/n)·Δ·K(K−1)/2 = 2048 + 0.875×21504 = 20864 token', { mono: true, size: 9 }));
+  body.push(cap(36, 256, 'P_uniform = K·m + (1−1/n_inst)·Δ·K(K−1)/2 = 2048 + 0.875×21504 = 20864 token', { mono: true, size: 9 }));
   body.push(`<rect class="dia-bar dia-bar-soft" x="36" y="268" width="584" height="16" rx="3"/>`);
   body.push(cap(628, 280, '20864', { mono: true, size: 8.5 }));
   body.push(cap(36, 300, '10.2× · 折 prefill 时间（C_P=32983）：sticky 62.09 ms vs 均匀 632.56 ms，省 570.47 ms（每轮均值 7.76 vs 79.07 ms）', { size: 9, color: 'var(--seal-deep)' }));
@@ -640,7 +640,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '06-ai-gateway/01-gateway-api-inference-extension',
     afterHeading: /^## 6\. /,
-    title: '网关级命中放大：(1−k/n)·Δt_hit=85.87 ms（毛比 42.9× / 净比 41.9）',
+    title: '网关级命中放大：(1−k/n_inst)·Δt_hit=85.87 ms（毛比 42.9× / 净比 41.9）',
     svg: hitAmplification,
   },
   {

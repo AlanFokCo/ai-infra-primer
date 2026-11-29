@@ -613,7 +613,7 @@ function costBudget() {
   body.push(cap(384, 266, 'break-even：fleet 0.8446 / 纯 GPU 0.7742（租金 2 USD/GPU-hour）', { size: 7 }));
 
   body.push(cap(36, 304, '坑：spare 算进 reclaim 池重复计数 —— spare 与 reclaim 池不相交（式 1 分池两两 disjoint）；colocate 双角色（rollout+train 同卡）GPU 只计一次（verl WorkerDict）', { size: 9, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 322, '容量验证（8.3 命题 2）：Σa_i ≤ min(Σq_quota, C_online)；serving Σq=180 > C_online=176 物理约束绑定，超卖 4 GPU（2.27%），撞穿独立 0.41%/相关 2.97%', { size: 9 }));
+  body.push(cap(36, 322, '容量验证（8.3 命题 2）：Σa_i ≤ min(Σq_quota, C_online)；serving Σq_quota=180 > C_online=176 物理约束绑定，超卖 4 GPU（2.27%），撞穿独立 0.41%/相关 2.97%', { size: 9 }));
   body.push(cap(36, 340, '批侧排队与在线排队差 5 个数量级（批 W_q=16h vs 在线 q=0.2s）—— 三套架构必须分池、不能混用一个 quota 的数学理由', { size: 9 }));
   return scene(720, 358, body, { label: '资源成本账 recap 8.3：命题 1 分池守恒 C_cap 等于各池 n_GPU 加 spare 加 headroom，训练 128 加 8 加 8 等于 144 RL 64 加 48 加 16 等于 128 serving 176 加 16 等于 192；gang 量子化 n GPU 占 8 上取整 n 除 8，n60 损失 4 n64 损失 0；成本账 c_TCO 13564.5 c_cpu 4000 教学，训练总年成本 1961288 占比 0.41% RL 1760256 占比 1.36% serving 2616384 占比 0.46% 全小于 2% RL 最高只因沙箱池 4 CPU 节点；控制面 DaemonSet 0.4 CPU 768Mi 每节点落 GPU 节点余量边际成本 0，集中式 12 CPU 32Gi 专用 CPU 节点；反比律 USD/M 正比 1 除 u_GPU，0.8 到 0.4 涨 2.0 倍 1.0 到 0.4 才 2.5 倍，远超控制面 1% 空间，break-even fleet 0.8446 纯 GPU 0.7742；spare 与 reclaim 不相交防重复计数，colocate 双角色 GPU 计一次；容量双约束 serving 超卖 4 GPU 撞穿 0.41% 2.97%；批在线排队差 5 数量级必须分池' }).svg();
 }
@@ -642,7 +642,7 @@ function sloDecomposition() {
   body.push(zone({ x: 36, y: 138, w: 316, h: 104, label: '式 (2)(3) + 命题 2' }));
   body.push(cap(52, 172, 't_TTFT = t_gw+t_epp+t_queue+t_prefill+t_kv', { mono: true, size: 7.4 }));
   body.push(cap(52, 190, 'q_budget = 500 − 306 = 194ms ≤ 200（9.1 口径相容）', { mono: true, size: 7.4, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 208, '可行 iff q_budget ≥ 0；∂q/∂固定分量 = −1（1:1 转移）', { size: 7.4 }));
+  body.push(cap(52, 208, '可行 iff q_budget ≥ 0；∂q_budget/∂固定分量 = −1（1:1 转移）', { size: 7.4 }));
   body.push(cap(52, 226, '装配账没有突破单负载 sizing 的预算', { size: 7.4 }));
   body.push(zone({ x: 368, y: 138, w: 316, h: 104, label: '读数 + 反馈容量 sizing' }));
   body.push(cap(384, 172, '网关+EPP 共 6ms，仅占 SLO 1.2% —— 智能路由代价可忽略', { size: 7.2 }));

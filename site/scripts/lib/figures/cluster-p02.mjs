@@ -4,7 +4,7 @@
 // 所有 pulse delay < 3.5s（fig-check 截图时刻语义完整）；sig-cell --i ≤ 2.6。
 // 图晚于章 fix（W1 P2 review fix round 1 闭环后产图）：caption 与章正文同步——
 // Volcano 26 注册 plugins（+util 27 子目录，无 share plugin）/ Queue·PodGroup v1beta1 /
-// DRF 三用户反例（两用户不足以暴露）/ 加权 share 口径（s̃ = max(u/w)，非分配量）/
+// DRF 三用户反例（两用户不足以暴露）/ 加权 share 口径（s̃ = max(u_ij/w_ij)，非分配量）/
 // C_dom 域容量符号 / 死锁充要 Σ(k_i−1) ≥ C_cap（旧 C_cap=3 两作业构造已纠正）。
 // census：2.1 block0 死锁见证 / block1 Volcano 会话循环；2.2 block0 cohort 两阶段；
 //         2.3 block0 fabric/rail recap；2.4 block0 终态份额图。
@@ -396,7 +396,7 @@ function drfDominantShare() {
   nodes.push(ra, rb); body.push(ra.svg, rb.svg);
 
   body.push(cap(36, 376, 'LP 交叉验证（式 2）：max(x,y) s.t. x+3y≤9、4x+y≤18、2x/9=y/3 → y=2x/3，CPU 先绑定 x=3、y=2（内存 14/18）', { mono: true, size: 9.5 }));
-  body.push(cap(36, 394, '加权 DRF（share 口径）：s̃_i = max_j(u_ij/w_ij)，u=a/c；w_A=1、w_B=2 → x=1.8、y=2.4，s_A 0.4 / s_B 0.8（比 = 权重比），s̃ 均衡 0.4', { size: 9 }));
+  body.push(cap(36, 394, '加权 DRF（share 口径）：s̃_i = max_j(u_ij/w_ij)，u_ij=a_ij/c_j；w_A=1、w_B=2 → x=1.8、y=2.4，s_A 0.4 / s_B 0.8（比 = 权重比），s̃ 均衡 0.4', { size: 9 }));
   body.push(cap(36, 412, '误用分配量 a_ij/w_ij 得 x=1、y=8/3 与均衡矛盾 —— 加权作用于份额；平台旋钮：Kueue fairSharing.weight / Volcano queue weight', { size: 9.5, color: 'var(--seal-deep)' }));
 
   return scene(720, 428, body, { label: 'DRF 终态份额：progressive filling 五步 B A A B A，A 内存份额 12/18 与 B CPU 份额 6/9 两条主导份额拉平到 2/3，CPU 饱和内存 14/18；LP 交叉验证 x=3 y=2，加权 DRF 按份额加权' }).svg();
