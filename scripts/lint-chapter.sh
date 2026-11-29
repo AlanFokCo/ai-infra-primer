@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: bash scripts/lint-chapter.sh <models|training|inference|gpu>/<part-dir>/<chapter-file>.md
+# usage: bash scripts/lint-chapter.sh <models|training|inference|gpu|cluster>/<part-dir>/<chapter-file>.md
 set -u
 f="$1"; fail=0
 # 1. AI 味禁令词
@@ -14,6 +14,7 @@ case "$f" in
   training/*) refs="training/references.md" ;;
   inference/*) refs="inference/references.md" ;;
   gpu/*)      refs="gpu/references.md" ;;
+  cluster/*)  refs="cluster/references.md" ;;
   *)          refs="" ;;
 esac
 if [ -n "$refs" ]; then
