@@ -148,7 +148,7 @@ $$
 u_{\mathrm{eff}}=\frac{c_{\mathrm{TCO}}}{h_{\mathrm{year}}}=\frac{13564.5}{8760}=1.5485 \thinspace \text{USD/GPU-hour} \qquad (4)
 $$
 
-fleet 年 TCO $=192\times 13564.5=2604384$ USD ≈ **2.60 M USD/年**；fleet 小时固定成本 $c_{\mathrm{fix}}=192\times 1.5485=297.30$ USD/h。**口径注**： $u_{\mathrm{eff}}$ 是「装机即付费」的固定成本时价，与 inference 9.1 的租金 $u_P/u_D=2$ USD/GPU-hour（教学假设，用多少付多少）口径不同——前者不随利用率变，后者随用量变。这个差是 §6 break-even 的全部来源。
+fleet 年 TCO $=192\times 13564.5=2604384$ USD ≈ **2.60 M USD/年**；fleet 小时固定成本 $c_{\mathrm{fix}}=192\times u_{\mathrm{eff}}=297.30$ USD/h。**舍入注**：以下计算均用精确值 $u_{\mathrm{eff}}=13564.5/8760$ （≈1.548459），式 (4) 的 1.5485 是显示舍入——按显示值直乘得 192×1.5485=297.312、176×1.5485=272.536，与精确值差 0.008/0.007 属显示舍入非计算错，下同。**口径注**： $u_{\mathrm{eff}}$ 是「装机即付费」的固定成本时价，与 inference 9.1 的租金 $u_P/u_D=2$ USD/GPU-hour（教学假设，用多少付多少）口径不同——前者不随利用率变，后者随用量变。这个差是 §6 break-even 的全部来源。
 
 **接回 USD/M（9.1 式 (12) 的 fleet 增量）**。recap 通式 USD/M $=(u_P n_P+u_D n_D)/(\dot{T}/10^6)$ 只计租金；fleet 全成本口径把分子换成 $c_{\mathrm{fix}}$ （含备机与 headroom 的全部装机），分母换成**实际** token 产率。先算容量产率（recap 9.1 的 $\mathcal{G}=2.04$ req/s/GPU 与每请求 4710.4 token 全 token 口径）：
 
@@ -158,7 +158,7 @@ $$
 
 代入得满载（ $u_{\mathrm{GPU}}=1$ ）全成本 USD/M $=297.30/6090.8=0.04881$ ，对照租金口径 0.0578（9.1 值，精确 0.057792），**自建满载便宜 15.5%**。但满载是上界——实际利用率低于 1 时分子不变、分母缩小，单位成本上升（§6 的反比律）。
 
-> **口径注**（三条不可混）：其一，**收入不是成本**——inference 9.1 §7 已钉 DeepInfer 的 38 USD/GPU-hour 是 overall revenue（off-peak），本章 $u_{\mathrm{eff}}$ 与租金 2 都是成本口径，三者禁互相代入。其二，**token 计数口径**——本章沿 9.1 的全 token（输入+输出，含命中）口径；换成仅输出口径分母缩 7.67 倍，USD/M 同比例涨，跨系统比价前必须先对齐。其三，**fleet 分摊 vs 单服务核算**——式 (5) 把备机与 headroom 的成本也摊进在线 token，是 fleet 口径；若只核算在线池自身（176 GPU × 1.5485 = 272.53 USD/h），满载 USD/M 为 0.04474。两个数差一个 $192/176=1.0909$ 的 overhead 因子，引用须带口径。
+> **口径注**（三条不可混）：其一，**收入不是成本**——inference 9.1 §7 已钉 DeepInfer 的 38 USD/GPU-hour 是 overall revenue（off-peak），本章 $u_{\mathrm{eff}}$ 与租金 2 都是成本口径，三者禁互相代入。其二，**token 计数口径**——本章沿 9.1 的全 token（输入+输出，含命中）口径；换成仅输出口径分母缩 7.67 倍，USD/M 同比例涨，跨系统比价前必须先对齐。其三，**fleet 分摊 vs 单服务核算**——式 (5) 把备机与 headroom 的成本也摊进在线 token，是 fleet 口径；若只核算在线池自身（176 GPU × $u_{\mathrm{eff}}$ = 272.53 USD/h，精确值口径），满载 USD/M 为 0.04474。两个数差一个 $192/176=1.0909$ 的 overhead 因子，引用须带口径。
 
 ## 4. quota 规划：双约束、超卖与排队
 
@@ -183,7 +183,7 @@ $$
 | 给 nominal quota $q_{\mathrm{quota},C}=64$ | 2.2 配额准入 | 需求 $0.5\times 64\times 4=128$ GPU 等效 $\gt 64$ quota，**持续过载** | 拒绝分数 $1-64/128=50\text{％}$ （6.3 式 (4) recap）；积压 64 GPU/h 线性涨 |
 | 跑 reclaim 资源（无 nominal） | 7.1 reclaim = request − usage（recap，不重推） | 可用谷 $=176-$ 在线实际用量，均值 66 GPU； $\Pr(\text{谷}\lt 64)=\Pr(\text{在线}\gt 112)=46.8\text{％}$ | 近半时间放不下 64-gang；在线一涨即被抢占，训练须 checkpoint 兜底（3.3） |
 
-**排队账代入**（recap inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，作业到达率降到 $\lambda=0.2$ /h、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 口径：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s——**禁把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
+**排队账代入**（recap inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，另取教学到达率 $\lambda=0.2$ /h（独立 Poisson 假设下的独立取值，非前表 0.5 /h 的 thinning）、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 口径：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s——**禁把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
 
 > **提点**：quota 规划的三角是「容量 $C_{\mathrm{online}}$ — 配额 $\sum q_{\mathrm{quota}}$ — 可接受等待」。给定前两个，第三个由排队账定；给定可接受等待与负载，反解所需容量就是 inference 9.1 的 sizing。fleet 层的增量只是把单负载换成多负载聚合（§2），排队数学本身不变。
 
@@ -193,7 +193,7 @@ $$
 
 **路线**（三步）：先写两种分摊规则；再代入章脊算每租户的账单与「每实际使用 GPU-hour 的单价」；最后比较激励方向。关键一步是**单价的分母用实际用量而非配额**——这才暴露囤积配额的成本。
 
-在线池固定成本 $c_{\mathrm{fix,online}}=176\times 1.5485=272.53$ USD/h（备机与 headroom 另计，口径注见 §3）。设平均用量 $a_A=60$ 、 $a_B=50$ （即 $D_A/D_B$ ）：
+在线池固定成本 $c_{\mathrm{fix,online}}=176\times u_{\mathrm{eff}}=272.53$ USD/h（精确值口径，舍入注见 §3；备机与 headroom 另计，口径注见 §3）。设平均用量 $a_A=60$ 、 $a_B=50$ （即 $D_A/D_B$ ）：
 
 $$
 \text{配额保底：} c_i = c_{\mathrm{fix,online}}\cdot\frac{q_{\mathrm{quota},i}}{\sum_j q_{\mathrm{quota},j}} \qquad \text{用量计费：} c_i = c_{\mathrm{fix,online}}\cdot\frac{a_i}{\sum_j a_j} \qquad (7)

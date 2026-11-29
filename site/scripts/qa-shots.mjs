@@ -78,6 +78,9 @@ const PAGES = [
   // cluster 维度 W3 样章（P5/P6 落地代表章：autoscaling 推导重章 + GIE 公式密，spec §8）
   ['cluster-ch-serving-autoscaling', '/cluster/05-serving-platform/02-serving-autoscaling-elasticity/'], // 推导重章（5.2【重】，break-even I* 三档 + 冷启动分解 + KEDA 0↔1/HPA 1↔N 接线 + drain 时间线场景图）
   ['cluster-ch-gie', '/cluster/06-ai-gateway/01-gateway-api-inference-extension/'], // 公式密（6.1，EPP ext_proc 外挂决策 + T_be 决策延迟 + 命中放大毛 42.9/净 41.9 场景图）
+  // cluster 维度 W4 样章（P7/P8 落地代表章：干扰隔离推导重章 + fleet goodput 推导重章，spec §8）
+  ['cluster-ch-interference-isolation', '/cluster/07-colocation/02-interference-isolation/'], // 推导重章（7.2【重】，CAT 容量守恒命题 1 + MBA 每核命题 2 + 干扰-利用率 Pareto 命题 3 + CPU suppress 命题 4 场景图）
+  ['cluster-ch-fleet-goodput', '/cluster/08-observability-reliability/02-fleet-reliability-goodput/'], // 推导重章（8.2【重】，min-exp 形式证明 + fault domain + goodput 四项 disjoint + 备机 SLO 反解场景图）
 ];
 
 const VIEWPORTS = [
