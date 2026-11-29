@@ -8,7 +8,7 @@
 
 **本章口径**（R2-2 章脊锁定）：平台版本 K8S v1.37.2 / Kueue v0.20.8（TAS beta since v0.14，默认开，非 GA）/ Volcano v1.16.1（network-topology-aware v1.12 alpha）/ LWS v1.0.0，均 2026-11-29 核实。数值章脊沿 recap 源 gpu 7.2/10.1：**HGX H100 8-GPU 节点**（NVLink4 + NVSwitch），每 GPU 一张 ConnectX-7 NDR NIC（线速 50 GB/s 单向），NVLink 每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s；贯穿实例 $n = 8$ rank、 $M = 1$ GB $= 10^{9}$ B 的 ring all-reduce。
 
-符号约定（cluster spec §4.3）： $n$ = rank/GPU 数（recap gpu/training，本章 $n$ 专归 rank 数）； $M$ = 消息总字节； $\alpha$ = 每消息延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $C$ = 单拓扑域的 GPU 槽容量（**本章局部声明**）； $k$ = 作业触及的拓扑域数； $r_{\mathrm{sub}}$ = 收敛比（oversubscription ratio，**禁 $\rho$**—— $\rho$ 专归排队利用率，recap gpu 10.1 时本章写 $r_{\mathrm{sub}}$ 或文字「收敛比」）； $n_{\mathrm{node}}$ = 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率。**边界声明**：fabric 物理层级/收敛比带宽账/rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽账归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2——本章一律 recap 数值、不重推；本章只交付平台侧的拓扑建模、放置映射与放置目标函数。
+符号约定（cluster spec §4.3）： $n$ = rank/GPU 数（recap gpu/training，本章 $n$ 专归 rank 数）； $M$ = 消息总字节； $\alpha$ = 每消息延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $C_{\mathrm{dom}}$ = 单拓扑域的 GPU 槽容量（**本章局部声明，禁裸 $C$**——裸 $C$ 撞 inference 9.1 并发数，沿 2.1/2.2 $C_{\mathrm{cap}}$ 纪律）； $k$ = 作业触及的拓扑域数； $r_{\mathrm{sub}}$ = 收敛比（oversubscription ratio，**禁 $\rho$**—— $\rho$ 专归排队利用率，recap gpu 10.1 时本章写 $r_{\mathrm{sub}}$ 或文字「收敛比」）； $n_{\mathrm{node}}$ = 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率。**边界声明**：fabric 物理层级/收敛比带宽账/rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽账归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2——本章一律 recap 数值、不重推；本章只交付平台侧的拓扑建模、放置映射与放置目标函数。
 
 ## 2. recap：fabric 拓扑与 NVLink 域的带宽差
 
@@ -80,16 +80,16 @@ K8S 原生也在上游化：TopologyAwareWorkloadScheduling 是 alpha v1.36（[K
 
 **LWS 拓扑约束**（[LWS, repo](../references.md)，教学参照 + 官方实现，v1.0.0）：LeaderWorkerSet 以 pod group（leader + workers）为副本单元。注解 `leaderworkerset.sigs.k8s.io/exclusive-topology` 定义副本与拓扑域的 **1:1 映射**：controller 给同一副本的 pod 配 affinity/anti-affinity，使整副本落同一域实例（如一个 rack），且不同副本不共享域实例（互斥，防 noisy-neighbor）。常用 topology key：`kubernetes.io/hostname`、`topology.kubernetes.io/zone`、自定义 rack/block label。子组互斥用 `leaderworkerset.sigs.k8s.io/subgroup-exclusive-topology`（如 worker 占 GPU rack、leader 跑 CPU 节点）。LWS 的 exclusive-topology 与 gang 调度器组合，兑现「整副本同域 + 整组准入」。
 
-**放置目标函数**（本章增量）。设作业通信图 $G=(V,E)$，边 $e=(u,v)$ 的流量 $V_e$（字节），放置 $\pi$ 把 rank 映到 GPU 槽。每字节代价 $\beta(\pi(u),\pi(v))$ 按两槽的拓扑关系取：同 NVLink 域 $\beta_{\mathrm{in}} = 1/370.8$，跨机 $\beta_{\mathrm{out}} = 1/50$（s/GB）。放置目标：
+**放置目标函数**（本章增量）。设作业通信图 $G=(V,E)$，边 $e=(i,j)$ 的流量 $V_e$（字节），放置 $\pi$ 把 rank 映到 GPU 槽。每字节代价 $\beta(\pi(i),\pi(j))$ 按两槽的拓扑关系取：同 NVLink 域 $\beta_{\mathrm{in}} = 1/370.8$，跨机 $\beta_{\mathrm{out}} = 1/50$（s/GB）。放置目标：
 
 $$
-\min_{\pi} \hspace{5mu} \mathrm{Cost}(\pi) = \sum_{e=(u,v)\in E} V_e \cdot \beta(\pi(u),\pi(v)) \qquad (1)
+\min_{\pi} \hspace{5mu} \mathrm{Cost}(\pi) = \sum_{e=(i,j)\in E} V_e \cdot \beta(\pi(i),\pi(j)) \qquad (1)
 $$
 
 **符号**： $V_e$ = 边 $e$ 的通信字节； $\beta_{\mathrm{in}}/\beta_{\mathrm{out}}$ = 域内/跨机每字节时间（§2 recap 值）。因为 $\beta_{\mathrm{out}} > \beta_{\mathrm{in}}$（7.4×），最小化 Cost 等价于**最小化跨域边数**。对 ring all-reduce，各边流量均匀 $V_e = 2(n-1)/n \cdot M$（recap training 4.1 式 (2)，不重推），且各边并行——环的墙上时间由最慢边决定：
 
 $$
-T_{\mathrm{ring}}(\pi) = \max_{e\in E} V_e \cdot \beta(\pi(u),\pi(v)) \qquad (2)
+T_{\mathrm{ring}}(\pi) = \max_{e\in E} V_e \cdot \beta(\pi(i),\pi(j)) \qquad (2)
 $$
 
 只要有一条跨域边， $T_{\mathrm{ring}} = 2(n-1)/n \cdot M \cdot \beta_{\mathrm{out}}$；全域内则降到 $\beta_{\mathrm{in}}$。所以求和口径（式 (1)，网络总负载）与 max 口径（式 (2)，环墙上时间）都被「最小化跨域边数」驱动，理想是 0 条跨域边。代入 §5 数值例：全域内 $T = 1.75/370.8 \approx 4.72$ ms；4+4 拆分 $T = 1.75/50 = 35$ ms。
@@ -105,21 +105,21 @@ $$
 
 比值 $35/4.72 = 7.4\times$，恰等于有效带宽比 $370.8/50$。**放置没多要一张卡，只换了位置，通信时间差 7.4 倍**——这就是拓扑感知调度的算术价值。
 
-**命题 1**（域内放置零跨域，满 packing 前提）：设作业 $n$ rank、ring 通信、每拓扑域容量 $C$ 槽。**若 $n \le C$ 且存在某域 $D$ 空闲槽 $\ge n$**，则把全部 $n$ rank 放入 $D$ 使跨机流量为 0（全局最小）；任何把作业拆到 $\ge 2$ 域的放置跨机流量严格大于 0。
+**命题 1**（域内放置零跨域，满 packing 前提）：设作业 $n$ rank、ring 通信、每拓扑域容量 $C_{\mathrm{dom}}$ 槽。**若 $n \le C_{\mathrm{dom}}$ 且存在某域 $D$ 空闲槽 $\ge n$**，则把全部 $n$ rank 放入 $D$ 使跨机流量为 0（全局最小）；任何把作业拆到 $\ge 2$ 域的放置跨机流量严格大于 0。
 
 **证明**（路线：构造达下界 + 拆分必产生跨域边，两步）。其一，构造——全放 $D$，环的每条边两端都在 $D$ 内，跨域边数 0，跨机字节 0；流量非负，故 0 是全局最小。其二，拆分——若 rank 分布在 $\ge 2$ 域，环是闭合回路，必须至少一次离开 $D$、至少一次回到 $D$，故跨域边 $\ge 2$，每边载 $2(n-1)/n \cdot M > 0$，跨机字节 $> 0$。交换论证：从任何拆分放置出发，把整组搬入 $D$（前提保证放得下），跨机字节从 $>0$ 降到 0，严格改进。证毕。
 
-**命题 2**（contiguous packing 最小化跨域边，作业大于域）：设 $n > C$，作业必须触及 $k \ge 2$ 个域（各域空闲 $C$ 时 $k_{\min} = \lceil n/C \rceil$）。给定触及 $k$ 域，环的跨域边数 $\ge k$，等号成立当且仅当每域的 rank 在环上构成一段连续弧（contiguous packing）。
+**命题 2**（contiguous packing 最小化跨域边，作业大于域）：设 $n > C_{\mathrm{dom}}$，作业必须触及 $k \ge 2$ 个域（各域空闲 $C_{\mathrm{dom}}$ 时 $k_{\min} = \lceil n/C_{\mathrm{dom}} \rceil$）。给定触及 $k$ 域，环的跨域边数 $\ge k$，等号成立当且仅当每域的 rank 在环上构成一段连续弧（contiguous packing）。
 
 **证明**（路线：弧计数下界 + 连续构造达界，两步）。其一，下界——每域的 rank 在环上形成 $m_i \ge 1$ 个极大连续弧，每个弧恰有一条出边指向域外（环的下一条边），故跨域边总数 $= \sum_{i=1}^{k} m_i \ge k$。其二，构造——contiguous packing 让每域 rank 连成一段， $m_i = 1$，跨域边 $= k$，达下界。跨域字节 $=$ 跨域边数 $\times 2(n-1)/n \cdot M$，故最小化跨域边等价于最小化跨域字节。证毕。
 
-代入： $n = 16$、 $C = 8$， $k_{\min} = 2$，contiguous packing（每节点 8 rank 连成一段）跨域边 2；若把 16 rank 交错放两域，跨域边可多达 16。§5 数值例的 4+4 拆分正是 $k = 2$ 的 contiguous 情形（跨域边 2）。
+代入： $n = 16$、 $C_{\mathrm{dom}} = 8$， $k_{\min} = 2$，contiguous packing（每节点 8 rank 连成一段）跨域边 2；若把 16 rank 交错放两域，跨域边可多达 16。§5 数值例的 4+4 拆分正是 $k = 2$ 的 contiguous 情形（跨域边 2）。
 
 **三个边界反例**（收窄全称论断，逐一可判定）：
 
 > **坑**（满 packing 前提）：命题 1 的「存在域空闲 $\ge n$」不可省。触发条件：碎片化集群，2 域各空闲 4 槽、作业 $n = 8$；现象：没有单域容得下 8，任何放置跨域边 $\ge 2$，swap 也降不到 0。规避：谈「域内放置零跨域」先验满 packing 可行；不可行时退到命题 2（最小化触及域数 + contiguous）。
 
-> **坑**（作业大于域）： $n > C$ 时「最小化跨机流量」不等于 0。触发条件： $n = 16$、 $C = 8$；现象：必触 $\ge 2$ 域，跨域边 $\ge 2 > 0$，宣称「域内放置消除跨机流量」为假。规避：作业大于域时论断改为命题 2（跨域边 $\ge k$，contiguous 达界）。
+> **坑**（作业大于域）： $n > C_{\mathrm{dom}}$ 时「最小化跨机流量」不等于 0。触发条件： $n = 16$、 $C_{\mathrm{dom}} = 8$；现象：必触 $\ge 2$ 域，跨域边 $\ge 2 > 0$，宣称「域内放置消除跨机流量」为假。规避：作业大于域时论断改为命题 2（跨域边 $\ge k$，contiguous 达界）。
 
 > **坑**（swap 局部最优）：成对 swap 局部搜索不等于全局最优。触发条件：放置 AABBAABB（8 rank、2 域 4+4，环上域标签序列）；现象：跨域边 4，全局最优 contiguous AAAABBBB 只有 2，但**穷举所有单对 swap 无一能降低**（Python 重算验证，§练习 3）——成对 swap 卡在局部最优。规避：交换论证用「整块搬移」（命题 1/2 的构造）而非「成对 swap」；对照 ABABABAB 跨域边 8，存在改进 swap（位置 0↔3 降到 4），说明局部最优是否卡死依赖放置形态。
 
@@ -145,16 +145,16 @@ $$
 | Volcano HyperNode tier 树 + networkTopology hard/soft；v1.12 alpha；LWS exclusive-topology 副本:域 1:1 | §3 对照表 | §3、§4 |
 | 放置目标 $\min \sum V_e \beta$（式 1）与环 max 口径（式 2）都被最小化跨域边驱动 | 式 (1)(2) | §4、§5 |
 | $n=8$、 $M=1$ GB：域内 4.72 ms vs 4+4 拆分 35 ms（2 跨域边 × 1.75 GB = 3.5 GB），7.4× | §5 数值例 | §5、练习 1 |
-| 命题 1 域内零跨域（须满 packing + $n \le C$）；命题 2 contiguous 跨域边 $\ge k$ 达界 | 命题 1/2 | §5、练习 2/3 |
+| 命题 1 域内零跨域（须满 packing + $n \le C_{\mathrm{dom}}$）；命题 2 contiguous 跨域边 $\ge k$ 达界 | 命题 1/2 | §5、练习 2/3 |
 | 三反例收窄：满 packing 不可行 / 作业大于域 / swap 局部最优（AABBAABB 无改进单 swap） | §5 坑注 | §5、练习 3 |
 | TAS admission 校验 fragmentation；拓扑收紧加剧碎片空闲，用排队换通信代价 | §6 | §6、2.1 |
 
 ## 练习
 
 1.（计算 · [10]）放置代价代入（式 (1)(2)，§2 recap 值）： $n = 8$、 $M = 1$ GB。(a) ring 每边流量多少 GB；(b) 全域内放置的带宽项多少 ms；(c) 4+4 拆分的跨域边数、跨域总字节、墙上时间各多少；(d) 两者比值。校验：(a) 1.75 GB；(b) 4.72 ms；(c) 2 边、3.5 GB、35 ms；(d) 7.4×，与 §5 数值例逐数一致（容差 1%）。
-2.（推导 · [20]）证明命题 2 的下界（跨域边 $\ge k$）：(a) 说明每域 rank 在环上形成 $m_i \ge 1$ 个极大连续弧；(b) 证每弧恰一条跨域出边，总跨域边 $= \sum m_i$；(c) 推出 $\ge k$ 并给 contiguous 达界构造；(d) 代入 $n = 16$、 $C = 8$ 算 $k_{\min}$ 与最小跨域边。校验：(d) $k_{\min} = 2$、最小跨域边 2，与 §5 一致；(c) 等号 iff 每域单弧。
+2.（推导 · [20]）证明命题 2 的下界（跨域边 $\ge k$）：(a) 说明每域 rank 在环上形成 $m_i \ge 1$ 个极大连续弧；(b) 证每弧恰一条跨域出边，总跨域边 $= \sum m_i$；(c) 推出 $\ge k$ 并给 contiguous 达界构造；(d) 代入 $n = 16$、 $C_{\mathrm{dom}} = 8$ 算 $k_{\min}$ 与最小跨域边。校验：(d) $k_{\min} = 2$、最小跨域边 2，与 §5 一致；(c) 等号 iff 每域单弧。
 3.（代码 · [30]）swap 局部最优反例重算（§5 坑注）：(a) 写函数统计环上域标签序列的跨域边数（相邻不同标签计数，含首尾）；(b) 穷举 AABBAABB 的所有单对 swap，验证无一降低跨域边（局部最优）；(c) 对比 contiguous AAAABBBB 的跨域边，确认全局最优更小；(d) 对 ABABABAB 找一个改进 swap。先预测 (b) 能否找到改进 swap 再跑。校验：(b) AABBAABB 跨域边 4、无改进单 swap；(c) AAAABBBB 跨域边 2；(d) ABABABAB 跨域边 8、swap 位置 0↔3 降到 4，与 §5 逐数一致。
-4.（推导 · [30]）命题 1 的边界与交换论证：(a) 陈述命题 1 的两个前提（ $n \le C$、存在域空闲 $\ge n$）；(b) 构造 2 域各空闲 4、 $n = 8$ 的反例说明前提不可省；(c) 用交换论证说明从拆分放置整组搬入空闲域严格降低跨机字节；(d) 解释为什么成对 swap 不能替代整块搬移（引练习 3 反例）。校验：(b) 任何放置跨域边 $\ge 2$；(c) 跨机字节从 $>0$ 降到 0；(d) AABBAABB 无改进单 swap 但整块搬移可达 2。
+4.（推导 · [30]）命题 1 的边界与交换论证：(a) 陈述命题 1 的两个前提（ $n \le C_{\mathrm{dom}}$、存在域空闲 $\ge n$）；(b) 构造 2 域各空闲 4、 $n = 8$ 的反例说明前提不可省；(c) 用交换论证说明从拆分放置整组搬入空闲域严格降低跨机字节；(d) 解释为什么成对 swap 不能替代整块搬移（引练习 3 反例）。校验：(b) 任何放置跨域边 $\ge 2$；(c) 跨机字节从 $>0$ 降到 0；(d) AABBAABB 无改进单 swap 但整块搬移可达 2。
 
 ## 参考
 
