@@ -18,7 +18,7 @@
 
 平台版本（全部 2026-11-29 一手核实，引用 pin tag）：Volcano **v1.16.1** / Kueue **v0.20.8** / Kubeflow Trainer **v2.4.0**（v1.9.4 legacy）/ JobSet **v0.13.1** / KubeRay **v1.8.0** / Ray **2.60.1** / verl **v0.9.1** / KServe **v0.21.0** / llm-d **v1.0.0** / GIE **v1.6.2** / KEDA **v2.21.1** / NVSentinel **v1.33.0** / GPU Operator **v26.7.3** / agent-sandbox **v1.0.12**。
 
-符号约定（cluster spec §4.3，混场章声明）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专归 rank）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（**禁裸 $C$**，inference 9.1 $C$ = 并发）； $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（recap 8.3/inference 9.1）； $G$ = goodput 时间占比（recap 8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（**禁裸 $q$ 表配额**）； $\rho$ = 排队利用率（recap inference 1.3）。本章新增局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本。
+符号约定（cluster spec §4.3，混场章声明）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专归 rank）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（**禁裸 $C$**，inference 9.1 $C$ = 并发）； $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（recap 8.3/inference 9.1）； $G$ = goodput 时间占比（recap 8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（**禁裸 $q$ 表配额**）； $\rho$ = 排队利用率（recap inference 1.3）。本章新增局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 的 $C$ 译此，沿 9.3）。
 
 **recap 边界声明**（合流章，前九 Part 只 recap + 应用，不重推）：
 
@@ -117,7 +117,7 @@ RL 集群 R（16 GPU 节点 / 128 GPU + CPU 沙箱池）
 
 两层 gang recap 4.1：Kueue 准入整个 RayCluster 的资源，Ray placement group 再原子预留 bundle——两层都 all-or-nothing，缺一层就会部分分配。verl 放置 recap 4.2：`RayResourcePool` + `ray.util.placement_group`（STRICT_PACK 默认，每节点一 PG），rollout/train 分池走 separate_async（官方基准 sync 22.79 h → separate_async 14.10 h，4.2 recap，不重推）。
 
-**reward 选型**（recap 4.4 三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（4.4 recap：规则/沙箱路径省 11 卡）。沙箱并发账 recap 4.4 式 (5)： $C=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$，章脊 $C=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3 recap）；warm pool 预启动摊薄启动开销（9.2 recap：warm p50 92 ms vs cold 42–50 s，GKE 条件）。
+**reward 选型**（recap 4.4 三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（4.4 recap：规则/沙箱路径省 11 卡）。沙箱并发账 recap 4.4 式 (5)： $n_{\mathrm{sbx}}=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$（4.4 的并发 $C$ 译 $n_{\mathrm{sbx}}$，沿 9.3，避与容量 $C_{\mathrm{cap}}$ 混），章脊 $n_{\mathrm{sbx}}=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3 recap）；warm pool 预启动摊薄启动开销（9.2 recap：warm p50 92 ms vs cold 42–50 s，GKE 条件）。
 
 **weight sync wiring**（recap 4.3）：train 池每步把新权重广播给 rollout 池，走 NCCL group（verl checkpoint_engine）。7B bf16 权重 $2N_a=14$ GB/步，节点间带宽 25 GB/s 下界 0.56 s（recap training 8.5 式 (2)，不重推）。separate_async 模式 weight sync 与 rollout 重叠，版本 staleness 预算 recap 4.3（verl V1 threshold 8）。**这决定 rollout/train 池须同 DC 放置**——跨 DC 带宽骤降使 sync 时间膨胀、撞穿 staleness 预算（10.3 多集群边界的伏笔）。
 
@@ -239,9 +239,9 @@ $$
 
 （serving GPU 年成本 2,604,384 = 2.60 M USD，recap 8.3 §3 逐数一致；RL 的 6 CPU 节点 = 2 控制面 + 4 沙箱池。）
 
-**读数**：三套架构控制面成本占比都 **<2%**，RL 最高（1.36%）只因沙箱池用了 4 个 CPU 节点。**所以 TCO 的主杠杆是 GPU 利用率，不是控制面优化**——recap 8.3 命题 4 反比律：固定成本下 USD/M $\propto 1/u_{\mathrm{GPU}}$，利用率从 0.8 掉到 0.4 单位成本涨 2.5 倍，远超控制面那 1% 的优化空间。serving 架构的 break-even 利用率 recap 8.3 式 (10)：fleet 口径 0.8446（含备机/headroom overhead 1.0909），纯 GPU 口径 0.7742——自建须把利用率推到 84.5% 以上才比教学租金 2 USD/GPU-hour 划算。
+**读数**：三套架构控制面成本占比都 **<2%**，RL 最高（1.36%）只因沙箱池用了 4 个 CPU 节点。**所以 TCO 的主杠杆是 GPU 利用率，不是控制面优化**——recap 8.3 命题 4 反比律：固定成本下 USD/M $\propto 1/u_{\mathrm{GPU}}$，利用率从 0.8 掉到 0.4 单位成本涨 2.0 倍（ $=0.8/0.4$；1.0→0.4 才是 2.5 倍），远超控制面那 1% 的优化空间。serving 架构的 break-even 利用率 recap 8.3 式 (10)：fleet 口径 0.8446（含备机/headroom overhead 1.0909），纯 GPU 口径 0.7742——自建须把利用率推到 84.5% 以上才比教学租金 2 USD/GPU-hour 划算。
 
-**容量验证**（recap 8.3 命题 2 双约束，不重推）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$。serving 章脊 $q_A=100,q_B=80$， $\sum q=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%（8.3 recap）。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（recap 8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
+**容量验证**（recap 8.3 命题 2 双约束，不重推）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$。serving 章脊 $q_{\mathrm{quota},A}=100,q_{\mathrm{quota},B}=80$， $\sum q_{\mathrm{quota}}=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%（8.3 recap）。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（recap 8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
 
 ## 6. 端到端 SLO 分解：各组件延迟预算
 
@@ -271,8 +271,8 @@ SLO 可满足当且仅当 $q_{\mathrm{budget}}\ge 0$；且固定分量每省 1 m
 | --- | --- | --- |
 | $t_{\mathrm{gw}}$（ingress 2 + Gateway 1 + hop 1） | 4 ms | 教学 + 6.1 $t_{\mathrm{hop}}=1$ ms recap |
 | $t_{\mathrm{epp}}$（Filter→Score→Pick） | 2 ms | 6.1 recap |
-| $t_{\mathrm{prefill}}$ | 250 ms | 教学分配（inference 9.1 计算份额内） |
-| $t_{\mathrm{kv}}$（RDMA） | 50 ms | 教学分配（inference 9.1 传输份额内） |
+| $t_{\mathrm{prefill}}$ | 250 ms | 教学分配（9.1 计算+传输合并 0.3 s 份额内的拆分） |
+| $t_{\mathrm{kv}}$（RDMA） | 50 ms | 教学分配（同一合并份额内拆分，250+50=300 ms） |
 | $\Sigma_{\mathrm{fixed}}$ | 306 ms | 上四项和 |
 | $q_{\mathrm{budget}}$（残差） | **194 ms** | 式 (3)， $500-306$ |
 
@@ -322,7 +322,7 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 | prefill 涨到 300 ms → $q_{\mathrm{budget}}=144$ ms，反馈容量 sizing | §6 读数 | §6 |
 | 部署路径 vs 请求路径两组预算不可混（Kueue 等待不进 TTFT） | §6 坑注 | §6 |
 | EPP 每请求非逐 token，网关开销进 TTFT 不进 TPOT；ITL 50 ms 引擎侧保障 | §6 TPOT 段 | §6 |
-| RL reward 取 RLVR 沙箱 CPU 省 GPU；沙箱并发 $C=6.1\ll 256$（recap 4.4） | §3 | §3 |
+| RL reward 取 RLVR 沙箱 CPU 省 GPU；沙箱并发 $n_{\mathrm{sbx}}=6.1\ll 256$（recap 4.4，译 $n_{\mathrm{sbx}}$） | §3 | §3 |
 
 ## 练习
 
