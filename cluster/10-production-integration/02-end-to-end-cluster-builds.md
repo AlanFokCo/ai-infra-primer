@@ -18,7 +18,7 @@
 
 平台版本（全部 2026-11-29 一手核实，引用 pin tag）：Volcano **v1.16.1** / Kueue **v0.20.8** / Kubeflow Trainer **v2.4.0**（v1.9.4 legacy）/ JobSet **v0.13.1** / KubeRay **v1.8.0** / Ray **2.60.1** / verl **v0.9.1** / KServe **v0.21.0** / llm-d **v1.0.0** / GIE **v1.6.2** / KEDA **v2.21.1** / NVSentinel **v1.33.0** / GPU Operator **v26.7.3** / agent-sandbox **v1.0.12**。
 
-符号约定（cluster spec §4.3，混场章声明）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专归 rank）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（**禁裸 $C$**，inference 9.1 $C$ = 并发）； $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（recap 8.3/inference 9.1）； $G$ = goodput 时间占比（recap 8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（**禁裸 $q$ 表配额**）； $\rho$ = 排队利用率（recap inference 1.3）。本章新增局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 的 $C$ 译此，沿 9.3）。
+符号约定（cluster spec §4.3，混场章声明）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专归 rank）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（**禁裸 $C$**，inference 9.1 $C$ = 并发；**跨章双语义注**：7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章义不同，跨章不可互代）； $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（recap 8.3/inference 9.1）； $G$ = goodput 时间占比（recap 8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（**禁裸 $q$ 表配额**）； $\rho$ = 排队利用率（recap inference 1.3）。本章新增局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 的 $C$ 译此，沿 9.3）。
 
 **recap 边界声明**（合流章，前九 Part 只 recap + 应用，不重推）：
 
@@ -295,7 +295,7 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 | 训练 T | checkpoint 存储可持续 $W\le\tau$ | recap 代入 | 3.3 命题 2 |
 | 训练 T | goodput $G\ge 0.95$ 杠杆排序 | recap | 8.2 §8 |
 | RL R | 两层 gang（Kueue+PG） | 配置核对 | 4.1 |
-| RL R | 沙箱并发 $C\ll 256$ 闸 | recap 代入 | 4.4 式 (5) |
+| RL R | 沙箱并发 $n_{\mathrm{sbx}}\ll 256$ 闸 | recap 代入 | 4.4 式 (5) |
 | RL R | weight sync 带宽下界 | recap | 4.3 |
 | serving S | 双约束撞穿概率 0.41%/2.97% | recap 重算 | 8.3 命题 2 |
 | serving S | SLO 预算闭合 $\Sigma=500$ ms | 式 (2)(3) 重算 | §6 |

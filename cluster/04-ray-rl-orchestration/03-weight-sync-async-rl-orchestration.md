@@ -152,7 +152,7 @@ repo v2.1.1 与论文有三处版本差，引用须注口径（[AReaL, repo](../
 
 ### 4.3 AReaL 2.0：从单体 job 到四服务微服务
 
-AReaL 2.0（v2.1.1 承载，技术报告 arXiv:2607.01120，abs 已核）把单体异步系统拆成**四个独立服务**：training / inference / agent / weight_update（repo `areal/v2/{training_service,inference_service,agent_service,weight_update}`，各含 controller/gateway/router/data_proxy/guard/worker 同构组件）。编排增量是三条：
+AReaL 2.0（v2.1.1 承载，技术报告 [Yan et al., 2026](../references.md)，arXiv:2607.01120，abs 已核）把单体异步系统拆成**四个独立服务**：training / inference / agent / weight_update（repo `areal/v2/{training_service,inference_service,agent_service,weight_update}`，各含 controller/gateway/router/data_proxy/guard/worker 同构组件）。编排增量是三条：
 
 1. **独立部署 / 独立伸缩**：四服务各自是可独立扩缩的部署单元，不再是一个 Ray job 里的 actor 组——inference 服务可按 rollout 负载单独扩，training 服务按消费速率单独扩。
 2. **版本配对**：weight_update gateway 的 PairRegistry 管 trainer↔rollout 的命名对——谁把哪个版本广播给谁，从「组内 rank0 → 全体」变成「服务间显式配对」。
@@ -252,6 +252,7 @@ step switching（V1 separate_async，experimental）把 trainer 步末等样本�
 
 - [Fu et al., 2025](../references.md)：AReaL: A Large-Scale Asynchronous Reinforcement Learning System for Language Reasoning，arXiv:2505.24298，[A]（key: areal）——四组件与 interruptible generation（§4.1）、staleness 准入式 (3)（§5.1）、部署口径 SGLang v0.4.6 / Megatron v0.11.0 / SLURM / H800 64 节点 RoCE 3.2 Tbps / 75:25 / η=4 code / 8 math / 2.77×（§6/§7）
 - [AReaL, repo](../references.md)：areal-project/AReaL v2.1.1 = HEAD 2058d12c（key: areal-repo，教学参照 + 官方实现，org 漂 inclusionAI→areal-project）——三调度器 local/ray/slurm、max_head_offpolicyness、weight_update disk/xccl/AWEX、AReaL 2.0 四服务 training/inference/agent/weight_update（areal/v2/）、agent_service Gateway→Router→DataProxy→Worker、PairRegistry；技术报告 arXiv:2607.01120（abs 已核）；论文 replay buffer 在 repo 无同名模块（v2 走 data_service），引论文架构注版本口径
+- [Yan et al., 2026](../references.md)：AReaL 2.0 技术报告 Next-Generation Agentic Reinforcement Learning Systems Enable Self-Evolving Agents，arXiv:2607.01120，[A]（key: areal-2-report），2026-11-29 核实——training/inference/agent/weight_update 四独立微服务 + PairRegistry 版本配对 + agent_service Gateway→Router→DataProxy→Worker（§4.3 微服务编排增量；repo areal/v2/ 实证，承载 v2.1.1）
 - [Hu et al., 2024](../references.md)：OpenRLHF，arXiv:2405.11143，[A]（key: openrlhf，cluster 独立注册直引）——Ray + vLLM + DeepSpeed 架构、生成 ~80% 墙钟时间
 - [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo，教学参照，docs 滞后 0.10.2）——ppo_actor.py L143 rank0 单发送方 docstring / L158 colocate∧¬async→IPC / L431 broadcast_to_vllm（旧锚 L409 漂移）/ NCCL world=1+engines×TP / 512 MiB chunk；ppo_trainer_async.py L20 VLLMLock / GenerateSamplesActor / TrainingActor / ray.util.queue（async_queue_size 默认 1）；NaiveReplayBuffer cpu_offload 默认；weight sync 迁 vLLM 上游 weight_transfer API
 - [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo，教学参照）——checkpoint_engine 六后端 naive/nccl/hccl/nixl/kimi/mooncake + delta（README 弹性列 / 三 API send_weights/receive_weights/get_weights）；delta_sharded >99% 字节不变 / 235B ~21×；sharded_nixl HEAD RFC 235B 6.35 s / 16→32 持平；V1 max_off_policy_threshold=8 drop/wait / evict k refill k；fully_async MessageQueue CPU actor 满则丢 / staleness_threshold 0.1（HEAD 迁 verl-recipe pinned v0.9.1）；dynamic_schedule remove→abort→sleep / step switching

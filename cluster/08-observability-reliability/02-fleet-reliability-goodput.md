@@ -14,7 +14,7 @@
 - $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ / $\delta_0$ = 单次存档 GPU 停顿、 $R$ = 恢复总成本、 $T^{\ast}$ = 最优存档间隔、 $\tau_{\mathrm{ckpt}}$ = 存档间隔——recap training 7.4 式 (2)-(4)，**本章不重推**； $T$ 专归序列长，间隔一律 $\tau_{\mathrm{ckpt}}/T^{\ast}$ 。
 - $p_{\mathrm{fail}}$ / $\lambda_{\mathrm{fail}}$ = 作业故障概率 / 故障到达率（单位 1/s）。**禁混 gpu 11.3 的 per-flit 误码率 $p$ 与 $E[K]=1/(1-p)$ **——那是链路重传账，不是作业可靠性，本章不 recap 该式。
 - $n$ = rank/GPU 数（training $d\to n$ 翻译注）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（**禁裸 $n$ 表 fleet**）； $d_{\mathrm{job}}$ = 单作业占用的 GPU 数（练习 3 的 $d$ ，本章加下标消歧）。
-- $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**——inference 8.5 $u$ = quota 利用率、9.1 $u_P/u_D$ = GPU 时价）； $C_{\mathrm{cap}}$ = 集群总容量（**禁裸 $C$**，inference 9.1 $C$ = 并发）。
+- $u_{\mathrm{GPU}}$ = GPU 利用率（**禁裸 $u$**——inference 8.5 $u$ = quota 利用率、9.1 $u_P/u_D$ = GPU 时价）； $C_{\mathrm{cap}}$ = 集群总容量（**禁裸 $C$**，inference 9.1 $C$ = 并发；**跨章双语义注**：7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章义不同，跨章不可互代）。
 - 本章局部量： $X_i$ = 第 $i$ 卡的故障时钟、 $Y$ = 最小故障时钟、 $\lambda_{\mathrm{ind}}$ = 每卡独立故障率、 $\lambda_{\mathrm{dom}}$ = 每域事件率、 $k_{\mathrm{dom}}$ = 域尺寸（GPU 数）、 $n_{\mathrm{dom}}$ = 作业跨域数、 $M_1$ = 单卡等效故障间隔（GPU·s）、 $L_{\mathrm{ckpt}}/L_{\mathrm{lost}}/L_{\mathrm{restart}}/L_{\mathrm{strag}}$ = 四项损失占比、 $\Lambda$ = 节点 drainage 率、 $T_{\mathrm{repair}}$ = 节点修复时间、 $n_{\mathrm{spare}}$ = 备机节点数、 $R_{\mathrm{eff}}$ = 含备机等待的有效恢复成本、 $\varphi$ = 受 straggler 影响的 step 占比、 $\varepsilon$ = 单 step 相对拉长幅度； $C(\tau)$ = **浪费率函数**（recap training 7.4 式 (3) 记号，是函数不是容量，**与 $C_{\mathrm{cap}}$ 无关**）。
 
 **四条口径注**（先钉死，后文逐处回指）：
@@ -119,6 +119,10 @@ for t in (0.5, 1.0, 2.0):
     hit = sum(min(random.expovariate(0.1) for _ in range(8)) > t
               for _ in range(NS)) / NS
     print(f"P(min>{t})={hit:.5f}  theory={math.exp(-0.8*t):.5f}")
+# large-n 规模律见证（n=16384，λ=1/M1 精确值，2 万样本）；先于域对照跑，共享 seed 流（顺序影响逐位复现）
+M1 = 10012 * 16384                      # 式 (1) 精确值（GPU·s）
+emp_big = mc_min_independent(16384, 1.0 / M1, ns=20_000)
+print(f"large-n      E[min]={emp_big:.1f}  theory={M1/16384:.1f}")  # 10004.6 vs 10012.0
 emp_c = mc_min_with_domains(8, 0.1, 2, 0.05)
 print(f"correlated   E[min]={emp_c:.5f}  theory={1/(8*0.1+2*0.05):.5f}")  # 1.10918 vs 1.11111
 ```
@@ -198,7 +202,7 @@ $$
 
 **完全相关极端**（命题 1 的边界反例）：若整个作业的 $d_{\mathrm{job}}$ 张卡落在同一个尺寸为 $d_{\mathrm{job}}$ 的域里（如单 facility 单冷却回路），有效独立单元数是 1 而不是 $d_{\mathrm{job}}$ ， $\mathrm{MTBF}$ 等于域事件间隔，**与卡数无关**——规模律彻底失效。这解释了为什么 facility 级事件（电厂、冷却）虽然罕见却必须单列：它一次杀掉整个 fleet，备机池与 checkpoint 都救不回来（备机也在同一 facility）。
 
-**Monte Carlo 对照**（§3 代码的第二段）：8 卡 = 2 域 × 4 卡， $\lambda_{\mathrm{ind}}=0.1$ /卡、 $\lambda_{\mathrm{dom}}=0.05$ /域。理论 $\lambda_{\mathrm{job}}=8\times 0.1+2\times 0.05=0.9$ /s、 $E[Y]=1.11111$ s；20 万样本经验 1.10918 s（相对误差 0.173%）。**若误用独立模型**（只算 $8\times 0.1=0.8$ ）会预测 $E[Y]=1.25$ s——故障率低估 11.1%、MTBF 高估 12.5%。这就是「独立假设失效多少」的最小可复算见证。
+**Monte Carlo 对照**（§3 代码的域对照段）：8 卡 = 2 域 × 4 卡， $\lambda_{\mathrm{ind}}=0.1$ /卡、 $\lambda_{\mathrm{dom}}=0.05$ /域。理论 $\lambda_{\mathrm{job}}=8\times 0.1+2\times 0.05=0.9$ /s、 $E[Y]=1.11111$ s；20 万样本经验 1.10918 s（相对误差 0.173%）。**若误用独立模型**（只算 $8\times 0.1=0.8$ ）会预测 $E[Y]=1.25$ s——故障率低估 11.1%、MTBF 高估 12.5%。这就是「独立假设失效多少」的最小可复算见证。
 
 > **坑**：用独立模型估 fleet MTBF 后直接配备机池与 SLO。触发条件：把 $M_1/n_{\mathrm{GPU}}$ 当唯一故障率来源，忽略域事件与常数项；现象：备机池按低估的 drainage 率配置，一次机架配电事件同时 drain 16 节点，备机瞬间穿底（§7 的 $P(\text{缺口})$ 从 2% 跳到 37% 量级），作业排队等修复， $R_{\mathrm{eff}}$ 暴涨；规避：域事件须按「一次杀 $k_{\mathrm{dom}}$ 卡」计入 drainage 的**批量到达**，备机池容量按批量尾而非单卡泊松尾配（本章 §7 给单事件口径，批量口径须另加 $k_{\mathrm{dom}}/8$ 节点的同时占用）。另注：NVSentinel 的熔断（5 分钟窗内 cordon 达 50% 节点即跳闸，recap 3.4）正是为「相关误报」设的安全阀——监控侧集体异常与硬件洪水在信号上同形，熔断区分两者。
 
@@ -447,6 +451,7 @@ Unicron 的「2% downtime → 3× 吞吐损失」须单独标口径：本章一�
 - [Jiang et al., 2024](../references.md)：MegaScale: Scaling Large Language Model Training to More Than 10,000 GPUs，arXiv:2402.15627，[B]（key: megascale），无官方 repo，2026-11-29 核实——§6.3 effective training time 定义逐字（迭代数 × 迭代时间 / 总时间）、>90% 有效时间、>90% 异常自动恢复、检测+诊断 <10 min、追平 <15 min（含重算口径）、55.2% MFU @12288 GPU（1.34×）、straggler 约 0.5% 机器显著慢、剔除慢 host MFU +0.7%（§5/§8）
 - [Grattafiori et al., 2024](../references.md)：The Llama 3 Herd of Models，arXiv:2407.21783，[A]（key: llama3），2026-11-29 核实——§3.3.4 中断统计（466/47/419、~78% 硬件、3 次人工、>90% 有效时间、58.7% vs Table 5 GPU 行 268/419≈64.0% 口径张力照录不调和）、单 GPU 故障可重启整作业（§2 recap，统计不重推）
 - [He et al., 2024](../references.md)：Unicron: Economizing Self-Healing LLM Training at Scale，arXiv:2401.00134，[B]（key: unicron），官方 code 未核实，2026-11-29 核实——top 5% 任务 43.4% 异常终止、transient 73%、hardware 37% 需 drainage、人工 68 min（30+9+14+15，**256 H800 GPT-3 Megatron 恢复路径例**）、**128-GPU 部署试验床**效率 1.9×、128-GPU 集群 MTBF「a day to a week」、「2% downtime → 3× 吞吐损失」（论文口径含二阶放大）——**三数三场景逐行带条件禁横比**（§8，2026-11-30 逐字复核）
+- [Wan et al., 2024](../references.md)：ByteCheckpoint: A Unified Checkpointing System for Large Foundation Model Development，arXiv:2407.20143，[A]（key: bytecheckpoint），NSDI 2025，官方 repo ByteDance-Seed/ByteCheckpoint v0.0.3，2026-11-29 核实——§1 ETTR 逐字「the ratio between the productive training time and the wallclock time of a job」（§5 goodput 时间占比定义，转引 MegaScale 同口径）；checkpoint 编排详 3.3（recap，不重推）
 - [NVIDIA, NVSentinel](../references.md)：NVIDIA/NVSentinel v1.33.0（key: nvsentinel-repo），教学参照+官方实现，2026-11-29 核实——熔断（5 分钟窗 cordon 达 50% 节点跳闸）作相关误报安全阀（§4 坑注，全链机制 recap 3.4 不重推）
 - [Kubernetes, jobset](../references.md)：kubernetes-sigs/jobset v0.13.1（key: jobset-repo），教学参照+官方实现，2026-11-29 核实——failurePolicy.restartStrategy 三档（InPlaceRestart 压 $R$ 的前置，alpha gate 默认关）、290 pods/s @15k 节点（§8 决策表代价列，机制 recap 3.1）
 - [NVIDIA, DCGM](../references.md)：NVIDIA DCGM 官方 docs（key: dcgm-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——health 分层与 poll 周期（ $R_{\mathrm{detect}}$ 来源，recap 3.4 不重推）

@@ -171,7 +171,7 @@ SM_UTIL_RATIO / SM_OCCUPANCY_RATIO / FP64/FP32/FP16 / NVLINK_TX/RX 及 *_TOTAL c
 | 1603 | SM_CLOCK | SM_CLOCK_HERTZ | 单位后缀 |
 | 1611 | — | GPU_ENERGY_JOULES_TOTAL | counter，driver reload 以来焦耳 |
 
-gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 口径，2026-11-26 核实）；其设备 field 156（TOTAL_ENERGY_CONSUMPTION，mJ）与 1611（GPU_ENERGY_JOULES_TOTAL，J）是**两个不同 field**，单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1 research pass。
+gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 口径，2026-11-26 核实）；其设备 field 156（TOTAL_ENERGY_CONSUMPTION，mJ）与 1611（GPU_ENERGY_JOULES_TOTAL，J）是**两个不同 field**，单位差 1000 倍，勿混。exporter 4.9.0 CSV 的 PCIe 字段名与 field-identifiers 页也不完全一致（CSV 用 PROF_PCIE_TX_BYTES，field-identifiers 页称该名弃用 → PER_SECOND）——**对账一律以 ID 为准**，别名映射逐行核实留 8.1。
 
 > **坑**：告警规则硬编码旧 field 名。触发条件：DCGM 3.x → 4.x 升级后规则仍写 DCGM_FI_PROF_GR_ENGINE_ACTIVE；现象：序列静默缺失，误判 GPU 故障；规避：规则/ dashboard 以 field-ID 为主键生成，或挂 1.x-compatibility-metrics.csv 过渡（repo 提供旧名兼容清单）。
 

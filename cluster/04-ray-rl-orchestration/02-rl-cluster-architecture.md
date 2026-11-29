@@ -107,7 +107,7 @@ mapping = {
 | v0 one_step_off_policy | 显式划 rollout 卡，下一步生成与当前训练重叠 | 固定一步 off | NCCL | experimental，HEAD 迁 verl-recipe（pin v0.9.1） |
 | v0 fully_async_policy | Trainer/Rollouter 完全分离 + MessageQueue + ParameterSynchronizer | 流式异步 | NCCL（参考 checkpoint-engine） | experimental，HEAD 迁 verl-recipe（pin v0.9.1） |
 
-OpenRLHF 两档（[OpenRLHF, repo](../references.md)，教学参照）：**Distributed**（四模型 + vLLM 分置不同 GPU，70B+ 默认）/ **Hybrid Engine**（`--train.colocate_all` 全部共卡，sleep mode 时分，官方推荐多数负载）。AReaL 完全分离（论文四组件，arXiv:2505.24298，[A]，异步集群拓扑详 4.3）。
+OpenRLHF 两档（[OpenRLHF, repo](../references.md)，教学参照）：**Distributed**（四模型 + vLLM 分置不同 GPU，70B+ 默认）/ **Hybrid Engine**（`--train.colocate_all` 全部共卡，sleep mode 时分，官方推荐多数负载）。AReaL 完全分离（论文四组件，[Fu et al., 2025](../references.md)，arXiv:2505.24298，[A]，异步集群拓扑详 4.3）。
 
 **判据 recap（不重推）**：平衡同步情形（ $T_r = T_t$、 $m = n$）disagg GPU·时间更省当且仅当 $2r \lt s$（inference 9.3 §4 命题 1）；共卡/分卡的每轮时间构成与判据框架见 training 8.5 练习 4。两者均已交付，本章直接引用，不重推。
 
@@ -232,5 +232,6 @@ spec:
 - [verl, docs](../references.md)：verl 官方 docs（key: verl-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——hybrid_flow 两层 dataflow / 三 WorkerGroup / main_task 不调度到 head；v1_async_trainer 三模式 + 官方基准 sync 22.79 h / colocate_async 14.72 h / separate_async 14.10 h；reward_loop colocate 默认 / standalone 流式 + reward router；agent_loop wake/sleep；fully_async/one_step_off HEAD 迁 verl-recipe（pin v0.9.1）（§2/§4/§6）
 - [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo），教学参照·官方实现，2026-11-27，2026-11-29 核实（file:line pin v0.12.0 tarball）——launcher.py L240/L251 strategy=PACK 软 + 分数 GPU num_gpus_per_actor=0.25；Distributed/Hybrid Engine 两档；NaiveReplayBuffer cpu_offload 默认；无原生 K8S/KubeRay（SLURM srun+pyxis）（§3/§4/§5/§7）
 - [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework（key: openrlhf），arXiv:2405.11143，[A]，2026-11-29 核实——分卡放置立场（70B+）、生成阶段 ~80% 墙钟时间（recap training 8.5 §1/§7）（§4）
+- [Fu et al., 2025](../references.md)：AReaL: A Large-Scale Asynchronous Reinforcement Learning System for Language Reasoning，arXiv:2505.24298，[A]（key: areal），2026-11-29 核实——完全分离四组件拓扑（§4，异步集群拓扑详 4.3）；staleness 准入 / interruptible generation 详 4.3（recap，不重推）
 - [KubeRay, repo](../references.md)：kuberay-project/kuberay v1.8.0（key: kuberay-repo），教学参照·官方实现，2026-11-29 核实——RayJob submitter 包装 ray job submit、Kueue 原生支持（§7，详 4.1）
 - training 8.5（§2 四模型显存账 / §3 两引擎 / §4 weight sync resharding / §6 hybrid 控制模型模块走读 / §7 OpenRLHF 对照 / 练习 4 共卡分卡框架）、inference 9.3（§2 sleep/wake / §4 colocate 判据命题 1 $2r \lt s$ / §7 rollout 吞吐账）：纯文字 recap 指引，不重推、不重做模块走读（§1/§4/§5）
