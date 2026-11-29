@@ -178,7 +178,7 @@ function cohortBorrowTwoPhase() {
   body.push(edge(r2, r3, { nodes, pulse: true, dur: 1.2, delay: 1.8, uid: UID, eid: 'r2' }));
   body.push(arrowHead(r3.left[0], r3.left[1], 1, 0));
 
-  body.push(cap(36, 414, '官方 CPU 例：team-a 9 / team-b 12 同 cohort，ℓ_B=1 → a 最多 9+1=10；b_B=1 → 同 10；均未设 → 21（机制锚，不与 GPU 章脊混算）', { size: 9.5 }));
+  body.push(cap(36, 414, '官方 CPU 例：team-a 9 / team-b 12 同 cohort，ℓ_B=1 → a 最多 9+1=10；b_A=1 → 同 10；均未设 → 21（机制锚，不与 GPU 章脊混算）', { size: 9.5 }));
   body.push(cap(36, 432, 'lendingLimit 是准入时上限非状态不变式；借出方 nominal 靠准入排序 + reclaim 保障；ℓ=0 禁借用（推论）', { size: 9.5, color: 'var(--seal-deep)' }));
 
   return scene(720, 448, body, { label: 'cohort 借用两阶段：A lendingLimit 2 使 B 最多准入 10 而非 12，阶段二 A 自有 6 卡直接准入 Σa=16 守恒饱和；若未设 lendingLimit B 准入 12，A 须 reclaim 2 卡才能准入' }).svg();

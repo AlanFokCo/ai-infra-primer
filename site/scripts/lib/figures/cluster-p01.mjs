@@ -117,7 +117,9 @@ function cdiInjectPaths() {
   nodes.push(cr, en); body.push(cr.svg, en.svg);
   body.push(edge(cr, en, { nodes, pulse: true, dur: 1.2, delay: 1.0, uid: UID, eid: 'c' }));
   body.push(arrowHead(en.left[0], en.left[1], 1, 0));
-  body.push(cap(266, 254, 'kubelet 经 CRI 转发 → containerEdits 施加 OCI spec 编辑（schema 七项）', { size: 8.5 }));
+  // 机制注记移左列空白区（原 y254 横排被 en→ct 贝塞尔在 ≈(529,255) 穿字，QUALITY redraw 1）
+  body.push(cap(36, 246, 'kubelet 经 CRI 转发 CDIDevices', { size: 8.5 }));
+  body.push(cap(36, 260, 'runtime 按 containerEdits 编辑 OCI spec', { size: 8.5 }));
 
   body.push(edge(ar, ev, { nodes, portFrom: ar.right, portTo: ev.left, pulse: true, dur: 1.3, delay: 0, uid: UID, eid: 'a1' }));
   body.push(arrowHead(ev.left[0], ev.left[1], 1, 0));
