@@ -111,7 +111,7 @@ $$
 | boot ≤200 ms | ✓ warm p50 92 ms（9.2） | 依赖载体 | ✗ 无 warm pool 编排 |
 | claim 吞吐 100/s | ✓ 分片 2 池（9.2） | ✗ 无沙箱生命周期 | ✗ 非高频短作业设计 |
 
-**K8S 全过，Ray/Slurm 各至少一条不过——硬筛已定胜负，无需打分**。沙箱 claim 吞吐账 recap 9.2：sustained ~70–85/s/pool， $\lambda=100$ /s 需 $\lceil 100/85\rceil=2$ 池（分片经验律 >30 claims/s 多池）；kube-scheduler qps 50 上限是单池瓶颈的机制来源。
+**K8S 全过，Ray/Slurm 各至少一条不过——硬筛已定胜负，无需打分**。沙箱 claim 吞吐账 recap 9.2：sustained ~70–85/s/pool， $\lambda=100$ /s 需 $\lceil 100/85\rceil=2$ 池（分片经验律：超过 30 claims/s 须多池）；kube-scheduler qps 50 上限是单池瓶颈的机制来源。
 
 **第二步：四轴加权打分**（硬筛全过的 workload 才进这一步）。以 **RL 团队选载体**为例（批 RL 作业，三载体都过 gang/隔离硬筛），四轴 = 生态/弹性/隔离/调度延迟，权重教学 $(0.30,0.25,0.25,0.20)$，打分 0–5 带锚点：
 
@@ -155,7 +155,7 @@ $$
 
 1.（计算 · [10]）跨集群 gang 聚合直代（式 (1)）。三 worker 集群空闲 $f=(48,24,8)$。(a) 求 $k=32/16/8$ 的可用容量 $U(k)$ 与损失百分比；(b) 先预测「 $k$ 越大损失越大还是越小」再算。校验：(a) $U=48/72/80$、损失 40%/10%/0%，与 §2 表逐数一致；(b) 越大损失越大（更多集群的零散空闲够不着 gang 门槛）。
 
-2.（计算 · [20]）调度延迟分类与沙箱池数。(a) 把 KEDA polling 30 s、JobSet 290 pods/s、kube-scheduler qps 50、warm p50 92 ms、Firecracker boot 125 ms、Ray Train resize 60 s 分别归入请求路径/部署路径/编排吞吐三类；(b) claim 率 $\lambda=100$ /s、sustained 70–85/s/pool（recap 9.2），求最少池数；(c) 先预测「单池能否扛 100/s」再算。校验：(a) 请求路径无（这些都是部署/编排侧），warm 92 ms 与 FC 125 ms 是沙箱 boot（部署路径），JobSet/qps 是编排吞吐，KEDA/resize 是部署路径；(b) $\lceil 100/85\rceil=2$ 池；(c) 单池 sustained 上限 85 < 100，不能。
+2.（计算 · [20]）调度延迟分类与沙箱池数。(a) 把 KEDA polling 30 s、JobSet 290 pods/s、kube-scheduler qps 50、warm p50 92 ms、Firecracker boot 125 ms、Ray Train resize 60 s 分别归入请求路径/部署路径/编排吞吐三类；(b) claim 率 $\lambda=100$ /s、sustained 70–85/s/pool（recap 9.2），求最少池数；(c) 先预测「单池能否扛 100/s」再算。校验：(a) 请求路径无（这些都是部署/编排侧），warm 92 ms 与 FC 125 ms 是沙箱 boot（部署路径），JobSet/qps 是编排吞吐，KEDA/resize 是部署路径；(b) $\lceil 100/85\rceil=2$ 池；(c) 单池 sustained 上限 $85\lt 100$，不能。
 
 3.（推导 · [30]）跨集群 gang 聚合命题（式 (1)，命题 1）。(a) 证明 $U(k)\le\sum f_i$ 及等号条件；(b) 反例： $f=(48,24,8)$、 $k=32$ 时哪些集群的空闲用不上，损失多少；(c) 解释 MultiKueue AllAtOnce 为何不能把 32-GPU gang 拆到 A+B（48+24）凑齐。校验：(a) 逐项指示函数 $\le 1$、等号当且仅当 $f_i=0$ 或 $\ge k$；(b) B/C 的 24+8 用不上、损失 40%；(c) first-admit-wins 整作业派发 + 集合通信跨集群不可行（§2），gang 须整体落单集群。
 
