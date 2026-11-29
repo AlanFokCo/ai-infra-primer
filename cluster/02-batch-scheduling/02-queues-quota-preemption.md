@@ -12,7 +12,7 @@ Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concept
 
 Workload 的配额需求按 podSet 逐项累加。以一个 16 rank 训练作业为例：podSets 两项——leader（count=1，每 Pod 请求 1 GPU）与 worker（count=15，每 Pod 请求 1 GPU），配额需求 = $1 \times 1 + 15 \times 1 = 16$ GPU。准入时 Kueue 为全部 podSet 一次性预留配额，预留成功才 unsuspend 作业——这是 Kueue 四层 gang 的第一层（2.1 §3）；Partial Admission 须显式开启才允许缩容准入，默认不允许「先起一半」。
 
-**本章口径**（R2-2 章脊锁定）：平台版本 K8S v1.37.2 / Volcano v1.16.1 / Kueue v0.20.8，均 2026-11-29 核实。数值章脊：cohort 借用账取两队列、各 nominalQuota 8 GPU、合计 $C_{\mathrm{cap}} = 16$ GPU 的同构池，单资源 GPU（多资源主导份额 DRF 归 2.4）；优先级例取 $p_{\mathrm{prio}}$ 1000（高）/100（低）。符号约定（cluster spec §4.3）： $q_{\mathrm{quota},i}$ = 队列 $i$ 的 nominalQuota； $b_i$ = borrowingLimit（未设 = 可借 cohort 全部，记 $+\infty$）； $\ell_i$ = lendingLimit（未设 = 可借出全部）； $a_i$ = 队列 $i$ 当前已准入用量； $w_i$ = 队列 weight（proportion）； $C_{\mathrm{cap}}$ = 集群总资源（**禁裸 $C$**，inference 9.1 $C$ = 并发）； $p_{\mathrm{prio}}$ = 优先级值（区别于故障率 $p_{\mathrm{fail}}$）； $k$ = gang 作业 rank 数； $m$ = 队列数。官方 docs 的 CPU 例（9+12）随文引用作机制锚，不与本章 GPU 章脊混算。
+**本章口径**（R2-2 章脊锁定）：平台版本 K8S v1.37.2 / Volcano v1.16.1 / Kueue v0.20.8，均 2026-11-29 核实。数值章脊：cohort 借用账取两队列、各 nominalQuota 8 GPU、合计 $C_{\mathrm{cap}} = 16$ GPU 的同构池，单资源 GPU（多资源主导份额 DRF 归 2.4）；优先级例取 $p_{\mathrm{prio}}$ 1000（高）/100（低）。符号约定（cluster spec §4.3）： $q_{\mathrm{quota},i}$ = 队列 $i$ 的 nominalQuota； $b_i$ = borrowingLimit（未设 = 可借 cohort 全部，记 $+\infty$）； $\ell_i$ = lendingLimit（未设 = 可借出全部）； $a_i$ = 队列 $i$ 当前已准入用量； $w_i$ = 队列 weight（proportion，式 (1)）； $\Delta$ = 单次准入增量（命题 1 证明局部量，**区别于 weight $w_i$**）； $C_{\mathrm{cap}}$ = 集群总资源（**禁裸 $C$**，inference 9.1 $C$ = 并发）； $p_{\mathrm{prio}}$ = 优先级值（区别于故障率 $p_{\mathrm{fail}}$）； $k$ = gang 作业 rank 数； $m$ = 队列数。官方 docs 的 CPU 例（9+12）随文引用作机制锚，不与本章 GPU 章脊混算。
 
 ## 2. Volcano queue：guarantee / deserved / capability
 
@@ -33,7 +33,7 @@ reclaim 与 preempt 是 Volcano 回收资源的两个 action（2.1 §4），作�
 教学用 Queue 片段（教学用，非生产配置；章脊 16 GPU 池）：
 
 ```yaml
-apiVersion: scheduling.volcano.sh/v1alpha1
+apiVersion: scheduling.volcano.sh/v1beta1
 kind: Queue
 metadata:
   name: team-a
@@ -63,7 +63,7 @@ $$
 a_i \le q_{\mathrm{quota},i} + b_i \qquad (3)
 $$
 
-即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**——初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**——一次准入给某队 $i$ 增加用量 $w$，准入检查要求 $w$ fit cohort 剩余（ $\sum a + w \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + w \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**——任意有限准入序列后两式成立。∎ 代入章脊：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
+即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**——初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**——一次准入给某队 $i$ 增加用量 $\Delta$，准入检查要求 $\Delta$ fit cohort 剩余（ $\sum a + \Delta \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**——任意有限准入序列后两式成立。∎ 代入章脊：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
 
 > **提点**：式 (2) 是「借用」与「超卖」的分界。借用是 cohort 内的零和转移（A 多用 = B 少用），不增加总容量；超卖（混部 reclaim，7.1）才把在线未用资源额外释放给离线。两者口径不同，本章只算借用。
 
@@ -143,7 +143,7 @@ Kueue 的抢占三算法（[Kueue, docs](../references.md)，[C]，preemption �
 
 3.（推导 · [30]）整组 vs 逐 Pod 抢占搁浅账。一个 $k$ rank gang 作业占 $k$ 卡。(a) 推导逐 Pod 驱逐 1 个 Pod 的搁浅分数 $(k-1)/k$；(b) 设 controller 在 $t_{\mathrm{recreate}}$ 后重建该 Pod，推导搁浅 GPU·时间 $(k-1) \cdot t_{\mathrm{recreate}}$，代入 $k = 8$、 $t_{\mathrm{recreate}} = 60$ s；(c) 用命题 2 说明 Kueue 的 Workload 粒度抢占为何结构性消除搁浅。校验：(a) $k = 2$ 退化为 $1/2$（50%）；(b) $7 \times 60 = 420$ GPU·s；(c) 整组驱逐后 $a_i = 0 \in \lbrace 0, k_i \rbrace$，无部分持有。
 
-4.（代码 · [30]）教学用，非优化实现：纯 Python 模拟 cohort 准入。先写出你对 §3 阶段一 B 最大准入的预测，再实现准入检查（cohort 守恒 $\sum a + w \le \sum q_{\mathrm{quota}}$ + 借用上限 $a_i + w \le q_{\mathrm{quota},i} + b_i$ + 可借池 $\sum_{j \ne i} \min(\ell_j, \max(0, q_{\mathrm{quota},j} - a_j))$），重放 §3 两阶段（ $\ell_A = 2$、 $b_B = 4$），断言每次准入后守恒式 (2) 成立、阶段二 A 准入 6 无需 reclaim。校验：阶段一 B 最大 10、阶段二 $\sum a = 16$；与命题 1 逐事件一致。
+4.（代码 · [30]）教学用，非优化实现：纯 Python 模拟 cohort 准入。先写出你对 §3 阶段一 B 最大准入的预测，再实现准入检查（cohort 守恒 $\sum a + \Delta \le \sum q_{\mathrm{quota}}$ + 借用上限 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$ + 可借池 $\sum_{j \ne i} \min(\ell_j, \max(0, q_{\mathrm{quota},j} - a_j))$， $\Delta$ 为单次准入增量），重放 §3 两阶段（ $\ell_A = 2$、 $b_B = 4$），断言每次准入后守恒式 (2) 成立、阶段二 A 准入 6 无需 reclaim。校验：阶段一 B 最大 10、阶段二 $\sum a = 16$；与命题 1 逐事件一致。
 
 ## 参考
 
