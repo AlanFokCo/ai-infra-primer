@@ -103,7 +103,7 @@ $$
 
 代入： $t_{\mathrm{pod}} = 95$ s、 $t_{\mathrm{lc}} = 30$ s，得差 $\ge 65$ s；表中实际差恰为 $113.6 - 48.6 = 65$ s（非弹性凑齐 max 故 $t_{\mathrm{rdzv}}^{\mathrm{full}} \approx 0$，弹性未凑齐 max 故 $t_{\mathrm{rdzv}}^{\mathrm{el}} = 30$ s，界取等）。**结论的边界要讲清**：弹性省的是「存量 Pod 不重建」这一段；扩容事件仍须为新节点付 $t_{\mathrm{pod}}$，此时弹性与全重启同量级（表中 113.6 s 对 113.6 s）。所以「弹性 = 零成本伸缩」是错的，弹性的收益集中在缩容与存量故障。
 
-恢复时间之外还有**丢失工作**。成员变化等价一次中断，上次 checkpoint 以来的进度要重算；均匀故障位置假设下平均丢失 $\tau_{\mathrm{ckpt}} / 2$（recap training 7.4 式 (3) 的 $T/2$ 项，不重推）。于是事件率 $\lambda_{\mathrm{scale}}$ 下的浪费率与 goodput 为
+恢复时间之外还有**丢失工作**。成员变化等价一次中断，上次 checkpoint 以来的进度要重算；均匀故障位置假设下平均丢失 $\tau_{\mathrm{ckpt}} / 2$（recap training 7.4 式 (3) 的 $T/2$ 项，不重推）。（口径： $\tau_{\mathrm{ckpt}}/2$ 是**墙钟进度**的平均丢失——均匀故障位置假设下上次存档以来已过时间的一半，不是 GPU·s；式 (4) 是时间占比账，规模在分子分母同阶相消，故不显含 $n$。折成 GPU·s 时须声明取哪个规模，这就是**变规模吞吐比口径**：严格账分两笔——重算丢失工作按**变化前**规模计 $n_{\mathrm{before}} \cdot \tau_{\mathrm{ckpt}}/2$（那些 GPU·s 是在旧规模上烧掉的，换规模重算只是改变墙钟时长、不改变总 GPU·s），恢复期空转按**变化后**规模计 $n_{\mathrm{after}} \cdot R_{\mathrm{event}}$。§6 式 (6) 取单一代表规模 $n = 16$ 合并两项，是教学简化；规模变化大时须拆回两笔——章脊 4→2 节点档严格账 $16 \times 48.6 + 32 \times 150 = 5577.6$ GPU·s，对简化账 $16 \times 198.6 = 3177.6$ GPU·s， $k^{\ast}$ 相应从 13.6 收紧到 7.7 次/h。）于是事件率 $\lambda_{\mathrm{scale}}$ 下的浪费率与 goodput 为
 
 $$
 1 - G = \left( R_{\mathrm{event}} + \frac{\tau_{\mathrm{ckpt}}}{2} \right) \lambda_{\mathrm{scale}} \qquad (4)

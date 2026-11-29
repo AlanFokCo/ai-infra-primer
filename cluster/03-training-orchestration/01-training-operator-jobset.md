@@ -27,7 +27,7 @@
 
 控制器凭什么知道该建几个 Pod、该在谁崩掉后补谁？答案不是「监听创建事件」，而是反复对账。所谓调谐循环（reconcile loop），是指控制器反复比较「CRD 声明的期望状态」与「集群实际状态」，执行动作把后者推向前者，直到两者一致。它是 level-triggered（按当前状态差触发）而非 edge-triggered（按事件触发）：漏掉一次事件不会丢状态，下一次调谐仍会对账。正例：用户把 `numNodes` 从 2 改成 3，控制器下一轮发现实际 Job 数 2 小于期望 3，补建一个。反例：若控制器只监听「创建事件」，则更新与删除都不会被处理——这正是声明式 API 与命令式脚本的分界。
 
-v2 的编译链分四层，每层各管一段语义（[Kubeflow, docs](../references.md)，[C] 官方规格披露·一手权威）：
+v2 的编译链分五层，每层各管一段语义（[Kubeflow, docs](../references.md)，[C] 官方规格披露·一手权威）：
 
 ```
 用户提交                     平台管理员维护                控制器编译产物
@@ -226,7 +226,7 @@ spec:
 
 其余原语各管一段：**exclusive-topology** 注解 `alpha.jobset.sigs.k8s.io/exclusive-topology: <topology-key>` 声明子 Job 与拓扑域 1:1 独占（一个 rack 只跑一个子 Job，别的 Job 不许进），拓扑放置的调度侧归 2.3；**coordinator**（`spec.coordinator` 指到某 replicatedJob/jobIndex/podIndex）给全部 Job/Pod 打 `jobset.sigs.k8s.io/coordinator=<stable-endpoint>` 标签，让每个 Pod 都知道「集合点」在哪；**successPolicy**（operator All/Any + targetReplicatedJobs）声明哪些子 Job 成功算整组成功——这正是 PyTorchJob 缺的那块语义（§3 坑注）；**DependsOn**（Ready/Complete 依赖）取代已废弃的 startupPolicy，声明子 Job 启动顺序，且与 InOrder startupPolicy 互斥（API CEL 校验逐字）。
 
-> **坑**（feature gate 口径）：v0.13.1 的 alpha 特性默认关——RestartJob、InPlaceRestart、ElasticJobSet、JobSetActiveDeadlineSeconds、JobSetWorkloadAwareSchedulingAPI 五个 gate 全部 `Default: false`（`pkg/features/features.go` L91-105 逐字）。触发条件：照 docs 站写 yaml 却不开 gate；现象：API 校验通过但控制器不执行对应动作（docs 站反映 main 分支，含 alpha）。规避：用任何 alpha 原语前先确认 gate 已开，本章表格已逐项标注。
+> **坑**（feature gate 口径）：v0.13.1 的 alpha 特性默认关——InPlaceRestart、RestartJob、ElasticJobSet、ExecutionAttemptsTracking、JobSetActiveDeadlineSeconds、JobSetWorkloadAwareSchedulingAPI **六个** alpha gate 全部 `Default: false`（`pkg/features/features.go` L91-105 map 逐字，六项分别在 L92/96/98/100/102/104；同 map 内 TLSOptions 是 GA 锁 true，L94，不属 alpha）。触发条件：照 docs 站写 yaml 却不开 gate；现象：API 校验通过但控制器不执行对应动作（docs 站反映 main 分支，含 alpha）。规避：用任何 alpha 原语前先确认 gate 已开，本章表格已逐项标注。
 
 ## 6. failure policy 传播账：一次失败重建多少 Pod
 
@@ -320,11 +320,11 @@ $$
 | 论断 | 回指 |
 | --- | --- |
 | Trainer 双轨并存：v2.4.0 TrainJob 编译成 JobSet+LWS；v1.9.4 PyTorchJob 直接建 Pod，仍维护；training-operator 301→trainer | §1、§2 |
-| 调谐循环是 level-triggered 对账；v2 四层链 TrainJob→Runtime→JobSet→Job→Pod，PET_* 五环境变量注入静态 rendezvous | §2 |
+| 调谐循环是 level-triggered 对账；v2 五层链 TrainJob→Runtime→JobSet→Job→Pod，PET_* 五环境变量注入静态 rendezvous | §2 |
 | v1 WORLD_SIZE = totalReplicas × nprocPerNode；三种副本写法都得 16 rank | §3 表 |
 | restartPolicy 四档，PyTorchJob 默认 OnFailure；ExitCode 分段 1-127 永久 / 128-255 可重试 | §3 |
 | PyTorchJob 无 successPolicy（TFJob-only 字段） | §3 坑注 |
-| 期望失败尝试数：OnFailure $\sum p^{k}$ / ExitCode $p(1-q^{b+1})/(1-q)$， $q=p(1-f)$； $f=0$ 退化相等 | 式 (1)、命题 1、练习 2 |
+| 期望失败尝试数：OnFailure $\sum p_{\mathrm{fail}}^{k}$ / ExitCode $p_{\mathrm{fail}}(1-q^{b+1})/(1-q)$， $q=p_{\mathrm{fail}}(1-f)$； $f=0$ 退化相等 | 式 (1)、命题 1、练习 2 |
 | 白烧 $W = E[F] \cdot n \cdot t_{\mathrm{fail}}$；章脊数字 9000 / 7273.8 / 4800 GPU·s，ExitCode 省 1726.2 GPU·s 但成功率降 | 式 (2)、§4 表、练习 4 |
 | JobSet failurePolicy 五动作，RestartJob 系受 alpha gate（默认关）；无命中默认 RestartJobSet 计预算 | §5 表 |
 | 无顶层 restartPolicy；failurePolicy.restartStrategy 三档 Recreate/BlockingRecreate/InPlaceRestart | §5 坑注 |
@@ -341,7 +341,7 @@ $$
 
 2.（推导 · [20]）证明命题 1，并做两个推广。(a) 用「第 $k$ 次尝试发生 = 前 $k-1$ 次失败链」写出 OnFailure 档 $E[F] = \sum_{k=1}^{b+1} p_{\mathrm{fail}}^{k}$；(b) 把链继续条件换成「失败且可重试」推出 ExitCode 档闭式，并验证 $f = 0$ 时两式相等；(c) 推广：若永久错误占比 $f$ 随尝试次数变化（第一次 $f_1$、之后 $f_2$），写出 $E[F]$ 的递推式（不必求闭式）。校验：(b) 与式 (1) 逐字一致； $f=0$ 特例相等；(c) 在 $f_1 = f_2$ 时退化为式 (1)。
 
-3.（计算 · [20]）failure policy 预算与吞吐账。JobSet 形态 P2（ $J = 2$ 子 Job × 8 Pod = 16 Pod），maxRestarts=3，事件流 `M M F M F M F M F M F M M M M`（M 维护驱逐、F 普通故障）。(a) 有 PodFailurePolicy 联动（M 不计预算）时作业在第几个事件 Failed？无联动（全计）时呢？(b) 按式 (3) 算 RestartJobSet 对 RestartJob 的重建放大；(c) 按 290 pods/s 吞吐下界算 16 Pod、1000 Pod、12 万 Pod 的重建调度段各多少秒。校验：(a) 用命题 2 的判据 $c \ge b$ 逐事件核对（答案 9 对 4，独立 Python 重算确认）；(c) 三个值应满足线性比例 16:1000:120000。
+3.（计算 · [20]）failure policy 预算与吞吐账。JobSet 形态 P2（ $J = 2$ 子 Job × 8 Pod = 16 Pod），maxRestarts=3，事件流 `M M F M F M F M F M F M M M M`（M 维护驱逐、F 普通故障）。(a) 有 PodFailurePolicy 联动（M 不计预算）时作业在第几个事件 Failed？无联动（全计）时又在第几个事件 Failed？(b) 按式 (3) 算 RestartJobSet 对 RestartJob 的重建放大；(c) 按 290 pods/s 吞吐下界算 16 Pod、1000 Pod、12 万 Pod 的重建调度段各多少秒。校验：(a) 用命题 2 的判据 $c \ge b$ 逐事件核对（答案 9 对 4，独立 Python 重算确认）；(c) 三个值应满足线性比例 16:1000:120000。
 
 4.（代码 · [30]）教学用，非优化实现：纯 Python 模拟重启语义与规则匹配。先写出你对 $p_{\mathrm{fail}}=0.5$、 $f=0.3$、 $b=3$ 时 OnFailure 与 ExitCode 的 $E[F]$ 预测（用式 (1)），再动手：(a) Monte Carlo $\ge 10^{5}$ 次作业运行，统计两档的 $E[F]$ 与成功概率，断言与式 (1) 闭式误差 $\lt 0.01$；(b) 断言 ExitCode 档「成功 + 永久终止 + 重试耗尽」三概率之和为 1（容差 $10^{-9}$）；(c) 实现 rules 顺序匹配器（输入事件 reason + targetReplicatedJob，输出首条命中动作，无命中返回 RestartJobSet），用 §6 事件流断言终态事件序号 9（联动）与 4（无联动）。校验：(a) 与 §4 表一致；(b) 守恒和 = 1；(c) 与命题 2 一致。
 
@@ -349,7 +349,7 @@ $$
 
 - [Kubeflow, docs](../references.md)：Kubeflow Trainer 官方 docs（key: kubeflow-trainer-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——双轨 v2 TrainJob/TrainingRuntime/ClusterTrainingRuntime（trainer.kubeflow.org/v1alpha1）与 v1 legacy PyTorchJob；底层 JobSet + LWS；runtimeRef/mlPolicy/numNodes；Kueue queue-name label 唯一增量；v2 弹性断层指针 3.2（§1/§2/§7）
 - [Kubeflow, repo](../references.md)：kubeflow/trainer v2.4.0 + v1.9.4（key: kubeflow-trainer-repo），教学参照 + 官方实现，2026-11-29 核实——training-operator 301→trainer；v2.0.0 移除 v1 源码；go.mod `sigs.k8s.io/jobset v0.13.0`；`pkg/constants/constants.go` L223-235 PET_* 五环境变量；`pkg/runtime/framework/plugins/volcano/volcano.go` L165-181 PodGroup 聚合；`examples/yaml/04-volcano-integration.yaml` podGroupPolicy 在 runtime；v1 `pkg/apis/kubeflow.org/v1/pytorch_types.go:31` 默认 OnFailure、`:53` scale 子资源指 Worker.replicas；`common_types.go` L179-188 ExitCode 分段、L195-250 runPolicy；`envvar.go` WORLD_SIZE 公式；`controller.v1/common/job.go` L250-296 minAvailable→PodGroup；`tensorflow_types.go:79` successPolicy 仅 TFJob（§1/§2/§3/§7）
-- [JobSet, repo](../references.md)：kubernetes-sigs/jobset v0.13.1（key: jobset-repo），教学参照 + 官方实现，2026-11-29 核实——`api/jobset/v1alpha2/jobset_types.go` L464-484 五动作、L506 onJobFailureReasons、L532-570 maxRestarts/restartStrategy 三档、L49 exclusive-topology、L65 coordinator、L141 successPolicy、L151-153 startupPolicy 废弃→DependsOn；`pkg/controllers/failure_policy.go:236` 预算判据 $c \ge b$；`pkg/features/features.go` L91-105 五个 alpha gate 默认关；docs overview 290 pods/s@15k 节点、host-maintenance DisruptionTarget 例逐字（§5/§6）
+- [JobSet, repo](../references.md)：kubernetes-sigs/jobset v0.13.1（key: jobset-repo），教学参照 + 官方实现，2026-11-29 核实——`api/jobset/v1alpha2/jobset_types.go` L464-484 五动作、L506 onJobFailureReasons、L532-570 maxRestarts/restartStrategy 三档、L49 exclusive-topology、L65 coordinator、L141 successPolicy、L151-153 startupPolicy 废弃→DependsOn；`pkg/controllers/failure_policy.go:236` 预算判据 $c \ge b$；`pkg/features/features.go` L91-105 六个 alpha gate 默认关（InPlaceRestart/RestartJob/ElasticJobSet/ExecutionAttemptsTracking/JobSetActiveDeadlineSeconds/JobSetWorkloadAwareSchedulingAPI；TLSOptions GA 锁 true 除外）；docs overview 290 pods/s@15k 节点、host-maintenance DisruptionTarget 例逐字（§5/§6）
 - [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——run/trainjobs 页「queue-name label is the only Kueue-specific addition needed」、配额 admission 与 unsuspend；MultiKueue managedBy（§7）
 - [Volcano, docs](../references.md)：Volcano 官方 docs（key: volcano-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——PodGroup minMember/minResources/queue 语义、gang plugin；schedulerName 指向（§7，机制与死锁命题 recap 2.1 不重推）
 - [LWS, repo](../references.md)：kubernetes-sigs/lws v1.0.0（key: lws-repo），教学参照 + 官方实现，2026-11-29 核实——LeaderWorkerSet leaderworkerset.x-k8s.io/v1，Pod 组作 replication unit、all-or-nothing restart、exclusive topology；v2 复用底座之一（§2，拓扑约束归 2.3）
