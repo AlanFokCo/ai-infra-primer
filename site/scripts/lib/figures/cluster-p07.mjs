@@ -453,7 +453,7 @@ function paretoTradeoff() {
   body.push(`<line class="dia-edge dash" x1="80" y1="${YT(43.75)}" x2="${X(7)}" y2="${YT(43.75)}" style="stroke:var(--seal)"/>`);
   body.push(`<circle cx="${X(7)}" cy="${YT(43.75)}" r="4.2" fill="var(--seal)"/>`);
   body.push(cap(X(7), 52, 'w_BE=7（A=1.0 平台右端）', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(cap(X(7) + 6, YT(43.75) - 6, 'TP 封顶 43.75', { size: 8, color: 'var(--seal-deep)' }));
+  body.push(cap(X(7) - 6, YT(43.75) - 6, 'TP 封顶 43.75', { size: 8, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(`<circle cx="${X(8)}" cy="${YA(0.9)}" r="3.4" fill="var(--ink-faint)"/>`);
   body.push(cap(X(8) + 6, YA(0.9) - 4, 'A≥0.9 → w8/TP50', { size: 7.5 }));
 
@@ -634,9 +634,9 @@ function tidalSwitch() {
   body.push(cap(71, 232, '推理 256（u=0.4）', { mono: true, size: 8, anchor: 'middle' }));
   body.push(cap(378, 232, '训练 3840（u=0.85）', { mono: true, size: 8, anchor: 'middle' }));
   // 释放 768 卡箭头（昼推理右段 → 夜训练）
-  const rel = 'M206 156 C260 176 200 196 128 200';
+  const rel = 'M206 156 C260 176 128 178 128 196';
   body.push(`<path class="dia-edge dash" d="${rel}" style="stroke:var(--seal)"/>`);
-  body.push(arrowHead(128, 200, -1, 0.2));
+  body.push(arrowHead(128, 196, 0, 1));
   body.push(pathPulse(rel, { dur: 1.6, delay: 0.4 }));
   body.push(cap(300, 190, '夜间释放 768 卡', { size: 8.5, color: 'var(--seal-deep)' }));
 
