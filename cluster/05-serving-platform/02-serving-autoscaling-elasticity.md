@@ -19,7 +19,7 @@
 - **副本 GPU 数** $n$ = 每副本 GPU 数（TP rank 数，章首声明 $n$ 专归 rank/GPU 数）；**fleet 规模** $n_{\mathrm{GPU}}$（禁裸 $n$ 表 fleet）；
 - **goodput** $G$ = 有效时间占比（cluster 口径）vs inference $\mathcal{G}$ = per-GPU goodput（req/s/GPU，attainment 约束下）——本章成本账为主， $G/\mathcal{G}$ 仅在 recap 指针出现；
 - **冷启动** $t_{\mathrm{cold}} = t_{\mathrm{sched}} + t_{\mathrm{image}} + t_{\mathrm{load}} + t_{\mathrm{warm}}$（调度+拉镜像+加载权重+预热，§6）；
-- **break-even** $I$ = 空闲间隙长、 $I^{\ast}$ = 盈亏平衡间隙、 $f$ = 冷启动频率（次/h）、 $\lambda$ = 到达率（req/s）、 $t_{\mathrm{grace}}$ = 缩容到零前的空闲窗、 $P$ = 每次冷启动的 SLO 罚（USD，教学货币化）； $H$ = 观测时长、 $I_{\mathrm{tot}}$ = 总空闲时间、 $\bar{I} = I_{\mathrm{tot}}/f$ = 平均空闲间隙。
+- **break-even** $I$ = 空闲间隙长、 $I^{\ast}$ = 盈亏平衡间隙、 $f$ = 冷启动频率（次/h）、 $f_{\mathrm{peak}}$ = 频率峰值（**区别于 8.5 命题 4 的故障比例 $f_{\max}$**，§5 消歧）、 $\lambda$ = 到达率（req/s）、 $t_{\mathrm{grace}}$ = 缩容到零前的空闲窗、 $P$ = 每次冷启动的 SLO 罚（USD，教学货币化）； $H$ = 观测时长、 $I_{\mathrm{tot}}$ = 总空闲时间、 $\bar{I} = I_{\mathrm{tot}}/f$ = 平均空闲间隙； $n_{\mathrm{inst}}$ = provisioned 副本数（§4 credit 用，区别于 $n$ = 每副本 GPU 数）。
 
 **口径注**： $t_{\mathrm{grace}}$（缩容空闲窗）**区别于 inference 8.5 的 grace period**——后者是 decode 机收到 shutdown 后转发剩余 KV 的 1 min 缓冲（请求迁移），本章前者是「空闲多久才缩到零」的计时窗（KEDA cooldownPeriod / KPA scale-to-zero-grace）。两者同名不同物，§8 优雅终止再对账。
 
@@ -93,7 +93,7 @@ spec:
 
 **多指标取最大**：HPA 对每个指标各算一个 $n_{\mathrm{desired}}$，取最大（[Kubernetes, k8s-hpa](../references.md)，[C]）。所以同时挂 queue depth 与 KV util 两个 trigger，任一告急都触发扩容。KEDA 的 scalingModifiers 还能用公式合并多 trigger（SLO-aware 控制律用，§4）。
 
-**稳定窗与 rate-limit**（8.5 式 (5) 的平台落点）：HPA behavior 的 scaleDown stabilizationWindowSeconds 默认 300 s——缩容看过去 5 min 的最高推荐，防抖；scaleUp 默认 stabilization 0 s、policies 限每 15 s 增 100%。这正是 8.5 rate-limit「每周期允许增减上限」的 K8S 实现：尖峰被摊平，代价是响应滞后，靠冗余 quota 兜底（8.5 recap）。
+**稳定窗与 rate-limit**（8.5 式 (5) 的平台落点）：HPA behavior 的 scaleDown stabilizationWindowSeconds 默认 300 s——缩容看过去 5 min 的最高推荐，防抖；scaleUp 默认 stabilization 0 s、policies 为 max(100%, 4 pods)/15 s（Percent 100 与 Pods 4 两条取大，selectPolicy Max，官方 default behavior 逐字「4 pods or a 100% ... every 15 seconds」）。这正是 8.5 rate-limit「每周期允许增减上限」的 K8S 实现：尖峰被摊平，代价是响应滞后，靠冗余 quota 兜底（8.5 recap）。
 
 **指标采样链与冷启动 pod 的保守处理**。serving 指标到 autoscaler 要穿过一条采样链：引擎暴露 `/metrics` → Prometheus scrape（默认 15-30 s 间隔）→ recording rule 预聚合（如 P90 TTFT）→ autoscaler poll（HPA sync 默认 15 s / KEDA pollingInterval 30 s）。每一段都引入滞后，叠加稳定窗，扩容响应是分钟级而非秒级——这是 8.5 rate-limit 滞后的物理来源，也是为什么冗余 quota 必须先行（信号到时流量已撞 SLO）。
 
@@ -118,9 +118,9 @@ HPA 对「指标缺失/未就绪 pod」有保守规则（[Kubernetes, k8s-hpa](.
 
 **llm-d KEDA+EPP 推荐路径**（[llm-d, llmd-docs](../references.md)，[C]，architecture/autoscaling/keda-epp 页）：EPP metrics → Prometheus（ServiceMonitor）→ KEDA Prometheus scaler → External Metrics API → KEDA-owned HPA → Deployment。信号四族：in-flight load（默认 `llm_d_epp_inflight_requests`）/ queue depth / pool saturation（0-1+ 归一）/ token backlog（inflight tokens + per-pod KV occupancy → prefill queue wait）。saturation/queue 信号仅 flowControl feature gate 开启时 emit。
 
-**SLO-aware 控制律**（llm-d slo-aware-keda 页，[C]，K8S 实现层增量）：原始信号 $s_{\mathrm{raw}}=\max(\mathrm{P90\ TTFT}/S_{\mathrm{ttft}}, \mathrm{P90\ TPOT}/S_{\mathrm{tpot}})$（recording rule 每 15 s，predicted histogram 优先 fallback actual），clamp $C=2.0$ + 45 s 平滑；**hysteresis $\theta_{\mathrm{up}}=0.55 / \theta_{\mathrm{dn}}=0.40$**（升缩阈值分离防抖）；scale-up credit $c=r/n$（ready/provisioned，防 warmup 期过扩）；HPA behavior scale-up max(100%, 4 pods)/60 s + 30 s stabilization，scale-down 1 pod/120 s + 180 s window。这套是 8.5「SLO 信号直接闭环」路线（命题 2 recap）在 K8S 上的具体控制律——hysteresis 与 credit 是平台增量，8.5 只给「负载 vs 延迟」的结构对照。
+**SLO-aware 控制律**（llm-d slo-aware-keda 页，[C]，K8S 实现层增量）：原始信号 $s_{\mathrm{raw}}=\max(\mathrm{P90\ TTFT}/S_{\mathrm{ttft}}, \mathrm{P90\ TPOT}/S_{\mathrm{tpot}})$（recording rule 每 15 s，predicted histogram 优先 fallback actual），clamp $C=2.0$ + 45 s 平滑；**hysteresis $\theta_{\mathrm{up}}=0.55 / \theta_{\mathrm{dn}}=0.40$**（升缩阈值分离防抖）；scale-up credit $c=r/n_{\mathrm{inst}}$（ $r$ = ready 副本数、 $n_{\mathrm{inst}}$ = provisioned 副本数，**区别于章首 $n$ = 每副本 GPU 数**，防 warmup 期过扩）；HPA behavior scale-up max(100%, 4 pods)/60 s + 30 s stabilization，scale-down 1 pod/120 s + 180 s window。这套是 8.5「SLO 信号直接闭环」路线（命题 2 recap）在 K8S 上的具体控制律——hysteresis 与 credit 是平台增量，8.5 只给「负载 vs 延迟」的结构对照。
 
-**控制律数值代入**（教学构造，SLO 目标取 §9 的 $S_{\mathrm{ttft}}=500$ ms、 $S_{\mathrm{tpot}}=50$ ms）：设实测 P90 TTFT = 400 ms、P90 TPOT = 45 ms，则 $s_{\mathrm{raw}}=\max(400/500, 45/50)=\max(0.8, 0.9)=0.9$（TPOT 项主导），clamp 2.0 后仍 0.9。 $0.9 > \theta_{\mathrm{up}}=0.55$ → 触发扩容信号。若负载回落使 $s$ 降到 0.45，仍 $> \theta_{\mathrm{dn}}=0.40$ → **不缩**；须 $s < 0.40$ 才缩。区间 $[0.40, 0.55]$ 就是 hysteresis 死区——升降阈值分离，信号在死区内抖动时不动作，防 flap。scale-up credit $c=r/n$ 再折扣：若 provisioned 8 副本但只 4 个 ready（其余在预热）， $c=4/8=0.5$，扩容信用减半，避免「预热期看起来满载→继续扩→更多预热」的正反馈过扩。这正是 §3 冷启动 pod 保守处理的控制律版本。
+**控制律数值代入**（教学构造，SLO 目标取 §9 的 $S_{\mathrm{ttft}}=500$ ms、 $S_{\mathrm{tpot}}=50$ ms）：设实测 P90 TTFT = 400 ms、P90 TPOT = 45 ms，则 $s_{\mathrm{raw}}=\max(400/500, 45/50)=\max(0.8, 0.9)=0.9$（TPOT 项主导），clamp 2.0 后仍 0.9。 $0.9 > \theta_{\mathrm{up}}=0.55$ → 触发扩容信号。若负载回落使 $s$ 降到 0.45，仍 $> \theta_{\mathrm{dn}}=0.40$ → **不缩**；须 $s < 0.40$ 才缩。区间 $[0.40, 0.55]$ 就是 hysteresis 死区——升降阈值分离，信号在死区内抖动时不动作，防 flap。scale-up credit $c=r/n_{\mathrm{inst}}$ 再折扣：若 provisioned 8 副本（ $n_{\mathrm{inst}}=8$）但只 4 个 ready（ $r=4$，其余在预热）， $c=4/8=0.5$，扩容信用减半，避免「预热期看起来满载→继续扩→更多预热」的正反馈过扩。这正是 §3 冷启动 pod 保守处理的控制律版本。
 
 > **坑**：WVA 命名/定位漂移。触发条件：见「WVA」以为是 llm-d 当前推荐 autoscaler；现象：llm-d 已 deprecated 旧 multi-variant WVA 优化器路线、转 KEDA+EPP，但 KServe v0.21 llmisvc 仍集成 WVA controller（spec.scaling → VariantAutoscaling CR）。规避：引用须分清——llm-d 推荐 KEDA+EPP，KServe 0.21 仍带 WVA；「WVA」repo（llm-d-workload-variant-autoscaler v1.0.0）仍在演进、转型为 KEDA+EPP autoscaler 而非消亡。
 
@@ -151,7 +151,7 @@ $$
 \Delta = u_P n I_{\mathrm{tot}} - f\left(u_P n t_{\mathrm{cold}} + P\right) = f \thinspace u_P n \left(\bar{I} - I^{\ast}\right) \qquad (3)
 $$
 
-**符号**： $\Delta$ = 长时 $H$ 内 scale-to-zero 相对常驻的节省（USD）； $\bar{I}=I_{\mathrm{tot}}/f$ = 平均空闲间隙。式 (3) 右端把节省写成「频率 × 每 cycle 净省」，与 per-cycle 形式等价（ $\bar{I}$ 对 $I^{\ast}$）。 $\Delta>0$ 当且仅当 $\bar{I}>I^{\ast}$——与命题 1 同判据。
+**符号**： $\Delta$ = 长时 $H$ 内 scale-to-zero 相对常驻的节省（USD）； $\bar{I}=I_{\mathrm{tot}}/f$ = 平均空闲间隙。式 (3) 右端把节省写成「频率 × 每 cycle 净省」，与 per-cycle 形式等价（ $\bar{I}$ 对 $I^{\ast}$）。 $\Delta>0$ 当且仅当 $\bar{I}>I^{\ast}$——与命题 1 同判据。**可行性约束**（数值代入须满足）： $f\bar{I}=I_{\mathrm{tot}}\le H$（总空闲不超观测窗，频率×平均间隙≤每小时秒数），故 $\Delta\le u_P n H$（节省不超常驻总成本——省不出比常驻更多的钱）。
 
 **代入章脊**（ $u_P=2$ USD/GPU-hour $=2/3600$ USD/GPU-s， $n=1$， $t_{\mathrm{cold}}=60$ s）：
 
@@ -161,7 +161,11 @@ $$
 | 0.01 | 18 | 78 | 罚抬 18 s |
 | 1.0 | 1800 | 1860（31 min） | **SLO 罚主导** |
 
-$P=1$ 时 $I^{\ast}=1860$ s，其中 1800 s（96.8%）来自 SLO 罚——**break-even 由 SLO 罚主导，不是冷启动时间**。这解释了为什么交互式 LLM（SLO 罚重）几乎从不 scale-to-zero，而离线批处理（无 SLO 罚）可以。频率形式数值：设 $\bar{I}=300$ s、 $I^{\ast}=78$ s（ $P=0.01$），每 cycle 净省 $(2/3600)(300-78)\approx 0.1233$ USD；若 $f=26.67$ 次/h，则每小时每副本省 $\approx 3.29$ USD（ $\bar{I}/f$ 为教学构造值，非同一 $\lambda$ 导出）。
+$P=1$ 时 $I^{\ast}=1860$ s，其中 1800 s（96.8%）来自 SLO 罚——**break-even 由 SLO 罚主导，不是冷启动时间**。这解释了为什么交互式 LLM（SLO 罚重）几乎从不 scale-to-zero，而离线批处理（无 SLO 罚）可以。
+
+**频率形式数值**（教学构造，须满足 $f\bar{I}\le H$）：设 $\bar{I}=300$ s、 $I^{\ast}=78$ s（ $P=0.01$），每 cycle 净省 $(2/3600)(300-78)\approx 0.1233$ USD。取 $f=6$ 次/h，则 $I_{\mathrm{tot}}=f\bar{I}=1800$ s $=H/2$（半时 idle、半时 busy，可行），每小时每副本省 $6\times 0.1233\approx 0.74$ USD。核对守恒： $\Delta = u_P n I_{\mathrm{tot}} - f(u_P n t_{\mathrm{cold}}+P) = (2/3600)\times 1800 - 6\times(0.0333+0.01) = 1.0 - 0.26 = 0.74$ USD/h $\le u_P n H = 2$ USD/h ✓。上界： $\bar{I}=300$ s 时 $f\le H/\bar{I}=12$ 次/h（再高则 $I_{\mathrm{tot}}>H$，不可行）。
+
+> **坑**：频率形式把 $\bar{I}$ 与 $f$ 随意配对。触发条件：取 $\bar{I}=300$ s 又取 $f=26.67$ 次/h（如直接搬 Poisson 峰附近值）；现象： $I_{\mathrm{tot}}=f\bar{I}\approx 8001$ s $>3600$ s/h，且 $\Delta\approx 3.29$ USD/h $>$ 常驻总成本 $2$ USD/h，违反 $f\bar{I}\le H$ 与 $\Delta\le u_P n H$ 两道守恒。规避：先由 $f\le H/\bar{I}$ 定频率上界，再代入；节省永远省不出常驻总成本。
 
 **SLO 罚 $P$ 怎么货币化**（口径注： $P$ 是教学货币化参数，非官方披露）。三条来源：其一，SLA 违约赔偿（合同里每违约一次赔多少）；其二，流失收入（冷启动延迟超 SLO 导致请求放弃/降级的期望收入损失）；其三，attainment 下降的隐性成本（达标率从 $\theta$ 掉到 $\theta'$，按 inference 9.1 的 goodput-成本反比折成钱）。交互式 LLM 的 $P$ 重（用户等不了 60 s 冷启动，流失/赔偿高），离线批处理 $P\approx 0$（无在线 SLO）——这就是表里 $P=1$ 与 $P=0$ 两端的现实对应。 $P$ 越重， $I^{\ast}$ 越大，越不该缩到零。
 
@@ -173,7 +177,7 @@ $$
 f(\lambda) = 3600 \thinspace \lambda \thinspace e^{-\lambda \thinspace t_{\mathrm{grace}}} \qquad (4)
 $$
 
-**命题 2**（冷启动频率非单调）： $f(\lambda)$ 在 $\lambda = 1/t_{\mathrm{grace}}$ 处取最大，先增后减。**证明**：求导 $\frac{df}{d\lambda} = 3600 \thinspace e^{-\lambda t_{\mathrm{grace}}}(1 - \lambda t_{\mathrm{grace}})$，零点 $\lambda=1/t_{\mathrm{grace}}$； $\lambda < 1/t_{\mathrm{grace}}$ 导数正（增）， $\lambda > 1/t_{\mathrm{grace}}$ 导数负（减）。∎ 代入 $t_{\mathrm{grace}}=30$ s： $\lambda=0.001$→ $f=3.49$/h、 $\lambda=0.01$→ $26.67$/h、 $\lambda=0.1$→ $17.92$/h；峰在 $\lambda=1/30\approx 0.0333$→ $f_{\max}=120 e^{-1}\approx 44.15$/h。
+**命题 2**（冷启动频率非单调）： $f(\lambda)$ 在 $\lambda = 1/t_{\mathrm{grace}}$ 处取最大，先增后减。**证明**：求导 $\frac{df}{d\lambda} = 3600 \thinspace e^{-\lambda t_{\mathrm{grace}}}(1 - \lambda t_{\mathrm{grace}})$，零点 $\lambda=1/t_{\mathrm{grace}}$； $\lambda < 1/t_{\mathrm{grace}}$ 导数正（增）， $\lambda > 1/t_{\mathrm{grace}}$ 导数负（减）。∎ 代入 $t_{\mathrm{grace}}=30$ s： $\lambda=0.001$→ $f=3.49$/h、 $\lambda=0.01$→ $26.67$/h、 $\lambda=0.1$→ $17.92$/h；峰在 $\lambda=1/30\approx 0.0333$→ $f_{\mathrm{peak}}=120 e^{-1}\approx 44.15$/h。**符号消歧**： $f_{\mathrm{peak}}$ 是冷启动频率峰值（次/h），**区别于 inference 8.5 命题 4 的 $f_{\max}$（可吸收实例故障比例，无量纲， $f_{\max}\ge 0.2$）**——两者同名不同物，本章频率峰值一律写 $f_{\mathrm{peak}}$。
 
 **非单调的直觉**：流量太稀（ $\lambda$ 小）冷启动次数少（请求本就少）；流量太稠（ $\lambda$ 大）服务一直忙、几乎不缩零，冷启动也少；中间形态（间隙常跨过空闲窗）冷启动最频繁。**口径注**：式 (4) 是 Poisson 近似——真实缩容受 KPA 稳定窗/HPA stabilization 约束，非纯空闲计时； $f$ 还受 scale-down 稳定窗抑制（§3），实际频率低于此模型。
 
@@ -209,7 +213,7 @@ $$
 
 **为什么禁横比**：五行硬件（H100/H200）、模型（32B/70B/554GiB）、并行度（TP1/TP2/TP16）、存储路径（NVMe/Lustre/P2P HBM）各不同——15.4× 与 14× 不是「谁更快」，是不同口径下各自的压缩比。厂商自报数字（尤其 ModelExpress 的 CoreWeave 观测）标 [B] 环境特定，不作官方规格。
 
-**Pod Snapshot 的逐阶段分解**（llm-d guide，[C]，Qwen3-32B/H100）：冷启动 277.4 s（4m37s）的主体是 image pull 4.0 / container+import 75.1 / download+load 129.8（61.03 GiB）/ engine init 72.4 四段；快照制作另含 sleep 17.4 + checkpoint+upload 33.2（65.73 GiB）的一次性开销；restore 仅 18.0 s（14.0 + 4.0）。**大头是 download+load（129.8 s）与 engine init（72.4 s）**——快照路线把这两段预先做完存成快照，restore 时跳过，所以 15.4×（= 277.4/18.0）。这印证式 (5) 的分解：优化冷启动要攻 $t_{\mathrm{load}}$ 与 $t_{\mathrm{warm}}$，不是调度。
+**Pod Snapshot 的逐阶段分解**（llm-d benchmark@v1.0.0，[C]，Qwen3-32B/H100）：冷启动 277.4 s（4m37s）= container+import 75.1 + download+load 129.8（61.03 GiB）+ engine init 72.4 **三段**（和 277.3 s）；image pull 4.0 s 是计时窗口前的独立段（不计入 277.4 s，四段实和 281.3 s）；快照制作另含 sleep 17.4 + checkpoint+upload 33.2（65.73 GiB）的一次性开销；restore 仅 18.0 s（14.0 + 4.0）。**大头是 download+load（129.8 s）与 engine init（72.4 s）**——快照路线把这两段预先做完存成快照，restore 时跳过，所以 15.4×（= 277.4/18.0）。这印证式 (5) 的分解：优化冷启动要攻 $t_{\mathrm{load}}$ 与 $t_{\mathrm{warm}}$，不是调度。
 
 **加载带宽的路径差**（式 (6) 的 $`\mathrm{BW}_{\mathrm{load}}`$ 取哪条路）。同一份 70.6 GB 权重（Llama-3.3-70B TP2 每 worker），不同加载路径的有效带宽差一个量级（llm-d ModelExpress guide，CoreWeave H200+IB，**[B] 环境特定观测，明示「not official NVIDIA benchmark」，非官方规格**）：
 
@@ -237,7 +241,7 @@ $$
 
 为什么 gang 对多机推理是硬约束？因为 TP 组是一个通信域——16 张卡做 TP16，缺任何一张都无法跑 all-reduce（通信域须全员参与，gpu 8.x recap）。若逐 pod 调度，可能出现「半个 TP 组」占着卡却不可用，既浪费资源又服务不了请求（2.1 gang 死锁构造的同源问题）。LWS 的 gang 调度 + all-or-nothing restart 保证「要么整组就绪、要么整组不占」，扩容时整组原子准入、故障时整组重建而非补单 pod。这也是 LWS 用两层 StatefulSet（稳定身份 + 有序编排）而非 Deployment（无身份随机 pod）的原因——TP 组需要 leader 地址稳定、worker 序号确定，env `LWS_LEADER_ADDRESS`/`LWS_WORKER_INDEX` 正是引擎建通信域的接线。
 
-**DisaggregatedSet 与 RoleScaler**（PD 分离用，5.3 详展）：LWS v1.0.0 新增 DisaggregatedSet（`disaggregatedset.x-k8s.io/v1`，KEP-766），把多个 role（prefill/decode）各映射一个子 LWS，ratio-preserving lockstep rollout；**DisaggregatedSetRoleScaler**（KEP-849）给 per-role 一个 `/scale` 子资源，HPA/KEDA 可独立伸缩每个 role。分工：**同构多机用 LWS、异构 PD 用 DisaggregatedSet**。llm-d 的 PD 分离正建在 DisaggregatedSet 上（5.3）。
+**DisaggregatedSet 与 RoleScaler**（PD 分离用，5.3 详展）：DisaggregatedSet（`disaggregatedset.x-k8s.io/v1`，KEP-766）**LWS v0.11.1 引入**（需 controller `enableDisaggregatedSet=true`；v1.0.0 是 LWS 的 GA 版，非 DisaggregatedSet 引入版），把多个 role（prefill/decode）各映射一个子 LWS，ratio-preserving lockstep rollout；**DisaggregatedSetRoleScaler**（KEP-849）给 per-role 一个 `/scale` 子资源，HPA/KEDA 可独立伸缩每个 role。分工：**同构多机用 LWS、异构 PD 用 DisaggregatedSet**。llm-d 的 PD 分离正建在 DisaggregatedSet 上（5.3）。
 
 ## 8. PDB 与优雅终止
 
@@ -252,10 +256,11 @@ $$
 **drain 时间线**（教学构造，展示各段时序）：
 
 ```text
-t=0     删除 pod / HPA scale-down 触发
-        │  preStop hook：sleep 5 s（等 endpoint 传播，避免竞态接新请求）
-t=5     readiness 置 False → EndpointSlice 摘除 → 网关不再派新请求
-        │  在途请求继续 decode（长尾）
+t=0     删除 pod / HPA scale-down 触发（以下两路并行）
+        ├── readiness 置 False → EndpointSlice 摘除（开始异步传播）
+        └── preStop hook：sleep 5 s（等 endpoint 传播完成，避免竞态接新请求）
+t≈0+    endpoint 传播到位 → 网关不再派新请求（与 preStop 并行，非 sleep 之后）
+t=5     preStop 结束 → SIGTERM → 在途请求继续 decode（长尾）
         │  引擎层 grace：剩余 KV 一次性转发健康实例（8.5 式 (6)，ms 级）
 t≈5+    在途清空 / 迁走 → 进程退出
         │  若 terminationGracePeriodSeconds=60 内未退出 → SIGKILL 强杀
@@ -329,7 +334,7 @@ Dynamo planner 怎么在 K8S 上跑？recap inference 8.4 §4.3：planner 是 SL
 
 3.（推导 · [30]）证命题 1（break-even）与频率形式等价。(a) 由 per-cycle 成本对账（常驻 $u_P n I$ vs zero $u_P n t_{\mathrm{cold}}+P$）解出式 (2)；(b) 由长时 $H$ 成本（常驻 $u_P n H$ vs zero $u_P n(H-I_{\mathrm{tot}}+f t_{\mathrm{cold}})+fP$）推出式 (3)，并证 $\Delta=f u_P n(\bar{I}-I^{\ast})$、 $\Delta>0$ 当且仅当 $\bar{I}>I^{\ast}$；(c) 给边界反例： $P=0$ 时 $I^{\ast}=t_{\mathrm{cold}}$， $\bar{I}=t_{\mathrm{cold}}$ 时 $\Delta=0$（临界，零余量）。校验：(a) 与命题 1 一致；(b) $\bar{I}=I_{\mathrm{tot}}/f$ 代入即得；(c) $\bar{I}=I^{\ast}$ 时 $\Delta=0$（特例锚）。
 
-4.（计算 · [30]）冷启动频率非单调与官方数字口径（式 (4)、§6）。(a) $t_{\mathrm{grace}}=30$ s，算 $\lambda=0.001/0.01/0.1$ req/s 的 $f$（次/h），验证非单调；(b) 求 $f$ 的峰值位置与峰值；(c) 判断「Pod Snapshot 15.4× 比 Dynamo 14× 快」这个说法是否成立，说明理由。先预测 (a) 哪个 $\lambda$ 的 $f$ 最大再算。校验：(a) 3.49/26.67/17.92， $\lambda=0.01$ 最大（非单调）；(b) 峰 $\lambda=1/30$、 $f_{\max}=120 e^{-1}\approx 44.15$/h（命题 2）；(c) 不成立——硬件/模型/并行/路径不同，禁横比（§6）。
+4.（计算 · [30]）冷启动频率非单调与官方数字口径（式 (4)、§6）。(a) $t_{\mathrm{grace}}=30$ s，算 $\lambda=0.001/0.01/0.1$ req/s 的 $f$（次/h），验证非单调；(b) 求 $f$ 的峰值位置与峰值；(c) 判断「Pod Snapshot 15.4× 比 Dynamo 14× 快」这个说法是否成立，说明理由。先预测 (a) 哪个 $\lambda$ 的 $f$ 最大再算。校验：(a) 3.49/26.67/17.92， $\lambda=0.01$ 最大（非单调）；(b) 峰 $\lambda=1/30$、 $f_{\mathrm{peak}}=120 e^{-1}\approx 44.15$/h（命题 2）；(c) 不成立——硬件/模型/并行/路径不同，禁横比（§6）。
 
 ## 参考
 
