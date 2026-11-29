@@ -154,18 +154,18 @@ graph LR
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 5.1 KServe 与 Serving CRD | 01-kserve-inferenceservice.md | 未开始 |
-| 5.2 Serving 弹性与 Autoscaling | 02-serving-autoscaling-elasticity.md | 未开始 |
-| 5.3 PD 分离部署 | 03-pd-disaggregation-deployment.md | 未开始 |
-| 5.4 Production-Stack 与多模型编排 | 04-production-stack-multi-model.md | 未开始 |
+| 5.1 KServe 与 Serving CRD | 01-kserve-inferenceservice.md | 已关闭 |
+| 5.2 Serving 弹性与 Autoscaling | 02-serving-autoscaling-elasticity.md | 已关闭 |
+| 5.3 PD 分离部署 | 03-pd-disaggregation-deployment.md | 已关闭 |
+| 5.4 Production-Stack 与多模型编排 | 04-production-stack-multi-model.md | 已关闭 |
 
 ### Part 6 · AI 网关（W3）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 6.1 Gateway API Inference Extension | 01-gateway-api-inference-extension.md | 未开始 |
-| 6.2 路由与负载均衡 | 02-routing-load-balancing.md | 未开始 |
-| 6.3 限流、配额与多模型治理 | 03-rate-limiting-quota-governance.md | 未开始 |
+| 6.1 Gateway API Inference Extension | 01-gateway-api-inference-extension.md | 已关闭 |
+| 6.2 路由与负载均衡 | 02-routing-load-balancing.md | 已关闭 |
+| 6.3 限流、配额与多模型治理 | 03-rate-limiting-quota-governance.md | 已关闭 |
 
 ### Part 7 · 混部与利用率（W4）
 
@@ -210,6 +210,8 @@ graph LR
 | W1 | 2026-11-29 | P1+P2 8 章（1.1-1.4 / 2.1-2.4，2.4【重】） | 4 writer（T2-T5）+ P1/P2 task reviewer + T6 adversarial + fix round 1 + scoped re-review + QUALITY design-eye（19 图：17 放行 + 2 redraw 修） | 0 | 8（P1×3 + P2×5，全修，scoped re-review 8/8 ADDRESSED，独立 Python 29/29） | raw 15（P1×3 / P2×6 / T6×6，跨报重复）逐条判定：高价值者 fix round 1 全修（gpu 7.2 式(4) / u_quota / t 时刻 / 练习 2c caveat / 顶点符号 / 大量 / α 重载 / w→Δ），余接受留 W2（MIG 0.08 教学假设 / r 复用符号微瑕 / schema additionalGids 等）；fix-introduced 1 minor（2.4「其实」→「实际」）T7 已修 | 0 | **放行（W2 开工放行）**。T6 档案 docs/reviews/cluster-w1-review-p1p2.md（强制重推导全 PASS：gang 死锁充要 + DRF 五性质 PDF Thm 逐条 + 拓扑弧计数）；refs 回写 forward+reverse 0 缺口（10 条被引累加 + 3 条反向修正：koordinator-docs 移除 2.4、kueue-repo/volcano-repo 移除 2.3——W0 预填未实际引用）+ T1 flag F1-F8 全执行（F1 必做：Volcano 26 注册 plugins + util = 27 子目录）+ glossary W1 新词 35 行（DRF 五性质族 / sharing incentive / DRS / Kueue 配额三字段等，101→136）；research errata：ComputeDomain CR group resource.nvidia.com/v1beta1（r1/W1-sources doc-side 对齐，章 1.3 已正确）；断言 {8,2,50}；全量 QA 绿（build:content cluster 8 章/2 Part/102 refs + 回归 models 51/training 39/inference 37/gpu 41，build 230 页零 KaTeX，pagefind 176 页/122788 词，check-links 230 页/6881 引用零断，qa-shots 49 样页×桌面移动 114 shots 全过，fig-check cluster-p01 11 图/p02 8 图注册审计 PASS，/cluster/ live 翻转）。 |
 
 | W2 | 2026-11-29 | P3+P4 8 章（3.1-3.4 / 4.1-4.4，3.3【重】） | 4 writer（T2-T5）+ P3/P4 task reviewer + T6 adversarial + fix round 1/2 + scoped re-review + QUALITY design-eye（21 图：17 放行 + 4 redraw 修） | 0 | 6（P3-M6 + P4-F1/F2/F3/F4 + T6-F1，全修，scoped re-review S2 6/6 ADDRESSED，独立 Python 全 PASS） | raw 20 去重 15（P3×7 / P4×4 / T6×9，跨报重复）逐条判定：高价值者 fix round 1 全修（bare p / C(T) 翻译注 / 中英夹写 / r3 leak / 呢 / 数千万月 / τ/2 口径 / 命题 4 归 5.4 / Q=Δ̄·b / 六 alpha gate / 62.5% 教学例 / 五层链 / z√Λ / bytes_tok 互注 / L409 归因 / 混合负载 / τ_t 舍入），trivial 残留（T6-F3 总结表 Unicode Δ̄ / N1 裸 §3→4.2 §3 / N3 措辞 / D1 3.1 内部 ID）fix round 2 全清 | 0 | **放行（W3 开工放行）**。T6 档案 docs/reviews/cluster-w2-review-p3p4.md（强制重推导 199 项独立 Python 全 PASS：3.1 E[F] 守恒 + 3.2 时间界 65s/break-even k*13.6 + 3.3 争用 J*27.3 耦合 8.64 + 3.4 Poisson 尾 + 4.1 STRICT_PACK 空闲反例 + 4.3 版本时钟 Little + 4.4 RM sizing；recap 全合规无越界，4.2 §5 vs 4.4 seam 清洁）；refs 回写 forward+reverse **0 缺口**（12 条被引累加 + areal-repo/openrlhf-repo += 4.4；**hybridflow += 4.3 only、vllm 不累加**——4.4 终文未引 hybridflow/vllm，T5 F2 flag 按实际文本反向修正，沿 W1 先例）+ T1 flag F-1..F-8 全执行 + F-T2-1..4（jobset 六 alpha gate + ElasticJobSet 精化 / trainer 双弹性 TODO + scale 子资源 + PET_NNODES）+ **2 新条目**（areal-2-report [A] 2607.01120v2 深引立 / vllm-weight-updates-docs [C] 四阶段协议，parse-check groups=10 entries=104）+ glossary W2 新词 21 行 + 3 行扩展（136→157）；断言 **{16,4,50}**；**W2 errata pointer-only 10 条**（gpu 11.1 ×3 / 11.3 ×5 / inference 8.5 L9+L162）multiset 验证逐行 math-span 保留 + 零数值删除（新增数字均章号指针）+ 回归 models 51/training 39/inference 37/gpu 41 不变；2.1 W1 内部 ID leak 清（internal-ID grep 全 cluster 0）；全量 QA 绿（build:content cluster **16 章/4 Part/104 refs/7.6 万 CJK** + 回归 models 51/345、training 39/87、inference 37/83、gpu 41/88，build **240 页**零 KaTeX，pagefind **184 页/126471 词**，check-links **240 页/7157 引用零断**，qa-shots **51 样页×桌面移动 118 shots 全过** + og.png 重生成，fig-check cluster-p03 9 图/p04 12 图 + 注册审计 21 图 PASS）。 |
+
+| W3 | 2026-11-29 | P5+P6 7 章（5.1-5.4 / 6.1-6.3，5.2【重】） | 4 writer（T2-T5）+ P5/P6 task reviewer + T6 adversarial + fix round 1 + scoped re-review + QUALITY design-eye（25 图：17 放行 + 8 redraw 修） | 0 | 6（P5-I1/I2 + T6-F2 + T1-a/b/c，全修，scoped re-review 18/18 ADDRESSED〔S2/Important 6 + S3 12〕，独立 Python T6 244/244 + P5 76 + P6 92 + re-review 44 项核全闭合） | 12（P5-M1..M6 + T6-F4 + P6-S3-1..5，fix round 1 全修，re-review 12/12 ADDRESSED）；fix-introduced 2 minor（N-1 命名「Envoy Agent Router」→Agent Router / N-2 internal-ID「T7 新立条目」）+ deferred 2 minor（D-1 5.1 更名注 / D-2 5.3 multinode LWS 双路径）T7 全修 | 0 | **放行（W4 开工放行）**。T6 档案 docs/reviews/cluster-w3-review-p5p6.md（强制重推导 244/244 PASS：5.2 break-even I* 三档 + 频率非单调 f_peak / 5.3 部署格点最小性 brute-force / 5.4 共享基座显存比 / 6.1 T_be + 命中放大 / 6.2 f* + session 复用 / 6.3 突发上界 + 过载无稳态 + 成本归属守恒 98；recap 全 11 源合规无越界，5.2/5.3/5.4 seam 清洁）；refs 回写 forward+reverse **0 缺口**（27 条被引累加 + **1 反向修正 vllm-weight-updates-docs 移除 4.3**——W0 预填终文未直引〔经 openrlhf-repo 转引〕，沿 W1 koordinator 先例 + **agent-router-docs [C] 新立**〔6.3 token-based 限流唯一一手 docs，theagentrouter.ai usage-based-ratelimiting〕+ T1 flag F-1..F-13 全执行〔dynamo-docs/repo ComponentType v1beta1 严格 enum 纠正 subComponentType=v1alpha1 workaround / aibrix-docs Pooled autoscaling 未落地 Issue #1260 caveat / k8s-hpa HPAScaleToZero v1.37 beta 默认开 object/external 可 minReplicas=0 精化 / kserve-docs llmisvc-deps 页 InferenceModel/extensionRef 旧名滞后 GIE v1 注 / keda always-active 源码锚 / lws types 行锚等〕，parse-check groups=10 entries=105）+ glossary W3 新词 22 行（KServe/llm-d/canary/break-even/activation/WVA/ComponentType/InferenceObjective/Agent Router/usage-based 等，157→179）；断言 **{23,6,50}**；4 minor 全清（N-1/N-2/D-1/D-2，internal-ID grep 全 cluster 0）；全量 QA 绿（build:content cluster **23 章/6 Part/105 refs/10.9 万 CJK** + 回归 models 51/345、training 39/87、inference 37/83、gpu 41/88，build **249 页**零 KaTeX，pagefind **191 页/129330 词**，check-links **249 页/7451 引用零断**，qa-shots **53 样页×桌面移动 122 shots 全过** + og.png 重生成，fig-check cluster-p05 13 图/p06 12 图复跑 25 图 + T8 注册审计 25/25 worstTextOver=0 maxDelay≤1.5）。 |
 
 **跨维度指针 errata 记录**（spec §2 条款授权，仅限指针句的最小修订、不动公式数值；errata 编辑不跑 rewrite-gate）：
 

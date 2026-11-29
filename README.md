@@ -12,7 +12,7 @@
 | [training/](training/README.md) | 已关闭（W0–W6 全部审结） | 训练动力学与训练系统：autograd 与算子反向、optimizer 与 LR（AdamW / Muon）、混合精度与 FP8、数据并行（DDP / ZeRO / FSDP）与模型并行（TP / SP / CP / PP / EP）、Megatron-LM、预训练全流程、RL 数学（PPO / GRPO）、后训练全流程（SFT / RLHF / DPO / RLVR）（9 Part / 39 章） |
 | [inference/](inference/README.md) | 已关闭（W0–W7 全部审结） | serving 运行时系统：请求生命周期与 SLO、prefill / decode 性能账与 roofline、KV cache 系统（paged / prefix / 量化 / offload / 分层存储）、推理算子与权重量化、调度与 batching、投机解码、三大引擎代码走读（vLLM V1 / SGLang / DeepInfer）、分布式推理与 PD 分离、弹性伸缩与容错、生产全流程（9 Part / 37 章） |
 | [gpu/](gpu/README.md) | 已关闭（W0–W7 全部审结） | GPU 硅片与通信全栈：微架构、内存层级与带宽账、CUDA 编程模型、kernel 访存/计算优化、低精度与注意力 kernel、NVLink/NVSwitch、NCCL、RDMA/GPUDirect、机间 fabric、系统集成与生产（11 Part / 41 章） |
-| [cluster/](cluster/README.md) | W1–W2 已上线（16 章 live，全书 W3–W6 推进中） | K8S/Ray 平台编排：GPU 资源模型/批调度/训练编排/Ray RL/serving 平台/AI 网关/混部/观测/Agent Sandbox/生产合流（10 Part / 35 章） |
+| [cluster/](cluster/README.md) | W1–W3 已上线（23 章 live，全书 W4–W6 推进中） | K8S/Ray 平台编排：GPU 资源模型/批调度/训练编排/Ray RL/serving 平台/AI 网关/混部/观测/Agent Sandbox/生产合流（10 Part / 35 章） |
 
 维度边界按机制归属划分：模型侧公式在 models，训练动力学在 training，运行时系统在 inference，硅上细节与通信全栈在 gpu，平台编排在 cluster；交叉处只做链接，不重复展开。
 
@@ -35,6 +35,6 @@
 
 ## 项目状态
 
-`models 维度 51 章已关闭（W1–W7）` `training 维度 39 章已关闭（W0–W6）` `inference 维度 37 章已关闭（W0–W7）` `gpu 维度 41 章已关闭（W0–W7）` `cluster W1–W2 上线（16 章）` `站点上线（models + training + inference + gpu + cluster）`
+`models 维度 51 章已关闭（W1–W7）` `training 维度 39 章已关闭（W0–W6）` `inference 维度 37 章已关闭（W0–W7）` `gpu 维度 41 章已关闭（W0–W7）` `cluster W1–W3 上线（23 章）` `站点上线（models + training + inference + gpu + cluster）`
 
 逐章进度（未开始 / 已写 / 审查中 / 已关闭）见 [models/README.md](models/README.md)、[training/README.md](training/README.md)、[inference/README.md](inference/README.md)、[gpu/README.md](gpu/README.md) 与 [cluster/README.md](cluster/README.md) 的进度表。

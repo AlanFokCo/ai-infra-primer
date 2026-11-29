@@ -75,6 +75,9 @@ const PAGES = [
   // cluster 维度 W2 样章（P3/P4 落地代表章：checkpoint 推导重章 + RL 集群架构，spec §8）
   ['cluster-ch-checkpoint', '/cluster/03-training-orchestration/03-checkpoint-orchestration/'], // 推导重章（3.3【重】，存储逐跳分解命题 1 瓶颈跳 + 争用 W≤τ J*≈27.3 + 频率-容量耦合 ×8.64 场景图）
   ['cluster-ch-rl-cluster', '/cluster/04-ray-rl-orchestration/02-rl-cluster-architecture/'], // RL 集群架构（4.2，verl RayResourcePool 放置链 + colocate 谱系 + 异步重叠命题 1 + experience 带宽命题 2 场景图）
+  // cluster 维度 W3 样章（P5/P6 落地代表章：autoscaling 推导重章 + GIE 公式密，spec §8）
+  ['cluster-ch-serving-autoscaling', '/cluster/05-serving-platform/02-serving-autoscaling-elasticity/'], // 推导重章（5.2【重】，break-even I* 三档 + 冷启动分解 + KEDA 0↔1/HPA 1↔N 接线 + drain 时间线场景图）
+  ['cluster-ch-gie', '/cluster/06-ai-gateway/01-gateway-api-inference-extension/'], // 公式密（6.1，EPP ext_proc 外挂决策 + T_be 决策延迟 + 命中放大毛 42.9/净 41.9 场景图）
 ];
 
 const VIEWPORTS = [

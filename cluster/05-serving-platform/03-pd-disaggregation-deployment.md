@@ -111,7 +111,7 @@ Dynamo 三平面（K8S + operator 后端）
 **多机编排须 gang，operator 硬报错**。单组件跨多节点（multinode.nodeCount > 1）时，Dynamo 要求底层有 gang 调度与组编排，二选一（[Dynamo, docs](../references.md)，[C]，multinode-orchestration）：
 
 - **Grove（默认）+ KAI Scheduler**：Grove（ai-dynamo/grove，「Network Topology Aware Gang Scheduling & Autoscaling」）做组编排，KAI（kai-scheduler/KAI-Scheduler）做 gang 调度。Dynamo 1.7.0 要求 Grove v0.2.0-beta1（grove.io/v1beta1 storage + v1alpha1 served + conversion webhook）；1.6.x 要求 KAI ≥ v0.17.0。
-- **LWS + Volcano**：LWS 做组编排，Volcano 做 gang（recap 2.1）。
+- **LWS + Volcano**：LWS 做组编排，Volcano 做 gang（recap 2.1）。LWS 版本双路径：DisaggregatedSet（DS）路径需 LWS v0.10.0+（当前 Dynamo operator 依赖，serves `disaggregatedset.x-k8s.io/v1`）；标准 DCD 路径支持 LWS v0.7.0+（[Dynamo, docs](../references.md)，[C]，multinode-orchestration）。
 
 无 Grove / LWS 时 operator 对多节点组件**硬报错**（不是静默降级）——因为多机 TP/PP 要求全部 rank 原子就绪（recap 2.1 gang 死锁命题），逐 Pod 调度会死锁。rank 标识用可移植别名 `DYNAMO_RANK` / `DYNAMO_LEADER_ADDRESS`（Grove 映射 `GROVE_PCSG_POD_INDEX`、LWS 映射 `LWS_WORKER_INDEX`）。引擎接线各异：vLLM 用 Ray、SGLang 用 `--dist-init-addr`/`--nnodes`、TRT-LLM 用 MPI。
 

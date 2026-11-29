@@ -194,7 +194,7 @@ $$
 KServe 怎么把 serving 与网关接起来？两条路，都指向 P6：
 
 1. **LLMInferenceService 自动建 Gateway + InferencePool + EPP**（§3）：声明 `router` 即落地网关链路。InferencePool（`inference.networking.k8s.io/v1`，**GIE GA since v1.0.0 = 2025-09-09**，[Kubernetes SIGs, gie-docs](../references.md)，[C]）替代 Service 作 Gateway backend，selector 选引擎 pod；EPP 经 Envoy ext-proc 做智能端点选择。**这是 P5→P6 的主 seam**——serving CRD 声明 workload，网关 CRD 自动成型。
-2. **Envoy AI Gateway 集成**（envoy-ai-gateway 页，[C]）：token-per-second（TPS）backend 限流 / API key 认证 / 多 upstream provider 转换。限流排队账归 6.3（recap inference 1.3 $W_q$）。
+2. **Envoy AI Gateway 集成**（envoy-ai-gateway 页，[C]；该产品 2026-09-10 入 AAIF 更名 Agent Router，CRD/API group/CLI 不改名，KServe 0.21 docs prose 仍旧名）：token-per-second（TPS）backend 限流 / API key 认证 / 多 upstream provider 转换。限流排队账归 6.3（recap inference 1.3 $W_q$）。
 
 **口径纠正指针**（6.1 详展）：GIE 本体只定义 API/协议/conformance，其 lwepp 仅 round-robin 参考实现（非生产）；**生产 prefix-cache/KV/queue-depth scoring 插件在 llm-d-router**；InferenceModel 已移除→llm-d InferenceObjective。本章不展开 scoring，只点明 KServe LLM 主线消费的是这套标准 API + llm-d 生产实现。
 
