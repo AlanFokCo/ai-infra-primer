@@ -33,7 +33,7 @@ RL 数据管线全景（集群组件数据流，V1 async 口径）
 
 **本章口径**（R2-2 章脊锁定）：平台版本 verl v0.9.1 V1 async（TransferQueue 数据面）/ OpenRLHF v0.12.0 / AReaL v2.1.1。数值章脊（教学构造，逐处声明）：rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s（沿 inference 9.3 §7 教学口径）、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、prompt 长 $T_{\mathrm{in}} = 1024$、GRPO 组大小 $n_{\mathrm{grp}} = 8$、训练批 $B = 512$ 轨迹；reward model $N_{\mathrm{rm}} = 7 \times 10^{9}$ bf16、 $L = 32$、 $d_{\mathrm{model}} = 4096$；硬件沿 inference 9.1 章脊 H100（ $F_P = 494.75$ TFLOPS = MFU 0.5 × 989.5， $\rho = 0.72$ attainment 上界，recap 不重推）。
 
-**符号约定**（cluster spec §4.3，章首声明）： $B$ = batch、 $T$ = 序列长、 $\mathrm{bytes}$ 不占字母； $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $u_{\mathrm{GPU}}$ = GPU 利用率（禁裸 $u$）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章组大小写 $n_{\mathrm{grp}}$）； $\Theta$ = rollout 聚合 decode 吞吐（tokens/s，沿 inference 9.3）。**排队语义章首声明**（recap inference 1.3/9.1，不重推 M/M/1/Kingman）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率、 $\rho$ = 排队利用率 / 负载因子；配额写 $q_{\mathrm{quota}}$（**禁裸 $q$**——inference 9.1 $q$ = TTFT 排队预算）；GPU 时价沿 inference 9.1 保留 $u_P / u_D$（本章不代入成本）。本章局部符号： $C$ = 并发沙箱数（**inference 9.1 $C$ = 并发序列数，对象不同，局部声明**）； $b_{\mathrm{tok}}$ = 每 token experience 字节数（教学口径）。
+**符号约定**（cluster spec §4.3，章首声明）： $B$ = batch、 $T$ = 序列长、 $\mathrm{bytes}$ 不占字母； $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $u_{\mathrm{GPU}}$ = GPU 利用率（禁裸 $u$）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章组大小写 $n_{\mathrm{grp}}$）； $\Theta$ = rollout 聚合 decode 吞吐（tokens/s，沿 inference 9.3）。**排队语义章首声明**（recap inference 1.3/9.1，不重推 M/M/1/Kingman）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率、 $\rho$ = 排队利用率 / 负载因子；配额写 $q_{\mathrm{quota}}$（**禁裸 $q$**——inference 9.1 $q$ = TTFT 排队预算）；GPU 时价沿 inference 9.1 保留 $u_P / u_D$（本章不代入成本）。本章局部符号： $C$ = 并发沙箱数（**inference 9.1 $C$ = 并发序列数，对象不同，局部声明**）； $b_{\mathrm{tok}}$ = 每 token experience 字节数（教学口径）； $\tau_t$ = 训练步时长（s/版本，教学构造值见 §6）。
 
 ## 2. Experience 数据放置与 locality：控制面 / 数据面分离
 
@@ -78,7 +78,7 @@ TransferQueue key（verl replay_buffer.py L64）
 
 ### 3.1 每 token 字节与写读速率
 
-一条轨迹的 experience 载荷（教学口径，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token。rollout 聚合产出 $\Theta = 2 \times 10^{5}$ tokens/s，故 buffer 写速率
+一条轨迹的 experience 载荷（教学口径，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token（口径互注 R2-7：4.2 组件间数据流账取每 token 9 B 最小载荷口径——response_ids 4 + rollout_log_probs 4 + response_mask 1；本章另计 3 B 元数据 / 其他得 12 B，两章差 3 B 源于此，跨章代入须对齐）。rollout 聚合产出 $\Theta = 2 \times 10^{5}$ tokens/s，故 buffer 写速率
 
 $$
 R_{\mathrm{exp}} = \Theta \cdot b_{\mathrm{tok}} \qquad (1)
@@ -90,7 +90,7 @@ $$
 
 ### 3.2 buffer 容量账
 
-带宽不是瓶颈，容量呢？在途 batch 数由 4.3 版本 backpressure 定（ $Q \le \eta + 1$，准入式）。取 $\eta = 4$ → $Q = 5$ batch、 $B = 512$ 轨迹/batch、长 CoT $T = 32768$ token、 $b_{\mathrm{tok}} = 12$ B：
+带宽不是瓶颈，容量由什么决定？在途 batch 数由 4.3 版本 backpressure 定（ $Q \le \eta + 1$，准入式）。取 $\eta = 4$ → $Q = 5$ batch、 $B = 512$ 轨迹/batch、长 CoT $T = 32768$ token、 $b_{\mathrm{tok}} = 12$ B：
 
 $$
 \mathrm{Mem}_{\mathrm{buf}} = Q \cdot B \cdot T \cdot b_{\mathrm{tok}} \qquad (2)
@@ -132,7 +132,7 @@ $$
 n_{\mathrm{RM}} \ge \frac{\lambda_{\mathrm{rm}} f_{\mathrm{rm}}}{F_P \rho} = \frac{3.836 \times 10^{15}}{4.9475 \times 10^{14} \times 0.72} = 10.77 \rightarrow 11 \qquad (4)
 $$
 
-**11 张 GPU**（向上取整）。读账三条：其一，RM 池与一个小型 prefill 池同量级（inference 9.1 章脊 $n_P = 4$ 是 100 req/s 短输入；这里 48.83 req/s 但 $T = 5120$ 长输入，FLOPs 需求反而更高）——**长轨迹 scoring 是 RL reward 的算力大头**。其二，GRPO 组大小已折在 $\Theta$ 里（每 prompt 采 $n_{\mathrm{grp}}$ 条， $\Theta$ 是总 token 率），sizing 不再乘 $n_{\mathrm{grp}}$，否则双重计数。其三，RLVR 规则路径（§4.1）把这 11 张 GPU 整个省掉——reward 换成 CPU 验证器，代价是 CPU 核与验证时间（training 9.5 §1 的 ProcessPoolExecutor 4 worker / 30 s 超时护栏 recap），这是 RLVR 在系统侧的价格（recap training 8.5 §2「省下的预算搬到 rollout」对偶）。
+**11 张 GPU**（向上取整）。读账三条：其一，RM 池与一个小型 prefill 池同量级（inference 9.1 章脊 $n_P = 4$ 对应 $\lambda = 100$ req/s 两段混合负载（chatbot 短输入 $h = 0.5$ / agent 长输入 $h = 0.9$）经命中折减后的 prefill 需求；这里 48.83 req/s 但 $T = 5120$ 长输入、无命中折减，FLOPs 需求反而更高）——**长轨迹 scoring 是 RL reward 的算力大头**。其二，GRPO 组大小已折在 $\Theta$ 里（每 prompt 采 $n_{\mathrm{grp}}$ 条， $\Theta$ 是总 token 率），sizing 不再乘 $n_{\mathrm{grp}}$，否则双重计数。其三，RLVR 规则路径（§4.1）把这 11 张 GPU 整个省掉——reward 换成 CPU 验证器，代价是 CPU 核与验证时间（training 9.5 §1 的 ProcessPoolExecutor 4 worker / 30 s 超时护栏 recap），这是 RLVR 在系统侧的价格（recap training 8.5 §2「省下的预算搬到 rollout」对偶）。
 
 ## 5. Code execution reward 沙箱编排
 
@@ -169,7 +169,7 @@ $$
 
 管线满了谁先停？路线：把管线当串联服务，稳态各级速率相等（否则队列涨），瓶颈 = 最小速率级，背压向上游传播——关键一步是认出 TransferQueue 的字段就绪解耦（§2.2）让各级不必同步等待，但稳态速率仍受瓶颈定。
 
-设 rollout 产出率 $r_{\mathrm{roll}}$（traj/s）、reward 处理率 $r_{\mathrm{rew}}$、trainer 消费率 $r_{\mathrm{train}}$。稳态下三者相等（否则 buffer 无界涨或饿死），有效吞吐 = $\min(r_{\mathrm{roll}}, r_{\mathrm{rew}}, r_{\mathrm{train}})$。代入章脊： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 48.83$ traj/s； $r_{\mathrm{rew}}$（RM 路径）= $n_{\mathrm{RM}} F_P \rho / f_{\mathrm{rm}} = 11 \times 3.562 \times 10^{14} / 7.855 \times 10^{13} = 49.9$ traj/s（§4 的 11 卡恰够）； $r_{\mathrm{train}} = B / \tau_t = 512 / 10.49 = 48.83$ traj/s（平衡）。三级匹配，瓶颈不在稳态速率而在**扰动**：rollout surge（长尾完成集中）使 $r_{\mathrm{roll}}$ 瞬时超 $r_{\mathrm{train}}$，buffer 涨，背压传回 rollout（4.3 准入 / 限速 / 队列深度）。
+设 rollout 产出率 $r_{\mathrm{roll}}$（traj/s）、reward 处理率 $r_{\mathrm{rew}}$、trainer 消费率 $r_{\mathrm{train}}$。稳态下三者相等（否则 buffer 无界涨或饿死），有效吞吐 = $\min(r_{\mathrm{roll}}, r_{\mathrm{rew}}, r_{\mathrm{train}})$。代入章脊： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 48.83$ traj/s； $r_{\mathrm{rew}}$（RM 路径）= $n_{\mathrm{RM}} F_P \rho / f_{\mathrm{rm}} = 11 \times 3.562 \times 10^{14} / 7.855 \times 10^{13} = 49.9$ traj/s（§4 的 11 卡恰够）； $r_{\mathrm{train}} = B / \tau_t = 512 / 10.486 = 48.83$ traj/s（平衡； $\tau_t = B / r_{\mathrm{roll}} = 10.486$ s 为教学构造值，未舍入中间值复算，用舍入 10.49 会得 48.81）。三级匹配，瓶颈不在稳态速率而在**扰动**：rollout surge（长尾完成集中）使 $r_{\mathrm{roll}}$ 瞬时超 $r_{\mathrm{train}}$，buffer 涨，背压传回 rollout（4.3 准入 / 限速 / 队列深度）。
 
 背压传播方向与 4.3 版本管理接：buffer 满 → trainer 消费不变 → 在途 $Q$ 涨 → staleness $\bar{\Delta} = Q / b$ 涨（4.3 式 (2)）→ 触发准入拒绝 / 驱逐 / 限速。所以 §3 的容量账（ $Q \le \eta + 1$）与 4.3 的 backpressure 是同一件事的两面：容量定 $Q$ 上界， $Q$ 上界定 staleness 上界。TransferQueue 的流式调度（字段就绪才可消费 + 每任务独立消费历史）让 reward 与 rollout 解耦——reward 慢不阻塞 rollout 写 tokens 字段，只阻塞 reward 字段就绪，trainer 采「全字段就绪」的样本时自然跳过未就绪组。这是 §2.2 提点的吞吐兑现：解耦把串联等待变成并行就绪，瓶颈级之外的级不空等。
 
@@ -186,7 +186,7 @@ $$
 | SandboxFusion lite = overlayfs(lowerdir=/)+chroot+cgroup v1+netns+pid ns，无 nsjail/seccomp，<100 ms，privileged 前提 | isolation.py/base.py L162-171；verl reward 阶段降 10–30% | §5.1、练习 4 |
 | 沙箱并发 C = λ_code·t_exec = 6.1 ≪ 256 闸；吞吐上界 = 闸/t_exec = 512 req/s；启动占比 16.7% → warm pool（9.2） | 式 (5)；Little | §5.2、练习 4 |
 | 多轮 agent：tool call→sandbox→observation 回填，T 随轮数涨，session-affine 路由 | verl AgentLoop sticky / AReaL Router | §5.3 |
-| 管线稳态吞吐 = min(r_roll, r_rew, r_train)；背压向上游传，接 4.3 版本管理 Q=Δ·b | §6；TransferQueue 字段就绪解耦 | §6、练习 3 |
+| 管线稳态吞吐 = min(r_roll, r_rew, r_train)；背压向上游传，接 4.3 版本管理 Q=Δ̄·b | §6；TransferQueue 字段就绪解耦 | §6、练习 3 |
 
 ## 练习
 
@@ -207,4 +207,4 @@ $$
 - [SandboxFusion, repo](../references.md)：bytedance/SandboxFusion HEAD 469de084（key: sandboxfusion-repo，教学参照，无 tag）——run_config.py isolation Literal['none','lite'] / lite docstring「< 100 ms overhead」；isolation.py overlayfs lowerdir=/ + cgroup v1 + netns；base.py L162-171 cgexec + unshare --pid + ip netns exec + chroot（默认 mem 4G/cpu 1，无 nsjail/seccomp）；HTTP POST /run_code；privileged container 前提；关联论文 FullStack Bench arXiv:2412.00535 仅 README 转引未独立核实
 - [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo，教学参照）——NaiveReplayBuffer cpu_offload=True 默认（trainer/ppo_utils/replay_buffer.py L17）；Reward 独立 actor group / colocate_critic_reward；experience_maker make_experience colocate 感知串行化
 - [AReaL, repo](../references.md)：areal-project/AReaL v2.1.1（key: areal-repo，教学参照）——Reward Service 独立组件（论文四组件）；agent_service Gateway→Router（session-affine）→DataProxy（session 状态，Worker 1:1）→Worker；数据只用一次 / 老轨迹优先
-- 纯文字指引（不挂链接）：training 8.5 §1（数据流算法侧）/ §2（GRPO 省 RM 预算搬到 rollout）/ §8（长 CoT 长度漂移）；training 9.5 §1 式 (1)（RLVR 规则验证器 / ProcessPoolExecutor 4 worker / 30 s 超时）；inference 9.1 式 (5)(6)（prefill FLOPs / sizing）/ §2（ρ 三上界取最小 / attainment 0.72）/ 章脊 F_P=494.75 TFLOPS；inference 9.3 §7（Θ 教学口径）；inference P5（推理引擎，RM serving 底座）；4.2（组件拓扑）、4.3 §5（Q=Δ·b / 准入 Q≤η+1）、9.1（隔离机制 / 选型矩阵）、9.2（warm pool break-even）、9.3（RL 沙箱）
+- 纯文字指引（不挂链接）：training 8.5 §1（数据流算法侧）/ §2（GRPO 省 RM 预算搬到 rollout）/ §8（长 CoT 长度漂移）；training 9.5 §1 式 (1)（RLVR 规则验证器 / ProcessPoolExecutor 4 worker / 30 s 超时）；inference 9.1 式 (5)(6)（prefill FLOPs / sizing）/ §2（ρ 三上界取最小 / attainment 0.72）/ 章脊 F_P=494.75 TFLOPS；inference 9.3 §7（Θ 教学口径）；inference P5（推理引擎，RM serving 底座）；4.2（组件拓扑）、4.3 §5（Q=Δ̄·b / 准入 Q≤η+1）、9.1（隔离机制 / 选型矩阵）、9.2（warm pool break-even）、9.3（RL 沙箱）

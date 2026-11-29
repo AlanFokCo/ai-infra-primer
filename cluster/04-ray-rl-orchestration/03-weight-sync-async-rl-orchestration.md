@@ -1,6 +1,6 @@
 # 4.3 Weight Sync 与异步 RL 编排（Weight Sync and Async RL Orchestration）
 
-> 训练 worker 与 rollout worker 是不同的 Ray actor，新权重要跨进程、跨节点送过去——谁来建这个通信组、谁当发送方、一个 rollout worker 中途死了整组怎么办？本章回答四个问题：跨 Ray actor 的 NCCL group 由谁构建、rendezvous 走哪两层、广播拓扑为什么是单发送方瓶颈（bandwidth 下界 recap training 8.5 §4 式 (2)，增量 = 拓扑识别与多发送方破局）；weight sync 失败语义（NCCL 传输重试窗口 4.295 s × 7 ≈ 30.1 s，recap gpu 9.3 §6 式 (9)，增量 = 检测→隔离→重建→重同步编排）；异步集群拓扑（AReaL interruptible generation + 2.0 四服务微服务）；版本管理 backpressure（ $Q = \Delta \cdot b$）与 staleness 编排四机制对照 | 前置：4.1（KubeRay / placement group / Ray 最小 recap）、4.2（RL 集群组件拓扑 / colocate vs 分离）；training 8.5 §4/§5（resharding 下界 / staleness，recap 不重推）、inference 9.3 §5（threshold 8 drop/wait / partial rollout，recap）、gpu 9.3 §6（RC 超时，recap）、gpu 8.x（NCCL 集合，recap）；下游 4.4（数据管线 / reward 服务）、9.3（RL 沙箱） | 锚点：AReaL（[Fu et al., 2025](../references.md)，arXiv:2505.24298，[A]）、areal-project/AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照 + 官方实现）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、OpenRLHF/OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）——版本 2026-11-29 一手核实
+> 训练 worker 与 rollout worker 是不同的 Ray actor，新权重要跨进程、跨节点送过去——谁来建这个通信组、谁当发送方、一个 rollout worker 中途死了整组怎么办？本章回答四个问题：跨 Ray actor 的 NCCL group 由谁构建、rendezvous 走哪两层、广播拓扑为什么是单发送方瓶颈（bandwidth 下界 recap training 8.5 §4 式 (2)，增量 = 拓扑识别与多发送方破局）；weight sync 失败语义（NCCL 传输重试窗口 4.295 s × 7 ≈ 30.1 s，recap gpu 9.3 §6 式 (9)，增量 = 检测→隔离→重建→重同步编排）；异步集群拓扑（AReaL interruptible generation + 2.0 四服务微服务）；版本管理 backpressure（ $Q = \bar{\Delta} \cdot b$）与 staleness 编排四机制对照 | 前置：4.1（KubeRay / placement group / Ray 最小 recap）、4.2（RL 集群组件拓扑 / colocate vs 分离）；training 8.5 §4/§5（resharding 下界 / staleness，recap 不重推）、inference 9.3 §5（threshold 8 drop/wait / partial rollout，recap）、gpu 9.3 §6（RC 超时，recap）、gpu 8.x（NCCL 集合，recap）；下游 4.4（数据管线 / reward 服务）、9.3（RL 沙箱） | 锚点：AReaL（[Fu et al., 2025](../references.md)，arXiv:2505.24298，[A]）、areal-project/AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照 + 官方实现）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、OpenRLHF/OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）——版本 2026-11-29 一手核实
 
 ## 1. 训练侧 recap 与平台增量：从「同步一次」到「编排一条边」
 
@@ -16,11 +16,11 @@
 | partial rollout | abort 保留 tokens + logprobs → LB 续跑 → 新版本 + 前缀 KV 重建（≈ 284 ms vs 重采 ≈ 41 s） | inference 9.3 §5 |
 | RC 传输超时 | $T_{\mathrm{timeout}} = 4.096\ \mu\mathrm{s} \times 2^{\mathrm{timeout}}$；NCCL_IB_TIMEOUT=20 → 4.295 s | gpu 9.3 §6 式 (9) |
 
-集群编排层的增量是四件事：**谁建通信组**（跨 Ray actor 的 NCCL group 构建 / rendezvous / 广播拓扑，§2）；**失败怎么办**（rollout worker 中途死亡的检测→隔离→重建→重同步，§3）；**异步长什么样**（AReaL 完全解耦拓扑与 interruptible generation，§4）；**版本怎么管**（backpressure $Q = \Delta \cdot b$ 与 staleness 编排四机制，§5–§6）。resharding 的通信量数学归 training 8.5 §4，引擎接收内部归 inference 9.3，NCCL 集合与 RDMA 硬件机制归 gpu 8.x/9.x——本章只讲这些机制**在集群上由谁发起、按什么顺序、失败如何收敛**。
+集群编排层的增量是四件事：**谁建通信组**（跨 Ray actor 的 NCCL group 构建 / rendezvous / 广播拓扑，§2）；**失败怎么办**（rollout worker 中途死亡的检测→隔离→重建→重同步，§3）；**异步长什么样**（AReaL 完全解耦拓扑与 interruptible generation，§4）；**版本怎么管**（backpressure $Q = \bar{\Delta} \cdot b$ 与 staleness 编排四机制，§5–§6）。resharding 的通信量数学归 training 8.5 §4，引擎接收内部归 inference 9.3，NCCL 集合与 RDMA 硬件机制归 gpu 8.x/9.x——本章只讲这些机制**在集群上由谁发起、按什么顺序、失败如何收敛**。
 
 **本章口径**（R2-2 章脊锁定）：平台版本 verl v0.9.1（HEAD 22a8903 漂移单独注）/ OpenRLHF v0.12.0（docs 滞后 0.10.2，代码事实以 tarball 为准）/ AReaL v2.1.1（论文口径 2505.24298v5 单独注）。数值章脊沿 training 8.5 的 7B / 70B bf16 两档（权重字节 $2 N_a$）与 HybridFlow 测试床带宽两档（节点内 600 GB/s、节点间约 25 GB/s）；异步编排算例（版本速率 / 失败时间线）为教学构造值，逐处声明。
 
-**符号约定**（cluster spec §4.3，章首声明）： $n$ = rank/GPU 数（recap gpu/training，training $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $N_a$ = actor 参数量（沿用 training 8.5）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟、 $\beta$ = 每字节时间（**通信语义， $\alpha$ 非 inference 接受率**）； $B$ = batch（**training 8.5 式 (2) 的 $B$ = 带宽，本章译作 $\mathrm{BW}$， $B$ 专归 batch**，口径注）； $T$ = 序列长； $\mathrm{bytes}$ 不占字母； $u_{\mathrm{GPU}}$ = GPU 利用率（禁裸 $u$）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章 GRPO 组大小写 $n_{\mathrm{grp}}$ 或文字，不占 $G$）。本章局部符号： $i$ = 训练版本号； $\Delta$ = 版本差（staleness）； $b$ = rollout 生产速率（batch/版本）； $c$ = trainer 消费速率（batch/版本）； $Q$ = 在途 + 排队 batch 数； $\eta$ = staleness 预算； $N_r$ = 累计已生成轨迹数（AReaL 论文原记号，与参数量 $N$ 无关，局部声明）。
+**符号约定**（cluster spec §4.3，章首声明）： $n$ = rank/GPU 数（recap gpu/training，training $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $N_a$ = actor 参数量（沿用 training 8.5）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟、 $\beta$ = 每字节时间（**通信语义， $\alpha$ 非 inference 接受率**）； $B$ = batch（**training 8.5 式 (2) 的 $B$ = 带宽，本章译作 $\mathrm{BW}$， $B$ 专归 batch**，口径注）； $T$ = 序列长； $\mathrm{bytes}$ 不占字母； $u_{\mathrm{GPU}}$ = GPU 利用率（禁裸 $u$）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章 GRPO 组大小写 $n_{\mathrm{grp}}$ 或文字，不占 $G$）。本章局部符号： $i$ = 训练版本号； $\Delta$ = 单 batch 版本差（staleness）； $\bar{\Delta}$ = 平均 staleness（式 (2)，Little 定律的平均逗留）； $b$ = rollout 生产速率（batch/版本）； $c$ = trainer 消费速率（batch/版本）； $Q$ = 在途 + 排队 batch 数； $\eta$ = staleness 预算； $N_r$ = 累计已生成轨迹数（AReaL 论文原记号，与参数量 $N$ 无关，局部声明）。
 
 ## 2. 跨 Ray actor 的 NCCL group 构建编排
 
@@ -45,9 +45,9 @@ OpenRLHF 分离部署 NCCL 广播组（world = 1 + engines × TP = 13）
       └─ colocate ∧ ¬async 时改走 CUDA IPC（同卡零拷贝，不建跨节点 NCCL 组）
 ```
 
-路径选择是编排开关直接决定传输机制的例证（L158）：`colocate_all ∧ ¬async` → CUDA IPC（packed buffer = max(512 MiB, 最大 tensor)）；否则 NCCL（master_address = rank0 节点 IP，world_size = $1 + n_{\mathrm{engine}} \times \mathrm{TP}$，512 MiB chunk——注释：vLLM 默认 1 GiB 在高 gpu_memory_utilization 下 headroom 太大）。`broadcast_to_vllm` 在 **L431**（旧锚 L409 已漂移，training 8.5 §4 / inference 9.3 §7 按 L409 引用的是重构前手写 NCCL/IPC 双路径；v0.12.0 一次 `send_weights()` 调用 = 一轮同步，上游四阶段协议代驱动）。
+路径选择是编排开关直接决定传输机制的例证（L158）：`colocate_all ∧ ¬async` → CUDA IPC（packed buffer = max(512 MiB, 最大 tensor)）；否则 NCCL（master_address = rank0 节点 IP，world_size = $1 + n_{\mathrm{engine}} \times \mathrm{TP}$，512 MiB chunk——注释：vLLM 默认 1 GiB 在高 gpu_memory_utilization 下 headroom 太大）。`broadcast_to_vllm` 在 **L431**（旧锚 L409 已漂移，inference 9.3 §7 按 L409 引用的是重构前手写 NCCL/IPC 双路径（training 8.5 §4 仅函数名锚、无行号）；v0.12.0 一次 `send_weights()` 调用 = 一轮同步，上游四阶段协议代驱动）。
 
-> **坑**：按旧锚 L409 读 v0.12.0 的 `broadcast_to_vllm`。触发条件：training 8.5 / inference 9.3 锚的是重构前版本；现象：L409 定位落空或读到已并入 weight_transfer API 的残段。规避：v0.12.0 以 L431 为准，手写 `_model_update_group.broadcast` / `_handle_cuda_ipc` 双路径已迁上游 `vllm.distributed.weight_transfer`（ParamMeta / RayVLLMWeightSyncClient / WeightSource / WeightTransferTrainerFactory）。
+> **坑**：按旧锚 L409 读 v0.12.0 的 `broadcast_to_vllm`。触发条件：inference 9.3 §7 锚的是重构前版本（L409；training 8.5 §4 仅函数名锚无行号）；现象：L409 定位落空或读到已并入 weight_transfer API 的残段。规避：v0.12.0 以 L431 为准，手写 `_model_update_group.broadcast` / `_handle_cuda_ipc` 双路径已迁上游 `vllm.distributed.weight_transfer`（ParamMeta / RayVLLMWeightSyncClient / WeightSource / WeightTransferTrainerFactory）。
 
 verl 侧的统一抽象是 `verl/checkpoint_engine/`（v0.9.1 六后端 naive / nccl / hccl / nixl / kimi / mooncake + delta），三 API：`send_weights`（流式发送 named tensors）/ `receive_weights`（流式接收 generator）/ `get_weights`（各推理实例从本地 cache 独立更新）（[verl, repo](../references.md)，教学参照）。nccl 后端的拓扑同样是 all_gather（训练侧聚回）+ broadcast（rank0 → 全部 rollout rank）——**单发送方是 nccl/nixl 后端的共同结构**，不是某一家实现的选择。
 
@@ -160,7 +160,7 @@ AReaL 2.0（v2.1.1 承载，技术报告 arXiv:2607.01120，abs 已核）把单�
 
 > **提点**：微服务化把 §2 的「建一个 NCCL 组」问题升级成「服务发现 + 版本配对」问题——PairRegistry 就是跨服务的 rendezvous 层。单体 job 里 rank 映射由 PG 一次钉死，微服务里 trainer 与 rollout 各自伸缩，配对关系必须动态维护。
 
-## 5. 版本管理与 backpressure： $Q = \Delta \cdot b$
+## 5. 版本管理与 backpressure： $Q = \bar{\Delta} \cdot b$
 
 异步生产快于消费，多出来的轨迹去哪？所谓背压（backpressure），是指下游消费跟不上上游生产时、向上游回传「减速」信号的机制——RL 里它落在版本管理上：轨迹积压 = staleness 涨，编排器必须决定拒生成、驱逐、还是限速。先给版本时钟下的队列账，再给 staleness 编排四机制对照。
 
@@ -171,7 +171,7 @@ AReaL 2.0（v2.1.1 承载，技术报告 arXiv:2607.01120，abs 已核）把单�
 **命题 2**（版本 backpressure 恒等式）：稳态下
 
 $$
-Q = \Delta \cdot b \qquad (2)
+Q = \bar{\Delta} \cdot b \qquad (2)
 $$
 
 **证明**（路线：版本为时间单位的 Little 定律，三步）。第一步，以版本为时钟，batch 到达率 = $b$（每版本生产 $b$ 个 batch）。第二步，一个 batch 在版本 $i$ 生成、版本 $j$ 消费，逗留时间 = $j - i$ 个版本 = 其 staleness $\Delta$；平均逗留 = $\bar{\Delta}$。第三步，Little 定律 $L = \lambda W$ 代入：在途量 $Q$ = 到达率 $b$ × 平均逗留 $\bar{\Delta}$，即式 (2)。证毕。完整展开留作练习 2(a)。
@@ -217,7 +217,7 @@ verl V1 驱逐-回填的细节（[verl, docs](../references.md)，[C]）：stale
 
 异步 rollout 的抢占分两类：**主动抢占**（版本更新 / 资源切换，AReaL update_weights、verl step switching）与**被动失败**（§3）。两者的恢复都走「保留已生成部分 → 换权重 → 续跑」，但编排顺序有正确性边界。
 
-verl dynamic_schedule 的 deactivate 顺序（docs/advance/dynamic_schedule.md L60-63 逐字）：**remove_replicas（先切路由）→ abort_replicas（in-flight 请求由 LB 重分给 standalone）→ sleep_replicas（释 KV + offload 权重）**。顺序不可换：先切路由防 retry 回路由到将死 replica，再 abort 让在途请求透明续跑，最后才释显存。activate 反向：add_replicas → resume_generation_replicas。这条「先切路由 → 再杀请求 → 再释显存」是编排侧正确性边界，与 inference 9.3 命题 4（wake_up 后旧 KV 必失效）的引擎侧正确性边界对照——引擎管「KV 何时失效」，编排管「请求何时改道」，两层各司其职。
+verl dynamic_schedule 的 deactivate 顺序（docs/advance/dynamic_schedule.md L60-63 逐字）：**remove_replicas（先切路由）→ abort_replicas（in-flight 请求由 LB 重分给 standalone）→ sleep_replicas（释 KV + offload 权重）**。顺序不可换：先切路由防 retry 回路由到将死 replica，再 abort 让在途请求透明续跑，最后才释显存。activate 反向：add_replicas → resume_generation_replicas。这条「先切路由 → 再杀请求 → 再释显存」是编排侧正确性边界，与 inference 5.4 §6 命题 4（wake_up 后旧 KV 必失效）的引擎侧正确性边界对照——引擎管「KV 何时失效」，编排管「请求何时改道」，两层各司其职。
 
 step switching（V1 separate_async，experimental）把 trainer 步末等样本的空闲窗借给 rollout：hybrid replicas 加入 standalone LB 帮生成，`switch_threshold_ratio=0.4` 默认，cost/benefit 门（switch_cost = 最近 3 次切换耗时滚动均值）；**不能与 rollout PD 分离同用**（L168 逐字）。weight sync 在此可跳过：先广播 standalone（必须），policy 判定下一步是否激活 hybrid，不激活则跳过对 hybrid 的第二次同步（省通信）。这是 §5 守恒的编排兑现——空闲窗（准入式损失的形态）被 switching 借去生成，把 $G$ 的空闲损失部分回收。
 
@@ -242,7 +242,7 @@ step switching（V1 separate_async，experimental）把 trainer 步末等样本�
 
 1.（计算 · [10]）广播下界与单发送方拓扑。(a) 用 training 8.5 式 (2) recap 算 70B bf16 在 600 GB/s 与 25 GB/s 两档的每轮同步下界；(b) OpenRLHF 3 引擎 × TP=4 的 NCCL world size；(c) 先预测再答：rank0 NIC 25 GB/s，训练侧从 8 卡扩到 16 卡，广播下界变不变？为什么？校验：(a) 0.23 / 5.6 s（与 training 8.5 §4 表同行同值）；(b) 13；(c) 不变（单发送方出口 = rank0 NIC，§2.2 推论）。
 
-2.（推导 · [20]）版本 backpressure。(a) **证明命题 2**（ $Q = \Delta \cdot b$，版本为时间单位的 Little 定律，三步）；(b) AReaL 准入 $B = 64$、 $i = 10$、 $\eta = 4$，求 $N_r$ 上界与在途 batch 数；(c) $b = 1.25$、 $c = 1$，求 $G$ 与准入空闲分数 / 驱逐浪费分数，并用式 (2) 反读 $\bar{\Delta}$。校验：(b) $N_r \le 960$、 $Q \le 5$ batch = 320 轨迹（式 (4)）；(c) $G = 0.8$、空闲 = 浪费 = 20%、 $\bar{\Delta} \le 4$（命题 3）。
+2.（推导 · [20]）版本 backpressure。(a) **证明命题 2**（ $Q = \bar{\Delta} \cdot b$，版本为时间单位的 Little 定律，三步）；(b) AReaL 准入 $B = 64$、 $i = 10$、 $\eta = 4$，求 $N_r$ 上界与在途 batch 数；(c) $b = 1.25$、 $c = 1$，求 $G$ 与准入空闲分数 / 驱逐浪费分数，并用式 (2) 反读 $\bar{\Delta}$。校验：(b) $N_r \le 960$、 $Q \le 5$ batch = 320 轨迹（式 (4)）；(c) $G = 0.8$、空闲 = 浪费 = 20%、 $\bar{\Delta} \le 4$（命题 3）。
 
 3.（推导 · [30]）失败传播与恢复。(a) **证明命题 1**（单发送方 rank0 单点 vs 多发送方单 rank 只影响其 shard），并给多发送方的边界反例；(b) 用 gpu 9.3 式 (9) recap 算 NCCL_IB_TIMEOUT=20 / RETRY_CNT=7 的传输重试窗口；(c) 用 §3.2 四环（检测取式 (1) 下界，隔离 2 s / 重建 5 s 教学值，70B@25 GB/s 重同步）求 $R_{\mathrm{sync}}$ 下界，并指出哪环主导、nixl 后端能省哪环。校验：(b) $4.295 \times 7 = 30.1$ s；(c) $\ge 42.7$ s，检测环 ≈70%，nixl 省重建环（§2.3 弹性 High）。
 
@@ -257,4 +257,4 @@ step switching（V1 separate_async，experimental）把 trainer 步末等样本�
 - [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo，教学参照）——checkpoint_engine 六后端 naive/nccl/hccl/nixl/kimi/mooncake + delta（README 弹性列 / 三 API send_weights/receive_weights/get_weights）；delta_sharded >99% 字节不变 / 235B ~21×；sharded_nixl HEAD RFC 235B 6.35 s / 16→32 持平；V1 max_off_policy_threshold=8 drop/wait / evict k refill k；fully_async MessageQueue CPU actor 满则丢 / staleness_threshold 0.1（HEAD 迁 verl-recipe pinned v0.9.1）；dynamic_schedule remove→abort→sleep / step switching
 - [verl, docs](../references.md)：verl 官方 docs（key: verl-docs，[C] 官方规格披露·一手权威）——v1_async_trainer（threshold 8 / 驱逐-回填 / step switching switch_threshold_ratio 0.4 / 不能与 PD 分离同用）、dynamic_schedule（deactivate 顺序 L60-63）、delta_weight_sync（>99% 稀疏）、checkpoint_engine 后端表
 - [Sheng et al., 2024](../references.md)：HybridFlow，arXiv:2409.19256，[A]（key: hybridflow）——3D-HybridEngine resharding（recap training 8.5 §4，本章不重推）；带宽测试床口径 600 / 25 GB/s
-- 纯文字指引（不挂链接）：training 8.5 §4 式 (2)（广播下界）/ 式 (3)（micro-DP）/ 练习 2(c)（sync-cost÷k）/ §5（staleness 两来源与 clip）；inference 9.3 §5（threshold 8 drop/wait / partial rollout abort-retain-resume / 命题 2 轨迹版本混合 / 前缀重建 144×）/ 命题 4（KV 必失效）；gpu 9.3 §6 式 (9)（RC 超时 4.096 μs × 2^timeout / NCCL_IB_TIMEOUT=20 / RETRY_CNT=7）；gpu 8.x（NCCL 集合）；4.1（KubeRay / PG / GCS）、4.2（组件拓扑 / colocate vs 分离 / step switching）、4.4（experience 字节账）
+- 纯文字指引（不挂链接）：training 8.5 §4 式 (2)（广播下界）/ 式 (3)（micro-DP）/ 练习 2(c)（sync-cost÷k）/ §5（staleness 两来源与 clip）；inference 9.3 §5（threshold 8 drop/wait / partial rollout abort-retain-resume / 命题 2 轨迹版本混合 / 前缀重建 144×）；inference 5.4 §6 命题 4（KV 必失效，9.3 为 recap）；gpu 9.3 §6 式 (9)（RC 超时 4.096 μs × 2^timeout / NCCL_IB_TIMEOUT=20 / RETRY_CNT=7）；gpu 8.x（NCCL 集合）；4.1（KubeRay / PG / GCS）、4.2（组件拓扑 / colocate vs 分离 / step switching）、4.4（experience 字节账）
