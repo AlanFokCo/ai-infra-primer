@@ -123,9 +123,9 @@ function interfaceLoop() {
   const s4 = node({ id: 's4', x: 408, y: 170, w: 150, h: 52, role: 'norm', title: '④ 监控告警', sub: 'DCGM exporter→Prometheus', titleSize: 9.5, subSize: 6.3 });
   const s5 = node({ id: 's5', x: 222, y: 170, w: 150, h: 52, role: 'cache', title: '⑤ 故障恢复', sub: 'NPD/NVSentinel→cordon/drain', titleSize: 9.5, subSize: 6.3 });
   nodes.push(s1, s2, s3, s4, s5); body.push(s1.svg, s2.svg, s3.svg, s4.svg, s5.svg);
-  body.push(cap(36, 122, 'Allocate gRPC + CDI 注入', { size: 7.3 }));
-  body.push(cap(222, 122, 'CRD watch + bind + PodSpec', { size: 7.3 }));
-  body.push(cap(408, 122, 'ext_proc gRPC 双向流', { size: 7.3 }));
+  body.push(cap(36, 44, 'Allocate gRPC + CDI 注入', { size: 7.3 }));
+  body.push(cap(222, 44, 'CRD watch + bind + PodSpec', { size: 7.3 }));
+  body.push(cap(408, 44, 'ext_proc gRPC 双向流', { size: 7.3 }));
   body.push(cap(408, 240, 'PromQL scrape + alert rule', { size: 7.3 }));
   body.push(cap(222, 240, 'node condition + CEL + maintenance CR', { size: 7.3 }));
   [[s1, s2, 0], [s2, s3, 0.3]].forEach(([a, b, dl], i) => {
@@ -510,7 +510,7 @@ function rlCluster() {
   body.push(cap(504, 206, 'RLVR 代码 reward → 沙箱 CPU', { size: 7.2 }));
   body.push(edge(tp, sf, { nodes, portFrom: tp.right, portTo: sf.left, pulse: true, dur: 1.0, delay: 0.3, uid: UID, eid: 'r' }));
   body.push(arrowHead(sf.left[0], sf.left[1], 1, 0));
-  body.push(cap(480, 150, 'reward 请求', { size: 6.8, anchor: 'middle' }));
+  body.push(cap(452, 130, 'reward 请求', { size: 6.8, anchor: 'end' }));
 
   body.push(zone({ x: 36, y: 240, w: 316, h: 98, label: 'weight sync wiring（4.3 recap）' }));
   body.push(cap(52, 274, 'train 池每步广播新权重给 rollout 池（NCCL group）', { size: 7.4 }));
@@ -593,7 +593,7 @@ function costBudget() {
   body.push(cap(384, 78, '架构', { size: 7.8, color: 'var(--ink-faint)' }));
   body.push(cap(490, 78, '总年成本 USD', { size: 7.8, color: 'var(--ink-faint)' }));
   body.push(cap(600, 78, '控制面占比', { size: 7.8, color: 'var(--ink-faint)' }));
-  [['T（144 GPU+2 CPU）', '1,961,288', '0.41%'], ['R（128 GPU+6 CPU）', '1,760,256', '1.36%'], ['S（192 GPU+3 CPU）', '2,604,384', '0.46%']].forEach(([a, b, c], i) => {
+  [['T（144 GPU+2 CPU）', '1,961,288', '0.41%'], ['R（128 GPU+6 CPU）', '1,760,256', '1.36%'], ['S（192 GPU+3 CPU）', '2,616,384', '0.46%']].forEach(([a, b, c], i) => {
     const y = 98 + i * 18;
     body.push(cap(384, y, a, { size: 7.4 }));
     body.push(cap(490, y, b, { mono: true, size: 7.4 }));
