@@ -4,7 +4,7 @@
 
 ## 1. 四个问题与本章口径
 
-一块 H100 的中断等效间隔折算下来是 5.2 年（口径：含软件与计划内维护的「折算到单卡」间隔，不是纯硬件寿命，§2 口径注）。把 16384 块这样的卡绑成一个同步作业，作业级平均故障间隔变成 2.8 小时——缩了 16384 倍。这个「除以卡数」的关系 training 7.4 练习 3 已经给出并校验过八倍缩放，但**没有给证明**。本章补上证明，然后追问三件练习没问的事：如果卡不是独立坏的呢？机群的有效时间到底被谁吃掉了？备机池备多少才够？
+一块 H100 的中断等效间隔折算下来是 5.2 年（口径：含软件与计划内维护的「折算到单卡」间隔，不是纯硬件寿命，§2 口径注）。把 16384 块这样的卡绑成一个同步作业，作业级平均故障间隔变成 2.8 小时——缩了 16384 倍。这个「除以卡数」的关系 training 7.4 练习 3 已经给出并校验过八倍缩放，但**没有给证明**。本章补上证明，然后追问三件练习没问的事：如果卡不是独立坏的，规模律还成立吗？机群的有效时间到底被谁吃掉了？备机池备多少才够？
 
 **本章口径**（R2-2 章脊锁定）：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡），单 gang 作业横跨整个 fleet（沿 3.3 / 3.4 章脊的 Llama-3 405B 一档，bf16 + AdamW）。 $\mathrm{MTBF}\approx 10^{4}$ s（recap training 7.4 式 (2)）、 $\delta_0=0.3$ s（异步 staging 暴露段）、 $T^{\ast}\approx 77.5$ s、 $R=295$ s（recap 3.4 式 (2) 六环教学值）。平台版本：K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0，2026-11-29 核实。**教学假设显式标注**：故障成因拆分比例、fault domain 尺寸与域事件率、straggler 占比、备机等待模型为教学口径；凡实测数字（>90% 有效时间、55.2% MFU、检测 <10 min、追平 <15 min、68 min 人工恢复、43.4% 异常终止率）一律引论文并标口径。§6 换多作业口径（原因：fleet 聚合必须演示「作业数平均」与「GPU·时间加权」的差），除该节外不再换。
 
@@ -123,7 +123,7 @@ emp_c = mc_min_with_domains(8, 0.1, 2, 0.05)
 print(f"correlated   E[min]={emp_c:.5f}  theory={1/(8*0.1+2*0.05):.5f}")  # 1.10918 vs 1.11111
 ```
 
-本机重算结果（20 万样本，seed 20261130）：独立情形 $E[Y]$ 经验 1.25037 vs 理论 1.25000（相对误差 0.030%）；生存函数 $t=0.5/1/2$ 经验 0.67081/0.44794/0.20381 vs 理论 0.67032/0.44933/0.20190；大 $n$ 情形（ $n=16384$ 、 $\lambda=6.096\times 10^{-9}$ ，2 万样本）经验 10004.6 s vs 理论 10012.0 s（相对误差 0.074%）。**命题 1 的率相加与期望倒数 both 通过**。相关情形的对照见 §4。
+本机重算结果（20 万样本，seed 20261130）：独立情形 $E[Y]$ 经验 1.25037 vs 理论 1.25000（相对误差 0.030%）；生存函数 $t=0.5/1/2$ 经验 0.67081/0.44794/0.20381 vs 理论 0.67032/0.44933/0.20190；大 $n$ 情形（ $n=16384$ 、 $\lambda=6.096\times 10^{-9}$ ，2 万样本）经验 10004.6 s vs 理论 10012.0 s（相对误差 0.074%）。**命题 1 的率相加与期望倒数两者均通过**。相关情形的对照见 §4。
 
 > **坑**：把 Monte Carlo 的相对误差容差设成与样本数无关的固定值。触发条件：用「±1%」验收但只跑 1000 样本；现象：指数分布的样本均值标准误是 $1/\sqrt{N}$ （变异系数为 1），1000 样本约 3.2%，1% 容差会随机 FAIL；规避：容差按 $k/\sqrt{N}$ 定（ $k=3$ 约 99.7% 置信），或固定 seed 复现。另注：`random.expovariate(lam)` 的参数是**率** $\lambda$ 不是均值，传错会差 $\lambda^2$ 倍。
 
@@ -194,6 +194,8 @@ $$
 
 分散到 512 域使 MTBF 掉 42.9%。**但「放满一个域」不是免费的**：2.3 的拓扑感知放置要求 rail 对齐与 NVLink 域内优先，两者可能把作业推向「每域少放、跨更多域」的形态。编排层的权衡因此是显式的：拓扑放置省的是通信时间（进 $u_{\mathrm{GPU}}$ 与 MFU），域集中省的是故障率（进 $G$ ），两个目标函数不同向，须按 §8 的敏感度定优先级。
 
+**环境共因域有一手锚**：Llama3 §3.3.4 记录「diurnal 1-2% throughput variation based on time-of-day ... higher mid-day temperatures impacting GPU dynamic voltage and frequency scaling」（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）——**午间高温经 DVFS 同时压低一批卡的频率**，这是「同一冷却/环境域内相关」的实测形态：它不杀卡（不进 $\lambda_{\mathrm{dom}}$ 的故障率），但让整域同时变慢，进的是 $L_{\mathrm{strag}}$ 而非 $L_{\mathrm{restart}}$ 。**读数**：相关故障域有两个出口——致死（域事件率）与致慢（域级 straggler），编排动作不同（前者 cordon/drain/replace，后者降频观察/散热干预），禁把昼夜吞吐波动当硬件故障去隔离节点。
+
 **完全相关极端**（命题 1 的边界反例）：若整个作业的 $d_{\mathrm{job}}$ 张卡落在同一个尺寸为 $d_{\mathrm{job}}$ 的域里（如单 facility 单冷却回路），有效独立单元数是 1 而不是 $d_{\mathrm{job}}$ ， $\mathrm{MTBF}$ 等于域事件间隔，**与卡数无关**——规模律彻底失效。这解释了为什么 facility 级事件（电厂、冷却）虽然罕见却必须单列：它一次杀掉整个 fleet，备机池与 checkpoint 都救不回来（备机也在同一 facility）。
 
 **Monte Carlo 对照**（§3 代码的第二段）：8 卡 = 2 域 × 4 卡， $\lambda_{\mathrm{ind}}=0.1$ /卡、 $\lambda_{\mathrm{dom}}=0.05$ /域。理论 $\lambda_{\mathrm{job}}=8\times 0.1+2\times 0.05=0.9$ /s、 $E[Y]=1.11111$ s；20 万样本经验 1.10918 s（相对误差 0.173%）。**若误用独立模型**（只算 $8\times 0.1=0.8$ ）会预测 $E[Y]=1.25$ s——故障率低估 11.1%、MTBF 高估 12.5%。这就是「独立假设失效多少」的最小可复算见证。
@@ -204,7 +206,7 @@ $$
 
 机群的「有效训练时间 >90%」这个数，剩下的不到 10% 被谁吃掉了？本节把墙上时间切成五段，给出四项损失的归一化表达式，并证明它们互不重叠。
 
-**定义**（goodput，时间占比口径）：所谓 goodput $G$ ，是指**有效训练时间占墙上时间的比例**。一手定义两家同口径：MegaScale 逐字「the number of iterations multiplied by the iteration training time, divided by the total training time」（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]，§6.3）；ByteCheckpoint 的 ETTR 逐字「the ratio between the productive training time and the wallclock time of a job」（转引 MegaScale 定义）。**区别于 inference $\mathcal{G}$ **（per-GPU goodput，req/s/GPU，attainment 约束下）与 MFU（算力利用率，实际 FLOPs / 峰值 FLOPs，定义 recap training 4.4 §5）： $G$ 管「时间有没有在用」，MFU 管「用的时候算得满不满」，两个维度不可混（3.4 §8 已辨析，本章消费）。
+**定义**（goodput，时间占比口径）：所谓 goodput $G$ ，是指**有效训练时间占墙上时间的比例**。一手定义两家同口径：MegaScale 逐字「the number of iterations multiplied by the iteration training time, divided by the total training time」（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]，§6.3）；ByteCheckpoint 的 ETTR 逐字「the ratio between the productive training time and the wallclock time of a job」（[Wan et al., 2024](../references.md)，arXiv:2407.20143，[A]，NSDI 2025 + ByteDance-Seed/ByteCheckpoint v0.0.3，§1；转引 MegaScale 定义）。**区别于 inference $\mathcal{G}$ **（per-GPU goodput，req/s/GPU，attainment 约束下）与 MFU（算力利用率，实际 FLOPs / 峰值 FLOPs，定义 recap training 4.4 §5）： $G$ 管「时间有没有在用」，MFU 管「用的时候算得满不满」，两个维度不可混（3.4 §8 已辨析，本章消费）。
 
 **路线**（五步）：先把墙上时间按事件类型切成互不相交的五段；再把每段归一化成占比；然后证明四项损失两两不重叠（命题 4）；接着与 training 7.4 式 (3) 对账确认无重复计；最后代入章脊算到底。关键一步是**「故障损失」在本章口径窄指丢失工作的重算，不含恢复六环**——后者单列为「重启」项，这是避免 $R$ 双计的全部机关。
 
@@ -330,6 +332,8 @@ $$
 
 **符号**： $n_{\mathrm{occ}}$ = 被占用备机数（泊松，均值 $\Lambda T_{\mathrm{repair}}$ ，recap 3.4 式 (1)）； $R$ = 六环恢复成本（备机充足时）； $E[W_{\mathrm{spare}}]$ = 备机等待的期望贡献。**假设声明**：修复完成泊松化是教学近似（真实修复时间分布非指数、且备机释放与故障到达相关）；式 (12) 给的是量级与方向，不是精确排队解。口径注： $R_{\mathrm{eff}}$ 仍不含丢失工作重算（命题 4 的 disjoint 保持）。
 
+> **口径注**（fleet 与 $\Lambda$ 跨章不可互代）：本章章脊是 **16384 GPU / 2048 节点**（沿 3.3 / 3.4 / training 7.4 的 405B 一档），而 8.1 与 7.3 的指标/利用率账用 **4096 GPU / 512 节点**——两群不同 fleet， $\Lambda$ 随节点数扩，本章 $\Lambda=1$ 节点/h 与 8.3 的 24 节点 fleet 取 $\Lambda=0.1$ 节点/h **不可互相代入**。 $T_{\mathrm{repair}}=4$ h 是节点修复工艺时间、与 fleet 规模无关，故三章同取。跨章对账只可比**结构**（期望线性、SLO 要分位数），不可比绝对台数。
+
 代入章脊（ $\Lambda=1$ 节点/h、 $T_{\mathrm{repair}}=4$ h，recap 3.4 教学值； $E[n_{\mathrm{occ}}]=4$ ）：
 
 | $n_{\mathrm{spare}}$ （节点） | $P(n_{\mathrm{occ}} \gt n_{\mathrm{spare}})$ | $E[W_{\mathrm{spare}}]$ （s） | $R_{\mathrm{eff}}$ （s） | $L_{\mathrm{restart}}$ | $G$ （四项） | SLO $G\ge 95\text{％}$ | 备机成本（USD/h） |
@@ -376,10 +380,13 @@ $$
 | MegaScale §6.3 | >90% 异常自动检测定位恢复；straggler 约 0.5% 机器显著慢；剔除慢 host MFU +0.7% | 自动化率与 straggler 一手 | [B] |
 | Llama3 §3.3.4 | >90% 有效训练时间；466 次中断仅 3 次人工（99.4% 自动） | 54 天 / 16384 卡窗口 | [A]，arXiv:2407.21783 |
 | Unicron §2.2/§1 | top 5% 资源密集任务异常终止率 43.4%；transient faults 73%；hardware faults 37% 需 node drainage | 任务级终止率，**不是时间占比** | [B]，arXiv:2401.00134 |
-| Unicron §1 | 人工恢复 downtime 示例 68 min（30 hang + 9 resubmit + 14 env/CUDA + 15 recompute）；128-GPU 效率最高 1.9× | recompute 15 min 属丢失工作，非纯 $R$ | [B] |
+| Unicron §1/§2.2 | 人工恢复 downtime **68 min（256 H800 GPT-3 Megatron 恢复路径例）**：30 hang（all-reduce timeout）+ 9 resubmit + 14 env/CUDA + 15 recompute | recompute 15 min 属丢失工作，非纯 $R$ ；**场景是 256 H800，非下方 128-GPU** | [B] |
+| Unicron §1 | 效率最高 **1.9×（128-GPU 部署试验床）**；128-GPU 集群 MTBF「a day to a week」 | **三数三场景**：68 min=256 H800 恢复例、1.9×=128-GPU 试验床、MTBF day-week=128-GPU 集群口径，逐行带条件禁横比 | [B] |
 | Unicron | 「仅 2% downtime 可致 3 倍以上吞吐损失」 | 论文口径，含重启后重算与调度放大 | [B] |
 
 **口径差声明**（本章教学 $G$ 与一手 >90% 的对账）：本章式 (7) 只含四项损失，**不含**计划内维护（47/54 天）、评测、数据管线等待、调度排队、以及 §4 的域相关额外暴露。教学 $G=95.78\text{％}$ 高于观测 >90% 是**模型缺口使然，不是模型更准**。方向上相容：把 §4 的分散放置代价（512 域时 $G$ 掉到 88.68%）与未计入项加上，落到 90% 附近完全合理。**禁把 95.78% 当实测值引用**，也禁把 55.2% MFU 当 $G$ 引用（两个维度，3.4 §8 已辨析）。
+
+**规模律的跨 fleet 量级对照**（口径注 1 的又一见证）：Unicron §1 给 128-GPU 集群 MTBF「ranging from a day to a week」（[B]）。把本章 $M_1$ 外推到 128 卡得 $M_1/128=1.64037\times 10^{8}/128\approx 1.282\times 10^{6}$ s ≈ **14.8 天**——与「1 到 7 天」**同数量级（天到周）但偏长约 2 到 15 倍**。差异来源可定位： $M_1$ 折算自 Llama3 405B 的 H100 fleet 且含计划内维护与软件中断，Unicron 是 H800 GPT-3 负载、硬件代际与成因构成都不同。**所以 $M_1$ 禁跨 fleet 代入**：规模律给的是「同一 fleet 内随卡数怎么缩」，不是「跨 fleet 的绝对 MTBF 预测器」。这是「精确 under 模型、 $\approx$ 来自模型-现实差」的第二个实测见证（第一个是 §4 的域相关）。
 
 Unicron 的「2% downtime → 3× 吞吐损失」须单独标口径：本章一阶模型 $G=1-R/\mathrm{MTBF}$ 是**线性**账，2% downtime 对应 2% 损失，解释不了 3×。论文的 3× 含一阶模型之外的放大（重算、重排队、人工介入、调度碎片），引用时必须带「论文口径，含二阶放大」限定，**不可用本章线性账去复现或反驳它**。
 
@@ -423,23 +430,23 @@ Unicron 的「2% downtime → 3× 吞吐损失」须单独标口径：本章一�
 | 备机缺口经 $R_{\mathrm{eff}}=R+E[W_{\mathrm{spare}}]$ 进 $G$ ；期望占用 4 台但 SLO 要 8 台 | 式 (12)(13) | §7、练习 3 |
 | SLO $G\ge 95\text{％}$ 反解 $R_{\mathrm{eff}}\le 373.3$ s、 $n_{\mathrm{spare}}\ge 8$ 节点 | 式 (13) + §7 表 | §7 |
 | 杠杆排序：备机 +2.612 pp > 压 $R$ +1.473 > 治 straggler +0.398 > 压 $\delta_0$ +0.227；放置分散 −4.450 pp 须避免；备机与压 $R$ 可加 | §8 决策表 | §8 |
-| 一手锚：MegaScale >90% / 55.2% MFU@12288 / 检测 <10 min / 追平 <15 min；Llama3 >90% / 99.4% 自动；Unicron 43.4% / 73% / 37% / 68 min / 1.9×（各带口径） | §8 表 | §8 |
+| 一手锚：MegaScale >90% / 55.2% MFU@12288 / 检测 <10 min / 追平 <15 min；Llama3 >90% / 99.4% 自动；Unicron 43.4% / 73% / 37% / 68 min（256 H800）/ 1.9×（128-GPU）/ MTBF day-week（128-GPU），三数三场景各带口径 | §8 表 | §8 |
 
 ## 练习
 
-1.（计算 · [10]）规模律与两个缩放指数（式 (1)(4)，口径注 3）。取 $M_1=1.640\times 10^{8}$ GPU·s、 $\delta_0=0.3$ s。(a) 求 $d_{\mathrm{job}}=16384$ 与 131072 的作业级 MTBF；(b) 求两档的 $T^{\ast}$ ；(c) 先预测「卡数 8 倍时 $T^{\ast}$ 缩到几分之一」再计算对照。校验：(a) 131072 档应恰为 16384 档的 1/8（1251.5 s）；(b) $T^{\ast}$ 比值应为 $\sqrt{8}\approx 2.828$ 而非 8；(c) 与 training 7.4 练习 3(b) 的校验锚一致。
+1.（计算 · [10]）规模律与两个缩放指数（式 (1)(4)，口径注 3）。取 $M_1=1.6404\times 10^{8}$ GPU·s（式 (1) 的精确值 $M_1=\mathrm{MTBF}\times 16384=1.64037\times 10^{8}$，题给四位舍入；**若取三位舍入 $1.640\times 10^{8}$ 会算出 1251.2 s，与锚差 0.3 s，属舍入差非公式差**）、 $\delta_0=0.3$ s。(a) 求 $d_{\mathrm{job}}=16384$ 与 131072 的作业级 MTBF；(b) 求两档的 $T^{\ast}$ ；(c) 先预测「卡数 8 倍时 $T^{\ast}$ 缩到几分之一」再计算对照。校验：(a) 131072 档应恰为 16384 档的 1/8（精确值 1251.5 s，题给舍入值算得 1251.5 s）；(b) $T^{\ast}$ 比值应为 $\sqrt{8}\approx 2.828$ 而非 8；(c) 与 training 7.4 练习 3(b) 的校验锚一致。
 
 2.（推导 · [20]）**证明命题 1**（min-of-independent-exponentials 封闭性）。(a) 写出事件 $\lbrace Y \gt t\rbrace$ 与 $\bigcap_i\lbrace X_i \gt t\rbrace$ 的等价性；(b) 用独立性把联合生存概率分解为乘积并合并指数，指出**哪一步用了独立性**；(c) 由生存函数积分求 $E[Y]$ ，验证 $n=1$ 时退化为 $1/\lambda$ ；(d) 边界反例：两卡完全相关（ $X_1=X_2\sim\mathrm{Exp}(\lambda)$ ），求 $Y$ 的分布与 $E[Y]$ ，说明乘积步骤为何失效。校验：(c) $n=1$ 特例与单卡 MTBF 一致；(d) 完全相关时 $Y=X_1$ 、 $E[Y]=1/\lambda$ 而非 $1/(2\lambda)$ ，有效独立单元数为 1。
 
 3.（计算 · [30]）goodput 分解、fleet 加权与备机 SLO 全账（式 (7)-(13)）。章脊 $\delta_0=0.3$ s、 $\mathrm{MTBF}=10012$ s、 $R=295$ s、 $\varphi=0.05$ 、 $\varepsilon=0.10$ 、 $\Lambda=1$ 节点/h、 $T_{\mathrm{repair}}=4$ h。(a) 算 $T^{\ast}$ 与四项损失，验证前三项和等于 $\sqrt{2\delta_0/\mathrm{MTBF}}+R/\mathrm{MTBF}$ （disjoint 对账）；(b) 两作业（8 卡 $G=0.99$ / 16384 卡 $G=0.90$）求 GPU·时间加权 $G_{\mathrm{fleet}}$ 与作业数平均，给出高估百分点；(c) 先预测「 $n_{\mathrm{spare}}$ 从 6 加到 8， $G$ 涨还是跌、涨多少量级」，再用式 (12) 算 $R_{\mathrm{eff}}$ 与 $G$ ；(d) 用式 (13) 反解 $G\ge 95\text{％}$ 的 $R_{\mathrm{eff}}$ 上界与最小 $n_{\mathrm{spare}}$ 。校验：(a) 四项和 + $G$ = 1（容差 $10^{-10}$）， $G=95.7819\text{％}$ （备机充足）；(b) 加权 0.900044 vs 平均 0.945，高估 4.50 pp；(c) $n_{\mathrm{spare}}=8$ 给 $R_{\mathrm{eff}}=333.5$ s、 $G=95.398\text{％}$ ；(d) $R_{\mathrm{eff}}\le 373.3$ s、最小 8 节点，与 §7 表逐数一致。
 
-4.（代码 · [30]）Monte Carlo 验证独立与域相关（教学用，非优化实现）。**先写出预测**：(i) $n=8$ 、 $\lambda=0.1$ 的 $E[\min]$ ；(ii) 8 卡 = 2 域 × 4 卡、 $\lambda_{\mathrm{ind}}=0.1$ 、 $\lambda_{\mathrm{dom}}=0.05$ 的 $E[\min]$ ；(iii) 误用独立模型（忽略域）会把 MTBF 高估百分之几。再动手：(a) 用 `random.expovariate` 采样 20 万次验证 (i)，并对照 $t=0.5/1/2$ 的生存函数；(b) 把域时钟与卡时钟一起取 min 验证 (ii)；(c) 固定 seed 复现，容差按 $3/\sqrt{N}$ 定，报告相对误差；(d) 把域数从 2 扩到 4（ $\lambda_{\mathrm{dom}}$ 不变），先预测 $E[\min]$ 方向再跑。校验：(a) 理论 1.25000，20 万样本相对误差应 $\lt 0.5\text{％}$ ；(b) 理论 $1/0.9=1.11111$；(c) 独立模型预测 1.25 vs 真值 1.11111，高估 12.5%；(d) 率从 0.9 升到 1.0， $E[\min]$ 降到 1.0（域暴露率相加，命题 3）。
+4.（代码 · [30]）Monte Carlo 验证独立与域相关（教学用，非优化实现）。**先写出预测**：(i) $n=8$ 、 $\lambda=0.1$ 的 $E[\min]$ ；(ii) 8 卡 = 2 域 × 4 卡、 $\lambda_{\mathrm{ind}}=0.1$ 、 $\lambda_{\mathrm{dom}}=0.05$ 的 $E[\min]$ ；(iii) 误用独立模型（忽略域）会把 MTBF 高估百分之几。再动手：(a) 用 `random.expovariate` 采样 20 万次验证 (i)，并对照 $t=0.5/1/2$ 的生存函数；(b) 把域时钟与卡时钟一起取 min 验证 (ii)；(c) 固定 seed 复现，容差按 $3/\sqrt{N}$ 定，报告相对误差；(d) 把域数从 2 扩到 4（ $\lambda_{\mathrm{dom}}$ 不变），先预测 $E[\min]$ 方向再跑。校验：(a) 理论 1.25000，20 万样本相对误差应 $\lt 0.5\text{％}$ ；(b) 理论 $1/0.9=1.11111$；(c) 独立模型预测 1.25 vs 真值 1.11111，高估 12.5%；(d) **域间独立 + 各过程指数假设下**率从 0.9 升到 1.0， $E[\min]$ 降到 1.0（域暴露率相加，命题 3）；**反例**：若 4 个域两两完全相关（等效 2 个独立域），率仍 $0.8+2\times 0.05=0.9$ 、 $E[\min]$ 仍 1.11111（扩域数不增暴露）；若 4 域全相关（等效 1 域），率 $0.8+0.05=0.85$ 、 $E[\min]=1.17647$ 。**须先判域间独立性再套率相加**。
 
 ## 参考
 
 - [Jiang et al., 2024](../references.md)：MegaScale: Scaling Large Language Model Training to More Than 10,000 GPUs，arXiv:2402.15627，[B]（key: megascale），无官方 repo，2026-11-29 核实——§6.3 effective training time 定义逐字（迭代数 × 迭代时间 / 总时间）、>90% 有效时间、>90% 异常自动恢复、检测+诊断 <10 min、追平 <15 min（含重算口径）、55.2% MFU @12288 GPU（1.34×）、straggler 约 0.5% 机器显著慢、剔除慢 host MFU +0.7%（§5/§8）
 - [Grattafiori et al., 2024](../references.md)：The Llama 3 Herd of Models，arXiv:2407.21783，[A]（key: llama3），2026-11-29 核实——§3.3.4 中断统计（466/47/419、~78% 硬件、3 次人工、>90% 有效时间、58.7% vs Table 5 GPU 行 268/419≈64.0% 口径张力照录不调和）、单 GPU 故障可重启整作业（§2 recap，统计不重推）
-- [He et al., 2024](../references.md)：Unicron: Economizing Self-Healing LLM Training at Scale，arXiv:2401.00134，[B]（key: unicron），官方 code 未核实，2026-11-29 核实——top 5% 任务 43.4% 异常终止、transient 73%、hardware 37% 需 drainage、人工 68 min（30+9+14+15）、128-GPU 效率 1.9×、「2% downtime → 3× 吞吐损失」（论文口径含二阶放大，§8）
+- [He et al., 2024](../references.md)：Unicron: Economizing Self-Healing LLM Training at Scale，arXiv:2401.00134，[B]（key: unicron），官方 code 未核实，2026-11-29 核实——top 5% 任务 43.4% 异常终止、transient 73%、hardware 37% 需 drainage、人工 68 min（30+9+14+15，**256 H800 GPT-3 Megatron 恢复路径例**）、**128-GPU 部署试验床**效率 1.9×、128-GPU 集群 MTBF「a day to a week」、「2% downtime → 3× 吞吐损失」（论文口径含二阶放大）——**三数三场景逐行带条件禁横比**（§8，W4 research 逐字复核）
 - [NVIDIA, NVSentinel](../references.md)：NVIDIA/NVSentinel v1.33.0（key: nvsentinel-repo），教学参照+官方实现，2026-11-29 核实——熔断（5 分钟窗 cordon 达 50% 节点跳闸）作相关误报安全阀（§4 坑注，全链机制 recap 3.4 不重推）
 - [Kubernetes, jobset](../references.md)：kubernetes-sigs/jobset v0.13.1（key: jobset-repo），教学参照+官方实现，2026-11-29 核实——failurePolicy.restartStrategy 三档（InPlaceRestart 压 $R$ 的前置，alpha gate 默认关）、290 pods/s @15k 节点（§8 决策表代价列，机制 recap 3.1）
 - [NVIDIA, DCGM](../references.md)：NVIDIA DCGM 官方 docs（key: dcgm-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——health 分层与 poll 周期（ $R_{\mathrm{detect}}$ 来源，recap 3.4 不重推）
