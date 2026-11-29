@@ -50,12 +50,7 @@ code execution reward 数据流（远程 CPU 池形态，verl sandbox-fusion）
 
 ### 2.2 SandboxFusion lite 的弱隔离边界注
 
-SandboxFusion 的隔离两档 `isolation: Literal['none', 'lite']`（run_config.py，repo@main 一手核）。**lite = handcrafted overlayfs + chroot + cgroups isolation**，官方 docstring 逐字「fast (< 100 ms overhead)」。机制组合（isolation.py / base.py L162-171）：
-
-- overlayfs：**lowerdir = /**（host root 作 lower）+ upper/work 在 tmpfs + merged 内挂 proc/sysfs/rbind dev；
-- cgroup **v1**（cgcreate -g memory:/cpu:、memory.limit_in_bytes、cpu.cfs_quota_us / cfs_period_us=100000）；
-- 每 sandbox netns（subnet 池 172.16–172.31.x.x）+ pid ns（unshare --pid --fork --mount-proc）+ chroot；
-- 默认 mem_limit=4G / cpu_limit=1；全部经 sudo → **privileged container 前提**（docs「built-in security isolation when privileged container is available」互证）；**无 nsjail、无 seccomp**。
+SandboxFusion 的隔离两档 `isolation: Literal['none', 'lite']`（run_config.py）。**lite = handcrafted overlayfs + chroot + cgroups isolation**，官方 docstring 逐字「fast (< 100 ms overhead)」。五原语组合（isolation.py / base.py L162-171，逐字机制与配置键详见 4.4 §5.1，本章不重复）：overlayfs（**lowerdir = /**，host root 作 lower）+ chroot + cgroup **v1** + 每 sandbox netns + pid ns；默认 mem_limit=4G / cpu_limit=1，全部经 sudo → **privileged container 前提**（docs「built-in security isolation when privileged container is available」互证）；**无 nsjail、无 seccomp**。
 
 > **坑**：把 lite 当成强隔离沙箱用于多租户不可信代码。触发条件：见「< 100 ms overhead」与「secure sandbox」字样就以为隔离强度等同 gVisor/Kata；现象：lite 仍共享 host kernel，五原语（overlayfs/chroot/cgroup v1/netns/pid ns）只减面不减内核（recap 9.1 边界账：原语组合 = 减面不减内核，workload 仍 one syscall away from host compromise），且无 seccomp 收 syscall 面。规避：lite 的定位是**信任内网 / 评测场景的显式取舍**（'none' 模式存在即此取舍的极端），多租户不可信代码须换内核边界（gVisor/Kata/FC，§6）；隔离强度 tier 与完整边界命题归 9.1，本章只消费结论。
 
@@ -164,19 +159,19 @@ $$
 两口径代入（ $n_{\mathrm{create}}$ 教学标注）：
 
 - **lite 原语组合**（ $t_{\mathrm{boot}} < 100$ ms，取 0.1 s 官方上界； $n_{\mathrm{create}} = 256$）： $T_{\mathrm{boot}} = 128 \times 0.1 / 256 = 0.05$ s。reward 阶段合计 = 执行 0.25 + 启动 0.05 = 0.30 s，启动占比 $0.05 / 0.30 = 16.7\text{％}$（与 4.4 §5.2 每请求占比 $0.1 / (0.5 + 0.1) = 16.7\text{％}$ 同口径互证）。
-- **microVM 冷启动**（ $t_{\mathrm{boot}} = 45$ s，recap 9.2：agent-sandbox GKE cold p50 42–50 s 取中； $n_{\mathrm{create}} = 64$）： $T_{\mathrm{boot}} = 128 \times 45 / 64 = 90$ s。
+- **microVM 冷启动**（ $t_{\mathrm{boot}} = 46$ s，recap 9.2：agent-sandbox **GKE 1.36.2** cold p50 42–50 s 中点； $n_{\mathrm{create}} = 64$）： $T_{\mathrm{boot}} = 128 \times 46 / 64 = 92$ s。
 
-microVM 冷启动的 90 s 远超 rollout 10.49 s——reward 阶段主导整个 iteration。warm pool 把 create 换成 claim（ $t_{\mathrm{claim}} = 92$ ms，recap 9.2：agent-sandbox warm p50 92 ms）： $T_{\mathrm{claim}} = 128 \times 0.092 / 64 = 0.184$ s。同步 iteration 时长 $T_{\mathrm{iter}} = T_{\mathrm{rollout}} + T_{\mathrm{reward}} + T_{\mathrm{train}}$（取 $T_{\mathrm{train}} = T_{\mathrm{rollout}} = 10.49$ s 平衡口径，执行侧 0.25 s）：
+microVM 冷启动的 92 s 远超 rollout 10.49 s——reward 阶段主导整个 iteration。warm pool 把 create 换成 claim（ $t_{\mathrm{claim}} = 92$ ms，recap 9.2：agent-sandbox warm p50 92 ms，**kops k8s 1.35.6** PR-level 口径）： $T_{\mathrm{claim}} = 128 \times 0.092 / 64 = 0.184$ s。同步 iteration 时长 $T_{\mathrm{iter}} = T_{\mathrm{rollout}} + T_{\mathrm{reward}} + T_{\mathrm{train}}$（取 $T_{\mathrm{train}} = T_{\mathrm{rollout}} = 10.49$ s 平衡口径，执行侧 0.25 s）：
 
 | 口径 | 启动 stage（s） | $T_{\mathrm{iter}}$（s） | reward 占 iteration |
 | --- | --- | --- | --- |
-| microVM 冷启动 | 90.0 | 111.2 | 81.1％ |
+| microVM 冷启动 | 92.0 | 113.2 | 81.5％ |
 | microVM warm 认领 | 0.184 | 21.4 | 2.0％ |
 | lite（ $n_{\mathrm{create}} = 256$） | 0.05 | 21.3 | 1.4％ |
 
-冷启动 microVM 的 iteration 111.2 s 是 warm 21.4 s 的 5.2 倍，reward 占 81.1%——**warm pool 摊薄把启动开销从 iteration 关键路径移到后台 refill**，这是 RL 沙箱必须预启动的定量理由。摊薄判据（启动节省 × 请求率 vs 预启动持有成本）与 warm pool 容量 / 命中率 / break-even 归 9.2（recap，不重推）；本章增量是把 9.2 的 warm/cold 时间差接回 RL iteration 时长。verl reward 阶段降 10–30% 的官方数字（§2.1）是同一机制的另一兑现：流式并行 + 独立 CPU 池把沙箱执行移出 GPU 关键路径。
+冷启动 microVM 的 iteration 113.2 s 是 warm 21.4 s 的 5.3 倍，reward 占 81.5%——**warm pool 摊薄把启动开销从 iteration 关键路径移到后台 refill**，这是 RL 沙箱必须预启动的定量理由。**跨环境口径注**：本表 warm 认领 92 ms 出自 kops k8s 1.35.6 PR-level 测试（45/s Poisson、4 pools），cold 46 s 出自 GKE 1.36.2 live 集群（20× e2-standard-16）——两者是不同测试环境的官方披露，本表把两口径组合成教学对比以显摊薄量级，非同一环境实测；同环境精确摊薄须取同集群 warm/cold 对（9.2）。摊薄判据（启动节省 × 请求率 vs 预启动持有成本）与 warm pool 容量 / 命中率 / break-even 归 9.2（recap，不重推）；本章增量是把 9.2 的 warm/cold 时间差接回 RL iteration 时长。verl reward 阶段降 10–30% 的官方数字（§2.1）是同一机制的另一兑现：流式并行 + 独立 CPU 池把沙箱执行移出 GPU 关键路径。
 
-> **坑**：跨口径混比启动时间。触发条件：把 lite < 100 ms、Firecracker 125 ms boot、agent-sandbox cold 42–50 s 放同一列直接比大小；现象：得出「lite 比 FC 快所以更好」的错误选型。规避：三者口径不同——lite < 100 ms 是容器内原语组合创建开销（无 kernel boot），FC 125 ms 是 microVM boot（minimal config，production 150 ms），agent-sandbox cold 42–50 s 含 K8S 调度 + 镜像拉取 + pod 启动（GKE 条件）。选型矩阵须按「隔离边界 × 同口径启动 × 开销」三维比（§6），三口径分离 recap 9.1。
+> **坑**：跨口径混比启动时间。触发条件：把 lite < 100 ms、Firecracker 125 ms boot、agent-sandbox cold 42–50 s 放同一列直接比大小；现象：得出「lite 比 FC 快所以更好」的错误选型。规避：三者口径不同——lite < 100 ms 是容器内原语组合创建开销（无 kernel boot），FC 125 ms 是 microVM boot（minimal config，production 150 ms），agent-sandbox cold 42–50 s 含 K8S 调度 + 镜像拉取 + pod 启动（GKE 1.36.2 条件）。选型矩阵须按「隔离边界 × 同口径启动 × 开销」三维比（§6），三口径分离 recap 9.1。
 
 ## 6. 沙箱选型决策：gVisor vs Kata vs Firecracker
 
@@ -207,18 +202,18 @@ microVM 冷启动的 90 s 远超 rollout 10.49 s——reward 阶段主导整个 
 | egress 责任分层：FC 外置 host / E2B nftables / agent-sandbox 禁 RFC1918+metadata / gVisor 容器层 | 跨源对照表；防御性边界构成 | §4.1 |
 | 多租户不可信代码须换内核边界（gVisor/Kata/FC），原语组合不够；沙箱非安全架构替代品 | §4.3 论断；gVisor 三类不保护范围 | §4.3、练习 4 |
 | 沙箱 reward 供给 r_sbx = n_sbx/t_exec；T_reward = B_code·t_exec/n_sbx；瓶颈 iff n_sbx < λ_code·t_exec = 6.1 | 式 (1)(2)；命题 1；4.4 式 (5) recap | §5.1、练习 2/3 |
-| 启动 stage T_boot = B_code·t_boot/n_create；microVM 冷 90 s → iteration 111.2 s（reward 占 81.1%），warm 0.184 s → 21.4 s | 式 (3)；9.2 warm/cold recap；5.2× | §5.2、练习 2 |
+| 启动 stage T_boot = B_code·t_boot/n_create；microVM 冷 92 s → iteration 113.2 s（reward 占 81.5%），warm 0.184 s → 21.4 s | 式 (3)；9.2 warm/cold recap（跨环境组合）；5.3× | §5.2、练习 2 |
 | 选型三维：安全（换内核 vs 共享）× 开销（Sentry 19.6 MB / VMM 5 MiB）× 启动；GPU 仅 gVisor nvproxy / Kata QEMU | 决策表；9.1 开销账 recap；三口径分离 | §6、练习 4 |
 
 ## 练习
 
 1.（计算 · [10]）code reward 与 RLVR recap。(a) 代码题 reward 怎么给（training 9.5 §1 式 (1) 的 verify 在代码题里是什么）？(b) verl sandbox-fusion 的 max_concurrent / memory_limit_mb 默认值各是多少？(c) 先预测再答：reward 阶段降 10–30% 是沙箱执行变快了还是编排形态变了？校验：(a) 沙箱跑预定义单测全过为 1；(b) 256 / 1024 MB（§2.1 配置键）；(c) 编排形态（移沙箱到独立 CPU 池流式并行，GPU 不等代码），非沙箱变快（§2.1 机制读法）。
 
-2.（计算 · [20]）沙箱 reward 吞吐与启动账（式 (1)(2)(3)）。章脊 $\lambda_{\mathrm{code}} = 12.21$ req/s、 $t_{\mathrm{exec}} = 0.5$ s、 $B_{\mathrm{code}} = 128$、 $T_{\mathrm{rollout}} = 10.49$ s。(a) 用式 (2) 算 $n_{\mathrm{sbx}} = 7 / 64 / 256$ 的 $T_{\mathrm{reward}}$，并判各是否瓶颈；(b) 用式 (3) 算 microVM 冷启动（ $t_{\mathrm{boot}} = 45$ s、 $n_{\mathrm{create}} = 64$）与 warm 认领（ $t_{\mathrm{claim}} = 0.092$ s）的启动 stage 时间；(c) 先预测再算：冷启动 microVM 的 $T_{\mathrm{iter}}$（ $T_{\mathrm{train}} = T_{\mathrm{rollout}}$、执行侧 0.25 s）是 warm 的几倍？校验：(a) 9.14 / 1.00 / 0.25 s， $n_{\mathrm{sbx}} = 7$ 起非瓶颈（命题 1 阈值 6.1）；(b) 90 s / 0.184 s；(c) 约 5.2×（111.2 / 21.4，§5.2 表）。
+2.（计算 · [20]）沙箱 reward 吞吐与启动账（式 (1)(2)(3)）。章脊 $\lambda_{\mathrm{code}} = 12.21$ req/s、 $t_{\mathrm{exec}} = 0.5$ s、 $B_{\mathrm{code}} = 128$、 $T_{\mathrm{rollout}} = 10.49$ s。(a) 用式 (2) 算 $n_{\mathrm{sbx}} = 7 / 64 / 256$ 的 $T_{\mathrm{reward}}$，并判各是否瓶颈；(b) 用式 (3) 算 microVM 冷启动（ $t_{\mathrm{boot}} = 46$ s、 $n_{\mathrm{create}} = 64$）与 warm 认领（ $t_{\mathrm{claim}} = 0.092$ s）的启动 stage 时间；(c) 先预测再算：冷启动 microVM 的 $T_{\mathrm{iter}}$（ $T_{\mathrm{train}} = T_{\mathrm{rollout}}$、执行侧 0.25 s）是 warm 的几倍？校验：(a) 9.14 / 1.00 / 0.25 s， $n_{\mathrm{sbx}} = 7$ 起非瓶颈（命题 1 阈值 6.1）；(b) 92 s / 0.184 s；(c) 约 5.3×（113.2 / 21.4，§5.2 表）。
 
 3.（推导 · [30]）证明命题 1（沙箱 reward 瓶颈判据）。(a) 写出 $T_{\mathrm{reward}} = B_{\mathrm{code}} t_{\mathrm{exec}} / n_{\mathrm{sbx}}$ 与 $T_{\mathrm{rollout}} = B / r_{\mathrm{roll}}$，代入 $B_{\mathrm{code}} = f_{\mathrm{code}} B$、 $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}}$；(b) 解 $T_{\mathrm{reward}} > T_{\mathrm{rollout}}$ 得 $n_{\mathrm{sbx}}$ 阈值，说明为何约去 $B$ 后只剩 Little 需求 $\lambda_{\mathrm{code}} t_{\mathrm{exec}}$；(c) 用章脊数值验证阈值 6.1 与 §5.1 表一致（ $n_{\mathrm{sbx}} = 6$ 瓶颈、7 非）；(d) 若换异步 RL（reward 流式藏在 rollout 里，4.4 §4.1），瓶颈判据是否仍是这个形式（提示：异步下 reward 不在 iteration 关键路径，判据改为供给速率 $r_{\mathrm{sbx}} \ge \lambda_{\mathrm{code}}$ 的稳态条件，接 4.4 §6 min）。校验：(b) 阈值 $= \lambda_{\mathrm{code}} t_{\mathrm{exec}}$，与 4.4 式 (5) 需求 $C$ 同值；(c) 6.1（§5.1）；(d) 异步判据是速率匹配而非 iteration 时长比较。
 
-4.（分析 · [40]）沙箱选型与安全边界。(a) 列 lite 五原语各限什么、为什么仍共享 host kernel（隔离强度 tier 低于 gVisor/Kata/FC，完整账归 9.1），并给多租户不可信代码不能用 lite 的边界反例；(b) 用 §6 决策表，为「公有云多租户 agent 平台跑任意用户代码 + 部分 tool 需 GPU」选运行时并说明三维取舍（安全 × 开销 × 启动 × GPU 路线）；(c) 用 §5.2 摊薄账给 warm pool 预启动的判据（启动占比 × 请求率 vs 持有成本，break-even 归 9.2），并指出 microVM 冷启动为何比 lite 更需要 warm pool；(d) 列 egress 责任在 FC / E2B / agent-sandbox 各落哪层，说明「选了 microVM 不等于有了 egress 边界」。校验：(a) 五原语与 §2.2 一致、无 nsjail/seccomp，反例须含「共享内核 + 无 seccomp」；(b) GPU 仅 gVisor nvproxy / Kata QEMU，FC 无 GPU 排除（§6）；(c) 判据须含持有成本（9.2 break-even），microVM 冷 45 s vs lite 0.1 s 差 ~450×；(d) FC 外置 host / E2B per-sandbox nftables / agent-sandbox managed NetworkPolicy（§4.1 表）。
+4.（分析 · [40]）沙箱选型与安全边界。(a) 列 lite 五原语各限什么、为什么仍共享 host kernel（隔离强度 tier 低于 gVisor/Kata/FC，完整账归 9.1），并给多租户不可信代码不能用 lite 的边界反例；(b) 用 §6 决策表，为「公有云多租户 agent 平台跑任意用户代码 + 部分 tool 需 GPU」选运行时并说明三维取舍（安全 × 开销 × 启动 × GPU 路线）；(c) 用 §5.2 摊薄账给 warm pool 预启动的判据（启动占比 × 请求率 vs 持有成本，break-even 归 9.2），并指出 microVM 冷启动为何比 lite 更需要 warm pool；(d) 列 egress 责任在 FC / E2B / agent-sandbox 各落哪层，说明「选了 microVM 不等于有了 egress 边界」。校验：(a) 五原语与 §2.2 一致、无 nsjail/seccomp，反例须含「共享内核 + 无 seccomp」；(b) GPU 仅 gVisor nvproxy / Kata QEMU，FC 无 GPU 排除（§6）；(c) 判据须含持有成本（9.2 break-even），microVM 冷 46 s vs lite 0.1 s 差 ~460×；(d) FC 外置 host / E2B per-sandbox nftables / agent-sandbox managed NetworkPolicy（§4.1 表）。
 
 ## 参考
 
@@ -230,7 +225,7 @@ microVM 冷启动的 90 s 远超 rollout 10.49 s——reward 阶段主导整个 
 - [Agache et al., 2020](../references.md)：Firecracker: Lightweight Virtualization for Serverless Applications，NSDI 2020 pp 419-434，[A]（key: firecracker-paper，无 arXiv，recap 9.1）——< 5 MB / 125 ms / 150 microVMs/s/host；jailer seccomp 24 syscalls + 30 ioctls；warm pool Little's law（§6）
 - [Firecracker, docs](../references.md)：Firecracker homepage + SPECIFICATION.md（key: firecracker-docs，[C] 官方规格披露·一手权威，recap 9.1）——VMM <= 5 MiB CI-enforced / 125 ms minimal / 150 ms production / 5 microVMs per host core per second；三口径分离（§6）
 - [Firecracker, repo](../references.md)：firecracker-microvm/firecracker v1.18.0（key: firecracker-repo，教学参照，recap 9.1/9.2）——design.md egress「does not perform any network traffic filtering... filtered at the host-level」；snapshot CoW / 多次 resume insecure / VMGenID（§4/§6）
-- [agent-sandbox, docs](../references.md)：K8S Agent Sandbox docs（key: agent-sandbox-docs，[C] 官方规格披露·一手权威，recap 9.2）——warm p50 92 ms vs cold 42–50 s（GKE 条件）；threat_model managed NetworkPolicy 禁 RFC1918 + metadata / automountServiceAccountToken false / 系统 label 保护 / Router SSRF check；orchestrator 委托 RuntimeClass（§4-5）
+- [agent-sandbox, docs](../references.md)：K8S Agent Sandbox docs（key: agent-sandbox-docs，[C] 官方规格披露·一手权威，recap 9.2）——warm p50 92 ms（**kops k8s 1.35.6** PR-level，45/s Poisson、4 pools）vs cold 42–50 s（**GKE 1.36.2** live，20× e2-standard-16），两口径不同环境（§5.2 跨环境注）；threat_model managed NetworkPolicy 禁 RFC1918 + metadata / automountServiceAccountToken false / 系统 label 保护 / Router SSRF check；orchestrator 委托 RuntimeClass（§4-5）
 - [E2B, runtime](../references.md)：e2b-dev/runtime（key: e2b-runtime-repo，教学参照，recap 9.2）——create=resume snapshot + userfaultfd lazy pages + CoW rootfs；per-sandbox nftables egress + SNI/Host allow/deny；pause/resume 保留 memory+filesystem；fork ≤ 100/request（§3-4）
 - [AReaL, repo](../references.md)：areal-project/AReaL v2.1.1（key: areal-repo，教学参照）——agent_service Gateway→Router（session-affine）→DataProxy（session 状态，Worker 1:1）→Worker（§3）
 - 纯文字指引（不挂链接）：training 9.5 §1 式 (1)（RLVR 规则验证器 / ProcessPoolExecutor 4 worker / 30 s 超时）；4.4 §2-3（experience 数据流 / 容量账）/ §4.1（reward 三路径 / 流式条件）/ §5.2 式 (5)（并发账 C=λ_code·t_exec / 上界 / 启动占比）/ §5.3（多轮数据流）/ §6（管线稳态 min / 背压）；9.1（隔离原语边界账 / 隔离开销账 / 隔离边界命题 / 三口径分离 / 密度账）；9.2（warm pool Little's law 命中率 / break-even / 快照恢复时间 / pause-resume）；4.3（weight sync / 版本 backpressure）；gpu 11.1（MIG/vGPU 硬件分区机制）；10.1（RL rollout→reward→sandbox→train→weight sync 联动闭环）
