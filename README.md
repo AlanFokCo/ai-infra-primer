@@ -31,10 +31,10 @@
 ## 规范
 
 - [STYLE_GUIDE.md](STYLE_GUIDE.md)：写作与审查的唯一标准——语言、公式、代码、图、锚点规则、引用与证据分级（[A] / [B] / [C] / [W]）
-- [models/references.md](models/references.md)、[training/references.md](training/references.md)、[inference/references.md](inference/references.md) 与 [gpu/references.md](gpu/references.md)：各维度文献汇总（按 Part 分组，chapter → sources 映射）
+- [models/references.md](models/references.md)、[training/references.md](training/references.md)、[inference/references.md](inference/references.md)、[gpu/references.md](gpu/references.md) 与 [cluster/references.md](cluster/references.md)：各维度文献汇总（按 Part 分组，chapter → sources 映射）
 
 ## 项目状态
 
 `models 维度 51 章已关闭（W1–W7）` `training 维度 39 章已关闭（W0–W6）` `inference 维度 37 章已关闭（W0–W7）` `gpu 维度 41 章已关闭（W0–W7）` `cluster 占位` `站点上线（models + training + inference + gpu）`
 
-逐章进度（未开始 / 已写 / 审查中 / 已关闭）见 [models/README.md](models/README.md)、[training/README.md](training/README.md)、[inference/README.md](inference/README.md) 与 [gpu/README.md](gpu/README.md) 的进度表。
+逐章进度（未开始 / 已写 / 审查中 / 已关闭）见 [models/README.md](models/README.md)、[training/README.md](training/README.md)、[inference/README.md](inference/README.md)、[gpu/README.md](gpu/README.md) 与 [cluster/README.md](cluster/README.md) 的进度表。

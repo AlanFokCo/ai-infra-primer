@@ -201,10 +201,11 @@ graph LR
 
 ## 审查记录
 
-各波 evaluator 对抗审查的结论追加在此处（流程、severity 分级与 verification log 要求见 spec §6.3）。此处只记汇总；完整 findings 表与 verification log 存各波审查档案（`docs/reviews/`）。W0 脚手架审查行留 T6 审结后追加。
+各波 evaluator 对抗审查的结论追加在此处（流程、severity 分级与 verification log 要求见 spec §6.3）。此处只记汇总；完整 findings 表与 verification log 存各波审查档案（`docs/reviews/`）。
 
 | 波次 | 日期 | 覆盖章节 | 审查轮次 | S1 | S2 | S3 | 未关闭 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| W0 | 2026-11-29 | spec 本身（10 Part/35 章大纲）+ 脚手架 | builder-check ×1 + 四路独立对抗审查 ×1（A P1-P2/B P3-P4/C P5-P8/D P9-P10+设计）+ 逐任务 fresh reviewer ×3（T2T3/T4T5 合并） | 2→0（全修） | 9（raw 10 去重，全修） | 33（逐条判定：高价值者已修，余接受留对应波 writer brief） | 0 | **放行（W1 开工放行）**。spec 四路档案 docs/reviews/cluster-spec-review-{a,b,c,d}.md + builder-check 档案 docs/reviews/cluster-w0-builder-check.md；脚手架全绿：references 10 Part 102 条 + 术语表（parse-check groups=10 entries=102）；README 35 章进度表 + 17 边依赖图 + 16 行指针盘点；lint cluster 分支 + 168 章回归全过；STYLE_GUIDE 五维度泛化 5 行条款零漂移；站点 DIMENSIONS cluster 断言 {0,0,50} + 12 字段 UI 对象 + 17 边 graph + FORTHCOMING.cluster 移除 + cluster/根 README 全 scope；全量 QA 绿（build:content cluster 0 章/0 Part/102 refs + 回归 models 51/training 39/inference 37/gpu 41，build 218 页零 KaTeX，pagefind 168 页/119251 词，check-links 218 页/6589 引用零断，qa-shots 46 样页×桌面移动 108 shots 全过，dist 无 /cluster/ live W1）。 |
 
 **跨维度指针 errata 记录**（spec §2 条款授权，仅限指针句的最小修订、不动公式数值；errata 编辑不跑 rewrite-gate）：
 

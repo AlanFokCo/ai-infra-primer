@@ -3,7 +3,7 @@
 任务：cluster 维度 W0 脚手架 T2——建 `cluster/references.md` 骨架（10 Part 分组 + 7 字段 schema + 术语表）并种入 ≥50 条已核实文献。本文件汇设计期 6 路 research 报告 + W0 补核，记录种入依据、⟨verify⟩ 销项、org 漂移注与残留延迟项。
 
 - 产出：`cluster/references.md`（**102 条 / 10 Part 分组**，parse-check groups=10 entries=102，每数据行恰 7 字段、无重复 key、日期统一 2026-11-29、等级单值无混合档、表行无竖线含 escaped `\|`）+ 本证据记录。
-- 等级分布：[C] 44（官方规格披露·一手权威 40 + 开放技术博客 4）/ 教学参照（官方实现）38 / [B] 12 / [A] 8 / [W] 0（平台编排不适用）。
+- 等级分布：[C] 44（官方规格披露·一手权威 42 + 开放技术博客 2）/ 教学参照（官方实现）38 / [B] 12 / [A] 8 / [W] 0（平台编排不适用）。
 - 种入依据：cluster spec 附录「Spec 预核实记录」verified 锚点汇总 + §5 各章 Sources 意图 + §4.1 证据分级口径；6 路 research 报告全部 2026-11-29 一手核实。
 
 ## 1. 六路 research 报告（种入主来源，引用路径）
@@ -80,7 +80,7 @@
 
 - `cd site && node -e "import('./scripts/lib/references.mjs')..."` → **groups 10 entries 102**（Part 1:13 / 2:11 / 3:14 / 4:12 / 5:16 / 6:5 / 7:14 / 8:2 / 9:14 / 10:1）。
 - 结构核对（python3 -I）：条目区 10 表头 + 10 分隔行 + **102 数据行全部恰 7 字段**；无重复 key；key 全小写 slug；日期全 2026-11-29（YYYY-MM-DD）；等级单值（[C] 44/教学参照 38/[B] 12/[A] 8，无 [A/B] 混合档）；被引章节格式合法；**数据行无 escaped `\|`**。
-- 全文唯一 `\|` 在写入规则第 19 行（禁竖线规则说明本身，与 gpu/references.md 第 19 行逐字一致，非表行，parser 忽略）——沿 gpu QA 全绿先例。
+- 全文唯一 `\|` 在写入规则第 19 行（禁竖线规则说明本身，规则实质与 gpu 一致（cluster 格式括注含 gpu/：cluster「沿 gpu/inference 格式」vs gpu「沿 inference 格式」），非表行，parser 忽略）——沿 gpu QA 全绿先例。
 - refsMin:50 地板：102 ≥ 50 ✓（build-content 对 refCount<refsMin 抛错，空骨架不可过；gpu W0 种 59 先例）。
 
 ## 7. 产出与合规
