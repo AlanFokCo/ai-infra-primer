@@ -45,7 +45,7 @@ fleet 容量-成本全链（章脊 C_cap = 192 GPU = 24 节点 × 8）
         v
   [§6] USD/M = c_fix / (u_GPU · Tdot_cap) ∝ 1/u_GPU
         |        满载 0.04881 vs 租金 0.0578
-        +--> break-even u：纯 GPU 0.7742 / fleet 含 overhead 0.8446
+        +--> break-even u_GPU：纯 GPU 0.7742 / fleet 含 overhead 0.8446
         +--> 采购窗口 k_hit − t_lead = 3.224 − 3 = 0.224 月 ≈ 6.7 天
 ```
 
@@ -241,7 +241,7 @@ $$
 u_{\mathrm{be}}^{\mathrm{fleet}}=\frac{u_{\mathrm{eff}}}{u_P}\cdot\frac{C_{\mathrm{cap}}}{C_{\mathrm{online}}}=0.7742\times 1.0909=0.8446 \qquad (10)
 $$
 
-**两条路线对账**（交叉验算）：从 USD/M 侧反解， $`c_{\mathrm{fix}}/(u\cdot\dot{T}_{\mathrm{cap}})=0.0577917`$ 得 $u=297.3041/(0.0577917\times 6090.836)=0.8446$ ，与式 (10) 闭合（精确口径下差 $\lt 10^{-15}$ ）。**读数**：自建须把利用率推到 **84.5% 以上**才比教学租金 2 USD/GPU-hour 划算；只算在线池自身则是 77.4%。备机与 headroom 把门槛抬高 7 个百分点——**可靠性冗余不是免费的，它直接进 break-even**。
+**两条路线对账**（交叉验算）：从 USD/M 侧反解， $`c_{\mathrm{fix}}/(u_{\mathrm{GPU}}\cdot\dot{T}_{\mathrm{cap}})=0.0577917`$ 得 $u_{\mathrm{GPU}}=297.3041/(0.0577917\times 6090.836)=0.8446$ ，与式 (10) 闭合（精确口径下差 $\lt 10^{-15}$ ）。**读数**：自建须把利用率推到 **84.5% 以上**才比教学租金 2 USD/GPU-hour 划算；只算在线池自身则是 77.4%。备机与 headroom 把门槛抬高 7 个百分点——**可靠性冗余不是免费的，它直接进 break-even**。
 
 | $u_{\mathrm{GPU}}$ | 自建有效单价（USD/GPU-h，fleet 口径） | 自建 USD/M | 对照租金 2 / 0.0578 | 年成本差（自建 − 租用，USD） |
 | --- | --- | --- | --- | --- |
@@ -251,7 +251,7 @@ $$
 | **0.8446** | **2.0000** | **0.05779** | **break-even** | ≈ 0（+43） |
 | 0.95 | 1.7781 | 0.05138 | 自建便宜 | −324,960 |
 
-（年成本差 = 自建 2604384 − 租用；**租用按在线 176 GPU 按需计** $176\times 2\times 8760\times u$ ——租用不为备机与 headroom 付费，这正是 fleet 口径 break-even 高于纯 GPU 口径的原因。教学价，非市场报价。）
+（年成本差 = 自建 2604384 − 租用；**租用按在线 176 GPU 按需计** $176\times 2\times 8760\times u_{\mathrm{GPU}}$ ——租用不为备机与 headroom 付费，这正是 fleet 口径 break-even 高于纯 GPU 口径的原因。教学价，非市场报价。）
 
 **提利用率的杠杆**（recap 兄弟章，不重推其账）：
 

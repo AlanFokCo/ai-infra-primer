@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { rewriteLinks } from '../scripts/lib/links.mjs';
 
 const chapter = (p) => readFileSync(new URL(`../../models/${p}`, import.meta.url), 'utf8');
-const ctx = { base: '/ai-infra-primer', partDir: '02-transformer-anatomy' };
+const ctx = { base: '/ai-infra-primer', partDir: '02-transformer-anatomy', dim: 'models' };
 
 test('../references.md 重写到站内文献页', () => {
   const src = '（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762）';

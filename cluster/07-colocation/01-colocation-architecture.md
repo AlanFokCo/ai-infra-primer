@@ -89,7 +89,7 @@ spec:
 
 reclaim 到底能超卖多少，才不会把在线拖垮？先给界：**可超卖量 = 在线 request 减去在线（预测）用量，再乘一个安全系数**——这是守恒结论，不是经验值。路线（3 步）：先定义在线用量与闲置，再推闲置如何变成离线可调度量，最后给安全系数与阈值上限。关键一步是「request 是预留、usage 是实占」，两者之差才是可超卖的闲置。
 
-### 4.1 简化账：(1−u)×C_cap×安全系数
+### 4.1 简化账：(1−u_CPU)×C_cap×安全系数
 
 设在线 request 容量 $C_{\mathrm{cap}}$ （CPU 实例：在线 CPU request 之和）、在线利用率 $u_{\mathrm{CPU}}$ （usage/request），则在线实占 $u_{\mathrm{CPU}} C_{\mathrm{cap}}$ ，闲置 $(1-u_{\mathrm{CPU}}) C_{\mathrm{cap}}$ 。乘安全系数 $s_{\mathrm{safe}}$ 折扣后：
 

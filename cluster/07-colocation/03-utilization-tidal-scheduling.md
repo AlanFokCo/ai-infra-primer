@@ -152,7 +152,7 @@ reclaim 出来的资源给谁？recap 7.1（不重推）：Koordinator reclaim =
 | workload 特征 | 抢占成本 | 适配资源层 | 理由 |
 | --- | --- | --- | --- |
 | 频繁 checkpoint、可续训 | 低（丢失 ≤ 存档间隔的一半） | batch（短期 reclaim） | 被收回只丢少量进度 |
-| 长 checkpoint 间隔、重启贵 | 高 | mid（长期预测）或不超卖 | 频繁被抢占会反复丢大量进度 |
+| 长 checkpoint 间隔、重启贵 | 高 | mid（长期预测）或不超卖 | 频繁被抢占会反复丢进度，每次平均丢半个存档间隔（均匀位置假设，recap training 7.4），间隔越长单次损失越大 |
 | 无状态、可重跑 | 极低 | batch / free | 重跑即可，无进度损失 |
 | 在线 SLO 敏感 | 不可抢占 | prod（独占） | 不参与 reclaim |
 
