@@ -38,7 +38,7 @@ $$
 T^{\ast} = \sqrt{2\thinspace \delta\cdot\mathrm{MTBF}} \qquad (3)
 $$
 
-**符号**： $\delta$ = 单次存档 GPU 停顿、 $R$ = 重启成本、 $\mathrm{MTBF}$ = 平均故障间隔（herd 54 天 466 次中断 ⇒ 约 $10^{4}$ s）。式 (2) 第一项是存档开销、第二项是故障损失（均匀故障位置下平均丢失 $T/2$ 工作 + 重启 $R$ ）；式 (3) 是对 $T$ 求导的极小点， $R$ 只抬总损失、不进最优条件。代入两组 $\delta$ （training 7.4 §6 表口径）：
+**符号**： $\delta$ = 单次存档 GPU 停顿、 $R$ = 重启成本、 $\mathrm{MTBF}$ = 平均故障间隔（herd 54 天 466 次中断 ⇒ 约 $10^{4}$ s）。**翻译注**（spec §4.3）：recap 式 (2)(3) 沿 training 7.4 记号 $T$ = checkpoint 间隔，与本章 $\tau_{\mathrm{ckpt}}$ 同物；本章新推导一律用 $\tau_{\mathrm{ckpt}}$ ， $T$ 专归序列长。式 (2) 第一项是存档开销、第二项是故障损失（均匀故障位置下平均丢失 $T/2$ 工作 + 重启 $R$ ）；式 (3) 是对 $T$ 求导的极小点， $R$ 只抬总损失、不进最优条件。代入两组 $\delta$ （training 7.4 §6 表口径）：
 
 | 模式 | $\delta$ | $T^{\ast}$ | 单作业带宽需求 $B_{\mathrm{ckpt}}/T^{\ast}$ |
 | --- | --- | --- | --- |
@@ -129,7 +129,7 @@ $$
 
 staging buffer 的容量账（编排约束）：每节点 8 卡 × 0.35 GB = 2.8 GB pinned 缓冲；若要流水两份存档（双缓冲）则需 5.6 GB。pinned 内存页锁定不可换出，是稀缺资源——编排必须为 staging 预留主机内存预算，否则 `async_save` 因缓冲不足退化为阻塞（§5 争用反馈）。
 
-缓冲的 NUMA 亲和是另一条平台纪律（recap gpu 7.2 NUMA min 账 / cluster 1.3，不重推）：staging buffer 应绑到 GPU 本地 NUMA node。若缓冲落在远端 socket，D2H 要跨 socket 互连，有效带宽取「PCIe 与跨 socket 互连的较小者」——gpu 7.2 的结论是跨 socket 只剩本地的约六成。平台侧把这条纪律变成机器强制：Topology Manager 的 single-numa-node 策略（cluster 1.3）保证 GPU 与 staging 缓冲同 NUMA，否则 admission 失败。所以 $\delta_0$ 的 7 ms 下界有个隐含前提——缓冲本地绑定；编排没绑对，D2H 这一段就悄悄变慢。
+缓冲的 NUMA 亲和是另一条平台纪律（recap gpu 7.2 NUMA min 账 / cluster 1.3，不重推）：staging buffer 应绑到 GPU 本地 NUMA node。若缓冲落在远端 socket，D2H 要跨 socket 互连，有效带宽取「PCIe 与跨 socket 互连的较小者」（NUMA min 账，gpu 7.2 机制）；本书教学例（跨 socket 互连 40 GB/s vs PCIe Gen5 64 GB/s）下跨 socket 只剩本地的 62.5%（ $40/64$ ，教学值，非 gpu 7.2 披露结论）。平台侧把这条纪律变成机器强制：Topology Manager 的 single-numa-node 策略（cluster 1.3）保证 GPU 与 staging 缓冲同 NUMA，否则 admission 失败。所以 $\delta_0$ 的 7 ms 下界有个隐含前提——缓冲本地绑定；编排没绑对，D2H 这一段就悄悄变慢。
 
 ## 5. 并发 I/O 争用窗口与可持续性
 

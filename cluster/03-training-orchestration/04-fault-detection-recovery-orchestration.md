@@ -4,7 +4,7 @@
 
 ## 1. 三个问题与本章口径
 
-先回答一个更基本的问题：gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺什么？缺「谁去做」。诊断结论是一张处置建议表，但机群上没有人照着表手动操作——16384 卡的 fleet 每天产生数以万计的健康事件，靠人读 dmesg 再敲 kubectl 不可能。平台增量是把「信号 → 决策 → 执行 → 回服务」做成自动流水线，并算清这条流水线每环多快、备多少资源才接得住。
+先回答一个更基本的问题：gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺什么？缺「谁去做」。诊断结论是一张处置建议表，但机群上没有人照着表手动操作——NVSentinel 最大部署（>1,100 节点 / 约 40,000 GPU）每月处理数千万健康事件（官方披露，约合百万级/日），靠人读 dmesg 再敲 kubectl 不可能。平台增量是把「信号 → 决策 → 执行 → 回服务」做成自动流水线，并算清这条流水线每环多快、备多少资源才接得住。
 
 本章三个问题：
 
@@ -102,7 +102,7 @@ fault remediation ── drain 后建 maintenance CR：GPUReset（秒级）或 r
 
 **GPU health monitor**：经 DCGM 监控，poll 默认 15s（`gpu-health-monitor.dcgm.pollIntervalSeconds`）；health watches 覆盖 Memory（SBE/DBE ECC）/ Thermal / PCIe replay / Power / InfoROM / NVLink。**fatal 判据逐字**：「A health event is fatal when the recommended action for its DCGM error code is not NONE」——这正好接 gpu 11.3 的 XID 154 五档：action ≠ None 即 fatal，触发隔离。incident suppression 抑制重复事件，probe watchdog（GpuDcgmUnresponsive）兜底 DCGM 自身卡死；DCGM 3.x 支持已移除。
 
-**cordon 的 CEL + 熔断**：fault quarantine 用 CEL（Common Expression Language）规则判哪些事件触发 cordon（节点标记不可调度）。熔断防大规模误隔离——若短时间内大量节点报同一事件，更可能是监控侧故障（如 DCGM 集体异常）而非硬件洪水，熔断暂停隔离、避免把健康 fleet 一次性 cordon 光。这是「信号→动作」流水线的安全阀：单点故障隔离是收益，相关性误报隔离是灾难，熔断区分两者。
+**cordon 的 CEL + 熔断**：fault quarantine 用 CEL（Common Expression Language）规则判哪些事件触发 cordon（节点标记不可调度）。熔断防大规模误隔离——官方阈值（README 逐字）：**5 分钟窗口内被 cordon 的节点数达节点总数的 50% 即跳闸**；跳闸后暂停所有事件处理（含对已恢复节点的 uncordon）。机制理由：若短时间内大比例节点报同一事件，更可能是监控侧故障（如 DCGM 集体异常）而非硬件洪水，熔断避免把健康 fleet 一次性 cordon 光。这是「信号→动作」流水线的安全阀：单点故障隔离是收益，相关性误报隔离是灾难，熔断区分两者。
 
 **drain 按 namespace 驱逐模式**：node drainer 支持 immediate（立即驱逐）/ allow-completion（等负载完成）/ delete-after-timeout（超时后删）。训练作业 namespace 可配 allow-completion——给 checkpoint 留窗口，避免「存档写到一半被驱逐」丢工作（接 3.3 §5：drain 前未完成 upload = 丢档）。编排时序应是「触发 checkpoint → 等 upload_completion → drain」，或直接用 allow-completion 让训练框架收尾。
 
@@ -133,9 +133,9 @@ $$
 | 1 | 4 | 4 | $P(n_{\mathrm{occ}}>6)=11.1\text{％}$ | 2.1％ | 0.28％ |
 | 2 | 4 | 8 | — | — | 18.4％ |
 
-读法： $\Lambda=1$/h、 $T_{\mathrm{repair}}=4$ h 时期望占用 4 台，备 6 台仍有 11% 概率不够用，备 10 台才把缺口概率压到 0.28%。 $\Lambda$ 翻倍到 2/h，期望占用 8 台，备 10 台缺口概率回升到 18.4%——**备机数必须随 drainage 率与修复时间线性扩**，不是固定百分比。margin 的本质是买 Poisson 尾的保险：期望是均值，SLO 要的是分位数。
+读法： $\Lambda=1$/h、 $T_{\mathrm{repair}}=4$ h 时期望占用 4 台，备 6 台仍有 11% 概率不够用，备 10 台才把缺口概率压到 0.28%。 $\Lambda$ 翻倍到 2/h，期望占用 8 台，备 10 台缺口概率回升到 18.4%——**备机期望占用随 drainage 率与修复时间线性扩**（ $E=\Lambda T_{\mathrm{repair}}$ ），不是固定百分比。但口径要分清：期望线性，SLO 要的分位数却不然。Poisson( $\mu$ ) 的高分位数渐近 $\mu + z\sqrt{\mu}$ （ $z$ 为目标置信度对应的标准正态分位数），故安全余量 $z\sqrt{\Lambda T_{\mathrm{repair}}}$ 随 $\sqrt{\Lambda}$ 增长、而非随 $\Lambda$ 线性。margin 的本质是买 Poisson 尾的保险：期望是均值（线性），SLO 分位数含 $z\sqrt{\Lambda}$ 量级的渐近余量。
 
-备机状态管理：hot spare（驱动已载、镜像预拉、DCGM 健康、随时可调度）的 $R_{\mathrm{replace}}$ 约等于调度 + 容器启动（秒到分钟）；cold spare（关机/未供给）另加 provisioning（分钟到 tens of minutes）。备机自身可能有潜伏故障——所以 periodic diag + preflight 准入（§4）保证备机健康，否则「顶上的备机也是坏的」会二次重启。K8S 编排：备机池 = 标签节点池 + 专用 taint（仅故障替换时 tolerate），或低优离线混部（平时跑 offline、故障时 reclaim，→ 7.3 潮汐）；Cluster Autoscaler / Karpenter 负责 provisioning。
+备机状态管理：hot spare（驱动已载、镜像预拉、DCGM 健康、随时可调度）的 $R_{\mathrm{replace}}$ 约等于调度 + 容器启动（秒到分钟）；cold spare（关机/未供给）另加 provisioning（分钟到数十分钟）。备机自身可能有潜伏故障——所以 periodic diag + preflight 准入（§4）保证备机健康，否则「顶上的备机也是坏的」会二次重启。K8S 编排：备机池 = 标签节点池 + 专用 taint（仅故障替换时 tolerate），或低优离线混部（平时跑 offline、故障时 reclaim，→ 7.3 潮汐）；Cluster Autoscaler / Karpenter 负责 provisioning。
 
 ## 6. Straggler 平台动作
 
@@ -199,7 +199,7 @@ R 项约 2.95%、丢失工作项约 0.39%，比值 $2R/T^{\ast} \approx 7.6$ 。
 
 口径注：Unicron 的 recompute 15 min 是丢失工作重算（ $T/2$ ），不属纯 $R$ ；人工路径的「检测 30 min」远大于自动 poll 的秒级——这正是自动化把 $R_{\mathrm{detect}}$ 从分钟压到秒的价值。Llama3 的自动化率（[A]）：466 次中断仅 3 次人工， $(466-3)/466 \approx 99.4\text{％}$ 自动处理——与 MegaScale >90% 自动恢复同口径互证。
 
-goodput vs MFU 辨析（r3 §4.6 口径）：MegaScale/Llama3/ByteCheckpoint 的 effective training time / ETTR 是集群级 goodput（有用训练时间/总时间，即 $G$ ）；MFU（55.2% / 38–43%）是算力利用率（实际 FLOPs / 峰值 FLOPs，定义 recap training 4.4 §5）。两者不同维度：MFU 高但频繁重启，goodput 仍低；goodput 高要求 $R$ 小、中断少。fleet goodput 的聚合（多作业、相关故障、fault domain）→ 8.2，本章只交付单作业 $R$ 分解与 $G$ 的指针。
+goodput vs MFU 辨析（MegaScale [B] §6.3 effective training time 定义；MFU 定义 recap training 4.4 §5）：MegaScale/Llama3/ByteCheckpoint 的 effective training time / ETTR 是集群级 goodput（有用训练时间/总时间，即 $G$ ）；MFU（55.2% / 38–43%）是算力利用率（实际 FLOPs / 峰值 FLOPs，定义 recap training 4.4 §5）。两者不同维度：MFU 高但频繁重启，goodput 仍低；goodput 高要求 $R$ 小、中断少。fleet goodput 的聚合（多作业、相关故障、fault domain）→ 8.2，本章只交付单作业 $R$ 分解与 $G$ 的指针。
 
 ## 总结
 
