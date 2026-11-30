@@ -143,9 +143,9 @@ function cacheHierarchy() {
   body.push(cap(580, 304, '（一份）', { size: 9.5 }));
 
   body.push(cap(40, 362, '左侧下行 = miss 路径（L1 miss 按 sector 32 B 粒度向下取数）', { size: 9 }));
-  body.push(cap(52, 380, '片上比值（per-SM 同口径）：register : shared : HBM 份额 = 4055 : 253 : 25.4 ≈ 160 : 10 : 1', { mono: true, size: 10 }));
+  body.push(cap(52, 380, '片上比值（均按每 SM 计算）：register : shared : HBM 份额 = 4055 : 253 : 25.4 ≈ 160 : 10 : 1', { mono: true, size: 10 }));
   body.push(cap(52, 398, '归一化：私有层 ×132 得芯片聚合（register ≈535 TB/s）；共享层 ÷132 得每 SM 份额 —— 混比差 132×', { size: 10 }));
-  body.push(cap(52, 416, 'kernel 主线：把工作集沿金字塔往上搬 —— tiling 搬进 shared/register（4.3）、persisting 留在 L2（§5）', { size: 10 }));
+  body.push(cap(52, 416, 'kernel 优化的主线：把工作集沿金字塔往上搬 —— tiling 搬进 shared/register（4.3）、persisting 留在 L2（§5）', { size: 10 }));
 
   return scene(720, 432, body, { label: '内存层级金字塔：register、shared、L1、L2、HBM 五层容量递增延迟递增，miss 按 sector 粒度下行，私有层与共享层作用域括注' }).svg();
 }
@@ -157,7 +157,7 @@ function amat() {
   const UID = 'g2c';
   const body = [];
 
-  body.push(cap(36, 24, 'AMAT = 三类互斥命中概率 × 各层全程延迟的凸组合（h₁ = 0.5、h₂ = 0.5 示例；load-to-use 口径）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, 'AMAT = 三类互斥命中概率 × 各层全程延迟的凸组合（h₁ = 0.5、h₂ = 0.5 示例；按 load-to-use 计）', { size: 12, color: 'var(--ink-soft)' }));
 
   const rows = [
     ['weight 0.5', 'L1 hit：h₁ = 0.5 × t_L1 40.7', 20.35, '= 20.35', 'warm'],
@@ -212,7 +212,7 @@ function lineSector() {
   body.push(cap(518, 140, '32 线程 × 4 B 连续 → 覆盖 4 sector', { size: 9, anchor: 'middle' }));
   body.push(`<rect class="dia-bar dia-bar-ink" x="430" y="146" width="176" height="16" rx="3"/>`);
   for (let i = 0; i < 32; i++) body.push(`<line class="dia-edge" x1="${433 + i * 5.4}" y1="148" x2="${433 + i * 5.4}" y2="160" stroke="var(--paper-raised)"/>`);
-  body.push(cap(518, 176, 'η = 128/128 = 1（recap 1.4 s_warp = 4）', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(518, 176, 'η = 128/128 = 1（即 1.4 的 s_warp = 4）', { mono: true, size: 9, anchor: 'middle' }));
 
   // 散乱：每线程隔 128 B → 32 sector
   body.push(cap(52, 212, '全散乱', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
@@ -234,8 +234,8 @@ function lineSector() {
   body.push(`<rect class="dia-bar dia-bar-seal" x="250" y="300" width="50.3" height="14" rx="3"/>`);
   body.push(cap(310, 311, 'GB/s = 3352/8 —— 标称带宽没变，有用带宽掉到 1/8', { size: 9.5 }));
 
-  body.push(cap(52, 340, '坑：流量按 line 数或地址跨度算会高估散乱流量 4×（只触及 1 个 sector 的 line 不搬整条）', { size: 10, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 358, 'sector 口径也解释 1.4 式 (2)：HBM 队列按 sector 服务（服务率除 32 B），不按 line、不按字节', { size: 10 }));
+  body.push(cap(52, 340, '注意：流量按 line 数或地址跨度算会高估散乱流量 4×（只触及 1 个 sector 的 line 不搬整条）', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 358, 'sector 粒度也解释 1.4 式 (2)：HBM 队列按 sector 服务（服务率除 32 B），不按 line、不按字节', { size: 10 }));
 
   return scene(720, 374, body, { label: 'cache line 128 B 含 4 个 32 B sector；coalesced load 覆盖 4 sector 全有用，散乱 load 触及 32 sector 只有八分之一有用，有效带宽 419 GB/s' }).svg();
 }
