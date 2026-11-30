@@ -38,3 +38,17 @@ test('证据等级集合', () => {
 test('H1 不合规抛错', () => {
   assert.throws(() => parseChapter('# 没有编号的标题\n', 'models/x/y.md'), /H1 不符合/);
 });
+
+import { readdirSync } from 'node:fs';
+const dims = ['models', 'training', 'inference', 'gpu', 'cluster'];
+const chapterFiles = () => dims.flatMap(d =>
+  readdirSync(new URL(`../../${d}/`, import.meta.url), { recursive: true })
+    .filter(p => p.endsWith('.md') && !p.endsWith('README.md') && !p.endsWith('references.md'))
+    .map(p => `${d}/${p}`));
+test('每章 metadata 恰好 3 段（防多余 | 静默截断）', () => {
+  for (const rel of chapterFiles()) {
+    const src = readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+    const meta = parseChapter(src, rel);
+    assert.equal(meta.metaLine.raw.split('|').length, 3, `${rel} metadata 字段数 ≠ 3`);
+  }
+});
