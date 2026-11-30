@@ -2,11 +2,11 @@
 
 > 音频进模型之前只有两种形态：连续谱特征（log-mel，100 fps 量级）和离散 token（semantic / acoustic 两类）。本章把两条线的公式与参数账一次结清——先推 STFT/mel 特征链，再拆 HuBERT 系 semantic token 与 SoundStream 到 X-codec2 六家 neural codec；末尾的 codec 六家对照表（fps / $n_q$ / $K$ / bitrate）是 Part 10 其余三章的公共底座 | 前置：1.1（CE/NLL）、2.4（KV cache 账）、3.1（masked prediction/MLM）、6.2（InfoNCE 式 (2)-(5)）、6.3（VQ/RVQ 式 (20)(21)、离散 vs 连续选择表 §7.4）、8.1（VLM connector 同构） | 锚点：facebookresearch/encodec [A]、kyutai-labs/moshi（Mimi 实现 moshi/moshi/models/compression.py）[A]、descriptinc/descript-audio-codec [A]、facebookresearch/fairseq（HuBERT：examples/hubert）[A]、kyutai/mimi config [A]；SoundStream [B]、w2v-BERT [B]
 
-记号约定（本 Part 统一）：波形记 $x[n]$（离散时间采样，采样率 $f_s$）；STFT 谱记 $X[m, k]$， $m$ 是帧下标、 $k$ 是频点下标。**帧率 fps 与 token rate 是两个量**：fps = codec/encoder 每秒帧数；token rate = fps × 每秒并发的 codebook 数，例如 Mimi 的 $8 \times 12.5 = 100$ tok/s。RVQ 记号沿用 6.3： $r_1 = z$， $e_i = Q_i(r_i)$， $r_{i+1} = r_i - e_i$；codebook 数记 $n_q$、大小记 $K$。
+记号约定（本 Part 统一）：波形记 $x[n]$（离散时间采样，采样率 $f_s$）；STFT 谱记 $X[m, k]$， $m$ 是帧下标、 $k$ 是频点下标。**帧率 fps 与 token rate 是两个量**：fps = codec/encoder 每秒帧数；token rate = fps × 每秒并发的 codebook 数，例如 Mimi 的 $8 \times 12.5 = 100$ tok/s。RVQ 记号沿用 6.3： $r_1 = z$， $e_i = Q_i(r_i)$， $r_{i+1} = r_i - e_i$；codebook 数记 $n_q$、大小记 $K$。本章口径：特征侧一律按 100 fps log-mel（16 kHz、25 ms 窗、10 ms hop、80 通道，即 Whisper 档）举例；六家 codec 的 fps、码本数、码率各不相同，它们本身就是对照对象，逐节给数不构成口径切换。
 
 ## 1. 数字音频：采样率三档与 Nyquist 账
 
-一段连续声波要进计算机，第一步是均匀采样成序列 $x[n]$。采样率 $f_s$ 决定可表示的频率上限（Nyquist）：
+声波怎么变成模型能处理的序列？第一步是均匀采样成 $x[n]$。采样率 $f_s$ 决定可表示的频率上限（Nyquist）：
 
 $$f_{\max} = f_s / 2 \qquad (1)$$
 
@@ -42,7 +42,7 @@ STFT 的 $N/2 + 1$ 个频点在线性频率轴上等间距，这与听感的非�
 
 $$m = 2595 \log_{10}\left(1 + \frac{f}{700}\right) \qquad (4)$$
 
-另一套是 Slaney 式，差异在分段形式与归一化，此处不展开推导。mel filterbank 是一组三角滤波器：在 mel 轴上等距排布，换算回 Hz 轴后低频密、高频疏。写成矩阵 $M \in \mathbb{R}^{K \times (N/2 + 1)}$（ $K$ = mel 通道数），作用在功率谱上，再加 log：
+代入实例：1000 Hz 映到约 1000 mel（2595 × log10(1 + 1000/700) ≈ 1000）；1 kHz 以下该刻度近似线性，以上转为对数压缩。另一套是 Slaney 式，差异在分段形式与归一化，此处不展开推导。mel filterbank 是一组三角滤波器：在 mel 轴上等距排布，换算回 Hz 轴后低频密、高频疏。写成矩阵 $M \in \mathbb{R}^{K \times (N/2 + 1)}$（ $K$ = mel 通道数），作用在功率谱上，再加 log：
 
 $$S_{\text{mel}}[m, :] = \log\left(M \cdot |X[m, :]|^2\right) \qquad (5)$$
 
@@ -64,7 +64,7 @@ $$S_{\text{mel}}[m, :] = \log\left(M \cdot |X[m, :]|^2\right) \qquad (5)$$
 
 ## 3. Semantic tokens：自监督表征的离散化
 
-连续特征之外还有第二条路：把语音变成离散 id 序列，直接复用文本侧的 softmax 词表机制（1.1 的 CE 框架原样生效）。semantic token 路线的目标不是压缩重建，而是回答一个问题——「这段语音说了什么？」——把答案抽成离散标签。波形细节、音色、信道噪声在这条路线里都是要抹掉的干扰项。
+能不能让语音直接复用文本侧的 softmax 词表机制？这是连续特征之外的第二条路：把语音变成离散 id 序列，文本侧的整套框架原样生效（1.1 的 CE 框架）。semantic token 路线的目标不是压缩重建，而是回答一个问题——「这段语音说了什么？」——把答案抽成离散标签。波形细节、音色、信道噪声在这条路线里都是要抹掉的干扰项。
 
 ### 3.1 HuBERT：k-means 教师 + masked prediction 迭代
 
@@ -115,7 +115,11 @@ SoundStream（[Zeghidour et al., 2021](../references.md)，arXiv:2107.03312，[B
 
 $$8 \times \log_2 1024 \times 75 = 8 \times 10 \times 75 = 6000 \text{ bps} = 6 \text{ kbps} \qquad (8)$$
 
-可变码率靠 quantizer dropout 训练：训练时随机丢弃部分量化器级，推理时按预算选级数，覆盖 3–18 kbps。机制上读得通：随机丢级，等价于同时在所有前缀截断档上训练同一组码本。第 $i$ 级学到的是「前 $i-1$ 级残差」的条件分布，任意前 $m$ 级截取都是训练时见过的配置——码率伸缩因此不需要重训，这是 RVQ 分级结构白送的性质（6.3 §5）。论文还有一个对照结论：3 kbps 的 SoundStream 优于 12 kbps 的 Opus、逼近 9.6 kbps 的 EVS。这是 neural codec 相对传统信号处理 codec 的代差证据。
+可变码率靠 quantizer dropout 训练：训练时随机丢弃部分量化器级，推理时按预算选级数，覆盖 3–18 kbps。
+
+**命题**（前缀截断免重训）：经 quantizer dropout 训练的 RVQ，任意前若干级的截取都是训练时见过的配置，所以码率伸缩不需要重训。**证明要点**：随机丢级，等价于同时在所有前缀截断档上联合训练同一组码本；第 $i$ 级学到的是「前 $i-1$ 级残差」的条件分布，任意前 $m$ 级截取都落在训练分布内。这是 RVQ 分级结构白送的性质（6.3 §5），逐档复算见练习 1。
+
+论文还有一个对照结论：3 kbps 的 SoundStream 优于 12 kbps 的 Opus、逼近 9.6 kbps 的 EVS。这是 neural codec 相对传统信号处理 codec 的代差证据。
 
 ### 4.2 EnCodec：挡位账与 multi-scale STFT 判别器
 
@@ -175,11 +179,17 @@ WavTokenizer（[Ji et al., 2024](../references.md)，arXiv:2408.16532，[A]）�
 
 ### 5.3 X-codec2：语义-声学统一单码本
 
-X-codec2 出自 Llasa 论文（[Ye et al., 2025](../references.md)，arXiv:2502.04128，[A]。注意：该 ID 的论文标题是 *Llasa*，X-codec2 是其中提出的 speech tokenizer，引用时勿张冠李戴）。它延续 X-codec 的思路，把语义与声学特征融合进同一个码本（原文：「fuse these semantic and acoustic features into a unified codebook」）——§3 与 §4 两条路线在同一个码本里合流。配置：16 kHz，总下采样比 320，帧率 $16000 / 320 = 50$ fps，单码本 $K = 65536$（16 bit）：
+X-codec2 出自 Llasa 论文（[Ye et al., 2025](../references.md)，arXiv:2502.04128，[A]）。
+
+> **坑**：该 arXiv 条目的论文标题是 *Llasa*，X-codec2 只是其中提出的 speech tokenizer——引用时把标题写成 X-codec2，即张冠李戴。
+
+它延续 X-codec 的思路，把语义与声学特征融合进同一个码本（原文：「fuse these semantic and acoustic features into a unified codebook」）——§3 与 §4 两条路线在同一个码本里合流。配置：16 kHz，总下采样比 320，帧率 $16000 / 320 = 50$ fps，单码本 $K = 65536$（16 bit）：
 
 $$1 \times 16 \times 50 = 800 \text{ bps} = 0.8 \text{ kbps} \qquad (14)$$
 
 ## 6. 对照与选择：六家 codec、两类 token、进 LM 的形态
+
+六家 codec 怎么比、两类 token 怎么选？先把参数摆进同一张表，再给选择规则。
 
 ### 6.1 六家 neural codec 对照表
 
@@ -232,10 +242,10 @@ $$1 \times 16 \times 50 = 800 \text{ bps} = 0.8 \text{ kbps} \qquad (14)$$
 
 ## 练习
 
-1.（计算）bitrate 账逐项复算。(a) 用式 (7) 复算 §6.1 表六家的 bitrate 列，验证与原文值/现推值一致；(b) SoundStream 的 3–18 kbps 可变范围在 $K = 1024$、75 fps 下对应 $n_q$ 的取值范围；(c) EnCodec 五挡 1.5/3/6/12/24 kbps 各对应的码本数；(d) 若 Mimi 把码本从 2048 加到 4096、其余不动，bitrate 与 token rate 各变为多少（注意区分两者）。
-2.（计算）STFT 特征账。44.1 kHz 音乐、40 ms 窗、20 ms hop：(a) $N_w$、 $H$、帧率、 $\Delta f$ 各是多少；(b) 1 分钟音频的 log-mel 序列多长；(c) 同一段音频过 DAC（86 fps、 $n_q = 9$），LM 侧每秒要建模多少 token，与 (b) 的帧率口径对比。
-3.（推导）时频不确定性。从 $\Delta f \sim f_s / N_w$ 与窗持续 $N_w / f_s$ 出发：(a) 说明为什么 16 kHz 下要 5 Hz 频率分辨率就必须放弃 10 ms 级时间分辨率（给出所需窗长）；(b) 算式 (9) 的 5 个窗长 [2048, 1024, 512, 256, 128] 在 24 kHz 下各自的 $\Delta f$ 与 $\Delta t$ 量级，说明多分辨率判别各盯什么现象。
-4.（分析）token 形态选择。给定三个任务——(i) ASR 前端特征、(ii) 零样本 TTS 音色克隆的表征、(iii) 全双工 speech LM 的生成单元——从 §6.2 对照表的维度逐项论证各应选哪类 token，并指出每种选择放弃了什么。
+1.（计算 · [20]）bitrate 账逐项复算。先写出每家 bitrate 的量级预测再动手。(a) 用式 (7) 复算 §6.1 表六家的 bitrate 列，验证与原文值/现推值一致；(b) SoundStream 的 3–18 kbps 可变范围在 $K = 1024$、75 fps 下对应 $n_q$ 的取值范围；(c) EnCodec 五挡 1.5/3/6/12/24 kbps 各对应的码本数；(d) 若 Mimi 把码本从 2048 加到 4096、其余不动，bitrate 与 token rate 各变为多少（注意区分两者）。校验：(a) 各行与文中六家对照表逐格一致；(d) 的 token rate 等于码本数乘帧率，与 bitrate 只差一个每码 bit 数因子。
+2.（计算 · [20]）STFT 特征账。44.1 kHz 音乐、40 ms 窗、20 ms hop：(a) $N_w$、 $H$、帧率、 $\Delta f$ 各是多少；(b) 1 分钟音频的 log-mel 序列多长；(c) 同一段音频过 DAC（86 fps、 $n_q = 9$），LM 侧每秒要建模多少 token，与 (b) 的帧率口径对比。校验：(b) 的帧数应等于 (a) 帧率的 60 倍；(c) 的每秒 token 数应等于帧率乘码本数。
+3.（推导 · [20]）时频不确定性。从 $\Delta f \sim f_s / N_w$ 与窗持续 $N_w / f_s$ 出发：(a) 说明为什么 16 kHz 下要 5 Hz 频率分辨率就必须放弃 10 ms 级时间分辨率（给出所需窗长）；(b) 算式 (9) 的 5 个窗长 [2048, 1024, 512, 256, 128] 在 24 kHz 下各自的 $\Delta f$ 与 $\Delta t$ 量级，说明多分辨率判别各盯什么现象。校验：(b) 中每个窗长的 Δf 与 Δt 之积都应在 1 的量级。
+4.（分析 · [30]）token 形态选择。给定三个任务——(i) ASR 前端特征、(ii) 零样本 TTS 音色克隆的表征、(iii) 全双工 speech LM 的生成单元——从 §6.2 对照表的维度逐项论证各应选哪类 token，并指出每种选择放弃了什么。
 
 ## 参考
 

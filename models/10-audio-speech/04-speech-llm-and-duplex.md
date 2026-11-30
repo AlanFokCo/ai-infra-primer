@@ -2,7 +2,7 @@
 
 > 前三章把语音的「读、识、写」拆成了独立部件：codec 把波形变成可进 LM 的 token（10.1），CTC/RNN-T/AED 解决对齐（10.2），LM/FM 两条路线解决合成（10.3）。本章把部件装回一个系统。speech LLM 要同时回答三个问题：「怎么听进去」（encoder + adapter，同构 8.1）；「怎么说出来」（Thinker-Talker 双流、Moshi 的 multi-stream + RQ-Transformer 两级分解 + Inner Monologue——本章深拆的三个机制）；「对话延迟从哪来」（帧率 × 级数 × vocoder 的逐项预算账，~200 ms 档与秒级档的分界） | 前置：10.1（Mimi split-RVQ 式 (11)(12)、1.1 kbps 账式 (13)、fps vs token rate 约定）、10.2（LLM-based ASR 式 (23)、流式 chunk attention 式 (22)）、10.3（VALL-E 两阶段、FM decoder、BigVGAN）、8.1（connector 三自由度）、8.2（M-RoPE 三元组式 (14)-(17)）、2.4（KV cache 账式 (9)）、4.5（MTP）、7.5（FM） | 锚点：kyutai-labs/moshi（官方全栈，含 Mimi 与 RQ-Transformer 实现）[A]、QwenLM/Qwen2.5-Omni [A]、QwenLM/Qwen3-Omni [A]、zai-org/GLM-4-Voice（原 THUDM）[A]、MoonshotAI/Kimi-Audio [A]、stepfun-ai/Step-Audio [A]、ictnlp/LLaMA-Omni [A]；Moshi [A]、Qwen2.5-Omni [A]、Qwen3-Omni [A]、GLM-4-Voice [A]、AudioLM [B]、Kimi-Audio [A]、Step-Audio [A]、LLaMA-Omni [A]、Qwen2-Audio [A]、GPT-4o voice [C]
 
-记号（沿用本 Part 约定页并本章专用）：时间步 $s = 1..S$ 固定在 12.5 Hz 帧栅格上（帧长 $\Delta_f = 80$ ms，Mimi 口径）； $K = 8$ 为每帧音频 codebook 数。流（stream）用上标区分： $`a^{u}_{s,k}`$ = 用户流第 $s$ 帧第 $k$ 个码本， $`a^{m}_{s,k}`$ = 模型流， $w_s$ = 模型文本流（Inner Monologue）。一帧的全流 token 组记 $`\mathbf{x}_s`$； $`\mathbf{x}_{\lt s} = (\mathbf{x}_1, \ldots, \mathbf{x}_{s-1})`$。
+记号（沿用本 Part 约定页并本章专用）：时间步 $s = 1..S$ 固定在 12.5 Hz 帧栅格上（帧长 $\Delta_f = 80$ ms，Mimi 口径）； $K = 8$ 为每帧音频 codebook 数。流（stream）用上标区分： $`a^{u}_{s,k}`$ = 用户流第 $s$ 帧第 $k$ 个码本， $`a^{m}_{s,k}`$ = 模型流， $w_s$ = 模型文本流（Inner Monologue）。一帧的全流 token 组记 $`\mathbf{x}_s`$； $`\mathbf{x}_{\lt s} = (\mathbf{x}_1, \ldots, \mathbf{x}_{s-1})`$。本章口径：时间轴统一取 80 ms 帧栅格（Mimi 档），每帧 8 个音频码本；Qwen 系与 GLM-4-Voice 各自的帧率与码本配置在各自小节给出，属对照对象而非本章口径。
 
 ## 1. Speech 理解 LLM：encoder + adapter + LLM 的回收
 
@@ -14,7 +14,7 @@
 
 ## 2. 时间对齐：interleaved chunk 与 TMRoPE
 
-理解（听）与生成（说）装进同一个模型之后，多模态序列的组织从「图像段 + 文本段」变成「按物理时间交错的多条流」。这一节分两步：先给输入侧的时间对齐形式化，再给位置编码侧的正式解。
+「同时」怎么编码进模型？这需要序列组织与位置编码两侧各给一个答案。理解（听）与生成（说）装进同一个模型之后，多模态序列的组织从「图像段 + 文本段」变成「按物理时间交错的多条流」。这一节分两步：先给输入侧的时间对齐形式化，再给位置编码侧的正式解。
 
 **Interleaved chunk**。设音频帧率 $r_a$、视频帧率 $r_v$（文本在理解侧通常以 transcript 段落参与）。把物理时间轴切成区间 $I_k = [k\Delta,\ (k+1)\Delta)$，序列按区间分块交错排列：
 
@@ -26,7 +26,7 @@ $$\mathrm{seq} = \big[\ \underbrace{a_{k\Delta r_a : (k+1)\Delta r_a}}_{\text{au
 
 $$t = \left\lfloor \tau / \Delta_0 \right\rfloor \qquad (2)$$
 
-**符号**： $\tau$：该帧的物理时刻； $\Delta_0$：公共时间量子。音频帧与视频帧只要覆盖同一物理时段，就拿到相同的 $t$ 坐标； $(h, w)$ 两轴对音频/文本退化为随 $t$ 同步推进（8.2 的文本一致性推论原样成立：纯文本段 TMRoPE 与 1D RoPE 逐点相同）。
+**符号**： $\tau$：该帧的物理时刻； $\Delta_0$：公共时间量子。音频帧与视频帧只要覆盖同一物理时段，就拿到相同的 $t$ 坐标； $(h, w)$ 两轴对音频/文本退化为随 $t$ 同步推进（8.2 的文本一致性推论原样成立：纯文本段 TMRoPE 与 1D RoPE 逐点相同）。实例：取 80 ms 为时间量子，第 3 个音频帧（160 ms 处）的坐标为 2，落在同一物理时段的视频帧拿到同一坐标。
 
 由 8.2 式 (17) 的主命题直接读出推论：两个不同模态的 token（物理时刻 $\tau_1, \tau_2$）在 $t$ 轴频段上的相对旋转角正比于 $\lfloor \tau_1/\Delta_0 \rfloor - \lfloor \tau_2/\Delta_0 \rfloor$。**跨模态相对位置编码的是物理时间差，而不是序列里隔着多少个别的模态的 token**。M-RoPE 解决「一个位置系统装下三种模态」；TMRoPE 再进一步，解决「这个位置系统感知同步」。式 (1) 的块交错与式 (2) 的绝对时间轴，是同一个设计的序列侧与位置侧两半。
 
@@ -44,7 +44,9 @@ $$u_s = \big[\thinspace e(w_{\pi(s)}) \thinspace;\hspace{5mu} h^{\text{Thinker}}
 
 ### 3.2 vocoder 对照：block-wise DiT（2.5）vs Code2Wav（3）——一代之隔的 S1 陷阱
 
-两代 Omni 的输出链在 codec code 之后完全分叉，混淆即事实错误，逐字按原文锁定：
+两代 Omni 的输出链在 codec code 之后完全分叉，逐项按原文锁定：
+
+> **坑**：把上一代 Omni 的「block-wise DiT + BigVGAN 两级」与新一代的「Code2Wav 一级」混写，会产出事实错误的架构描述——两代的 vocoder 路径没有公共件。
 
 - **Qwen2.5-Omni**：codec code →「transformed into a mel-spectrogram using **Flow-Matching**」（**block-wise DiT**，图 4 的 sliding window block attention）→「followed by a modified **BigVGAN**」回波形。两级：FM 负责 code → mel（条件流匹配，机制 recap 7.5），BigVGAN 负责 mel → waveform（snake 抗混叠 vocoder，10.3 §BigVGAN）。流式能力来自 DiT 的块注意力：attention 被限制在滑窗块内，右上下文有界，可以按块出 mel 帧——代价是 FM 的多步采样与两级串联各压一段首包延迟。
 - **Qwen3-Omni**（[Xu et al., 2025b](../references.md)，arXiv:2509.17765，[A]；repo [QwenLM/Qwen3-Omni](../references.md)，[A]）：原文「the waveform stage (**Code2Wav**) **replaces block-wise DiT with a lightweight convolutional network (ConvNet)**」——codec code → 轻量因果 ConvNet 直接出波形，mel 中间态与 BigVGAN 第二级一并取消。配套两处：音频 code rate 收到 **12.5 Hz**（「the input and output audio code rates are reduced to 12.5 Hz」），「the output codec enabling **single-frame, immediate** speech synthesis」——因果 ConvNet 无右上下文，单个 80 ms 帧到达即可出声；Thinker-Talker 也升级为 MoE 形态（文本 119 语言）。
@@ -113,7 +115,7 @@ $$g_{s,0} = c_s, \qquad g_{s,j} = f_{\text{depth}}\big( c_s,\thinspace e_{s,0}, 
 
 $$P\big( w_s, a^{m}_{s,1:K} \mid \mathbf{x}_{\lt s} \big) \hspace{5mu}\longrightarrow\hspace{5mu} P\big( w_s \mid c_s \big) \prod_{k=1}^{K} P\big( a^{m}_{s,k} \mid c_s,\thinspace w_s,\thinspace a^{m}_{s,\lt k} \big) \qquad (7)$$
 
-**推导的两半要点**。帧内一半（式 (6) 右端）就是链式法则对固定深度序的逐字展开，**无近似**。跨帧的一半（ $`\mathbf{x}_{\lt s} \to c_s`$）才是近似：全部历史对当前帧的影响被强制流过单个向量 $c_s$。这是用「历史压缩成瓶颈向量」换「时间轴上每帧只走一步」的核心交易（练习 1 给信息论口径的表述）。
+**命题**（瓶颈交易）：这个两级分解的帧内一半精确、跨帧一半是近似。**证明要点**：帧内一半（式 (6) 右端）就是链式法则对固定深度序的逐字展开，**无近似**；跨帧的一半（ $`\mathbf{x}_{\lt s} \to c_s`$）才是近似——全部历史对当前帧的影响被强制流过单个向量 $c_s$。这是用「历史压缩成瓶颈向量」换「时间轴上每帧只走一步」的核心交易（练习 2 给信息论口径的表述）。
 
 ```
 RQ-Transformer 一帧的生成流（帧 s；c_s 由 §4.3 式 (5) 在帧 s-1 末备好）
@@ -167,6 +169,8 @@ $$w_s = \begin{cases} y_i, & s = \phi(i) \\ \varnothing, & \text{otherwise} \end
 
 ## 5. 分层与单流：AudioLM、GLM-4-Voice 与一段式系统
 
+「一帧多码」除了帧内深度还有什么解？本节给另外两条路：帧外分层与单码本删繁。
+
 ### 5.1 AudioLM：semantic → coarse → fine 的分层生成
 
 AudioLM（[Borsos et al., 2022](../references.md)，arXiv:2209.03143，[B]——Google 未开源，按论文拆）把音频生成分成三级自回归，原文：「first construct coarse **semantic tokens** from a model pre-trained with a self-supervised masked language modeling objective」（w2v-BERT 系，10.1 §3.2），再接 SoundStream 系声学 token 的 coarse → fine 两级：
@@ -199,6 +203,8 @@ $$\mathrm{seq} = \big[\thinspace t_{I_k},\ a_{k\Delta r_a : (k+1)\Delta r_a} \th
 
 ### 6.1 形式化：turn-taking 假设的有与无
 
+全双工与半双工在分布层面差在哪？先看半双工的形式化。
+
 **半双工（级联/turn-based）**。响应是对「已完成用户话语」的一次性条件生成：
 
 $$P\big( a^{m} \mid a^{u}_{\text{completed}} \big) \qquad (11)$$
@@ -222,7 +228,7 @@ $$P\big( a^{m} \mid a^{u}_{\text{completed}} \big) \qquad (11)$$
 
 理论 160 ms 的结构读法：第一帧（80 ms）用来攒齐一帧用户音频并完成编码，第二帧（80 ms）内完成 LM 两级推理与解码出声。2 帧 = 帧率选型的直接后果。这张表同时解释了为什么各家拼命压帧率：帧率砍半（如 25 Hz → 12.5 Hz），「攒帧」一项立省一整个帧长；而帧率一旦选定，LM 每帧的步数预算（RQ 的 $Q'$ 步、Qwen3 的单帧即时）就被 80 ms 锁死。
 
-半双工级联的对照账（同为教学估算）：端点检测（等用户说完的静音判据）300–700 ms + LLM TTFT 200–400 ms + TTS 首包 100–300 ms，合计**秒级**。逐段对照可见：差距的来源不是某个环节更慢，而是串行结构本身。级联把「等整句」重复了三次（ASR 等端点、TTS 等文本、播放等首包），全双工把等待压到一个帧栅格。工程含义反过来也成立：帧栅格之外的开销（网络、调度、缓冲）在 200 ms 预算里已占可感比例——继续压帧率的边际收益会被这些固定项吃掉。
+半双工级联的对照账（同为教学估算）：端点检测（等用户说完的静音判据）300–700 ms + LLM TTFT 200–400 ms + TTS 首包 100–300 ms，合计**秒级**。逐段对照可见：差距的来源不是某个环节更慢，而是串行结构本身。级联把「等整句」重复了三次（ASR 等端点、TTS 等文本、播放等首包），全双工把等待压到一个帧栅格。工程含义反过来也成立：帧栅格之外的开销（口径：非模型计算项——网络、调度、缓冲）在 200 ms 预算里已占可感比例，所以继续压帧率的边际收益会被这些固定项吃掉。
 
 ## 7. 离散 token vs 连续特征进 LLM：adapter 选择分析
 
@@ -260,13 +266,13 @@ GPT-4o 的语音交互为闭源系统，官方公开披露极少。按证据等�
 
 ## 练习
 
-1.（推导）Multi-stream 联合分布与瓶颈。从展平序列 $(x_{1,1}, \ldots, x_{S,Q})$ 的链式法则出发：(a) 不重排 token 顺序，把 $\prod_{j} P(x_{s,j} \mid x_{\lt s,j})$ 按帧分组、再按 §4.2 的帧内固定序展开，在 §4.2 的同帧跨流独立前提下证明式 (4) 由展平链式法则精确推出，并指出该前提在哪一步进入（哪两个因子的条件集各被删去哪一项）；(b) 设 $`\mathcal{H}_s`$ 为「 $`\mathbf{x}_{\lt s}`$ 中且与 $x_{s,j}$ 相关」的全部变量，说明式 (7) 等价于引入瓶颈 $c_s$ 使 $`\mathcal{H}_s \to c_s \to x_{s,j}`$ 成马尔可夫链，并用互信息给出这个近似的上界表述（提示： $`I(x_{s,j}; \mathcal{H}_s \mid c_s) = 0`$ 当且仅当 $c_s$ 是充分统计量）；(c) 若帧内文本步移到音频步之后（深度序反转），联合分布的哪几个因子改变？这个改动在生成侧的语义后果是什么（结合 §4.4 回答）。
+1.（计算 · [20]）延迟预算账。先写出 (a) 的预测再动手算。(a) Moshi 帧率若从 12.5 Hz 翻倍到 25 Hz，只考虑「攒帧 + 单帧生成」两项，理论端到端延迟变为多少？(b) 某级联系统：ASR chunk 320 ms（块首上界口径，10.2 §7）、LLM TTFT 250 ms、TTS 首包 150 ms、网络 50 ms，逐项给出端到端预算并与 Moshi 档对照；指出哪一项无法靠加 GPU 消掉、为什么。(c) Qwen3-Omni 档（12.5 Hz code、单帧即时合成）：只计入「首帧到达 + 首帧生成」的结构下界是多少 ms？与 (a) 的 25 Hz 档比较并解释差异来源。校验：(a) 帧长减半时两项各减半；(c) 的结构下界应等于一个帧长。
 
-2.（计算）延迟预算账。(a) Moshi 帧率若从 12.5 Hz 翻倍到 25 Hz，只考虑「攒帧 + 单帧生成」两项，理论端到端延迟变为多少？(b) 某级联系统：ASR chunk 320 ms（块首上界口径，10.2 §7）、LLM TTFT 250 ms、TTS 首包 150 ms、网络 50 ms，逐项给出端到端预算并与 Moshi 档对照；指出哪一项无法靠加 GPU 消掉、为什么。(c) Qwen3-Omni 档（12.5 Hz code、单帧即时合成）：只计入「首帧到达 + 首帧生成」的结构下界是多少 ms？与 (a) 的 25 Hz 档比较并解释差异来源。
+2.（推导 · [30]）Multi-stream 联合分布与瓶颈。从展平序列 $(x_{1,1}, \ldots, x_{S,Q})$ 的链式法则出发：(a) 不重排 token 顺序，把 $\prod_{j} P(x_{s,j} \mid x_{\lt s,j})$ 按帧分组、再按 §4.2 的帧内固定序展开，在 §4.2 的同帧跨流独立前提下证明式 (4) 由展平链式法则精确推出，并指出该前提在哪一步进入（哪两个因子的条件集各被删去哪一项）；(b) 设 $`\mathcal{H}_s`$ 为「 $`\mathbf{x}_{\lt s}`$ 中且与 $x_{s,j}$ 相关」的全部变量，说明式 (7) 等价于引入瓶颈 $c_s$ 使 $`\mathcal{H}_s \to c_s \to x_{s,j}`$ 成马尔可夫链，并用互信息给出这个近似的上界表述（提示： $`I(x_{s,j}; \mathcal{H}_s \mid c_s) = 0`$ 当且仅当 $c_s$ 是充分统计量）；(c) 若帧内文本步移到音频步之后（深度序反转），联合分布的哪几个因子改变？这个改动在生成侧的语义后果是什么（结合 §4.4 回答）。
 
-3.（计算 + 伪码）RQ-Transformer 账。 $S = 7500$ 帧（10 min）、 $Q = 2K + 1 = 17$、 $Q' = K + 1 = 9$：(a) 展平基线与 RQ 每帧 attention 读取的 cache 条数各是多少（用 §4.3 表内公式），整段对话的 cache 峰值各多少条？(b) 写出单帧生成的教学伪码（temporal 一步、depth $Q'$ 步、帧末求和嵌入回写），标出每一步的因果依赖必须与 §4.3 一致；(c) 若码本数 $K$ 从 8 减到 4（其余不变），两项账如何变？ $K = 1$ 时结构退化为什么（联系 §5.2）？
+3.（计算 + 伪码 · [30]）RQ-Transformer 账。 $S = 7500$ 帧（10 min）、 $Q = 2K + 1 = 17$、 $Q' = K + 1 = 9$：(a) 展平基线与 RQ 每帧 attention 读取的 cache 条数各是多少（用 §4.3 表内公式），整段对话的 cache 峰值各多少条？(b) 写出单帧生成的教学伪码（temporal 一步、depth $Q'$ 步、帧末求和嵌入回写），标出每一步的因果依赖必须与 §4.3 一致；(c) 若码本数 $K$ 从 8 减到 4（其余不变），两项账如何变？ $K = 1$ 时结构退化为什么（联系 §5.2）？校验：(a) 的每帧读取数与文中效率表的两行一致。
 
-4.（分析）TMRoPE 与 interleave。给定音频 $r_a = 25$ fps、视频 $r_v = 2$ fps、区间 $\Delta = 2$ s：(a) 按式 (1) 写出 $k = 0$ 区间的 token 排列；(b) 取 $\Delta_0 = 0.04$ s（音频帧长），给出该区间内音频第 3 帧与视频第 1 帧的 TMRoPE $t$ 坐标（式 (2)），并说明在 M-RoPE（视频 $t$ 按帧序递增）下两者的 $t$ 坐标会是什么——哪种编码保留了「音画同步」的几何事实？(c) 若 $\Delta_0$ 改取 0.5 s（视频帧长量级），同步粒度发生什么变化？给出选型建议。
+4.（分析 · [30]）TMRoPE 与 interleave。给定音频 $r_a = 25$ fps、视频 $r_v = 2$ fps、区间 $\Delta = 2$ s：(a) 按式 (1) 写出 $k = 0$ 区间的 token 排列；(b) 取 $\Delta_0 = 0.04$ s（音频帧长），给出该区间内音频第 3 帧与视频第 1 帧的 TMRoPE $t$ 坐标（式 (2)），并说明在 M-RoPE（视频 $t$ 按帧序递增）下两者的 $t$ 坐标会是什么——哪种编码保留了「音画同步」的几何事实？(c) 若 $\Delta_0$ 改取 0.5 s（视频帧长量级），同步粒度发生什么变化？给出选型建议。
 
 ## 参考
 

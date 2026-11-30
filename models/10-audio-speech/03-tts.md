@@ -2,7 +2,7 @@
 
 > 合成是识别的逆问题，但不是它的镜像： $P(x \mid y)$ 是一对多映射——同一文本有无数种合法读法——所以必须有一个潜变量来吸收「说话方式」（时长、韵律、音高、音色）。三条路线正是这个潜变量的三种安置方案：级联管线把它拆成显式监督模块（duration/pitch/energy）；LM 路线把它压进 codec token 上的 softmax 分布；FM 路线把它交给噪声与 infilling 构造。本章给每条路线一个推导锚点：HiFi-GAN 的 MPD 质数周期折叠与 feature matching（vocoder 的对抗工程）、VITS 的 VAE+flow+MAS 统一目标、VALL-E 的 AR+NAR 两阶段分解、F5-TTS 的 infilling CFM 与 Sway Sampling；最后落到级联 / LM / FM 三路线对照表 | 前置：1.1（CE 与采样）、2.4（KV cache 账）、6.3（ELBO 式 (3)、VQ/RVQ、LFQ）、7.1（GAN minimax 式 (3)、flow change-of-variables 式 (4)）、7.5（FM 式 (7)、CFM 式 (9)、rectified flow、timestep shift）、7.6（DiT）、7.7（mask-predict）、10.1（codec 六家账与式 (7) bitrate、semantic vs acoustic 对照）、10.2（对齐作为潜变量的另一种处理、前缀条件化式 (21)） | 锚点：jik876/hifi-gan（models.py）[A]、jaywalnut310/vits [A]、QwenAudio/CosyVoice [A]、SWivid/F5-TTS [A]、open-mmlab/Amphion（MaskGCT）[A]；VALL-E / VALL-E 2 / E2-TTS / VoiceBox / NS3 均 [B]（无官方代码，公式引论文原文）
 
-记号约定（沿用 10.1/10.2）。文本序列 $y = (y_1, \ldots, y_U)$：音素或字符级， $U$ 约 10 fps 量级。声学侧两种形态：mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级）与 codec 码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times n_q}$（ $c_{t,j}$ = 帧 $t$ 第 $j$ 个量化器的码，RVQ 记号同 10.1）。波形记 $x[n]$。两处 $K$ 各自定义（mel 通道数 / 码本大小），随 10.1 惯例并置、按上下文区分。
+记号约定（沿用 10.1/10.2）。文本序列 $y = (y_1, \ldots, y_U)$：音素或字符级， $U$ 约 10 fps 量级。声学侧两种形态：mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级）与 codec 码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times n_q}$（ $c_{t,j}$ = 帧 $t$ 第 $j$ 个量化器的码，RVQ 记号同 10.1）。波形记 $x[n]$。两处 $K$ 各自定义（mel 通道数 / 码本大小），随 10.1 惯例并置、按上下文区分。本章口径：特征侧沿用 100 fps mel 与 24 kHz 波形档；LM 路线的步数账统一按 VALL-E 的 8 码本、75 fps 档估；各系统自身配置（如 CosyVoice 的 25 Hz token rate）只在其小节内生效，不构成口径切换。
 
 ## 1. 形式化：一对多映射是 TTS 的第一约束
 
@@ -30,7 +30,7 @@ $$
 
 ## 2. 级联管线：把 $z$ 拆成显式模块
 
-级联管线的数据流（各模块独立训练、推理时串联）：
+潜变量的第一种安置方案长什么样？把它拆成一组各自带监督的显式模块。数据流如下（各模块独立训练、推理时串联）：
 
 ```
 文本 ──G2P──► 音素序列 y₁..y_U
@@ -54,7 +54,7 @@ $$
 \mathrm{LR}\left( (h_1, \ldots, h_U),\thinspace (d_1, \ldots, d_U) \right) = (\underbrace{h_1, \ldots, h_1}_{d_1\ \text{times}},\ \ldots,\ \underbrace{h_U, \ldots, h_U}_{d_U\ \text{times}}), \qquad T = \sum_{u=1}^{U} d_u \qquad (3)
 $$
 
-**符号**： $h_u$：第 $u$ 个音素的隐向量（文本编码器输出）； $d_u$：该音素占据的帧数； $\mathrm{LR}$：length regulator，纯复制展开，无参数。
+**符号**： $h_u$：第 $u$ 个音素的隐向量（文本编码器输出）； $d_u$：该音素占据的帧数； $\mathrm{LR}$：length regulator，纯复制展开，无参数。算例：5 个音素、时长依次为（50, 80, 40, 90, 60）帧，展开后共 320 帧，按 100 fps 折合约 3200 ms 音频。
 
 FastSpeech2（[Ren et al., 2020](../references.md)，arXiv:2006.04558，[B]——微软未释官方代码，机制按论文口径）在这条链上补 variance adaptor：「the variance adaptor adds different variance information such as duration, pitch and energy into the hidden sequence」——音素级、非自回归；pitch 与 energy 从语音中提取、各配一个小预测器，展开后逐帧加进 hidden：
 
@@ -94,7 +94,7 @@ $$
 
 **符号**： $s$：输入 mel； $x$：真实波形； $D_d^{(l)}$：第 $d$ 个判别器第 $l$ 层的中间激活； $N_{d,l}$：该层激活的元素数；期望取遍数据。
 
-机制：纯对抗项只奖励「骗过判别器」——判别器的盲区就是生成器的免费午餐，7.1 §4 的 mode dropping 由此而来。feature matching 把生成器锚到真实数据在判别器特征空间里的逐层统计上。判别器每学一步，锚随之更新，形成一条自我稳定回路：它奖励的不是「骗过」而是「统计匹配」，覆盖度由此进入目标函数。
+机制：纯对抗项只奖励「骗过判别器」——判别器的盲区就是生成器的免费午餐（口径：『免费』指对抗项不惩罚、又无其他损失项补位的误差方向），7.1 §4 的 mode dropping 由此而来。feature matching 把生成器锚到真实数据在判别器特征空间里的逐层统计上。判别器每学一步，锚随之更新，形成一条自我稳定回路：它奖励的不是「骗过」而是「统计匹配」，覆盖度由此进入目标函数。
 
 mel-spectrogram loss：
 
@@ -146,7 +146,7 @@ $$
 \log p_{\theta}(z \mid c, A) = \log \mathcal{N}\left( f^{-1}(z);\thinspace \mu_{\theta}(c, A),\thinspace \sigma_{\theta}(c, A)^2 \right) + \log \left| \det \frac{\partial f^{-1}(z)}{\partial z} \right| \qquad (12)
 $$
 
-**符号**： $f$：可逆变换栈（affine coupling 族——Jacobian 三角、log-det 便宜，7.1 §5 的架构约束在此兑现）； $\mu_{\theta}, \sigma_{\theta}$：先验编码器在文本与对齐 $A$ 下给出的逐帧高斯参数。
+**符号**： $f$：可逆变换栈（affine coupling 族——Jacobian 三角、log-det 便宜（口径：三角 Jacobian 的行列式退化为对角元对数求和），7.1 §5 的架构约束在此兑现）； $\mu_{\theta}, \sigma_{\theta}$：先验编码器在文本与对齐 $A$ 下给出的逐帧高斯参数。
 
 机制：flow 把简单高斯弯成有能力逼近后验族的分布。按 6.3 §2.3 的口径，ELBO 的 gap 是后验近似误差；先验族越灵活，同样的 $q$ 能被承接得越紧。方向性细节：训练沿 KL 梯度估值要用 $f^{-1}$（把后验样本 $z$ 映回简单密度下评估），推理采样要用 $f$（ $\varepsilon \sim \mathcal{N}(\mu, \sigma^2)$， $z = f(\varepsilon)$）。两个方向都要便宜，这正是 coupling 层设计的动机。
 
@@ -197,6 +197,8 @@ P\left( c_{:,j} \mid c_{:,\lt j},\thinspace y,\thinspace \tilde{C} \right) = \pr
 $$
 
 **符号**：右端的乘积沿时间并行——层内各帧联合预测、互不依赖；帧 $t$ 第 $j$ 层的码只依赖「前 $j-1$ 层的全部帧」，不依赖「第 $j$ 层的前 $t-1$ 帧」。层间仍串行：第 $j$ 层全部采样完才进第 $j+1$ 层。
+
+**命题**（两阶段的代价边界）：相对全摊平的纯 AR，这个分解恰好只丢掉第二层及以上的层内跨帧依赖，其余条件集逐层相同。**证明**：留作练习 3(b)。
 
 ```
 输入：音素序列 y + prompt 第一层码 C̃_{:,1}
@@ -326,6 +328,8 @@ $$
 
 ## 10. 三路线对照表
 
+三条路线怎么选？把决策变量摆进同一张表，逐项对照：
+
 | 维度 | 级联（FastSpeech2 / VITS + §3 vocoder） | LM 系（VALL-E / CosyVoice） | FM/diffusion 系（VoiceBox / E2 / F5 / NS3） |
 | --- | --- | --- | --- |
 | 生成单元 | mel 帧 + 波形（vocoder 出口） | codec token（式 (15)） | mel（infilling，式 (21)） |
@@ -360,13 +364,13 @@ $$
 
 ## 练习
 
-1.（推导）VALL-E 两阶段的依赖结构。(a) 把 $8T$ 个码按层主序摊平（先第 1 层全部 $T$ 帧、再第 2 层……），写出纯 AR 分解（每个码条件于摊平序下的全部前驱），给出其严格串行步数；(b) 证明式 (15)–(17) 的联合分布与 (a) 的摊平 AR 相比，恰好只丢掉了层内跨帧依赖 $\lbrace P(c_{t,j} \mid c_{\lt t,j}, \cdot)\rbrace_{j \ge 2}$，其余条件集相同（逐层核对链式展开的因子）；(c) 帧率 75 fps、 $n_q = 8$、5 秒音频：摊平 AR 与两阶段的串行步数各是多少（KV cache 账按 2.4 口径，NAR 趟内视为一次并行前向），并指出两阶段账里被忽略的一项工程开销。
+1.（推导 · [20]）snake 激活。(a) 由式 (9) 推出式 (10) 并给出 $`f'_\alpha`$ 的值域；(b) 用 $\sin^2\theta = (1 - \cos 2\theta)/2$ 说明 $\sin^2$ 作用于 $\cos(\omega n)$ 产生倍频分量，进而给出 24 kHz 采样下 15 kHz 谐波的混叠频率（折叠公式： $f \mapsto |f - k f_s|$ 取落入 $[0, f_s/2]$ 者）；(c) $\alpha \to \infty$ 时扰动幅值 $1/\alpha \to 0$ 而振荡频率 $\to \infty$——说明此时 snake 退化成什么函数，并论证训练为何不会把 $\alpha$ 推向无穷（提示：高频周期分量的混叠与 §4 低通的对抗关系）。校验：(b) 的混叠频率与正文给出的 24 kHz 实例一致。
 
-2.（推导）snake 激活。(a) 由式 (9) 推出式 (10) 并给出 $`f'_\alpha`$ 的值域；(b) 用 $\sin^2\theta = (1 - \cos 2\theta)/2$ 说明 $\sin^2$ 作用于 $\cos(\omega n)$ 产生倍频分量，进而给出 24 kHz 采样下 15 kHz 谐波的混叠频率（折叠公式： $f \mapsto |f - k f_s|$ 取落入 $[0, f_s/2]$ 者）；(c) $\alpha \to \infty$ 时扰动幅值 $1/\alpha \to 0$ 而振荡频率 $\to \infty$——说明此时 snake 退化成什么函数，并论证训练为何不会把 $\alpha$ 推向无穷（提示：高频周期分量的混叠与 §4 低通的对抗关系）。
+2.（计算 · [20]）MPD 折叠账。先估计 (a) 各 shape 再动手算。取 $T = 24000$（1 秒 @ 24 kHz）：(a) 按式 (5) 对 $p \in \lbrace2, 3, 5, 7, 11\rbrace$ 分别给出 $X_p$ 的 shape 与尾部需补齐的样本数；(b) 某浊音基频 120 Hz，其周期合多少样本？该周期结构能被哪些 $p$ 的折叠「整除对齐」地捕获、哪些不能（用整除关系论证）？(c) 若把质数周期换成合数周期 $\lbrace2, 4, 8\rbrace$，论证它比 $\lbrace2, 3, 5\rbrace$ 少覆盖哪一族周期结构（举出一个具体基频例子）。校验：(a) 各矩阵第二维应等于各自周期；(b) 的周期样本数应等于采样率除以基频。
 
-3.（计算）MPD 折叠账。取 $T = 24000$（1 秒 @ 24 kHz）：(a) 按式 (5) 对 $p \in \lbrace2, 3, 5, 7, 11\rbrace$ 分别给出 $X_p$ 的 shape 与尾部需补齐的样本数；(b) 某浊音基频 120 Hz，其周期合多少样本？该周期结构能被哪些 $p$ 的折叠「整除对齐」地捕获、哪些不能（用整除关系论证）？(c) 若把质数周期换成合数周期 $\lbrace2, 4, 8\rbrace$，论证它比 $\lbrace2, 3, 5\rbrace$ 少覆盖哪一族周期结构（举出一个具体基频例子）。
+3.（推导 · [30]）VALL-E 两阶段的依赖结构。(a) 把 $8T$ 个码按层主序摊平（先第 1 层全部 $T$ 帧、再第 2 层……），写出纯 AR 分解（每个码条件于摊平序下的全部前驱），给出其严格串行步数；(b) 证明式 (15)–(17) 的联合分布与 (a) 的摊平 AR 相比，恰好只丢掉了层内跨帧依赖 $\lbrace P(c_{t,j} \mid c_{\lt t,j}, \cdot)\rbrace_{j \ge 2}$，其余条件集相同（逐层核对链式展开的因子）；(c) 帧率 75 fps、 $n_q = 8$、5 秒音频：摊平 AR 与两阶段的串行步数各是多少（KV cache 账按 2.4 口径，NAR 趟内视为一次并行前向），并指出两阶段账里被忽略的一项工程开销。校验：(c) 的两阶段步数应约为摊平 AR 的八分之一再加 7 趟。
 
-4.（分析）三路线选型。给定三个产品需求——(i) 有声书批量合成（固定播音员、超长文本、要求逐句时长可预估）；(ii) 实时语音助手的零样本音色定制（用户录 3 秒即用）；(iii) 播客后期编辑（改几个字不重录整句）——从 §10 对照表的维度逐项论证各应选哪条路线（含具体系统举例），并指出每种选择放弃了哪一格。
+4.（分析 · [30]）三路线选型。给定三个产品需求——(i) 有声书批量合成（固定播音员、超长文本、要求逐句时长可预估）；(ii) 实时语音助手的零样本音色定制（用户录 3 秒即用）；(iii) 播客后期编辑（改几个字不重录整句）——从 §10 对照表的维度逐项论证各应选哪条路线（含具体系统举例），并指出每种选择放弃了哪一格。
 
 ## 参考
 
