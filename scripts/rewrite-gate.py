@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""可读性改写的保留性门禁（spec 2026-11-18 §3 机械检查项）。
+"""可读性改写的保留性门禁（R2，spec 2026-11-30-readability-rewrite-r2-design §13 Q2/Q4 裁定）。
 
-对照 git HEAD 版本与当前章节文件，逐项核对改写不动内容：
-  formulas  display $$ 块数 + 行内 $..$ 数（剥围栏后）逐一相等
-  sections  ## 节标题序列逐一相等
-  citations ../references.md 链接引用的 key 集合 + arXiv ID 集合守恒
-  xrefs     「§N」「式 (N)」「N.N」跨章引用 multiset 计数守恒
+对照 git HEAD 版本与当前章节文件，逐项核对改写「内容守恒、风格自由」：
+  formulas  display $$ 块数 + 行内 $..$ 数（剥围栏后）逐一相等；\\qquad (N) 编号序列守恒
+  sections  ##/### 标题层级+编号序列守恒（标题文本可自由重写；签名图锚定标题的保护
+            不在本门做全文冻结，由 figure-anchors 补偿性测试兜底，§13 Q2/Q4）
+  citations arXiv ID 集合守恒
+  xrefs     「§N」「式 (N)」「N.N」跨章引用/数值 distinct 集合守恒（重数/位置自由，可去重）
   fences    围栏块数量、语言标记序列、bare 块内容哈希逐一相等（场景图按序号映射，错一位全错配）
   metadata  章首 metadata 单行、恰好三个 | 字段、第 2/3 段带「前置：」「锚点：」前缀、公式内无裸 |
-  cjk       CJK 字数：骤降 >15% fail；增长 >25% flag（不 fail）
+  cjk       CJK 字数：骤降 >20% flag；增长 >15% flag（均不 fail，标注复核理由）
 
 用法：python3 scripts/rewrite-gate.py <chapter-file>   # 与 git HEAD 对照
 退出码：0 通过（flag 只警告），1 有违规。
@@ -50,8 +51,23 @@ def formula_counts(text):
     return display, inline
 
 
+def formula_numbers(text):
+    return [int(n) for n in re.findall(r'\\qquad\s*\((\d+)\)', text)]
+
+
 def sections(text):
     return [l for l in text.split('\n') if re.match(r'^#{2,3}\s', l)]
+
+
+def section_keys(text):
+    keys = []
+    for l in text.split('\n'):
+        m = re.match(r'^(#{2,3})\s+(.*)$', l)
+        if m:
+            depth = len(m.group(1))
+            num = re.match(r'(\d+(?:\.\d+)*)', m.group(2))
+            keys.append((depth, num.group(1) if num else ''))
+    return keys
 
 
 def citations(text):
@@ -65,6 +81,12 @@ def xref_multiset(text):
     pats = re.findall(r'§\s*\d+(?:\.\d+)?', text) + re.findall(r'式 \((\d+)\)', text)
     pats += re.findall(r'(?<![\d.])(\d+\.\d+)(?![\d.])', text)  # 章号引用
     return sorted(pats)
+
+
+def xref_set(text):
+    dec = set(re.findall(r'(?<![\d.])(\d+\.\d+)(?![\d.])', text))
+    refs = set(re.findall(r'§\s*\d+(?:\.\d+)?', text)) | {f"式 ({n})" for n in re.findall(r'式 \((\d+)\)', text)}
+    return dec | refs
 
 
 def metadata_check(text):
@@ -104,14 +126,16 @@ def main():
 
         if formula_counts(old_txt) != formula_counts(cur_txt):
             problems.append(f'公式计数变 {formula_counts(old_txt)} → {formula_counts(cur_txt)}')
-        if sections(old_txt) != sections(cur_txt):
-            problems.append('节标题序列变化')
+        if formula_numbers(old_txt) != formula_numbers(cur_txt):
+            problems.append(f'公式编号序列变 {formula_numbers(old_txt)} → {formula_numbers(cur_txt)}')
+        if section_keys(old_txt) != section_keys(cur_txt):
+            problems.append('节号结构（层级+编号序列/数量/顺序）变化')
         old_ids, cur_ids = citations(old_txt), citations(cur_txt)
         if old_ids != cur_ids:
             problems.append(f'arXiv ID 集合变 {sorted(old_ids)} → {sorted(cur_ids)}')
-        old_x, cur_x = xref_multiset(old_txt), xref_multiset(cur_txt)
+        old_x, cur_x = xref_set(old_txt), xref_set(cur_txt)
         if old_x != cur_x:
-            problems.append('跨章/式引用 multiset 不守恒（详见保留性审查）')
+            problems.append(f'跨章/式引用/数值 distinct 集合不守恒：丢失 {sorted(old_x - cur_x)}，新增 {sorted(cur_x - old_x)}（详见保留性审查）')
         if len(old_fences) != len(cur_fences):
             problems.append(f'围栏块数量变 {len(old_fences)} → {len(cur_fences)}')
         elif [f[0] for f in old_fences] != [f[0] for f in cur_fences]:
@@ -120,10 +144,10 @@ def main():
             problems.append('围栏块内容变化（场景图序号映射与代码注释冻结，内容不可动）')
 
         co, cc = count_cjk(old_txt), count_cjk(cur_txt)
-        if cc < co * 0.85:
-            problems.append(f'CJK 骤降 {co} → {cc}（>15% 疑内容丢失）')
-        elif cc > co * 1.25:
-            flags.append(f'CJK 增长 {co} → {cc}（>25%，标注复核理由）')
+        if cc < co * 0.80:
+            flags.append(f'CJK 骤降 {co} → {cc}（>20%，标注复核理由）')
+        elif cc > co * 1.15:
+            flags.append(f'CJK 增长 {co} → {cc}（>15%，标注复核理由）')
 
     for p in problems:
         print(f'FAIL: {p}')
