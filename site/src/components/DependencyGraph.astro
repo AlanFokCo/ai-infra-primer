@@ -6,7 +6,7 @@ interface Props {
   dim?: string;
 }
 const { dim = 'models' } = Astro.props;
-const base = import.meta.env.BASE_URL;
+const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 const g = DIMENSIONS[dim].graph;
 const parts = manifest.dimensions[dim]?.parts ?? [];
 ---

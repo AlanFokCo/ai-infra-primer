@@ -45,12 +45,13 @@ test('管线全量构建：五维度 203 章 / 49 Part / 无残留', () => {
         files += 1;
         const raw = readFileSync(path.join(dir, f), 'utf8');
         assert.ok(raw.startsWith('---\n'), `${dim}/${p.dir}/${f}: 缺 frontmatter`);
-        // 相对链接不变式只约束正文（build-content L178 同口径）；frontmatter anchors 字段
-        // 保留源链接语法是 pre-existing 行为（richText 不解析 markdown 链接，留未来 polish）。
+        // 相对链接不变式约束全文（frontmatter + 正文）：bug ① 修复后 frontmatter
+        // positioning/prerequisites/anchors 也经 rewriteLinks（build-content L207-209），
+        // richText 渲染 markdown 链接为 <a>，锚点面板不再显示字面 ](../references.md)。
         const body = raw.slice(raw.indexOf('\n---\n', 4) + 5);
         assert.ok(!body.includes('$`'), `${dim}/${p.dir}/${f}: $' 残留`);
         assert.ok(!/\\thinspace\b/.test(body), `${dim}/${p.dir}/${f}: \\thinspace 残留`);
-        assert.ok(!body.includes('](../references.md'), `${dim}/${p.dir}/${f}: 相对链接残留`);
+        assert.ok(!raw.includes('](../references.md'), `${dim}/${p.dir}/${f}: 相对链接残留（含 frontmatter）`);
       }
     }
   }
@@ -73,8 +74,8 @@ test('管线全量构建：五维度 203 章 / 49 Part / 无残留', () => {
   for (const [dim, want] of Object.entries(DIM_ASSERTS)) {
     assert.equal(refs[dim].groups.length, want.parts, `${dim} refs groups`);
     assert.equal(typeof refs[dim].glossary, 'string', `${dim} 术语表字段缺失`);
-    // training 术语表自 W0 起为占位注记（pre-existing，非本测试约束对象）；其余四维须有实表
-    if (dim !== 'training') assert.ok(refs[dim].glossary.length > 100, `${dim} 术语表缺失`);
+    // 五维术语表均须有实表（bug ③ 修复后 training 占位已填充 245 条，2026-11-30）
+    assert.ok(refs[dim].glossary.length > 100, `${dim} 术语表缺失`);
   }
   const modelsRefCount = refs.models.groups.reduce((n, g) => n + g.entries.length, 0);
   assert.ok(modelsRefCount > 100, `models refCount=${modelsRefCount}`);

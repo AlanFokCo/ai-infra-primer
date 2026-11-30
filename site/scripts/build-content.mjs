@@ -204,9 +204,9 @@ function main() {
           formulas: chapterFormulas,
           evidenceLevels: meta.evidenceLevels,
           headings: meta.headings,
-          positioning: transformMath(meta.metaLine.positioning),
-          prerequisites: transformMath(meta.metaLine.prerequisites),
-          anchors: transformMath(meta.metaLine.anchors),
+          positioning: rewriteLinks(transformMath(meta.metaLine.positioning), { base: BASE, partDir: part.dir, dim: dim.key }),
+          prerequisites: rewriteLinks(transformMath(meta.metaLine.prerequisites), { base: BASE, partDir: part.dir, dim: dim.key }),
+          anchors: rewriteLinks(transformMath(meta.metaLine.anchors), { base: BASE, partDir: part.dir, dim: dim.key }),
         });
         const outDir = path.join(OUT, 'chapters', dim.key, part.dir);
         mkdirSync(outDir, { recursive: true });

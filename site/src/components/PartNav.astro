@@ -10,7 +10,7 @@ interface Props {
   currentSlug?: string;
 }
 const { part, currentSlug } = Astro.props;
-const base = import.meta.env.BASE_URL;
+const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 ---
 
 <nav class="part-nav" aria-label={`Part ${part.num} 章节导航`}>

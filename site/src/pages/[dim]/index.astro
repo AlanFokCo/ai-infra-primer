@@ -15,7 +15,7 @@ const { dim } = Astro.params;
 const cfg = DIMENSIONS[dim];
 const dimData = manifest.dimensions[dim];
 const stats = dimData.stats;
-const base = import.meta.env.BASE_URL;
+const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 ---
 
 <Base title={`${dim} 维度`} description={`${cfg.scope}。关键公式完整推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实全部带出处并标注证据等级。`}>

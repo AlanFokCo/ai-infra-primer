@@ -16,7 +16,7 @@ interface Props {
 }
 
 const { part, fm, headings, prev, next } = Astro.props;
-const base = import.meta.env.BASE_URL;
+const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 
 const rich = richWithBadges;
 const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
