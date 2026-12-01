@@ -27,7 +27,8 @@
 .fig .fig-body {
   overflow-x: auto;
   scrollbar-width: thin;
-  padding: var(--space-4) 0 var(--space-2);
+  /* 顶部留白须高过 absolute 的 .fig-tag（≈22-25px），否则标签压住 SVG 首行标题 */
+  padding: 2.1rem 0 var(--space-2);
 }
 .fig-svg {
   display: block;
