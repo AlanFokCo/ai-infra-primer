@@ -8,13 +8,21 @@
 
 为什么差这么多？因为硬件不知道哪个数据「重要」。它只是按层级往下找：L1 找不到去 L2，L2 找不到去 HBM，每往下走一层，延迟就跳一档。所以一条 load 的平均延迟，取决于你有多大概率在每一层「找到它」——这就是命中率加权。
 
-本章回答三个问题：平均延迟怎么从命中率算出来，上下界在哪？32 B 的 sector 粒度让散乱访存的有效带宽掉多少？L2 分区、persistence、一致性模型各管什么，边界在哪？
+本章回答三个问题：
 
-这些精确周期数（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准 [B]，沿用 1.4 的实测设定，不是 H100 官方规格——官方 Best Practices 对 global 访存只给定性描述「hundreds of clock cycles」（[NVIDIA, Best Practices](../references.md)，[C]）。本章统一按 H100 SXM 计算；平台与单位见 §2，符号首次用到时定义。
+1. 平均延迟怎么从命中率算出来，上下界在哪？（§2）
+2. 32 B 的 sector 粒度让散乱访存的有效带宽掉多少？（§3）
+3. L2 分区、persistence、一致性模型各管什么，边界在哪？（§4–§7）
+
+本章统一按 H100 SXM 计算，平台参数在 §2 列出；符号在首次用到时定义。
+
+> **说明**：文中的精确周期数（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准 [B]，沿用 1.4 的实测设定，不是 H100 官方规格。官方 Best Practices 对 global 访存只给定性描述「hundreds of clock cycles」（[NVIDIA, Best Practices](../references.md)，[C]）。
 
 ## 2. 一条 load 要走多远：层级路径与平均延迟
 
-一条 global load 从 SM 出发，最远要走到哪？本章的硬件平台是 H100 SXM：132 个 SM，每 SM 的 shared/L1 统一 256 KB（1.2 已介绍），L2 50 MB 分成两个分区；GB200（L2 126 MB）只作世代对比。路径与各级延迟如下（延迟实测 [B]，容量官方 [C]）：
+一条 global load 从 SM 出发，最远要走到哪？本章的硬件平台是 H100 SXM：132 个 SM，每 SM 的 shared/L1 统一 256 KB（1.2 已介绍），L2 50 MB 分成两个分区；GB200（L2 126 MB）只作世代对比。
+
+路径与各级延迟如下（延迟实测 [B]，容量官方 [C]）：
 
 ```
 SM（×132）
@@ -44,7 +52,13 @@ MC ×10（每控制器 512-bit，2.1 §5）──► HBM3 5 栈 × 16 ch
 
 > **注意**：表里的延迟都是全程 load-to-use——从指令发射到数据返回的总时间，不是层间增量。263 是 L2 命中的全程延迟，478.8 是 L2 miss 后到 HBM 的全程延迟；加权时用「全程延迟 × 命中概率」，不能把 263 与 478.8 相加。register 不列入：它的访问是执行管线内的 operand 读出（1.2 §3），不构成独立的 load 延迟。
 
-平均延迟怎么算？把全部访问按命中层级分成三个互斥类：L1 命中、L1 miss 但 L2 命中、两级都 miss。记 $h_1$ 为 L1 命中率， $h_2$ 为 L2 命中率（**条件于 L1 miss**）， $t_{\mathrm{L1}}$、 $t_{\mathrm{L2}}$、 $t_{\mathrm{HBM}}$ 为各层命中（或到达）的全程 load-to-use 延迟（cycles）。关键一步是概率相乘——L2 命中的概率是 $(1-h_1) h_2$，因为 $h_2$ 只统计已经 miss 了 L1 的那部分访问。每类的概率乘上该层的全程延迟，再求和：
+平均延迟怎么算？思路是把全部访问按命中层级分成三个互斥类，分别算出概率，再加权求和。分三步：
+
+1. **分类**：一条 load 只有三种结局——L1 命中、L1 miss 但 L2 命中、两级都 miss。三类互斥，概率加起来是 1。
+2. **记号**：记 $h_1$ 为 L1 命中率， $h_2$ 为 L2 命中率（**条件于 L1 miss**）； $t_{\mathrm{L1}}$、 $t_{\mathrm{L2}}$、 $t_{\mathrm{HBM}}$ 为各层命中（或到达）的全程 load-to-use 延迟（cycles）。
+3. **算每类概率**：关键一步是概率相乘——L2 命中的概率是 $(1-h_1) h_2$，因为 $h_2$ 只统计已经 miss 了 L1 的那部分访问。两级都 miss 同理，把两个 miss 概率相乘。
+
+每类的概率乘上该层的全程延迟，再求和：
 
 $$
 t_{\mathrm{avg}} = h_1 t_{\mathrm{L1}} + (1-h_1) h_2 t_{\mathrm{L2}} + (1-h_1)(1-h_2) t_{\mathrm{HBM}} \qquad (1)
@@ -64,17 +78,28 @@ $$
 
 以 $h_1 = h_2 = 0.5$ 为例： $0.5 \times 40.7 + 0.25 \times 263 + 0.25 \times 478.8 = 20.35 + 65.75 + 119.7 = 205.8$ cycles。全 miss（ $h_1 = h_2 = 0$）时退化为 478.8 cycles，与 1.4 §4 换算出的 261.6 ns 一致。
 
-**命题 1**（AMAT 的界与单调性）。当 $0 \le h_1, h_2 \le 1$ 且 $t_{\mathrm{L1}} \lt t_{\mathrm{L2}} \lt t_{\mathrm{HBM}}$ 时，式 (1) 满足 $t_{\mathrm{L1}} \le t_{\mathrm{avg}} \le t_{\mathrm{HBM}}$，且 $t_{\mathrm{avg}}$ 对 $h_1$、 $h_2$ 各自单调不增。**证明**（要点）：三个权重非负、和为 1，凸组合落在最小与最大项之间，得界；单调性用差值法——固定 $h_2$， $t_{\mathrm{avg}}$ 是 $h_1$ 的线性函数，斜率 $t_{\mathrm{L1}} - [h_2 t_{\mathrm{L2}} + (1-h_2) t_{\mathrm{HBM}}]$ 由延迟序为负。完整证明留作练习 3。
+**命题 1**（AMAT 的界与单调性）。当 $0 \le h_1, h_2 \le 1$ 且 $t_{\mathrm{L1}} \lt t_{\mathrm{L2}} \lt t_{\mathrm{HBM}}$ 时，式 (1) 满足 $t_{\mathrm{L1}} \le t_{\mathrm{avg}} \le t_{\mathrm{HBM}}$，且 $t_{\mathrm{avg}}$ 对 $h_1$、 $h_2$ 各自单调不增。
+
+**证明**（要点）：
+
+1. **界**：三个权重非负、和为 1，凸组合落在最小与最大项之间。
+2. **单调性**（差值法）：固定 $h_2$， $t_{\mathrm{avg}}$ 是 $h_1$ 的线性函数，斜率 $t_{\mathrm{L1}} - [h_2 t_{\mathrm{L2}} + (1-h_2) t_{\mathrm{HBM}}]$ 由延迟序为负；对另一个命中率同理。
+
+完整证明留作练习 3。
 
 这个单调性值多少？ $h_1$ 从 0.5 提到 0.9（ $h_2$ 固定 0.5），平均延迟从 205.8 降到 73.7 cycles，降 64%——这是 tiling 的延迟侧收益：把 HBM 访问换成 shared/L1 访问（4.3）。带宽侧的收益在 §3：命中替代 miss、有用字节替代浪费的 sector，是同一件事的两面。
 
 平均延迟还决定藏住它需要多少并发。1.4 用 Little's law（1.4 式 (1)）算过：按全 miss 的 478.8 cycles，每 SM 需要约 208 个 sector（52 条 warp load）在飞——那是 $h_1 = h_2 = 0$ 的最坏并发需求。本章的 $t_{\mathrm{avg}}$ 就是这笔并发计算的延迟输入：命中率越高，所需的在飞并发越少。
 
-命中还有带宽侧的收益。每笔 L1/L2 命中都省掉一次 HBM 访问：到达 HBM 的请求比例是 $(1-h_1)(1-h_2)$。代入 $h_1 = 0.8$、 $h_2 = 0.5$：只有 $0.2 \times 0.5 = 0.1$（10%）的请求到达 HBM——同样的总请求率下，HBM 带宽占用降到 1/10，省出的余量可喂更大的工作集或更高的请求率。所以命中率是延迟（式 (1)）与带宽（HBM 流量比例）的共同输入：tiling 把访问往上层搬，两边同时改善（4.3）。
+命中还有带宽侧的收益。每笔 L1/L2 命中都省掉一次 HBM 访问：到达 HBM 的请求比例是 $(1-h_1)(1-h_2)$。代入 $h_1 = 0.8$、 $h_2 = 0.5$：只有 $0.2 \times 0.5 = 0.1$（10%）的请求到达 HBM——同样的总请求率下，HBM 带宽占用降到 1/10，省出的余量可喂更大的工作集或更高的请求率。
+
+所以命中率是延迟（式 (1)）与带宽（HBM 流量比例）的共同输入：tiling 把访问往上层搬，两边同时改善（4.3）。
 
 ## 3. 缓存按什么粒度搬数据：128 B 的 line 与 32 B 的 sector
 
-L1 命中一次，硬件到底搬多少数据？缓存侧的物理结构（1.2 §4 已介绍）：L1 data cache 与 shared memory 共用一块 256 KB SRAM，按 carveout 档位切分——{0, 8, 16, 32, 64, 100, 132, 164, 196, 228} KB，最大档 shared 228 KB、L1 剩 28 KB；每 block opt-in 上限 227 KB（1 KB 预留）。本节补两个粒度：line 与 sector。
+L1 命中一次，硬件到底搬多少数据？答案由两个粒度决定：cache line 与 sector。本节先讲清它们各管什么，再算散乱访存为此付出多少有效带宽。
+
+> **说明**：缓存侧的物理结构 1.2 §4 已介绍——L1 data cache 与 shared memory 共用一块 256 KB SRAM，按 carveout 档位切分：{0, 8, 16, 32, 64, 100, 132, 164, 196, 228} KB。最大档 shared 228 KB、L1 剩 28 KB；每 block opt-in 上限 227 KB（1 KB 预留）。
 
 cache line（缓存行）是 tag 管理粒度：H100 的 L1/L2 line 为 128 B。sector 是数据搬运粒度：32 B，一条 line 含 4 个 sector（[NVIDIA, Nsight Compute](../references.md) memory chart，[C]）。miss 时只按需要的 sector 取数，不必搬整条 line：warp load 只触及 1 个 sector 就只搬 32 B，不是 128 B。line 管「在哪」（tag 查找），sector 管「搬多少」（流量）。
 
@@ -88,7 +113,12 @@ coalesced warp load（32 线程 × 4 B 连续）：覆盖 4 个 sector，搬 128
 散乱 warp load（每线程隔 128 B）：触及 32 个 sector，搬 1024 B，只有 128 B 有用
 ```
 
-有效带宽怎么算？先算一条 warp load 的有用字节，再算它触及的 distinct sector 数 $s$（1.4 的 $s_{\mathrm{warp}}$ 是 coalesced 特例，等于 4）， $\eta$ 为有用字节占比， $\mathrm{BW}$ 为 HBM 标称带宽（2.1 式 (1)）。下层流量 = 32 B × sector 数，有效带宽 = 标称带宽 × 有用字节占比。关键一步是**流量按 sector 计、不按 line 计也不按地址跨度计**——只触及一个 sector 的 line 不搬整条。
+有效带宽怎么算？两步：
+
+1. **算流量**：数一条 warp load 触及的 distinct sector 数 $s$，下层流量 = 32 B × sector 数（1.4 的 $s_{\mathrm{warp}}$ 是 coalesced 特例，等于 4）。
+2. **算占比**：先算这条 load 的有用字节，它占流量的比例记为 $\eta$； $\mathrm{BW}$ 为 HBM 标称带宽（2.1 式 (1)）。有效带宽 = 标称带宽 × 有用字节占比。
+
+关键一步是**流量按 sector 计、不按 line 计也不按地址跨度计**——只触及一个 sector 的 line 不搬整条。
 
 **命题 2**（sector 流量下界）。一条 warp load 的下层流量为 $32 s$ 字节（ $s$ = 触及的 distinct sector 数），有用字节占比 $\eta \le 1$，等号当且仅当搬到的每个字节都有用。**证明**：sector 是最小搬运粒度，每个被触及的 sector 整体搬 32 B，故流量 $= 32 s$；有用字节不超过流量，故 $\eta \le 1$；等号条件即无浪费字节。∎
 
@@ -113,7 +143,11 @@ $$
 
 ## 4. 50 MB 的 L2 为什么不是一整块
 
-答案在 whitepaper Fig 6 里：左右两个 L2 Cache 块、中间双向箭头（[NVIDIA, Hopper whitepaper](../references.md)，[C]）。微基准也逐字证实「In the GH100, the L2 cache is divided into two independent partitions」（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]），对照消费级 GB203 的单片 L2。分区的机制理由，whitepaper prose 逐字：「Using a partitioned crossbar structure, the L2 cache localizes and caches data for memory accesses from SMs in GPCs directly connected to the partition.」——每个分区优先服务直连 GPC 的 SM，把访问 localize，缩短 crossbar 路径。
+分区不是纸面结构——它直接决定跨分区访问的延迟，以及你的工作集实际能用多少容量。
+
+证据在 whitepaper Fig 6 里：左右两个 L2 Cache 块、中间双向箭头（[NVIDIA, Hopper whitepaper](../references.md)，[C]）。微基准也逐字证实「In the GH100, the L2 cache is divided into two independent partitions」（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]），对照消费级 GB203 的单片 L2。
+
+为什么这么设计？whitepaper prose 逐字给出机制理由：「Using a partitioned crossbar structure, the L2 cache localizes and caches data for memory accesses from SMs in GPCs directly connected to the partition.」——每个分区优先服务直连 GPC 的 SM，把访问 localize，缩短 crossbar 路径。
 
 分区带来三个后果：
 
@@ -121,7 +155,9 @@ $$
 - **容量份额与 camping**：每分区 25 MB。若工作集集中映射到一个分区（partition camping 在 L2 层的表现，机制见 2.1 §5），可用容量减半、命中率下降。实例：工作集 30 MB，总容量 50 MB 装得下；但若映射集中到一个分区（25 MB），至少 5 MB 被挤出到 HBM， $h_2$ 下降、 $t_{\mathrm{avg}}$ 上升（式 (1)）。地址 hash 属闭源，最坏情形按 2.1 的简化模型计算。
 - **世代增量**：GB200 的 L2 为 126 MB（[NVIDIA, Blackwell tuning guide](../references.md)，[C]），是 H100 50 MB 的 2.52 倍——更大 L2 装得下更大工作集，把式 (1) 的 $h_2$ 推高、平均延迟压低。Blackwell 双 die 的 L2 一致性经 NV-HBI 维持（§6）。
 
-容量-延迟权衡贯穿整个层级：shared 29 cycles 但每 SM 只有 228 KB，L2 263 cycles 但全芯片共享 50 MB，HBM 478.8 cycles 但有 80 GB——每往下一层，容量大一个量级以上，延迟逐级抬升（29 → 263 → 478.8，先约 9 倍再约 1.8 倍）。没有「又快又大」的层，kernel 优化的主线因此是把工作集沿金字塔往上搬（tiling 进 shared、persisting 留 L2、只读走旁路，见 4.3、§5、§7）。延迟表与命中率计算就是这条主线的度量尺。
+容量-延迟权衡贯穿整个层级：shared 29 cycles 但每 SM 只有 228 KB，L2 263 cycles 但全芯片共享 50 MB，HBM 478.8 cycles 但有 80 GB。每往下一层，容量大一个量级以上，延迟逐级抬升（29 → 263 → 478.8，先约 9 倍再约 1.8 倍）。
+
+没有「又快又大」的层。kernel 优化的主线因此是把工作集往金字塔上层搬：tiling 进 shared、persisting 留 L2、只读走旁路（见 4.3、§5、§7）。延迟表与命中率计算就是这条主线的度量尺。
 
 ## 5. 让热数据留在 L2：access policy window
 
@@ -147,7 +183,12 @@ attr.accessPolicyWindow.missProp  = cudaAccessPropertyStreaming;
 cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
 ```
 
-算一个具体例子（教学假设：set-aside 取 25 MB，即 50 MB 的一半；实际上限以设备属性查询为准）：window 覆盖 20 MB 热数据、hitRatio 0.5 → 期望 persisting 足迹 $20 \times 0.5 = 10$ MB，装进 25 MB set-aside；hitRatio 提到 1.0 → 足迹 20 MB 仍装得下。若 window 是 40 MB，hitRatio 至多 $25/40 = 0.625$ 才能让期望足迹不超 set-aside。set-aside 与正常区是零和切分——set-aside 越大正常区越小，与 shared/L1 carveout 同构（1.2 §4）。
+算一个具体例子（教学假设：set-aside 取 25 MB，即 50 MB 的一半；实际上限以设备属性查询为准）：
+
+- window 覆盖 20 MB 热数据、hitRatio 0.5 → 期望 persisting 足迹 $20 \times 0.5 = 10$ MB，装进 25 MB set-aside；hitRatio 提到 1.0 → 足迹 20 MB 仍装得下。
+- window 换成 40 MB → hitRatio 至多 $25/40 = 0.625$，才能让期望足迹不超 set-aside。
+
+这值多少？热数据留在 L2，本来要落到 HBM 的访问就变成 L2 命中——式 (1) 里 L2 命中的权重更大，平均延迟更低。但 set-aside 与正常区是零和切分：set-aside 越大正常区越小，与 shared/L1 carveout 同构（1.2 §4）。
 
 > **注意**：persistence 是驱逐优先级 hint，不是驻留保证——硬件不承诺 window 数据永不驱逐。哪些数据值得标 persisting（KV cache 热页、embedding 表）是 serving/kernel 侧决策，在 inference 维度与 4.x 展开，本节只讲硬件机制与 API 语义。
 
@@ -158,7 +199,9 @@ SM 0 写了一个 global 地址，SM 1 能读到新值吗？片内可以，但�
 - **L1 之间非一致**：L1 每 SM 私有（132 份），相互之间没有硬件一致性协议——SM 0 的 L1 缓存的旧值不会被 SM 1 的写自动失效。跨 SM 可见性由内存模型语义保证（fence/atomic，编程模型侧见 3.2）。
 - **L2 是全芯片一致点**：所有 SM 的 global 访问汇聚到 L2（两分区构成统一地址空间），「GPU 内部 L2 一致」说的就是这一层。
 - **跨 GPU 非一致**：独立 GPU 封装之间没有硬件 cache 一致性协议；P2P 访问（NVLink load/store 或 copy）不自动失效对方缓存，可见性由程序员/框架管理（transport 语义见 7.3 GPUDirect P2P）。
-- **Blackwell 双 die 例外**：B200 封装内两 die 经 NV-HBI 10 TB/s 互连，brief 逐字「providing one fully coherent chip」（[NVIDIA, Blackwell brief](../references.md)，[C]）——封装内一致。所以「跨 GPU 非一致」指独立封装之间，不是封装内 die 之间（1.1 §5 已介绍：NV-HBI 是 die-to-die 互连，勿与 NVLink-C2C 的 Grace↔Blackwell CPU-GPU 互连混淆；CPU-GPU 一致性见 7.1）。
+- **Blackwell 双 die 例外**：B200 封装内两 die 经 NV-HBI 10 TB/s 互连，brief 逐字「providing one fully coherent chip」（[NVIDIA, Blackwell brief](../references.md)，[C]）——封装内一致。所以「跨 GPU 非一致」指独立封装之间，不是封装内 die 之间。
+
+> **注意**：NV-HBI 是 die-to-die 互连（1.1 §5 已介绍），勿与 NVLink-C2C 的 Grace↔Blackwell CPU-GPU 互连混淆；CPU-GPU 一致性见 7.1。
 
 为什么这样设计？算一下一致性流量：若 L1 跨 SM 一致，每次写都要失效其余 131 个 SM 的副本，一致性流量随 SM 数增长；把一致点放在 L2，L1 保持私有、快（40.7 cycles），跨 SM 可见性收敛到 L2 一层。
 
@@ -166,18 +209,34 @@ SM 0 写了一个 global 地址，SM 1 能读到新值吗？片内可以，但�
 
 ## 7. 两条旁路：常量缓存与纹理/只读缓存
 
-global 访存除 L1/L2 主路径外还有两条旁路：常量与纹理。
+global 访存除 L1/L2 主路径外还有两条旁路：常量与纹理/只读。它们各管一类特殊访问模式，缓存结构也与主路径不同。
 
-- **常量路径**：constant memory 64 KB（[NVIDIA, CUDA Programming Guide](../references.md) Table 34，[C]），经每 SM 的常量缓存访问（Nsight memory chart 的 DCC/IDC/IMC 常量缓存层级，[NVIDIA, Nsight Compute](../references.md)，[C]）。broadcast 优化：warp 32 线程读同一地址时一次访问广播全 warp；地址分歧则按 distinct 地址串行——最坏 32 个不同地址串行 32 次，与 uniform 读差 32 倍。所以常量路径适合全 warp 共享的只读数据（kernel 参数、超参表）。
-- **纹理路径**：每 SM 4 个 Tex 单元（1.2 Fig 7 已介绍），纹理缓存只读、为 2D 空间局部性优化、带硬件插值；AI kernel 少用纹理采样，但只读 load 路径（`ld.global.nc` / `__ldg`）走只读缓存——编译器把标注只读的数据（const __restrict__）路由此路径。只读路径不参与写一致性，故只读数据可安全走；有写则须程序员保证读写不重叠（语义见 3.2）。
+- **常量路径**：constant memory 64 KB（[NVIDIA, CUDA Programming Guide](../references.md) Table 34，[C]），经每 SM 的常量缓存访问（Nsight memory chart 的 DCC/IDC/IMC 常量缓存层级，[NVIDIA, Nsight Compute](../references.md)，[C]）。
 
-本章只讲缓存层级的机制与延迟/带宽计算，其余边界：内存模型的 fence/atomic 语义见 3.2；coalescing 判定规则与 stride 饱和见 4.1；常量/纹理容量与编程细节、register spill 见 2.3；层级带宽-延迟-容量全表与测量见 2.4；NVLink/P2P transport 见 7.1/7.3。代码只到机制片段级（§5 的 L2 persistence API 片段）。
+  broadcast 优化：warp 32 线程读同一地址时一次访问广播全 warp；地址分歧则按 distinct 地址串行——最坏 32 个不同地址串行 32 次，与 uniform 读差 32 倍。所以常量路径适合全 warp 共享的只读数据（kernel 参数、超参表）。
+- **纹理路径**：每 SM 4 个 Tex 单元（1.2 Fig 7 已介绍），纹理缓存只读、为 2D 空间局部性优化、带硬件插值。AI kernel 少用纹理采样，但只读 load 路径（`ld.global.nc` / `__ldg`）走只读缓存——编译器把标注只读的数据（const __restrict__）路由此路径。
+
+  只读路径不参与写一致性，故只读数据可安全走；有写则须程序员保证读写不重叠（语义见 3.2）。
+
+本章只讲缓存层级的机制与延迟/带宽计算，代码只到机制片段级（§5 的 L2 persistence API 片段）。其余内容的去处见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| 内存模型的 fence/atomic 语义 | 3.2 |
+| coalescing 判定规则与 stride 饱和 | 4.1 |
+| 常量/纹理容量与编程细节、register spill | 2.3 |
+| 层级带宽-延迟-容量全表与测量 | 2.4 |
+| NVLink/P2P transport | 7.1/7.3 |
 
 ## 总结
 
-本章的心智模型是一座存储金字塔：越往上越快、越小，越往下越慢、越大。硬件不知道哪个数据重要，只按层级往下找，一条 load 的延迟因此由命中哪一层决定。平均延迟是三类互斥命中概率对各层全程延迟的凸组合（式 (1)），介于最快与最慢层之间，随命中率提高单调下降；命中率也压低 HBM 流量——到达 HBM 的请求比例就是两级都 miss 的概率。
+本章的心智模型是一座存储金字塔：越往上越快、越小，越往下越慢、越大。硬件不知道哪个数据重要，只按层级往下找，一条 load 的延迟因此由命中哪一层决定。
 
-第二条主线是粒度与结构：缓存按 128 B 的 line 管理、按 32 B 的 sector 搬运，流量只按触及的 sector 数算，散乱访存因此把有效带宽压到标称值的 1/8。L2 两分区带来 locality 也带来 camping 风险；persistence 给热数据留位置，但只是驱逐优先级 hint，不是驻留保证。一致性分层——L1 之间非一致、L2 是片内一致点、跨 GPU 非一致，Blackwell 双 die 封装内例外；常量与纹理/只读是两条旁路。
+平均延迟是三类互斥命中概率对各层全程延迟的凸组合（式 (1)），介于最快与最慢层之间，随命中率提高单调下降。命中率也压低 HBM 流量——到达 HBM 的请求比例就是两级都 miss 的概率。
+
+第二条主线是粒度与结构：缓存按 128 B 的 line 管理、按 32 B 的 sector 搬运，流量只按触及的 sector 数算，散乱访存因此把有效带宽压到标称值的 1/8。L2 两分区带来 locality 也带来 camping 风险；persistence 给热数据留位置，但只是驱逐优先级 hint，不是驻留保证。
+
+一致性是分层的：L1 之间非一致、L2 是片内一致点、跨 GPU 非一致，Blackwell 双 die 封装内例外。常量与纹理/只读则是主路径之外的两条旁路。
 
 归结到一点：kernel 优化的主线是让工作集尽量留在金字塔上层——tiling 搬进 shared、persisting 留在 L2、只读数据走旁路。下表汇总本章论断与公式数值，供查阅。
 
