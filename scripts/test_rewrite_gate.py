@@ -18,3 +18,11 @@ class R2Gate(unittest.TestCase):
         self.assertNotEqual(rg.section_keys("## 1. 甲"), rg.section_keys("## 2. 甲"))
     def test_section_keys_count_order(self):
         self.assertNotEqual(rg.section_keys("## 1. 甲\n## 总结"), rg.section_keys("## 1. 甲"))
+    def test_references_link_count_drop_detected(self):
+        old = "见官方文档 [C](../references.md) 与微基准 [B](../references.md)。"
+        cur = "见官方文档 [C](../references.md)。"  # 删掉一条非 arXiv 引用链接
+        self.assertEqual(rg.link_count(old), 2)
+        self.assertEqual(rg.link_count(cur), 1)
+        self.assertNotEqual(rg.link_count(old), rg.link_count(cur))
+        # 链接文字自由重写不影响链接数
+        self.assertEqual(rg.link_count(old), rg.link_count("见官方资料 [C](../references.md) 与实测 [B](../references.md)。"))

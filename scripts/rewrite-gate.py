@@ -5,7 +5,7 @@
   formulas  display $$ 块数 + 行内 $..$ 数（剥围栏后）逐一相等；\\qquad (N) 编号序列守恒
   sections  ##/### 标题层级+编号序列守恒（标题文本可自由重写；签名图锚定标题的保护
             不在本门做全文冻结，由 figure-anchors 补偿性测试兜底，§13 Q2/Q4）
-  citations arXiv ID 集合守恒
+  citations arXiv ID 集合 + references 链接数守恒（spec §6）
   xrefs     「§N」「式 (N)」「N.N」跨章引用/数值 distinct 集合守恒（重数/位置自由，可去重）
   fences    围栏块数量、语言标记序列、bare 块内容哈希逐一相等（场景图按序号映射，错一位全错配）
   metadata  章首 metadata 单行、恰好三个 | 字段、第 2/3 段带「前置：」「锚点：」前缀、公式内无裸 |
@@ -71,10 +71,14 @@ def section_keys(text):
 
 
 def citations(text):
-    keys = set(re.findall(r'\]\(\.\./references\.md\)', text))
     ids = set(re.findall(r'arXiv:(\d{4}\.\d{4,5})', text))
-    return ids  # key 集合不可见（链接不带 key），核 arXiv ID 集合 + 链接数
-    # 注：key 不可见处由保留性审查补
+    return ids  # 只核 arXiv ID 集合；references 链接数守恒由 main 用 link_count 另查（spec §6）
+    # 注：key 不可见（链接不带 key），由保留性审查补
+
+
+def link_count(text):
+    """references 链接数（spec §6 守恒）：链接文字可自由重写，链接增删不可。"""
+    return len(re.findall(r'\]\(\.\./references\.md\)', text))
 
 
 def xref_multiset(text):
@@ -133,6 +137,9 @@ def main():
         old_ids, cur_ids = citations(old_txt), citations(cur_txt)
         if old_ids != cur_ids:
             problems.append(f'arXiv ID 集合变 {sorted(old_ids)} → {sorted(cur_ids)}')
+        old_lc, cur_lc = link_count(old_txt), link_count(cur_txt)
+        if old_lc != cur_lc:
+            problems.append(f'references 链接数变 {old_lc} → {cur_lc}（spec §6 守恒）')
         old_x, cur_x = xref_set(old_txt), xref_set(cur_txt)
         if old_x != cur_x:
             problems.append(f'跨章/式引用/数值 distinct 集合不守恒：丢失 {sorted(old_x - cur_x)}，新增 {sorted(cur_x - old_x)}（详见保留性审查）')
