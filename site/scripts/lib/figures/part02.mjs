@@ -477,10 +477,13 @@ function attnSingleHead() {
   const V = node({ id: 'V', x: 210, y: 220, w: 140, h: 42, role: 'proj', title: 'V [B, T, d_k]', mono: true, titleSize: 11.5 });
   [X, Q, K, V].forEach((n) => { nodes.push(n); body.push(n.svg); });
   body.push(edge(X, Q, { nodes, pulse: true, dur: 1.6, delay: 0, uid: UID, eid: 'q' }));
+  body.push(arrowHead(210, 57, 0, 1));
   body.push(cap(176, 52, 'W^Q', { mono: true, size: 9.5, anchor: 'middle' }));
   body.push(edge(X, K, { nodes, pulse: true, dur: 1.6, delay: 0.15, uid: UID, eid: 'k' }));
+  body.push(arrowHead(210, 149, 1, 0));
   body.push(cap(176, 122, 'W^K', { mono: true, size: 9.5, anchor: 'middle' }));
   body.push(edge(X, V, { nodes, pulse: true, dur: 1.6, delay: 0.3, uid: UID, eid: 'v' }));
+  body.push(arrowHead(210, 241, 0, 1));
   body.push(cap(176, 236, 'W^V', { mono: true, size: 9.5, anchor: 'middle' }));
   body.push(cap(280, 100, '要找什么', { size: 9, anchor: 'middle' }));
   body.push(cap(280, 192, '广告什么', { size: 9, anchor: 'middle' }));
@@ -491,11 +494,16 @@ function attnSingleHead() {
   const O = node({ id: 'O', x: 420, y: 260, w: 170, h: 46, role: 'data', title: 'O = PV', sub: '[B, T, d_k]', mono: true, titleSize: 12, subSize: 10 });
   [S, P, O].forEach((n) => { nodes.push(n); body.push(n.svg); });
   body.push(edge(Q, [420, 80], { nodes, pulse: true, dur: 1.6, delay: 0.45, uid: UID, eid: 'qs' }));
+  body.push(arrowHead(420, 80, 1, 0));
   body.push(edge(K, [420, 104], { nodes, pulse: true, dur: 1.6, delay: 0.55, uid: UID, eid: 'ks' }));
+  body.push(arrowHead(420, 104, 1, 0));
   body.push(edge(S, P, { nodes, pulse: true, dur: 1.4, delay: 0.8, uid: UID, eid: 'sp' }));
+  body.push(arrowHead(420, 191, 1, 0));
   body.push(cap(610, 148, 'softmax 逐行（式 2）', { size: 9.5, anchor: 'middle' }));
   body.push(edge(P, O, { nodes, pulse: true, dur: 1.4, delay: 1.0, uid: UID, eid: 'po' }));
-  body.push(edge(V, [420, 283], { nodes, pulse: true, dur: 1.8, delay: 0.7, uid: UID, eid: 'vo', strong: true }));
+  body.push(arrowHead(420, 283, 1, 0));
+  body.push(edge(V, [420, 295], { nodes, pulse: true, dur: 1.8, delay: 0.7, uid: UID, eid: 'vo', strong: true }));
+  body.push(arrowHead(420, 295, 1, 0));
   body.push(cap(392, 292, '加权和', { size: 9, anchor: 'end' }));
 
   body.push(cap(28, 326, 'score 经低秩双线性透镜：⟨q_t, k_s⟩ = x_t·(W^Q W^Kᵀ)·x_s —— d = 4096、d_k = 128 时即 d 维内容的 3% 截面（§2）', { size: 10.5 }));
@@ -537,8 +545,8 @@ function sqrtChain() {
   body.push(`<rect class="sig-bar" style="--i:0" x="160" y="211" width="420" height="14" rx="3" fill="var(--seal)"/>`);
   body.push(cap(588, 222, '≈0.94 近 one-hot', { mono: true, size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(150, 246, '缩放后 p_max', { mono: true, size: 9, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="235" width="18" height="14" rx="3" fill="#a9bfa9"/>`);
-  body.push(cap(186, 246, '≈ 0.009（接近均匀起步）', { mono: true, size: 9 }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="235" width="4" height="14" rx="2" fill="#a9bfa9"/>`);
+  body.push(cap(172, 246, '≈ 0.009（接近均匀起步）', { mono: true, size: 9 }));
   body.push(cap(52, 264, '条长 ∝ p_max；d_k=128、T=4096 代入', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(sunkStrip(36, 288, 648, '幂次 1/2 唯一：α=0 方差随 d_k 涨→饱和；α=1 方差→0→恒均匀检索消失；α=1/2 让方差与 d_k 无关'));
@@ -750,18 +758,20 @@ function relativeBias() {
   body.push(gradCard(UID, 't5', 36, 48, 316, 176, '#cbb98d'));
   body.push(`<text class="dia-title" x="52" y="72" font-size="12.5">T5：log 分桶查表</text>`);
   body.push(cap(52, 92, '32 桶、每桶一个可学标量，跨层共享', { size: 9.5 }));
-  // 桶宽示意：0-7 精确各一桶，8-128 对数 8 桶，>128 末桶
-  // 单方向 16 桶：0–7 精确各一桶，8–15 log 区，>128 落末桶
+  // 单方向恰 16 桶：0–7 精确各一桶，8–15 log 区；>128 不是第 17 桶，注记箭头并入末桶 15
   let bx = 52;
   for (let b = 0; b < 16; b++) {
     const precise = b < 8;
-    body.push(`<rect class="sig-cell" style="--i:${(b * 0.08).toFixed(2)}" x="${bx}" y="104" width="14" height="22" rx="3" fill="${precise ? '#f3ecdc' : '#ece0c8'}" stroke="#cbb98d" stroke-width="0.9"/>`);
-    body.push(cap(bx + 7, 119, String(b), { mono: true, size: 7, anchor: 'middle' }));
+    const last = b === 15;
+    body.push(`<rect class="sig-cell" style="--i:${(b * 0.08).toFixed(2)}" x="${bx}" y="104" width="14" height="22" rx="3" fill="${last ? 'var(--seal-wash)' : precise ? '#f3ecdc' : '#ece0c8'}" stroke="${last ? 'var(--seal)' : '#cbb98d'}" stroke-width="${last ? 1 : 0.9}"/>`);
+    body.push(cap(bx + 7, 119, String(b), { mono: true, size: 7, anchor: 'middle', color: last ? 'var(--seal-deep)' : undefined }));
     bx += 16;
   }
-  body.push(`<rect x="${bx}" y="104" width="30" height="22" rx="3" fill="var(--seal-wash)" stroke="var(--seal)" stroke-width="1"/>`);
-  body.push(cap(bx + 15, 119, '>128', { mono: true, size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(cap(52, 146, '0–7 精确各一桶、8–15 log 粗分；格内为桶号，区间宽 ∝ √2（见末行边界）', { size: 9 }));
+  // >128 注记：箭头指向 15 号格右缘，不占桶位
+  body.push(`<line x1="326" y1="115" x2="314" y2="115" stroke="var(--seal)" stroke-width="1.1"/>`);
+  body.push(`<polygon points="308,115 314,112 314,118" fill="var(--seal)"/>`);
+  body.push(cap(328, 119, '>128', { mono: true, size: 7.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 146, '0–7 精确各一桶、8–15 log 粗分；距离区间宽 ∝ √2（格为桶号、等宽）', { size: 9 }));
   body.push(cap(52, 166, '外推：距离 >128 全落末桶，函数有定义但', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(52, 182, '分辨率归零 ——「不死，但变瞎」', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(52, 206, '桶边界 8·2^(k/2)：11.3/16/22.6/32/45.3/64/90.5/128', { mono: true, size: 8, color: 'var(--ink-faint)' }));
@@ -774,8 +784,8 @@ function relativeBias() {
   body.push(`<line class="dia-edge" x1="384" y1="150" x2="668" y2="150"/>`);
   body.push(`<path d="M 384 110 L 500 150" stroke="var(--seal)" stroke-width="1.6" fill="none"/>`);
   body.push(`<path d="M 384 110 L 668 150" stroke="#aebcd2" stroke-width="1.6" fill="none"/>`);
-  body.push(cap(505, 130, 'm=2⁻¹ 陡（看近）', { size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(600, 142, 'm=2⁻⁸ 缓（看远）', { size: 8.5 }));
+  body.push(cap(505, 120, 'm=2⁻¹ 陡（看近）', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(600, 132, 'm=2⁻⁸ 缓（看远）', { size: 8.5 }));
   body.push(cap(384, 170, 'slope 公比 2^(−8/H) 几何级数；H=32 跨 ≈215 倍', { size: 9 }));
   body.push(cap(384, 190, '外推：同一直线延自变量，函数处处有定义，', { size: 9.5 }));
   body.push(cap(384, 206, '有效感受野自动收缩回训练尺度', { size: 9.5 }));
@@ -897,7 +907,7 @@ function swigluFlow() {
   body.push(addDot(536, 140).replace('>+<', '>⊙<'));
   body.push(edge(sw, [523, 134], { nodes, pulse: true, dur: 1.5, delay: 0.5, uid: UID, eid: 'sj' }));
   body.push(edge(v, [523, 146], { nodes, pulse: true, dur: 1.5, delay: 0.5, uid: UID, eid: 'vj' }));
-  body.push(cap(500, 112, '⊙ 逐元素乘', { size: 9, anchor: 'middle' }));
+  body.push(cap(470, 112, '⊙ 逐元素乘', { size: 9, anchor: 'middle' }));
 
   const h = node({ id: 'h', x: 566, y: 112, w: 110, h: 52, role: 'data', title: 'h', sub: '[B, T, d_ff′]', mono: true, titleSize: 12.5, subSize: 9 });
   const fo = node({ id: 'fo', x: 520, y: 216, w: 170, h: 44, role: 'data', title: 'FFN(x) = h·W₂', sub: '[B, T, d] · 加回 stream', mono: true, titleSize: 11, subSize: 9.5 });
@@ -1010,7 +1020,7 @@ function prePostLN() {
   body.push(addDot(238, 118));
   body.push(edge([248, 118], lnp, { nodes, portTo: lnp.left, pulse: true, dur: 1.2, delay: 0.8, uid: UID, eid: 'pl' }));
   body.push(`<path class="dia-edge arrowed" d="M 318 118 H 334"/>`);
-  body.push(cap(358, 122, 'x_{l+1}', { mono: true, size: 10, anchor: 'end' }));
+  body.push(cap(362, 110, 'x_{l+1}', { mono: true, size: 10, anchor: 'end' }));
   body.push(cap(36, 214, '恒等通路被 LN 逐层重标定打断（式 8 不成立）', { size: 10, color: 'var(--seal-deep)' }));
 
   // Pre-LN（右）
@@ -1113,13 +1123,14 @@ function blockWiring() {
 
   const xl = node({ id: 'xl', x: 6, y: 4, w: 150, h: 36, role: 'data', title: 'x⁽ˡ⁻¹⁾ [B, T, 4096]', mono: true, titleSize: 10 });
   const xo = node({ id: 'xo', x: 6, y: 358, w: 160, h: 38, role: 'data', title: 'x⁽ˡ⁾ [B, T, 4096]', mono: true, titleSize: 10.5 });
+  // zone 先画：输入卡不透明，盖住虚线角，避免分区虚线穿卡
+  body.push(zone({ x: 110, y: 22, w: 596, h: 124 }));
   [xl, xo].forEach((n) => { nodes.push(n); body.push(n.svg); });
   body.push(`<line class="dia-edge strong" x1="86" y1="40" x2="86" y2="358"/>`);
   body.push(easePulse('M 86 40 V 358', 0, 4.5));
 
-  body.push(zone({ x: 110, y: 22, w: 596, h: 124 }));
-  body.push(cap(126, 44, 'attention 子层（式 2）', { size: 10 }));
-  body.push(cap(700, 44, 'GQA：K/V 8 头广播到 32', { size: 10, anchor: 'end' }));
+  body.push(cap(126, 55, 'attention 子层（式 2）', { size: 10 }));
+  body.push(cap(700, 55, 'GQA：K/V 8 头广播到 32', { size: 10, anchor: 'end' }));
   const rn1 = node({ id: 'rn1', x: 126, y: 58, w: 92, h: 52, role: 'norm', title: 'RMSNorm₁', titleSize: 11.5 });
   const qk = node({ id: 'qk', x: 242, y: 58, w: 110, h: 52, role: 'proj', title: 'QKV 投影', sub: 'Q4096·K1024·V1024', mono: true, titleSize: 11.5, subSize: 8.5 });
   const rp = node({ id: 'rp', x: 376, y: 58, w: 88, h: 52, role: 'op', title: 'RoPE', sub: '只作用 q,k', mono: true, titleSize: 11.5, subSize: 9 });
@@ -1254,6 +1265,7 @@ function parallelBlock() {
   body.push(edge(pa, [600, 99], { nodes, pulse: true, dur: 1.2, delay: 0.6, uid: UID, eid: 'p3', arrow: false }));
   body.push(edge(pf, [600, 145], { nodes, pulse: true, dur: 1.2, delay: 0.6, uid: UID, eid: 'p4', arrow: false }));
   body.push(`<path class="dia-edge" d="M 600 99 V 145"/>`);
+  body.push(`<path class="dia-edge" d="M 600 122 H 611"/>`);
   body.push(addDot(620, 122));
   body.push(cap(636, 126, '⊕ 一次', { size: 9 }));
   body.push(cap(384, 180, '两分支同读 Norm(x)；每层 1 个 norm、all-reduce 合并为 1 次', { size: 8.8, color: 'var(--ink-faint)' }));

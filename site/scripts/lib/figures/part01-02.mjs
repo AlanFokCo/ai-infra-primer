@@ -240,10 +240,11 @@ function residualBus() {
     p.push(`<path d='M ${lb.tap + 37} 212 H ${lb.wr} V 141' fill='none' stroke='#a9a498' stroke-width='1.2'/>`);
     p.push(`<circle cx='${lb.wr}' cy='130' r='9' fill='var(--paper)' stroke='var(--ink-soft)' stroke-width='1.3'/>`);
     p.push(`<text ${MONO} x='${lb.wr}' y='135' fill='var(--ink)' text-anchor='middle'>+</text>`);
+    // 脉冲绕行 chip 外侧（左旁路 → 芯片下方 → 写回边），任何相位不压 RMSNorm / 子层标签
     p.push(
       `<circle class='sig-flow' r='2.4' fill='var(--seal)'>` +
       `<animateMotion dur='2.4s' begin='${(0.3 + i * 0.9).toFixed(1)}s' repeatCount='indefinite' ` +
-      `path='M ${lb.tap} 130 V 165 V 212 H ${lb.wr} V 130'/>` +
+      `path='M ${lb.tap} 130 H ${lb.tap - 44} V 232 H ${lb.wr} V 130'/>` +
       `</circle>`
     );
   });

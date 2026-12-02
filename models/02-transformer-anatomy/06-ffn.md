@@ -244,7 +244,7 @@ $$
 
 §4.2 第一条证据有一个直接的工程读法：若每位置只有一小撮条目被取出，dense FFN「每 token 为全表 $d_{\mathrm{ff}}$ 付 FLOPs」就是把算力花在没点火的条目上。MoE（Mixture-of-Experts）把这个观察做成架构：单层 FFN 复制成 $n$ 份（expert），每位置由 router 选 top-$`k`$ 个激活——总记忆容量乘 $n$，per-token FLOPs 只乘 $k$。1.3 已在 scaling 曲线上给出过这个 $N_{\mathrm{act}}$ / $N_{\mathrm{tot}}$ 分离的计算；实现端的极端值是 DeepSeek-V3：每层 256 个 routed expert + 1 个共享 expert、每 token 激活 8 个、前 3 层仍为 dense FFN，671B 总参数 / 37B 激活（[DeepSeek-V3 config](../references.md)，[A]；[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）。对照式 (8) 的「等参数换结构」，MoE 是同一思想在 FFN 维度上的稀疏化升级：等 FLOPs 换容量。
 
-本章留给 4.5 复用的结论有两件：一是式 (8) 的等参数规则（单个 expert 的尺寸按 $8/3$ 规则起算），二是式 (10) 的系数视角（router 的 top-$`k`$ 选择相当于把 $c_i(x)$ 的软稀疏改成条目粒度的硬稀疏）。路由公式、负载均衡与细粒度 expert 的推导见 4.5。
+4.5 会直接用到本章两个结论：一是式 (8) 的等参数规则（单个 expert 的尺寸按 $8/3$ 规则起算），二是式 (10) 的系数视角（router 的 top-$`k`$ 选择相当于把 $c_i(x)$ 的软稀疏改成条目粒度的硬稀疏）。路由公式、负载均衡与细粒度 expert 的推导见 4.5。
 
 本章的分解与证据在后续各章直接复用，想深入的读者按下表跳转：
 
