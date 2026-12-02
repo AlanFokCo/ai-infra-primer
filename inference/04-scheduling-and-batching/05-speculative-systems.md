@@ -66,19 +66,19 @@ Medusa（[Cai et al., 2024](../references.md)，arXiv:2401.10774，[A]，FasterD
 
 ## 3. MTP self-speculative：nextn 模块作 draft
 
-DeepSeek 的 MTP（multi-token prediction）模块在推理时可直接作 draft，无需额外 draft 模型。模型侧 MTP 目标（训练时让主干额外预测未来多个 token）归 models 4.5，此处只交代一句 + 指引，不展开目标函数。serving 侧的事实是：V3 有 1 个 nextn 预测层（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]），V4.1-Flash config 的 `num_nextn_predict_layers` = 3（[DeepSeek-AI, V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实，2026-11-23 重取）；模型侧形式化归 models 维度（V4.1）。
+DeepSeek 的 MTP（multi-token prediction）模块在推理时可直接作 draft，无需额外 draft 模型。模型侧 MTP 目标（训练时让主干额外预测未来多个 token）归 models 4.5，此处只给一句结论与章节指引，不展开目标函数。serving 侧的事实是：V3 有 1 个 nextn 预测层（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]），V4.1-Flash config 的 `num_nextn_predict_layers` = 3（[DeepSeek-AI, V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实，2026-11-23 重取）。
 
 机制：verify 时 target 主干已算出各位置的隐藏态，nextn 模块拿这个隐藏态 + 已采 token 的 embedding 预测下一个 token，链式回灌 $\gamma$ 步即得 draft 序列。draft 不重跑主干——只跑 nextn 模块本身，所以成本比 $c$ 极小。
 
-按层占比估算（memory-bound 教学估算，MoE expert 权重分布不均、精确值依 profiling）：V4.1 主干 40 层、单个 nextn 层约 $1/40 = 0.025$； $\gamma$ = 3 链式 draft、 $\alpha$ = 0.8 时，4.4 式 (8) 给 $F = (1-0.8^{4})/(0.2 \times (3 \times 0.025 + 1)) = 2.952/1.075 \approx 2.75$。nextn 层数从 V3 的 1 增到 V4.1 的 3，正是给链式 draft 更深的天然深度（ $\gamma$ 上限）。vLLM 实现：`v1/worker/gpu/spec_decode/mtp/speculator.py` 的 `MTPSpeculator`（继承 `TargetDependentARSpeculator`，2026-11-23 main 核实），draft 经 `load_eagle_model` 加载 nextn 模块、消费 target 隐藏态（§5 接口）。
+按层占比估算（memory-bound 教学估算，MoE expert 权重分布不均、精确值依 profiling）：V4.1 主干 40 层、单个 nextn 层约 $1/40 = 0.025$； $\gamma$ = 3 链式 draft、 $\alpha$ = 0.8 时，4.4 式 (8) 给 $F = (1-0.8^{4})/(0.2 \times (3 \times 0.025 + 1)) = 2.952/1.075 \approx 2.75$（约分形：分子分母同除 1−α；分子 2.952 即 γ=3 的期望产出，分母 1.075 即 γc+1）。nextn 层数从 V3 的 1 增到 V4.1 的 3，正是给链式 draft 更深的天然深度（ $\gamma$ 上限）。vLLM 实现：`v1/worker/gpu/spec_decode/mtp/speculator.py` 的 `MTPSpeculator`（继承 `TargetDependentARSpeculator`，2026-11-23 main 核实），draft 经 `load_eagle_model` 加载 nextn 模块、消费 target 隐藏态（§5 接口）。
 
-MTP 路线的优势是「零额外 draft 训练 + 零额外主干计算」：nextn 模块随主模型一起训练（模型侧目标），推理时白拿一个 $c \approx 1/L$ 的 draft。代价是 draft 深度受 nextn 层数限（V3 天然 $\gamma$ = 1，V4.1 天然 $\gamma$ = 3；链式更深则接受率跌），且接受率受 MTP 训练质量约束。这与 EAGLE 的「专门训一个 feature draft」互补：MTP 复用模型自带部件，EAGLE 外挂轻量网络。
+MTP 路线的优势是「零额外 draft 训练 + 零额外主干计算」：nextn 模块随主模型一起训练（模型侧目标），推理时直接得到一个 $c \approx 1/L$ 的 draft。代价是 draft 深度受 nextn 层数限（V3 天然 $\gamma$ = 1，V4.1 天然 $\gamma$ = 3；链式更深则接受率跌），且接受率受 MTP 训练质量约束。这与 EAGLE 的「专门训一个 feature draft」互补：MTP 复用模型自带部件，EAGLE 外挂轻量网络。
 
 ## 4. Draft & Verify、REST 与 n-gram：免训练路线
 
 Draft & Verify（[Zhang et al., 2023](../references.md)，arXiv:2309.08168，[A]，ACL 2024，dilab-zju/self-speculative-decoding）是 self-speculative：draft 与 verify 用同一个模型。两阶段——drafting 选择性跳过中间层（layer skip）得到一个便宜的「子模型」前向出 draft token；verification 用原模型单次前向验证。免辅助模型、免额外训练、免额外内存、输出一致（用标准拒绝采样，4.4 命题 1）。跳哪些层由 Bayesian optimization 搜索（repo `searching.py` / `skip_layers.json`，archive 核实）。
 
-成本比是这条路线的软肋。跳过一半层也只省一半计算： $L$ = 32、跳 16 层 → $c \approx 16/32 = 0.5$（memory-bound 估算，保留层权重占比）。代入 $\alpha$ = 0.7、 $\gamma$ = 3： $F = (1-0.7^{4})/(0.3 \times (3 \times 0.5 + 1)) = 2.533/2.5 \approx 1.01$——几乎不加速。对照 4.4 命题 3 的 $\alpha > c$ 条件： $\alpha$ = 0.7 > $c$ = 0.5 勉强满足，但 $c$ 太大把 $F$ 压到 1 附近。所以 layer skip 路线要加速，须 $\alpha$ 远高于 $c$（如 $\alpha$ = 0.9、 $c$ = 0.5 时 $F \approx 1.38$；跳得少则 $c$ 大、跳得多则 $\alpha$ 跌），权衡空间窄。它的价值在「零成本部署」：不训任何东西、不占额外显存，适合无法引入 draft 模型的场景。
+成本比是这条路线的软肋。跳过一半层也只省一半计算： $L$ = 32、跳 16 层 → $c \approx 16/32 = 0.5$（memory-bound 估算，保留层权重占比）。代入 $\alpha$ = 0.7、 $\gamma$ = 3： $F = (1-0.7^{4})/(0.3 \times (3 \times 0.5 + 1)) = 2.533/2.5 \approx 1.01$（约分形：分子分母同除 1−α；分子 2.533 即 γ=3 的期望产出，分母 2.5 即 γc+1）——几乎不加速。对照 4.4 命题 3 的 $\alpha > c$ 条件： $\alpha$ = 0.7 > $c$ = 0.5 勉强满足，但 $c$ 太大把 $F$ 压到 1 附近。所以 layer skip 路线要加速，须 $\alpha$ 远高于 $c$（如 $\alpha$ = 0.9、 $c$ = 0.5 时 $F \approx 1.38$；跳得少则 $c$ 大、跳得多则 $\alpha$ 跌），权衡空间窄。它的价值在「零成本部署」：不训任何东西、不占额外显存，适合无法引入 draft 模型的场景。
 
 REST（[He et al., 2023](../references.md)，arXiv:2311.08252，[A]，NAACL 2024，FasterDecoding/REST）用检索替代 draft 模型。机制（repo README 说法）：用当前上下文的最长后缀去 datastore 检索匹配文档，把检索到的续写构造成 Trie、剪掉低频分支，候选送 tree attention mask verify；接受从头起正确的 token、第一个错误之后拒绝。免训练、plug-and-play、可加速任意现成模型。成本比 $c \approx 0$（draft 是检索 + 查表，不跑 GPU 前向；检索延迟可在 CPU 侧与 GPU verify 重叠）。由 4.4 §4 提点， $c \approx 0$ 时即使 $\alpha$ 低也有正收益（ $F \approx (1-\alpha^{\gamma+1})/(1-\alpha)$ ）。datastore 可放 CPU 内存 / 盘，不占 HBM——这是它相对独立小模型的显存优势。
 
@@ -112,7 +112,7 @@ SGLang（[SGLang repo](../references.md)，[A]，2026-11-23 main 核实）：实
 
 配置面同步迁移：speculative 参数已从 `server_args.py` 迁至 `runtime_context`（经 `get_schedule()` 读取，与 4.3 的 `chunked_prefill_size` 迁移结构相同）——引用配置按新路径，`server_args` 旧名已不适用。
 
-DeepInfer DSpark：Confidence Head 变长 verify（4.4 §6 已立动机与计算），实现在 `dspark_components/`（SGLang 侧）与 DeepInfer 内部；本章只给指针，Confidence Head 结构、接受率排序与吞吐最优子集选择归 7.2 正式走读。模型侧 draft 结构归 models 维度（V4.1）。
+DeepInfer DSpark：Confidence Head 变长 verify（4.4 §6 已立动机与计算），实现在 `dspark_components/`（SGLang 侧）与 DeepInfer 内部；本章只给指针，Confidence Head 结构、接受率排序与吞吐最优子集选择归 7.2 正式走读。
 
 | 引擎 | draft 路线 | 关键文件（2026-11-23 核实） | 接受实现 | 版本注 |
 | --- | --- | --- | --- | --- |
@@ -174,4 +174,4 @@ verify 是 prefill 形态，这个事实改变调度。普通 decode 每请求�
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——`v1/worker/gpu/spec_decode/{eagle,ngram,mtp}/speculator.py`、`speculator.py` propose、`rejection_sampler.py`、`eagle/eagle3_utils.py`、`acceptance_estimator.py` / `adaptive_verification.py`（§5 / §6，2026-11-23 main 核实）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——`srt/speculative/eagle_worker_v2.py`（EAGLEWorkerV2，L1564）/ `eagle_worker_common.py` / `ngram_worker.py` / `cpp_ngram/` / `dspark_components/` / `eagle_draft_cuda_graph_runner.py`、配置迁 runtime_context（§5 / §6，2026-11-23 核实）
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：DeepInfer 官方部署 QA，教学参照 + 官方披露（key: deepinfer-doc）——DSpark 变长 verify（§5 指针，详展 7.2，对应 4.4 §6）
-- 跨维度指引（纯文字）：models 4.5（MTP 目标，§3 已讲）、models 维度 V4.1（nextn / DSpark 模型侧形式化）；inference 4.4（接受规则 / 加速比 / tree verification）、1.2（decode 计算）、2.1（块管理 / COW，KV 回滚）、3.4（CUDA Graph piecewise）、4.3（chunked prefill 预算）、5.4 / 6.x（引擎模块全量走读）、7.2（DSpark 正式走读，对应本章）、8.2（PD 配比）、9.2（引擎选型）
+- 跨维度指引（纯文字）：models 4.5（MTP 目标，§3 已讲）；inference 4.4（接受规则 / 加速比 / tree verification）、1.2（decode 计算）、2.1（块管理 / COW，KV 回滚）、3.4（CUDA Graph piecewise）、4.3（chunked prefill 预算）、5.4 / 6.x（引擎模块全量走读）、7.2（DSpark 正式走读，对应本章）、8.2（PD 配比）、9.2（引擎选型）

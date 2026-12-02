@@ -72,7 +72,7 @@ R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补�
 
 §1 的三种浪费由此逐个消解：完成即离开，空转消失；到达即可进批，队头阻塞消失；batch 组成逐步重选，padding 不再被「同进同出」绑住——但变长 prompt 的合批仍需 §3 的 selective batching 才可行。
 
-调度自由度变大后，公平性需要重新定义。Orca 给出 iteration-level FCFS（first-come-first-served，先到先服务）性质（§4.2 原文定义）：对任意两条请求，若 $x_i$ 比 $x_j$ 早到，则 $x_i$ 已执行的 iteration 数不少于 $x_j$。
+调度自由度变大后，公平性需要重新定义。Orca 给出 iteration-level FCFS（first-come-first-served，先到先服务）性质（论文 §4.2 原文定义）：对任意两条请求，若 $x_i$ 比 $x_j$ 早到，则 $x_i$ 已执行的 iteration 数不少于 $x_j$。
 
 注意这不保证早到的先返回——晚到的短请求可能先完成（§1 时间线里 R5 若只有 2 token，会在 R4 之前返回）。FCFS 约束的是**获得服务的顺序**，不是完成顺序。
 
@@ -86,7 +86,7 @@ Orca 的准入算法（Algorithm 1）有两个旋钮：max batch size（max_bs�
 
 ## 3. selective batching：哪些算子能合批
 
-迭代级调度让调度器可以任选请求集合，但执行引擎未必能把任选的集合算成一个 batch。Orca 列出三种不能直接合批的情形（§3，C2 挑战）：
+迭代级调度让调度器可以任选请求集合，但执行引擎未必能把任选的集合算成一个 batch。Orca 列出三种不能直接合批的情形（论文 §3，C2 挑战）：
 
 1. 两条都在 initiation 阶段但 prompt 长度不同——输入 tensor 的长度维不等。
 2. 两条都在 increment 阶段但 token index 不同——attention 的 KV tensor 形状不同。

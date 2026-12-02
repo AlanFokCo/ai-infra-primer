@@ -159,7 +159,7 @@ function orcaIteration() {
   body.push(`<path class="dia-edge dash" d="${loop}"/>`);
   body.push(easePulse(loop, 0.9, 1.8));
   body.push(arrowHead(36, 79, 1, 0));
-  body.push(cap(30, 150, '下一步', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(34, 72, '下一步', { size: 8.5, anchor: 'end' }));
   body.push(cap(36, 254, '新到达的请求在下一个 iteration 边界就有机会进批', { size: 9, color: 'var(--ink-faint)' }));
 
   // 右上：FCFS 服务顺序 ≠ 完成顺序
@@ -530,18 +530,18 @@ function fastserveMlfq() {
   body.push(cap(439, 268, '与 running 计算重叠', { size: 8, anchor: 'middle' }));
 
   // 等待步数对比（0.5 px/步：8→4px，512→256px）
-  body.push(cap(36, 326, '新到短作业最多等几步（q₁=8 逐级翻倍；条按步数比例）：', { size: 9.5 }));
+  body.push(cap(36, 326, '长短作业同时到达，短作业要等几步（q₁=8 逐级翻倍；条按步数比例）：', { size: 9.5 }));
   body.push(cap(170, 343, 'skip-join MLFQ', { mono: true, size: 8.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="180" y="334" width="4" height="12" rx="2" fill="#a9bfa9"/>`);
-  body.push(cap(192, 344, '8 步（512 token 长作业经 504 步已沉 Q7）', { size: 8.5 }));
+  body.push(cap(192, 344, '8 步（最多等一个 Q1 quantum，长作业下沉不挡路）', { size: 8.5 }));
   body.push(cap(170, 361, 'FCFS', { mono: true, size: 8.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.4" x="180" y="352" width="256" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(444, 362, '512 步', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(444, 362, '512 步（等长作业整条跑完）', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
 
   body.push(sealCallout(376, 'MLFQ 代价：在途 = running + pending，峰值 KV 可达 FCFS 7×（论文 Fig.8）；kill + recompute 低优先级会与饥饿提升组合成循环互杀死锁'));
   body.push(cap(36, 420, '量级（OPT-175B 16×A100）：单作业 KV 2.3 GB · decode 步 60 ms · swap 36 ms → 重叠藏进计算；端到端对照 vLLM 同延迟约束吞吐至多 31.4× / 17.9×（摘要）', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 434, body, { label: 'FastServe 多级反馈队列：新请求按预测 prefill 时间跳级入队保证首迭代完整，长作业逐级下沉并周期提升防饥饿，pending KV 主动换出换入与计算重叠；短作业最多等 8 步对 FCFS 512 步' }).svg();
+  return scene(720, 434, body, { label: 'FastServe 多级反馈队列：新请求按预测 prefill 时间跳级入队保证首迭代完整，长作业逐级下沉并周期提升防饥饿，pending KV 主动换出换入与计算重叠；同时到达下短作业最多等 8 步对 FCFS 512 步' }).svg();
 }
 
 /* ============================================================
@@ -621,7 +621,7 @@ function sglangPolicies() {
   });
   body.push(cap(384, 196, '旧文档五项（LPM/DFS/FCFS/LOF/RANDOM）已是子集', { size: 8, color: 'var(--ink-faint)' }));
 
-  // 左下：HRRN 响应比增量条（24 px/单位）
+  // 左下：HRRN 响应比增量条（16 px/单位）
   body.push(gradCard(UID, 'cg', 36, 226, 316, 118, '#aebcd2'));
   body.push(cap(52, 248, 'HRRN 响应比增量（式 5，processed=100000）', { size: 9.5, weight: '650' }));
   [['A · U=1024', 9.77], ['B · U=4096', 2.44], ['C · U=1024', 0.98], ['D · 新到', 0]].forEach(([lab, v], i) => {
@@ -632,7 +632,7 @@ function sglangPolicies() {
   });
   body.push(cap(52, 338, '序 A > B > C > D；A/C 同 U 保持 FCFS 相对序（命题 3）', { size: 8, color: 'var(--ink-faint)' }));
 
-  // 右下：UNIBOOST boost 衰减条（800 px/s）
+  // 右下：UNIBOOST boost 衰减条（600 px/s）
   body.push(gradCard(UID, 'ca', 368, 226, 316, 118, '#cbb98d'));
   body.push(cap(384, 248, 'UNIBOOST 虚拟提前量 b（式 6，默认参数）', { size: 9.5, weight: '650' }));
   [['U=100', 0.278], ['U=1000', 0.075], ['U=10000', 0.00017]].forEach(([lab, v], i) => {
@@ -789,7 +789,7 @@ function chunkTradeoff() {
   body.push(cap(400, 64, '50 ms SLO → 上界 2485（式 6 估 2489）；下界含自 attention 完整解 ≈588', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
   body.push(cap(368, 144, '区间可以为空：SLO 收紧到 20 ms → 上界 510 < 512，chunked prefill 独力无解 → PD 分离（8.2）/ 抢占（4.2）', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
 
-  // 权衡表双列条（总时长 0.28 px/ms；TPOT 1.6 px/ms，各列内比例一致）
+  // 权衡表双列条（总时长 0.22 px/ms；TPOT 1.15 px/ms，各列内比例一致）
   body.push(gradCard(UID, 'cool', 36, 150, 648, 148, '#aebcd2'));
   body.push(cap(52, 172, '权衡表（T=32768）：总时长随 chunk 变大而降（效率），TPOT 随之而涨（stall）', { size: 10, weight: '650' }));
   body.push(cap(250, 190, 'prefill 总时长（纯 prefill，0.22 px/ms）', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
@@ -871,7 +871,7 @@ function dynamicChunk() {
 
   body.push(cap(36, 28, '静态 chunk 会随前缀变长漂出 SLO；动态化 = 固定目标步时，把 chunk token 数解成前缀 c 的函数', { size: 12, color: 'var(--ink-soft)' }));
 
-  // 左：固定 2048 的步时漂移（3 px/ms；50ms SLO 线 = 150px）
+  // 左：固定 2048 的步时漂移（1.9 px/ms；50ms SLO 线 = 95px）
   body.push(gradCard(UID, 'bad', 36, 52, 316, 150, '#cf9d92'));
   body.push(cap(52, 74, '固定 c_chunk=2048：步时漂移（式 2）', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
   [['首 iteration', 43.4], ['c=24576', 60.9], ['末 chunk c=30720', 67.6]].forEach(([lab, v], i) => {
@@ -1089,9 +1089,9 @@ function speedupGamma() {
     body.push(cap(x + 17, 228 - h + 12, f.toFixed(2), { mono: true, size: 8, anchor: 'middle', color: hot ? 'var(--paper-raised)' : 'var(--ink-soft)', weight: hot ? '650' : undefined }));
     body.push(cap(x + 17, 244, `γ=${i + 1}`, { mono: true, size: 8, anchor: 'middle' }));
   });
-  body.push(`<line x1="56" y1="${228 - 62}" x2="452" y2="${228 - 62}" stroke="var(--seal-deep)" stroke-width="1" stroke-dasharray="4 3"/>`);
-  body.push(cap(452, 66, 'F=1（不加速）', { mono: true, size: 7.5, anchor: 'end', color: 'var(--seal-deep)' }));
-  body.push(cap(250, 258, '最优 γ=6，F≈2.47；γ=4 的 2.40 已接近最优', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
+  body.push(`<line x1="56" y1="${228 - 62}" x2="460" y2="${228 - 62}" stroke="var(--seal-deep)" stroke-width="1" stroke-dasharray="4 3"/>`);
+  body.push(cap(460, 162, 'F=1', { mono: true, size: 7.5, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(cap(250, 258, '虚线 F=1（不加速）；最优 γ=6，F≈2.47；γ=4 的 2.40 已接近最优', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   // 右：成本比 / 接受率灵敏度
   body.push(gradCard(UID, 'warm', 482, 52, 202, 100, '#cbb98d'));
@@ -1206,7 +1206,7 @@ function batchVerifyWaste() {
   body.push(cap(52, 138, '有效 token 自身计算只需 2.77 ms，', { size: 9 }));
   body.push(cap(52, 154, '却被 640 token 的 verify 拖到 9.71 ms（条按 token 数比例）', { size: 9 }));
 
-  // 右：compute vs bandwidth（30 px/ms）
+  // 右：compute vs bandwidth（20 px/ms）
   body.push(gradCard(UID, 'cool', 368, 52, 316, 122, '#aebcd2'));
   body.push(cap(384, 74, 'T=256 · B=128：计算反超带宽下界', { size: 10, weight: '650' }));
   body.push(cap(464, 99, 'verify 计算', { mono: true, size: 8.5, anchor: 'end' }));
@@ -1273,16 +1273,16 @@ function eagleFeatureFlow() {
   body.push(cap(280, 228, '唯一训练部分（单层 decoder layer）', { size: 8.5, anchor: 'end' }));
   body.push(cap(230, 140, '仅凭 f_i 不知 x_{i+1} 采成什么 → 对所有可能取平均、不确定性回来；shifted embedding 消解它', { size: 8.5 }));
 
-  // 底部：成本对比条（F 值，100 px/单位）+ callout
+  // 底部：成本对比条（F 值，60 px/单位，两条同比例）+ callout
   body.push(gradCard(UID, 'feat', 36, 348, 648, 62, '#cbb98d'));
   body.push(cap(52, 370, '单层 draft c ≈ 1/32 ≈ 0.031（对照独立小模型 c=0.1）：', { size: 9.5, weight: '650' }));
   body.push(cap(170, 391, '独立小模型 F', { mono: true, size: 8.5, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="180" y="382" width="240" height="12" rx="3" fill="#c9c4b8"/>`);
-  body.push(cap(428, 392, '2.40', { mono: true, size: 8.5 }));
-  body.push(cap(500, 391, 'EAGLE F', { mono: true, size: 8.5, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0.4" x="510" y="382" width="140" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(658, 392, '2.99', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 404, '固定 α=0.8 只隔离 c 的贡献；feature 级 α 通常更高，两者叠加（条按 F 比例）', { size: 8, color: 'var(--ink-faint)' }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="180" y="382" width="144" height="12" rx="3" fill="#c9c4b8"/>`);
+  body.push(cap(332, 392, '2.40', { mono: true, size: 8.5 }));
+  body.push(cap(430, 391, 'EAGLE F', { mono: true, size: 8.5, anchor: 'end' }));
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="440" y="382" width="179.4" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(627, 392, '2.99', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 404, '固定 α=0.8 只隔离 c 的贡献；feature 级 α 通常更高，两者叠加（条按 F 比例，60 px/单位）', { size: 8, color: 'var(--ink-faint)' }));
 
   body.push(sealCallout(424, 'EAGLE 不改接受规则：仍是 4.4 命题 1 的标准拒绝采样，分布保持 —— 论文实测 LLaMA2-Chat 70B 2.7–3.5× 延迟加速、吞吐翻倍'));
   body.push(cap(36, 468, 'EAGLE-2：confidence（路径 draft 概率积）近似接受率、动态剪枝 top-m（前缀封闭）；EAGLE-3：training-time test + 多层 feature 融合（fc=3×hidden）', { size: 9, color: 'var(--ink-faint)' }));
@@ -1310,14 +1310,14 @@ function medusaTypical() {
     nodes.push(n); body.push(n.svg);
     return n;
   });
-  // 串联示意：trunk 的隐藏态喂各 head（顺序连线，避免穿越卡片）
-  body.push(edge(TR, heads[0], { nodes, pulse: true, dur: 1.2, delay: 0, uid: UID, eid: 'h0' }));
-  body.push(arrowHead(heads[0].left[0], heads[0].left[1], 1, 0));
-  body.push(edge(heads[0], heads[1], { nodes, pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'h1' }));
-  body.push(arrowHead(heads[1].left[0], heads[1].left[1], 1, 0));
-  body.push(edge(heads[1], heads[2], { nodes, pulse: true, dur: 1.2, delay: 0.6, uid: UID, eid: 'h2' }));
-  body.push(arrowHead(heads[2].left[0], heads[2].left[1], 1, 0));
-  body.push(cap(360, 122, '各 head 产出多个候选 → tree attention 组合成候选树（4.4 §5）→ 选最长「合理」前缀', { size: 9, anchor: 'middle', color: 'var(--ink-faint)' }));
+  // 并行扇出：trunk 隐藏态经顶部总线同时喂三个 head（head 间独立，无串联数据流）
+  body.push(`<path class="dia-edge" d="M 111 56 V 44 H 605"/>`);
+  [305, 455, 605].forEach((x, i) => {
+    body.push(`<path class="dia-edge" d="M ${x} 44 V 56"/>`);
+    body.push(arrowHead(x, 56, 0, 1));
+    body.push(easePulse(`M 111 56 V 44 H ${x} V 56`, i * 0.25, 1.6));
+  });
+  body.push(cap(360, 122, '三个 head 并行、互不依赖，各产出多个候选 → tree attention 组合成候选树（4.4 §5）→ 选最长「合理」前缀', { size: 9, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   // 下：两条接受规则对照（输出分布条，200 px/单位）
   body.push(gradCard(UID, 'bad', 36, 140, 316, 138, '#cf9d92'));
@@ -1346,7 +1346,7 @@ function medusaTypical() {
   body.push(sealCallout(292, 'Medusa 以分布偏移换更长接受前缀与更简单实现；质量靠经验论证（perplexity / 下游任务），不是数学保证；加速 2.2–3.6×'));
   body.push(cap(36, 336, '选型分水岭：要无损选拒绝采样路线（Leviathan / Chen / EAGLE / REST / Draft & Verify / MTP）；要免残差计算、容忍轻微偏移选 Medusa，须按 workload 验证质量', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 350, body, { label: 'Medusa 多预测头非自回归猜未来位置，typical acceptance 阈值截断：反例中 b 永不产出分布被改变；拒绝采样加残差修正输出恰等于 target 分布' }).svg();
+  return scene(720, 350, body, { label: 'Medusa 多预测头并行、非自回归猜未来位置，typical acceptance 阈值截断：反例中 b 永不产出分布被改变；拒绝采样加残差修正输出恰等于 target 分布' }).svg();
 }
 
 /* ============================================================
@@ -1393,10 +1393,10 @@ function mtpNextn() {
   body.push(gradCard(UID, 'tok', 368, 170, 316, 96, '#a9bfa9'));
   body.push(cap(384, 192, '成本与加速（4.4 式 (8)，α=0.8 · γ=3）', { size: 10, weight: '650' }));
   body.push(cap(384, 214, 'c ≈ 1/40 = 0.025（按层权重占比估算）', { mono: true, size: 9 }));
-  body.push(cap(384, 232, 'F = 2.952/1.075 ≈ 2.75', { mono: true, size: 10.5, color: 'var(--seal-deep)', weight: '650' }));
+  body.push(cap(384, 232, 'F = 期望产出/(γc+1) = 2.952/1.075 ≈ 2.75', { mono: true, size: 10.5, color: 'var(--seal-deep)', weight: '650' }));
   body.push(cap(384, 252, 'MoE expert 权重分布不均，精确值依 profiling', { size: 8.5, color: 'var(--ink-faint)' }));
 
-  body.push(sealCallout(280, '零额外 draft 训练 + 零额外主干计算：nextn 随主模型一起训练（模型侧目标归 models 4.5），推理时白拿一个 c≈1/L 的 draft'));
+  body.push(sealCallout(280, '零额外 draft 训练 + 零额外主干计算：nextn 随主模型一起训练（模型侧目标归 models 4.5），推理时直接得到一个 c≈1/L 的 draft'));
   body.push(cap(36, 324, '与 EAGLE 互补：MTP 复用模型自带部件，EAGLE 外挂轻量网络；vLLM 实现 MTPSpeculator 经 load_eagle_model 加载 nextn、消费 target 隐藏态（§5 接口）', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 338, body, { label: 'MTP nextn 模块拿 target 隐藏态加已采 token embedding 链式预测三步作 draft，不重跑主干；V3 一层 V4.1 三层，成本比 0.025 加速约 2.75 倍' }).svg();

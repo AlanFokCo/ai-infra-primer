@@ -38,7 +38,7 @@ SGLang 的抢占叫 retract：`retract_decode` 释放设备 KV，`release_req` �
 
 关键一步是认出 **recompute 是一次 prefill 而不是 $T$ 次 decode**：按 vLLM 论文 §4.5 原文，已生成的 token 与原 prompt 拼成新 prompt，全部位置的 KV 在一个 prompt-phase iteration 里生成（[Kwon et al., 2023](../references.md)，[A]）。
 
-**本章数值设定**（复用 1.2 / 2.1 / 2.4）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa L$ = 128 KiB/token； $N = 7.50 \times 10^{9}$（只计 matmul 参数）；H100 SXM bf16 dense 峰值 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 峰值 = 494.75 TFLOPS（2.4 的教学假设）；PCIe Gen5 x16 单向 ~64 GB/s（2.4 的设定）。§3 换论文的 OPT-175B / OPT-2.7B 设定，原因：复现论文原数；§4 迁移算例回到本章设定。
+**本章数值设定**（复用 1.2 / 2.1 / 2.4）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa L$ = 128 KiB/token； $N = 7.50 \times 10^{9}$（只计 matmul 参数）；H100 SXM bf16 dense 峰值 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 峰值 = 494.75 TFLOPS（2.4 的教学假设）；PCIe Gen5 x16 单向 ~64 GB/s（2.4 的设定）。§3 为复现论文原数改用论文的 OPT-175B / OPT-2.7B 设定；§4 迁移算例回到本章设定。
 
 设被抢占请求当前序列长 $T$（prompt + 已生成）。recompute 成本按 1.2 的 prefill 计算（线性项 + causal attention 二次项，与 2.4 同一计法）：
 
@@ -102,7 +102,7 @@ skip-join（跳级入队）的解法：**按预测的 prefill 时间 $t_{\mathrm
 
 饥饿防治：skip-join 与降级会让长输入长输出请求沉底，调度器周期性把饥饿请求提升回 $Q_1$；饥饿阈值按 SLO 调，论文默认 300 ms（论文记号 $\alpha$，本章避免与接受率 $\alpha$ 冲突，以文字表述）。
 
-教学数值（quantum 设定： $q_1$ = 8 步、逐级翻倍）：输出 8 token 的短作业在 $Q_1$ 内跑完；输出 512 token 的长作业经 8 + 16 + 32 + 64 + 128 + 256 = 504 步后沉到 $Q_7$。此时到达的短作业 skip-join 进 $Q_1$，最多等一个 $Q_1$ quantum（8 步）即开跑——FCFS 下它要等长作业 512 步跑完。
+教学数值（quantum 设定： $q_1$ = 8 步、逐级翻倍）：输出 8 token 的短作业在 $Q_1$ 内跑完；输出 512 token 的长作业经 8 + 16 + 32 + 64 + 128 + 256 = 504 步后沉到 $Q_7$。设短作业与长作业同时到达：FCFS 下短作业要等长作业整条 512 步跑完才开跑；MLFQ 下短作业 skip-join 进 $Q_1$，最多等一个 $Q_1$ quantum（8 步）即开跑、8 步跑完，长作业逐级下沉不挡路。
 
 MLFQ 的代价是 KV 压力：在途作业 = running + 各队列 pending，多于 run-to-completion（只保 running）。论文 Fig.8：OPT-2.7B、最大输出长度 20 的合成 workload 下，skip-join MLFQ 的峰值 KV 占用可达 FCFS 的 7×。两个 strawman 都不行：defer 新请求 → MLFQ 退化成 FCFS；kill + recompute 低优先级 → 浪费算力，且与饥饿提升组合可能死锁（被 kill 的请求提升后反过来 kill 当前请求，循环互杀）。
 
@@ -128,7 +128,7 @@ pending KV ──proactive swap-out──→ host; 即将调度者提前 swap-in
 
 单实例调度再精，也修不了实例之间的负载失衡与 KV 碎片——请求该去哪个实例，是比「实例内谁先跑」更高一层的问题。Llumnix 把请求及其 KV 状态在实例间**在线迁移**（live migration），类比操作系统跨 CPU 核的上下文切换（论文摘要自喻），用运行时重调度统一处理负载均衡、隔离、碎片整理与优先级 / SLO 区分（[Sun et al., 2024](../references.md)，[A]，摘要）。
 
-机制锚 v0 实现（llumnix-project/llumnix-ray，论文实现；版本注：2026-03 v1 重构另立 llumnix-project/llumnix（cloud-native），v0 留作本地部署 / 调度实验，repo README 说法；原 AlibabaPAI/llumnix 已 301 更名）。
+机制以 v0 实现（llumnix-project/llumnix-ray，论文实现）为准。版本注：2026-03 v1 重构另立 llumnix-project/llumnix（cloud-native），v0 留作本地部署 / 调度实验（repo README 说法）；旧仓库名 AlibabaPAI/llumnix 已更名，旧地址 301 跳转。
 
 全局调度器分 dispatch（新请求派发）与 migration（在途请求迁移）两路；迁移策略 Balanced（负载差收敛才迁，`migration_policy.py` L54-74）与 Defrag（高低负载配对整理碎片，L76-87），负载度量可选 remaining_steps 或 kv_blocks_ratio（`docs/Arguments.md`）。
 

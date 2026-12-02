@@ -170,11 +170,11 @@ $$
 
 把总时长列拆成三项（GEMM + attention 相 + 开销），膨胀的来源一目了然：GEMM 项恒为 497 ms（参数项 FLOPs 与划分无关），attention 计算项由命题 1 固定在 284 ms，所以 $c_{\mathrm{chunk}}$ = 512 的 +8.2% 几乎全来自 64 ms 开销； $c_{\mathrm{chunk}}$ = 64 的 +71% 里，开销占 512 ms、attention 相因滑入 memory-bound 再涨 45 ms（329 vs 284 ms）——小 chunk 的惩罚以开销为主、访存 regime 恶化为辅。
 
-两列的计数方式不同，不可直接互比：混合形态下 prefill 窗口内 decode 产出了 $m$ 轮 token，纯 prefill 形态一个没产——比较必须在 SLO 约束下比 goodput（1.1 式 (3)），不是比裸时长。
+两列的计数方式不同，不可直接互比：混合形态下 prefill 窗口内 decode 产出了 $m$ 轮 token，纯 prefill 形态一个没产——比较必须在 SLO 约束下比 goodput（1.1 式 (3)），不是比未调整的时长。
 
 TTFT 侧也要算一项：chunking 把 prefill 完成时间从 781 ms 拉到 845 ms（ $c_{\mathrm{chunk}}$ = 512、按纯 prefill 计），TTFT 的计算成分涨 8%——这是给 TBT 上界付的保费。若 TTFT SLO 同样紧，chunk size 就不能只按 TBT 选，要在两个 SLO 之间联立（排队成分在高负载下主导 TTFT，归 1.3）；Sarathi-Serve 的 throughput-latency 权衡正是这组联立约束下的操作点搜索（[Agrawal et al., 2024](../references.md)，[A]）。
 
-下界侧：attention 硬下界 74 token；固定开销摊销与 GEMM 的 M 维效率把实用下界推到数百 token 量级（开销占比要求 $\tau_{\mathrm{step}} \ge 10 \tau_{\mathrm{oh}}$ ，仅解 GEMM 项得 $c_{\mathrm{chunk}} \ge 594$ ——这是略去 chunk 自 attention 的近似，含自 attention 的完整式 (2) 解 ≈ 588，差约 1%，量级结论不变；GEMM tile 效率的量化归 3.3 / gpu 4.3 / 5.2）。本章取 512 为教学工作点（综合下界的教学取值，非推导硬界——此时纯 prefill 开销占比 11%、混合 5%， $I_{\mathrm{attn}}$ = 2048）。于是本章场景的可行区间约 [512, 2485]。
+下界侧：attention 硬下界 74 token；固定开销摊销与 GEMM 的 M 维效率把实用下界推到数百 token 量级（开销占比要求 $\tau_{\mathrm{step}} \ge 10 \tau_{\mathrm{oh}}$ ，仅解 GEMM 项得 $c_{\mathrm{chunk}} \ge 594$ ——这是略去 chunk 自 attention 的近似，含自 attention 的完整式 (2) 解 ≈ 588，差约 1%，量级结论不变；GEMM tile 效率的量化归 3.3 / gpu 4.3 / 5.2）。本章取 512 为教学工作点（综合下界的教学取值，非推导硬界——此时首 chunk 纯 prefill iteration 开销占比 11%、混合首 iteration 5%， $I_{\mathrm{attn}}$ = 2048）。于是本章场景的可行区间约 [512, 2485]。
 
 **区间可以为空**： $\tau_{\mathrm{SLO}}$ 收紧到 20 ms 时式 (6) 给 $c_{\mathrm{hi}} \approx 510 \lt 512$ ——没有 chunk size 同时满足效率与 SLO，chunked prefill 独力无解，需要 PD 分离（8.2）或抢占 / 优先级（4.2）。
 
