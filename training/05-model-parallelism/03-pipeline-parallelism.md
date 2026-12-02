@@ -1,16 +1,18 @@
 # 5.3 PP：流水线气泡与 Schedule（Pipeline Parallelism: Bubbles and Schedules）
 
-> 流水线并行（pipeline parallelism, PP）把模型按层切成 $p$ 段、放到 $p$ 组设备上，micro-batch 在段之间流动。什么时候需要它：DP/ZeRO 的决策树走到「判定线之外」（4.4 §6）的时候。本章回答一个问题——每个 stage 在每个时刻，该算哪个 micro-batch 的前向还是反向。五个答案依次展开：GPipe 的全前向再全反向（气泡占比 $(p-1)/(m+p-1)$ 的推导与 $m \gg p$ 极限）；1F1B（气泡不变，峰值激活从 $m$ 份降到 $\le p$ 份）；interleaved 1F1B（用 $v$ 倍通信换气泡再除 $v$）；Zero Bubble（把反向拆成 input-grad 与 weight-grad 两路，拿后者填气泡）；DeepSeek-V3 DualPipe（双向流水线，计算与通信互相重叠）。最后落到三张账：激活内存、stage 均衡、Megatron `schedules.py` 的实现走读 | 前置：1.5（micro-batch 与累加语义）、1.2（matmul 反向的两个 matmul）、1.4（激活账与重计算）、4.1（通信的时间模型）；models 1.2（ $6ND$ 口径） | 锚点：Megatron-LM repo `megatron/core/pipeline_parallel/schedules.py`（[A]，1F1B 与 interleaved 的官方实现）、GPipe（[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]）、Megatron 集群论文（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]）、Zero Bubble（[Qi et al., 2024](../references.md)，arXiv:2401.10241，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）
+> 流水线并行（pipeline parallelism, PP）把模型按层切成 $p$ 段、放到 $p$ 组设备上，micro-batch 在段之间流动。什么时候需要它：DP/ZeRO 的决策树走到「判定线之外」（4.4 §6）的时候。本章回答一个问题——每个 stage 在每个时刻，该算哪个 micro-batch 的前向还是反向。五个答案依次展开：GPipe 的全前向再全反向（气泡占比 $(p-1)/(m+p-1)$ 的推导与 $m \gg p$ 极限）；1F1B（气泡不变，峰值激活从 $m$ 份降到 $\le p$ 份）；interleaved 1F1B（用 $v$ 倍通信换气泡再除 $v$）；Zero Bubble（把反向拆成 input-grad 与 weight-grad 两路，拿后者填气泡）；DeepSeek-V3 DualPipe（双向流水线，计算与通信互相重叠）。最后落到三项计算：激活内存、stage 均衡、Megatron `schedules.py` 的实现逐段讲解 | 前置：1.5（micro-batch 与累加语义）、1.2（matmul 反向的两个 matmul）、1.4（激活内存与重计算）、4.1（通信的时间模型）；models 1.2（ $6ND$ 约定） | 锚点：Megatron-LM repo `megatron/core/pipeline_parallel/schedules.py`（[A]，1F1B 与 interleaved 的官方实现）、GPipe（[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]）、Megatron 集群论文（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]）、Zero Bubble（[Qi et al., 2024](../references.md)，arXiv:2401.10241，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）
 
 ## 1. PP 的切分语义：按层分 stage，激活点对点传递
 
-显存装不下整个模型时，先从哪里切？PP 的切法只有一句话：把 $L$ 层按连续段切成 $p$ 个 stage，stage $i$ 的设备组只持有第 $i$ 段的参数、梯度与优化器状态。三族切分各切不同的东西：DP/ZeRO 切数据与状态的存放，模型本体在逻辑上保持完整（4.1/4.2）；TP 切每一层张量的内部（5.1）；PP 切层与层之间的边界。三者的显存效应正交——PP 先把三态与激活都除以 $p$，因为每个 stage 只存本段；每段内部还可以再叠 DP/ZeRO/TP。组合的整除约束与总账归 5.5，本章只管 PP 这一维。
+显存装不下整个模型时，PP 的切法只有一句话：把 $L$ 层按连续段切成 $p$ 个 stage，stage $i$ 的设备组只持有第 $i$ 段的参数、梯度与优化器状态。
 
-stage 之间的通信是点对点（P2P）send/recv，不是集合通信。前向时，stage $i$ 收上一段发来的输入激活，算完发给下一段；反向时，收后一段传来的梯度，算完发回。每个 micro-batch 在每条边界上前向传一次激活、反向传一次梯度，各 $b \cdot T \cdot h$ 个元素（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]，§3.2 的口径），bf16 下各 $2bTh$ bytes：
+三族切分各切不同的东西：DP/ZeRO 切数据与状态的存放，模型本体在逻辑上保持完整（4.1/4.2）；TP 切每一层张量的内部（5.1）；PP 切层与层之间的边界。三者的显存效应正交——PP 先把三态与激活都除以 $p$，因为每个 stage 只存本段；每段内部还可以再叠 DP/ZeRO/TP。组合的整除约束与总通信量见 5.5，本章只管 PP 这一维。
+
+stage 之间的通信是点对点（P2P）send/recv，不是集合通信。前向时，stage $i$ 收上一段发来的输入激活，算完发给下一段；反向时，收后一段传来的梯度，算完发回。每个 micro-batch 在每条边界上前向传一次激活、反向传一次梯度，各 $b \cdot T \cdot h$ 个元素（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]，§3.2），bf16 下各 $2bTh$ bytes：
 
 **符号**： $b$：micro-batch 序列数； $T$：序列长； $h$：hidden 维。把这个数和 DP 对照着看：DP 每 step 每 rank 的 all-reduce 约 $4N$ bytes（4.4 §4），随参数量涨；PP 的边界通信与参数量 $N$ 无关，只随激活体积走。
 
-> **提点**：「PP 适合跨节点、TP 留在节点内」这条组合规则（5.5）的账面根源就在上面的对照里：PP 的通信量与模型大小无关，DP 的通信量随模型大小涨。
+> **说明**：「PP 适合跨节点、TP 留在节点内」这条组合规则（5.5）的数字根源就在上面的对照里：PP 的通信量与模型大小无关，DP 的通信量随模型大小涨。
 
 调度问题的形状由依赖结构决定。记 $F(i, j)$ 为 stage $i$ 上 micro-batch $j$ 的前向、 $B(i, j)$ 为其反向，则
 
@@ -18,15 +20,19 @@ $$
 F(i, j) \leftarrow F(i-1, j), \qquad B(i, j) \leftarrow B(i+1, j) \qquad (1)
 $$
 
-**符号**： $\leftarrow$ 表示「依赖、必须晚于」。换句话说：一条 micro-batch 的前向沿 stage 正序推进，反向沿 stage 逆序回传。只跑一个 micro-batch 会发生什么？式 (1) 让任意时刻至多一个 stage 在工作， $p$ 台设备的利用率只有 $1/p$——这是 naive 模型并行的下场（GPipe 论文 Figure 2b 画的正是这个结构，[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]）。
+**符号**： $\leftarrow$ 表示「依赖、必须晚于」。换句话说：一条 micro-batch 的前向沿 stage 正序推进，反向沿 stage 逆序回传。只跑一个 micro-batch 时，式 (1) 让任意时刻至多一个 stage 在工作， $p$ 台设备的利用率只有 $1/p$——这是 naive 模型并行的下场（GPipe 论文 Figure 2b 画的正是这个结构，[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]）。
 
-解法与 1.5 是同一个动作：把 batch 拆成 $m$ 个 micro-batch（梯度累加保证数学等价，1.5 式 (3)），让不同 stage 同时流不同的 micro-batch。**schedule（调度）要回答的问题只有一个：每个 stage 在每个时刻，算哪个 micro-batch 的前向还是反向**。本章余下部分给出四种显存/通信约束下的四个答案。先统一记法： $p$ 是 stage 数（PP 度数，spec §4.3 约定）， $m$ 是 micro-batch 数；单 micro-batch 在单 stage 上的前向耗时记为 $t_f$、反向耗时记为 $t_b$。所有推导先假设各 stage 时长均匀（均衡假设），§8 处理不均衡。一个数量关系后面会反复用到： $t_b \approx 2 t_f$，它是 1.1「反向 FLOPs ≈ 2× 前向」的直接推论。Megatron 论文明确其气泡推导不依赖这个系数（arXiv:2104.04473，Figure 3 注），下面的公式也都不含这个比值。本章口径：时序图与模拟器统一用 4 个 stage、4 或 8 个 micro-batch 的小例子；数字例统一取 b = 1、T = 4096、h = 7168（DeepSeek-V3 的 hidden 维）。换口径处随文声明。
+解法与 1.5 是同一个动作：把 batch 拆成 $m$ 个 micro-batch（梯度累加保证数学等价，1.5 式 (3)），让不同 stage 同时流不同的 micro-batch。**schedule（调度）要回答的问题只有一个：每个 stage 在每个时刻，算哪个 micro-batch 的前向还是反向**。本章余下部分给出四种显存/通信约束下的四个答案。
+
+先统一记法： $p$ 是 stage 数（PP 度数，本书符号约定 §4.3）， $m$ 是 micro-batch 数；单 micro-batch 在单 stage 上的前向耗时记为 $t_f$、反向耗时记为 $t_b$。所有推导先假设各 stage 时长均匀（均衡假设），§8 处理不均衡。一个数量关系后面会反复用到： $t_b \approx 2 t_f$，它是 1.1「反向 FLOPs ≈ 2× 前向」的直接推论。Megatron 论文明确其气泡推导不依赖这个系数（arXiv:2104.04473，Figure 3 注），下面的公式也都不含这个比值。
+
+本章设定：时序图与模拟器统一用 4 个 stage、4 或 8 个 micro-batch 的小例子；数字例统一取 b = 1、T = 4096、h = 7168（DeepSeek-V3 的 hidden 维）。换设定处随文声明。
 
 ## 2. GPipe：全前向再全反向，与气泡公式
 
-最简单的调度长什么样？GPipe 的规则（[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]，§2.2）：每个 stage 先把 $m$ 个 micro-batch 的前向全部跑完，再把 $m$ 个反向全部跑完。各 micro-batch 的梯度在本地累加，全部反向结束后做一次参数更新（pipeline flush）。flush 保证严格的同步语义：无论 $p$ 是多少，参数轨迹与单机顺序跑 $m$ 个 micro-batch 的累加逐步相同（1.5 式 (3)）。GPipe 原文把「梯度更新与切分数无关」列为设计目标。
+最简单的调度是 GPipe（[Huang et al., 2019](../references.md)，arXiv:1811.06965，[B]，§2.2）：每个 stage 先把 $m$ 个 micro-batch 的前向全部跑完，再把 $m$ 个反向全部跑完。各 micro-batch 的梯度在本地累加，全部反向结束后做一次参数更新（pipeline flush）。flush 保证严格的同步语义：无论 $p$ 是多少，参数轨迹与单机顺序跑 $m$ 个 micro-batch 的累加逐步相同（1.5 式 (3)）。GPipe 原文把「梯度更新与切分数无关」列为设计目标。
 
-把 $p = 4$ 、 $m = 4$ 的时序画出来（F/B 等宽格仅为依赖结构示意，与 GPipe 原文 Figure 2c 同画法；按时长展开见本节末的账与 §3 末的模拟器）：
+把 $p = 4$ 、 $m = 4$ 的时序画出来（F/B 等宽格仅为依赖结构示意，与 GPipe 原文 Figure 2c 同画法；按时长展开见本节末的计算与 §3 末的模拟器）：
 
 ```
 时间 →   1   2   3   4   5   6   7   8   9   10  11  12  13  14
@@ -56,21 +62,25 @@ $$
 t_{\mathrm{pb}} = T - m \thinspace (t_f + t_b) = (p - 1)\thinspace (t_f + t_b) \qquad (4)
 $$
 
-气泡占多大比例？文献里有两个归一化口径，引用时先看分母。占总迭代时间的比例（GPipe 原文口径，其记号 $K = p$、 $M = m$）：
+气泡占比在文献里有两个归一化方法，引用时先看分母。占总迭代时间的比例（GPipe 原文方法，其记号 $K = p$、 $M = m$）：
 
 $$
 \text{气泡占比} = \frac{t_{\mathrm{pb}}}{T} = \frac{p - 1}{m + p - 1} \qquad (5)
 $$
 
-对理想计算时间的比例（Megatron 论文的口径，arXiv:2104.04473 §2.2.1）：
+对理想计算时间的比例（Megatron 论文的方法，arXiv:2104.04473 §2.2.1）：
 
 $$
 \frac{t_{\mathrm{pb}}}{t_{\mathrm{id}}} = \frac{p - 1}{m}, \qquad t_{\mathrm{id}} = m \thinspace (t_f + t_b) \qquad (6)
 $$
 
-两个口径只差一件事：分母含不含气泡本身。式 (5) = 式 (6) ÷（1 + 式 (6)）。 $m \gg p$ 时两式都趋于 $(p-1)/m \to 0$。这是式 (5) 的全部信息：**消气泡靠的是 micro-batch 数对 stage 数的过采样**（口径：这里指 m 相对 p 的倍数关系）。GPipe 的经验规则是 $m \ge 4p$ 时气泡「几乎可忽略」（原文 §2.3 口径，并注明部分原因是重计算的反向可以提前调度、不必等浅层梯度）。代入式 (5) 看这个「可忽略」有多大： $m = 4p$ 时占比 $(p-1)/(5p-1)$，大 $p$ 极限恰为 20%——「可忽略」是工程判断，账面上是约 1/5 的空闲。
+两个方法只差一件事：分母含不含气泡本身。式 (5) = 式 (6) ÷（1 + 式 (6)）。 $m \gg p$ 时两式都趋于 $(p-1)/m \to 0$。这是式 (5) 的全部信息：**消气泡靠的是 micro-batch 数对 stage 数的过采样**（即 m 相对 p 的倍数关系）。
 
-代价在显存。GPipe 把全部反向排在全部前向之后，所以每个 stage 必须为**全部 $m$ 个** in-flight micro-batch（前向已算完、反向未算的份数；精确定义在下一节）保存供反向使用的激活：每 stage 峰值激活 $= m$ 份「单 micro-batch 单 stage 激活」。气泡要小（ $m$ 大）、显存要小（ $m$ 小），两者在 GPipe 上正面相撞。GPipe 的配套答案是 re-materialization（重计算，机制归 1.4）：只保存各 micro-batch 的 stage 边界输入，反向时重算段内激活。峰值由此降到 $m$ 份边界激活（每份 $2bTh$ bytes）加一段重算工作区——原文 §2.3 的口径是峰值激活从 $O(N_{\mathrm{seq}} L)$ 降到 $O(N_{\mathrm{seq}} + (L/K)(N_{\mathrm{seq}}/M))$（其记号 $N_{\mathrm{seq}}$ = mini-batch 大小、 $L$ = 层数、 $K$ = 段数、 $M$ = micro-batch 数）。重计算压低了显存的量级，但 $m$ 份边界激活这个乘数仍在。1F1B 要动的就是它。
+GPipe 的经验规则是 $m \ge 4p$ 时气泡「几乎可忽略」（原文 §2.3，并注明部分原因是重计算的反向可以提前调度、不必等浅层梯度）。代入式 (5) 看这个「可忽略」有多大： $m = 4p$ 时占比 $(p-1)/(5p-1)$，大 $p$ 极限恰为 20%——「可忽略」是工程判断，算出来是约 1/5 的空闲。
+
+代价在显存。GPipe 把全部反向排在全部前向之后，所以每个 stage 必须为**全部 $m$ 个** in-flight micro-batch（前向已算完、反向未算的份数；精确定义在下一节）保存供反向使用的激活：每 stage 峰值激活 $= m$ 份「单 micro-batch 单 stage 激活」。气泡要小（ $m$ 大）、显存要小（ $m$ 小），两者在 GPipe 上正面相撞。
+
+GPipe 的配套答案是 re-materialization（重计算，机制见 1.4）：只保存各 micro-batch 的 stage 边界输入，反向时重算段内激活。峰值由此降到 $m$ 份边界激活（每份 $2bTh$ bytes）加一段重算工作区——原文 §2.3 写的是峰值激活从 $O(N_{\mathrm{seq}} L)$ 降到 $O(N_{\mathrm{seq}} + (L/K)(N_{\mathrm{seq}}/M))$（其记号 $N_{\mathrm{seq}}$ = mini-batch 大小、 $L$ = 层数、 $K$ = 段数、 $M$ = micro-batch 数）。重计算压低了显存的量级，但 $m$ 份边界激活这个乘数仍在。1F1B 要动的就是它。
 
 > **坑**：只按气泡公式调大 micro-batch 数而不查显存，会在第一个 step 就 OOM。触发条件：GPipe 调度下每 stage 要存全部份数；规避：先算每 stage 的峰值激活，再定 micro-batch 数。
 
@@ -110,7 +120,9 @@ $$
 
 **符号**：峰值在 stage 1 取到 $p$。对照 GPipe 的每 stage $m$ 份：1F1B 把峰值激活从 $m$ 份压到 $\le p$ 份（Megatron 论文原话："activations to be stashed for $p$ or fewer microbatches, compared to $m$ microbatches for the GPipe schedule"）。当 $m \gg p$ ，这是数量级的差别——也正是 $m \gg p$ 这个气泡条件（§2）在显存上第一次变得可行。
 
-**命题**（气泡不变）：1F1B 与 GPipe 的 makespan 相同，逐 stage 的空闲总量也相同。**证明**（要点，走关键路径）：逐 stage 空闲同为 $t_{\mathrm{pb}} = (p-1)(t_f + t_b)$，式 (3) 的 makespan 不变（Megatron 论文原话："the time spent in the bubble is the same for this new schedule"）。makespan 由 stage 1 的最后一个反向 $B(1, m)$ 的完成时刻决定，它被两条链夹住：micro-batch $m$ 的全程链（stage 1 串行发 $m$ 个前向 $\ge m t_f$，再过正向 $p - 1$ 跳与反向 $p$ 跳），与 stage 1 自己的工作量（ $m(t_f + t_b)$ 的活，加首份反向到达前的等待）。1F1B 没有改变任何一条依赖边，只是把同一团空闲挪了位置：GPipe 里 stage 1 的空闲是中段一整块；1F1B 里 stage 1 的空闲仍在中段（等梯度回来），stage $p$ 的空闲则变成开局 $(p-1)\thinspace t_f$ 与末尾 $(p-1)\thinspace t_b$ 两段。§9 的 Megatron 代码与下面的模拟器，各自从实现与数值两头确认这笔账。
+**命题**（气泡不变）：1F1B 与 GPipe 的 makespan 相同，逐 stage 的空闲总量也相同。**证明**（要点，走关键路径）：逐 stage 空闲同为 $t_{\mathrm{pb}} = (p-1)(t_f + t_b)$，式 (3) 的 makespan 不变（Megatron 论文原话："the time spent in the bubble is the same for this new schedule"）。makespan 由 stage 1 的最后一个反向 $B(1, m)$ 的完成时刻决定，它被两条链夹住：micro-batch $m$ 的全程链（stage 1 串行发 $m$ 个前向 $\ge m t_f$，再过正向 $p - 1$ 跳与反向 $p$ 跳），与 stage 1 自己的工作量（ $m(t_f + t_b)$ 的活，加首份反向到达前的等待）。
+
+1F1B 没有改变任何一条依赖边，只是把同一团空闲挪了位置：GPipe 里 stage 1 的空闲是中段一整块；1F1B 里 stage 1 的空闲仍在中段（等梯度回来），stage $p$ 的空闲则变成开局 $(p-1)\thinspace t_f$ 与末尾 $(p-1)\thinspace t_b$ 两段。§9 的 Megatron 代码与下面的模拟器，各自从实现与数值两头确认这个数。
 
 下面的离散步进模拟器（教学用，非优化实现）把式 (3)(4)(7) 变成可断言的事实：按式 (1) 的依赖与各 stage 的任务队列（GPipe = 全 F 后全 B；1F1B = warmup $p-i$ 个 F 后 F/B 交替）做事件模拟：
 
@@ -197,7 +209,7 @@ $$
 
 ## 5. Zero Bubble：把反向拆成 B 与 W 两路
 
-1F1B 与 interleaved 都在「F 和 B 两个原子」的粒度上排程。Zero Bubble（[Qi et al., 2024](../references.md)，arXiv:2401.10241，[A]）把切分推进到原子内部。一层的反向在数学上本来就是两个独立的 vjp——1.2 的 matmul 反向逐字如此： $\partial L/\partial X = G W^{\top}$ 与 $\partial L/\partial W = X^{\top} G$ 两个同形 matmul：
+1F1B 与 interleaved 都在「F 和 B 两个原子」的粒度上排程。Zero Bubble（[Qi et al., 2024](../references.md)，arXiv:2401.10241，[A]）把切分推进到原子内部。一层的反向在数学上本来就是两个独立的 vjp——1.2 的 matmul 反向逐字如此： $\partial L/\partial X = G W^{\top}$ 与 $\partial L/\partial W = X^{\top} G$ 两个同样形状的 matmul：
 
 $$
 B:\quad g_x = \left(\frac{\partial f}{\partial x}\right)^{\top} g_y \qquad\qquad
@@ -210,11 +222,13 @@ $$
 T_B + T_W = 2 \thinspace T_F, \qquad T_W < T_F < T_B \qquad (10)
 $$
 
-（论文 Table 1 的逐层账；手工调度的简化假设取 $T_F = T_B = T_W$，与 GPipe Figure 2c 的等时长画法同源。）代入等时长假设下的一组数：一层前向耗时 1 ms 时，B 与 W 各 1 ms，全反向合计 2 ms——「反向约两倍于前向」这条账在拆分后的读法。
+（论文 Table 1 的逐层计算；手工调度的简化假设取 $T_F = T_B = T_W$，与 GPipe Figure 2c 的等时长画法同源。）代入等时长假设下的一组数：一层前向耗时 1 ms 时，B 与 W 各 1 ms，全反向合计 2 ms——「反向约两倍于前向」这个数在拆分后的读法。
 
-**依赖论证（本章关键推导之三）**：式 (1) 的链式依赖只穿过 B—— $B(i-1, j)$ 需要 $B(i, j)$ 产出的 $g_x$。 $W(i, j)$ 的输入（ $g_y$ 与本段激活）在同 stage 的 $B(i, j)$ 完成时就全部就位，不再跨 stage。所以 **W 可以排在其对应 B 之后的任意空档里**，它是调度器手里的自由填充物。经典实现把 B 与 W 打包成一个 backward()：这在 DP 下无害（weight-grad 的通信可以与下一层反向重叠，4.1 §3），在 PP 下却人为加长了链上的串行段——stage $i-1$ 要等 $W(i)$ 也算完，才拿得到 $g_x$。拆开之后，链上只传 B 的时间，W 被挪去填气泡。
+**依赖论证（本章关键推导之三）**：式 (1) 的链式依赖只穿过 B—— $B(i-1, j)$ 需要 $B(i, j)$ 产出的 $g_x$。 $W(i, j)$ 的输入（ $g_y$ 与本段激活）在同 stage 的 $B(i, j)$ 完成时就全部就位，不再跨 stage。所以 **W 可以排在其对应 B 之后的任意空档里**，它是调度器手里的自由填充物。
 
-内存账同步改写。记 $M_B$ / $M_W$ 为单 micro-batch 单 stage 上为 B / W 保存的激活量。F 完成时净增 $M_B$（为整个反向存的激活）；B 完成时释放不再需要的部分，但要把 W 的输入（ $g_y$ 与该层输入）留住，净变化 $M_W - M_B$；W 完成后释放 $M_W$。论文 Table 1 的逐层账给出 $M_W < M_B$，因为 W 只需要自己那两个 matmul 的输入。峰值落在哪、有多大，由调度决定：
+经典实现把 B 与 W 打包成一个 backward()：这在 DP 下无害（weight-grad 的通信可以与下一层反向重叠，4.1 §3），在 PP 下却人为加长了链上的串行段——stage $i-1$ 要等 $W(i)$ 也算完，才拿得到 $g_x$。拆开之后，链上只传 B 的时间，W 被挪去填气泡。
+
+内存计算同步改写。记 $M_B$ / $M_W$ 为单 micro-batch 单 stage 上为 B / W 保存的激活量。F 完成时净增 $M_B$（为整个反向存的激活）；B 完成时释放不再需要的部分，但要把 W 的输入（ $g_y$ 与该层输入）留住，净变化 $M_W - M_B$；W 完成后释放 $M_W$。论文 Table 1 的逐层计算给出 $M_W < M_B$，因为 W 只需要自己那两个 matmul 的输入。峰值落在哪、有多大，由调度决定：
 
 | 调度 | 气泡时间 | 峰值激活（全机最大值） |
 | --- | --- | --- |
@@ -224,7 +238,7 @@ $$
 
 （这是 Zero Bubble 论文 Table 2 的转写；1F1B 一行即式 (4) 换记号—— $T_B + T_W$ 合起来是过去的「全反向 $t_b$」。）两个手工调度的构造：
 
-- **ZB-H1（省显存档）**：骨架跟随 1F1B，按 warmup 数调整各 stage 首个 W 的启动点，使所有 worker 的 in-flight 数一致。效果是每个 stage 的 B 都比 1F1B 更早启动（不再拖着 W），尾部气泡被推迟启动的 W 填掉。worker $i$ 的峰值激活为 $(p - i + 1)\thinspace M_B + (i - 1)\thinspace M_W$；由 $M_W < M_B$ 知最大在 worker 1： $p \thinspace M_B$，与 1F1B 严格相同。等时长假设 $T_F = T_B = T_W$ 下，气泡从 1F1B 的 $3(p-1)\thinspace T_F$ 降到 $(p-1)\thinspace T_F$——**恰好三分之一**（论文原文口径："the bubble size is reduced to a third of 1F1B's size"）。
+- **ZB-H1（省显存档）**：骨架跟随 1F1B，按 warmup 数调整各 stage 首个 W 的启动点，使所有 worker 的 in-flight 数一致。效果是每个 stage 的 B 都比 1F1B 更早启动（不再拖着 W），尾部气泡被推迟启动的 W 填掉。worker $i$ 的峰值激活为 $(p - i + 1)\thinspace M_B + (i - 1)\thinspace M_W$；由 $M_W < M_B$ 知最大在 worker 1： $p \thinspace M_B$，与 1F1B 严格相同。等时长假设 $T_F = T_B = T_W$ 下，气泡从 1F1B 的 $3(p-1)\thinspace T_F$ 降到 $(p-1)\thinspace T_F$——**恰好三分之一**（论文原话："the bubble size is reduced to a third of 1F1B's size"）。
 - **ZB-H2（真零气泡档）**：允许显存超 1F1B 且 $m$ 足够大时，warmup 期多排 F，把「首个 B 之前」的空档填满；尾部把各 stage 的 W 重排，调度轮廓从梯形变成平行四边形（各 stage 首尾对齐），气泡归零：等时长假设下 $(p-1)(T_F + T_B - 2T_W) = 0$。worker $i$ 的峰值激活 $(2p - 2i + 1)\thinspace M_B + (2i - 2)\thinspace M_W$，最大 $(2p - 1)\thinspace M_B$——接近 1F1B 的两倍。这就是零气泡的显存价格。
 
 ```
@@ -240,11 +254,17 @@ stage3 ··▓▓▓▓▓▓▓▓▓▓·      stage3 ··▓▓▓▓▓▓�
 stage4 ···▓▓▓▓▓▓▓▓▓▓      stage4 ···▓▓▓▓▓▓▓▓▓WWWW
 ```
 
-ZB-H2 还有一个同步语义问题要解决：PP 实践中 optimizer step 前有跨 stage 的同步（全局梯度范数裁剪的 all-reduce——2.4 的机制；混合精度的 inf/NaN 全局检查——1.3），它会打破平行四边形。论文 §4 的旁路方案是 **post-validation**。optimizer step 前只做沿流水线的逐段部分归约（stage 间接力传递），各 stage 按部分状态先更新（发现 NaN 则跳过）；完全归约的全局状态在**下一轮迭代的 warmup 期**从末段回传到首段，各 stage 收到后校验上一步是否合法，需要修正时 rollback 重做一次更新。同步语义保持——任何时刻全体等价于同一参数版本上的同步更新——流水线内的硬同步点消失。工程前提是该校验的失败率足够低（裁剪触发率低、数值异常罕见）。
+ZB-H2 还有一个同步语义问题要解决：PP 实践中 optimizer step 前有跨 stage 的同步（全局梯度范数裁剪的 all-reduce——2.4 的机制；混合精度的 inf/NaN 全局检查——1.3），它会打破平行四边形。论文 §4 的旁路方案是 **post-validation**。optimizer step 前只做沿流水线的逐段部分归约（stage 间接力传递），各 stage 按部分状态先更新（发现 NaN 则跳过）；完全归约的全局状态在**下一轮迭代的 warmup 期**从末段回传到首段，各 stage 收到后校验上一步是否合法，需要修正时 rollback 重做一次更新。
 
-手工调度之外，论文还给了一套自动调度（§3）：以实测的 $T_F, T_B, T_W, T_{\mathrm{comm}}$ 与显存上限 $M_{\mathrm{limit}}$ 为输入做启发式搜索，必要时接 ILP 精修。启发式的规则四条：warmup 内在显存上限内尽量多排 F；稳态按 1F-1B-1W；空档 $\ge T_W$ 就插 W；撞显存上限时也插 W 回收内存。两个实例：**ZB-1p**（上限 $p \thinspace M_B$，与 1F1B 同峰值）、**ZB-2p**（上限 $2p \thinspace M_B$——原文实测在 $T_F \approx T_B$ 、通信较小的条件下， $2p \thinspace M_B$ 是达到近零气泡的经验阈值，Table 5 多数设置下气泡率 < 1%）。§6 还有 **ZB-V**：把 $2p$ 个 chunk 按 V 形（首→尾→首）分给各 worker，每个 micro-batch 的前向与反向从同一 worker 出发，首 worker 无需等末段回传即可早开 B——在 $T_F = T_B = T_W$ 假设下以 $p \thinspace M_B$ 的显存做到零气泡（原文 §6）。实测口径：相对 1F1B 吞吐提升至多 23%（同显存上限）、放松显存约束后到 31%（论文摘要）；实验平台为至多 32 张 A100-80G（4 节点 RoCE）。作者还用固定种子验证了 ZB-1p/ZB-2p 与 1F1B 的 loss 曲线逐位一致（bit-to-bit identical，§5.1）——同步语义未动。
+同步语义保持——任何时刻全体等价于同一参数版本上的同步更新——流水线内的硬同步点消失。工程前提是该校验的失败率足够低（裁剪触发率低、数值异常罕见）。
 
-与 DeepSeek-V3 论文 Table 2 的记号换算一并立此存照（§6 要用）：V3 表中的 $B$ 是**全反向**（= 本章 $T_B + T_W$），其 ZB1P 行气泡 $(p-1)(F + B - 2W)$ 展开为 $(p-1)(T_F + T_B + T_W - 2T_W) = (p-1)(T_F + T_B - T_W)$——正是 ZB-H1/ZB-1p 一行的公式。两表在各自记号下一致。
+手工调度之外，论文还给了一套自动调度（§3）：以实测的 $T_F, T_B, T_W, T_{\mathrm{comm}}$ 与显存上限 $M_{\mathrm{limit}}$ 为输入做启发式搜索，必要时接 ILP 精修。启发式的规则四条：warmup 内在显存上限内尽量多排 F；稳态按 1F-1B-1W；空档 $\ge T_W$ 就插 W；撞显存上限时也插 W 回收内存。
+
+两个实例：**ZB-1p**（上限 $p \thinspace M_B$，与 1F1B 同峰值）、**ZB-2p**（上限 $2p \thinspace M_B$——原文实测在 $T_F \approx T_B$ 、通信较小的条件下， $2p \thinspace M_B$ 是达到近零气泡的经验阈值，Table 5 多数设置下气泡率 < 1%）。§6 还有 **ZB-V**：把 $2p$ 个 chunk 按 V 形（首→尾→首）分给各 worker，每个 micro-batch 的前向与反向从同一 worker 出发，首 worker 无需等末段回传即可早开 B——在 $T_F = T_B = T_W$ 假设下以 $p \thinspace M_B$ 的显存做到零气泡（原文 §6）。
+
+实测数字：相对 1F1B 吞吐提升至多 23%（同显存上限）、放松显存约束后到 31%（论文摘要）；实验平台为至多 32 张 A100-80G（4 节点 RoCE）。作者还用固定种子验证了 ZB-1p/ZB-2p 与 1F1B 的 loss 曲线逐位一致（bit-to-bit identical，§5.1）——同步语义未动。
+
+与 DeepSeek-V3 论文 Table 2 的记号换算写在这里（§6 要用）：V3 表中的 $B$ 是**全反向**（= 本章 $T_B + T_W$），其 ZB1P 行气泡 $(p-1)(F + B - 2W)$ 展开为 $(p-1)(T_F + T_B + T_W - 2T_W) = (p-1)(T_F + T_B - T_W)$——正是 ZB-H1/ZB-1p 一行的公式。两表在各自记号下一致。
 
 ## 6. DeepSeek-V3 DualPipe：双向流水线与计算通信重叠
 
@@ -269,15 +289,17 @@ chunk 内：attention ─ all-to-all dispatch ─ MLP ─ all-to-all combine（+
 | ZB1P | $(p-1)\thinspace(F + B - 2W)$ | 1× | $p$ |
 | DualPipe | $(p/2 - 1)\thinspace(\mathrm{F\&B} + B - 3W)$ | 2× | $p + 1$ |
 
-**符号**：激活列为单 micro-batch 单 stage 激活份数的系数。读法：双向对灌把「等首条梯度回来」的级差从 $p - 1$ 砍到 $p/2 - 1$（两端各走半程）；峰值激活 $p + 1$ 份，相对 1F1B 只多 $1/p$（论文原话："only increasing the peak activation memory by $\frac{1}{PP}$ times"）。两条工程注记（均原文口径）。其一，DualPipe 只要求 stage 数与 micro-batch 数能被 2 整除——对照 Chimera 要求 micro-batch 数被 stage 数整除，约束更松。其二，气泡与激活都不随 $m$ 增长——「大 batch 稀释气泡」的说法在这里失效，因为气泡本就不靠 $m$ 摊薄。
+**符号**：激活列为单 micro-batch 单 stage 激活份数的系数。读法：双向对灌把「等首条梯度回来」的级差从 $p - 1$ 砍到 $p/2 - 1$（两端各走半程）；峰值激活 $p + 1$ 份，相对 1F1B 只多 $1/p$（论文原话："only increasing the peak activation memory by $\frac{1}{PP}$ times"）。
 
-V3 的训练配置把本章与 5.4 连成一套：PP16 × EP64（跨 8 节点）+ ZeRO-1 DP，2048 张 H800（论文 §3.2 配置段）。DualPipe 要藏的主要对象就是 EP 的 all-to-all（通信内核的细节——20/132 个 SM 专责通信、IB/NVLink 两段转发——归 5.4 的部署节展开）。另有一个与 stage 均衡相关的部署决定：V3 把最浅若干层（含 embedding）与最深若干层（含 output head）放在**同一个 PP rank** 上，由此 embedding 与 output head 的参数与梯度可以和 MTP（Multi-Token Prediction，模型侧数学归 models 4.5 §6）模块物理共享，再省一份显存（论文 §3.2.3 口径）。
+两条工程注记（均原文）。其一，DualPipe 只要求 stage 数与 micro-batch 数能被 2 整除——对照 Chimera 要求 micro-batch 数被 stage 数整除，约束更松。其二，气泡与激活都不随 $m$ 增长——「大 batch 稀释气泡」的说法在这里失效，因为气泡本就不靠 $m$ 摊薄。
 
-## 7. 激活内存总账：五种调度一张表
+V3 的训练配置把本章与 5.4 连成一套：PP16 × EP64（跨 8 节点）+ ZeRO-1 DP，2048 张 H800（论文 §3.2 配置段）。DualPipe 要藏的主要对象就是 EP 的 all-to-all（通信内核的细节——20/132 个 SM 专责通信、IB/NVLink 两段转发——见 5.4 的部署节）。另有一个与 stage 均衡相关的部署决定：V3 把最浅若干层（含 embedding）与最深若干层（含 output head）放在**同一个 PP rank** 上，由此 embedding 与 output head 的参数与梯度可以和 MTP（Multi-Token Prediction，模型侧数学见 models 4.5 §6）模块物理共享，再省一份显存（论文 §3.2.3）。
 
-五种调度的峰值激活差多少？把 §2-6 的峰值激活放到同一张表上。记 $a$ = 单 micro-batch 单 stage 为反向保存的激活字节数。重计算策略 $\kappa$ 决定 $a$ 本身的大小（全存 / selective / full checkpoint 的逐算子账归 1.4），与调度正交叠加。ZB 的 $M_B$ 即 $a$ 在「B 所需激活」口径下的对应物， $M_W < M_B$ 是拆分后多留的小份：
+## 7. 激活内存总量：五种调度一张表
 
-| 调度 | 峰值激活（全机最大） | 参数副本 | 气泡（等时长 $T_F = T_B = T_W$ 口径） | 额外约束 |
+把 §2-6 五种调度的峰值激活放到同一张表上。记 $a$ = 单 micro-batch 单 stage 为反向保存的激活字节数。重计算策略 $\kappa$ 决定 $a$ 本身的大小（全存 / selective / full checkpoint 的逐算子计算见 1.4），与调度正交叠加。ZB 的 $M_B$ 即 $a$ 在「B 所需激活」下的对应物， $M_W < M_B$ 是拆分后多留的小份：
+
+| 调度 | 峰值激活（全机最大） | 参数副本 | 气泡（等时长 $T_F = T_B = T_W$ 假设） | 额外约束 |
 | --- | --- | --- | --- | --- |
 | GPipe | $m \thinspace a$（重计算时 $m$ 份边界输入） | 1× | $(p-1)/(m+p-1)$，式 (5) | — |
 | 1F1B | $\le p \thinspace a$（stage $i$： $p - i + 1$ 份，式 (7)） | 1× | 同 GPipe | — |
@@ -286,27 +308,53 @@ V3 的训练配置把本章与 5.4 连成一套：PP16 × EP64（跨 8 节点）
 | ZB-H2 / ZB-2p | $(2p-1)\thinspace M_B$ / $\le 2p \thinspace M_B$ | 1× | $\approx 0$ | $m$ 足够大；optimizer 同步需 post-validation |
 | DualPipe | $(p + 1)\thinspace a$ | 2× | $(p/2-1)\thinspace(\mathrm{F\&B} + B - 3W)$ | $p$ 、 $m$ 为偶数 |
 
-读表三条。其一，整条光谱是「显存 ↔ 气泡」的交换：从 GPipe 的 $m$ 份到 ZB-H2 的近 $2p$ 份，气泡从 $(p-1)/m$ 压到零；1F1B 与 ZB-H1 停在同一峰值 $p$ 上，气泡差 3 倍——同显存下调度还能挤出的空间，就是 ZB 论文那 23%。其二， $M_W$ 这一小份是 ZB 系列的隐藏成本：B/W 拆分要求把每个 in-flight micro-batch 的 $g_y$ 与层输入留到 W 执行，worker $i$ 的账 $(p-i+1)M_B + (i-1)M_W$ 里第二项就是它。其三，PP 下 $m$ 不是自由旋钮：气泡公式要 $m \gg p$，显存侧 1F1B 的峰值已封顶在 $p$ 而不限 $m$，两头夹出工作区间。还要注意 PP 不省激活的「份数」，省的是「每份的层数」：每 stage 只存 $L/p$ 层的激活。这正是 4.4 预告的 PP 激活切分公式。
+读表三条：
 
-## 8. Stage 均衡与 P2P 通信账
+- 整条光谱是「显存 ↔ 气泡」的交换：从 GPipe 的 $m$ 份到 ZB-H2 的近 $2p$ 份，气泡从 $(p-1)/m$ 压到零；1F1B 与 ZB-H1 停在同一峰值 $p$ 上，气泡差 3 倍——同显存下调度还能挤出的空间，就是 ZB 论文那 23%。
+- $M_W$ 这一小份是 ZB 系列的隐藏成本：B/W 拆分要求把每个 in-flight micro-batch 的 $g_y$ 与层输入留到 W 执行，worker $i$ 的计算 $(p-i+1)M_B + (i-1)M_W$ 里第二项就是它。
+- PP 下 $m$ 不是自由旋钮：气泡公式要 $m \gg p$，显存侧 1F1B 的峰值已封顶在 $p$ 而不限 $m$，两头夹出工作区间。
 
-§2-5 的全部公式都长在「各 stage 等时」的假设上。不均衡的后果很直接：流水线吞吐由最慢 stage 决定（makespan 的所有链都过它），慢 stage 多出的每一秒同步放大所有 stage 的气泡。两个非 Transformer 层的负载必须进账：首段的 embedding 查表，末段的 output head 与 loss。logit 这一层 matmul 的前向 FLOPs 为 $2bThV$、反向 $4bThV$（ $V$ = 词表；Megatron 论文附录「Floating-Point Operations」的口径）， $V$ = 128256 量级时它不是零头。三家的处理各记一笔。GPipe 让分区算法直接最小化各 cell 估计成本的方差（arXiv:1811.06965 §2.2）。Zero Bubble 的实验配置让首、末 stage 各少分一层 Transformer 层，补偿 embedding 与 loss 的额外计算（arXiv:2401.10241 §5.1 原话）。DeepSeek-V3 把 embedding 与 output head 放同一 PP rank（§6）——动机主要是与 MTP 共享显存，客观上也把两个「轻计算重参数」的端点并到了一处。Megatron 集群论文则明确只考虑均匀切分，非对称结构的分区问题留给相关文献（arXiv:2104.04473 §2.2）——「把 61 层分到 16 个 stage 时每段几层」这类精确划分，V3 论文未披露，本书不推测。
+还要注意 PP 不省激活的「份数」，省的是「每份的层数」：每 stage 只存 $L/p$ 层的激活。这正是 4.4 预告的 PP 激活切分公式。
 
-通信侧把 §1 的边界账算完。每 micro-batch 每条边界：前向一次激活 + 反向一次梯度，各 $bTh$ 个元素（bf16 各 $2bTh$ bytes）。一个 step 内 $m$ 个 micro-batch、 $p - 1$ 条边界，全链路合计
+## 8. Stage 均衡与 P2P 通信量
+
+§2-5 的全部公式都长在「各 stage 等时」的假设上。不均衡的后果很直接：流水线吞吐由最慢 stage 决定（makespan 的所有链都过它），慢 stage 多出的每一秒同步放大所有 stage 的气泡。两个非 Transformer 层的负载必须算进来：首段的 embedding 查表，末段的 output head 与 loss。logit 这一层 matmul 的前向 FLOPs 为 $2bThV$、反向 $4bThV$（ $V$ = 词表；Megatron 论文附录「Floating-Point Operations」的设定）， $V$ = 128256 量级时它不是零头。
+
+三家各有一种处理。GPipe 让分区算法直接最小化各 cell 估计成本的方差（arXiv:1811.06965 §2.2）。Zero Bubble 的实验配置让首、末 stage 各少分一层 Transformer 层，补偿 embedding 与 loss 的额外计算（arXiv:2401.10241 §5.1 原话）。DeepSeek-V3 把 embedding 与 output head 放同一 PP rank（§6）——动机主要是与 MTP 共享显存，客观上也把两个「轻计算重参数」的端点并到了一处。
+
+Megatron 集群论文则明确只考虑均匀切分，非对称结构的分区问题留给相关文献（arXiv:2104.04473 §2.2）——「把 61 层分到 16 个 stage 时每段几层」这类精确划分，V3 论文未披露，本书不推测。
+
+通信侧把 §1 的边界通信算完整。每 micro-batch 每条边界：前向一次激活 + 反向一次梯度，各 $bTh$ 个元素（bf16 各 $2bTh$ bytes）。一个 step 内 $m$ 个 micro-batch、 $p - 1$ 条边界，全链路合计
 
 $$
 C_{\mathrm{PP}} = 4 \thinspace (p-1) \thinspace m \thinspace b \thinspace T \thinspace h \qquad \text{bytes} \qquad (11)
 $$
 
-**符号**：系数 4 = 2（前向 + 反向）× 2（bf16 字节数）。摊到单卡：每个中间 stage 的设备每 micro-batch 发两次（前向发下一段、反向发上一段），每 step 发送 $4mbTh$ bytes。代数字： $b = 1$、 $T = 4096$、 $h = 7168$、 $m = 32$ 时，单卡每 step 发送 $4 \times 32 \times 4096 \times 7168 \approx 3.8 \times 10^{9}$ bytes ≈ 3.8 GB。两个对照给出量级感。其一，同规模 DP 的梯度 all-reduce 随 $N$ 涨，7B 即约 26 GiB（4.1 §2.2 的账）——PP 通信小一个量级以上，且与 $N$ 无关。其二，跨节点 IB 的有效带宽量级是每 GPU 50 GB/s（V3 集群口径），这笔通信约 76 ms，还能与计算重叠（P2P 的收发可以挂在独立流上）。interleaved 把式 (11) 乘 $v$（§4）——它买的是气泡，付的就是这里。这个数量级关系是 5.5「PP 跨节点」规则的全部依据。
+**符号**：系数 4 = 2（前向 + 反向）× 2（bf16 字节数）。摊到单卡：每个中间 stage 的设备每 micro-batch 发两次（前向发下一段、反向发上一段），每 step 发送 $4mbTh$ bytes。代数字： $b = 1$、 $T = 4096$、 $h = 7168$、 $m = 32$ 时，单卡每 step 发送 $4 \times 32 \times 4096 \times 7168 \approx 3.8 \times 10^{9}$ bytes ≈ 3.8 GB。
 
-## 9. Megatron 实现走读：`pipeline_parallel/schedules.py`
+两个对照给出量级感。其一，同规模 DP 的梯度 all-reduce 随 $N$ 涨，7B 即约 26 GiB（4.1 §2.2 的计算）——PP 通信小一个量级以上，且与 $N$ 无关。其二，跨节点 IB 的有效带宽量级是每 GPU 50 GB/s（V3 集群设定），这项通信约 76 ms，还能与计算重叠（P2P 的收发可以挂在独立流上）。interleaved 把式 (11) 乘 $v$（§4）——它买的是气泡，付的就是这里。这个数量级关系是 5.5「PP 跨节点」规则的全部依据。
+
+## 9. Megatron 实现逐段讲解：`pipeline_parallel/schedules.py`
 
 Megatron-LM 的官方实现把 §2-4 落在 `megatron/core/pipeline_parallel/schedules.py`（NVIDIA/Megatron-LM repo，[A]；下列函数名与逻辑核实于 2026-11-17，repo main 分支）。入口 `get_forward_backward_func` 按配置三选一：`forward_backward_no_pipelining`（ $p = 1$ ）、`forward_backward_pipelining_without_interleaving`（1F1B）、`forward_backward_pipelining_with_interleaving`（interleaved 1F1B）。
 
-1F1B 函数里的 warmup 计数与 §3 逐字对应：`num_warmup_microbatches = total_stages - current_stage - 1`（0 起始 rank；钳到 $m$），随后 `num_microbatches_remaining` 个「F/B 交替」稳态步，尾部排空剩余 B——三相对应的正是 §3 的图。反向经 `backward_step` 调 `custom_backward`：输入梯度与参数梯度在 autograd 引擎内一次算出、未拆分，ZB 式 B/W 分离不在 Megatron 主线里。P2P 收发由 `P2PCommunicator` 封装。注意一个细节：非交错档对 `overlap_p2p_comm` 直接抛错（收发必须串行于计算流），P2P 重叠是交错档的专属优化。flush 的落点在所有 micro-batch 跑完之后：由 `finalize_model_grads_func` 收尾（梯度 finalize 与同步），同步语义的 flush 边界由此实现。interleaved 档的 warmup 公式在 `get_pp_rank_microbatches`：`(p − rank − 1) * 2 + (num_model_chunks − 1) * microbatch_group_size_per_vp_stage`——代码注释把第二项写为全体 worker 统一执行的组数，第一项随 stage 深度线性（靠前 stage 预热更多、末段几乎立即进 1F1B）；MoE 场景开 `overlap_moe_expert_parallel_comm` 时再 +1（保证 1F1B 步内前向与反向相互独立，该 flag 的注释原话）。
+1F1B 函数里的 warmup 计数与 §3 逐字对应：`num_warmup_microbatches = total_stages - current_stage - 1`（0 起始 rank；钳到 $m$），随后 `num_microbatches_remaining` 个「F/B 交替」稳态步，尾部排空剩余 B——三相对应的正是 §3 的图。
 
-Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/zero-bubble-pipeline-parallelism，论文摘要给出的地址；[A]），B/W 拆分落在自定义的反向图调度上。V3 技术报告只交付了 DualPipe 的算法描述与通信内核（5.4 §6 的 DeepEP 一句），调度器实现于 2025 年 2 月单独开源（deepseek-ai/DualPipe repo）。教学对照：§3 的模拟器与 Megatron 代码的关系是「依赖结构一致、工程细节全略」——真实实现要处理变长序列、多模态 loss 缩放（`_get_moe_loss_scale` / `_get_mtp_loss_scale`）、首末 stage 的 embedding 激活缓冲清理（`clear_embedding_activation_buffer`）等分支，均不改变式 (1)-(8) 的账。
+反向经 `backward_step` 调 `custom_backward`：输入梯度与参数梯度在 autograd 引擎内一次算出、未拆分，ZB 式 B/W 分离不在 Megatron 主线里。P2P 收发由 `P2PCommunicator` 封装。注意一个细节：非交错档对 `overlap_p2p_comm` 直接抛错（收发必须串行于计算流），P2P 重叠是交错档的专属优化。
+
+flush 的位置在所有 micro-batch 跑完之后：由 `finalize_model_grads_func` 收尾（梯度 finalize 与同步），同步语义的 flush 边界由此实现。interleaved 档的 warmup 公式在 `get_pp_rank_microbatches`：`(p − rank − 1) * 2 + (num_model_chunks − 1) * microbatch_group_size_per_vp_stage`——代码注释把第二项写为全体 worker 统一执行的组数，第一项随 stage 深度线性（靠前 stage 预热更多、末段几乎立即进 1F1B）；MoE 场景开 `overlap_moe_expert_parallel_comm` 时再 +1（保证 1F1B 步内前向与反向相互独立，该 flag 的注释原话）。
+
+Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/zero-bubble-pipeline-parallelism，论文摘要给出的地址；[A]），B/W 拆分落在自定义的反向图调度上。V3 技术报告只给出 DualPipe 的算法描述与通信内核（5.4 §6 的 DeepEP 一句），调度器实现于 2025 年 2 月单独开源（deepseek-ai/DualPipe repo）。教学对照：§3 的模拟器与 Megatron 代码的关系是「依赖结构一致、工程细节全略」——真实实现要处理变长序列、多模态 loss 缩放（`_get_moe_loss_scale` / `_get_mtp_loss_scale`）、首末 stage 的 embedding 激活缓冲清理（`clear_embedding_activation_buffer`）等分支，均不改变式 (1)-(8) 的数字。
+
+本章只管调度与边界通信，其余内容的去处见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| 重计算策略的逐算子计算 | 1.4 |
+| 梯度累加与同步语义 | 1.5 |
+| 通信时间模型与延迟项 | 4.1 |
+| EP all-to-all 与 DeepEP 内核 | 5.4 |
+| 各维摆位组合与总通信量 | 5.5 |
 
 ## 总结
 
@@ -323,7 +371,7 @@ Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/
 
 ## 练习
 
-1.（推导 · [20]）从式 (3) 出发完成三步：(a) 补全 stage $p$ 前向结束时刻 $(p-1)t_f + m t_f$ 的归纳（对 $j$ 归纳）；(b) 证明式 (5) 与式 (6) 的换算关系「式 (5) = 式 (6) / (1 + 式 (6))」；(c) 取 $p = 16$、 $m \in \lbrace 16, 32, 64, 128 \rbrace$ 算两口径的气泡占比各一排，并说明 GPipe「 $m \ge 4p$ 可忽略」在这两排数字里各自读到多少。校验：(c) 中 m = 64 一列，两口径应分别约 19% 与约 23%。
+1.（推导 · [20]）从式 (3) 出发完成三步：(a) 补全 stage $p$ 前向结束时刻 $(p-1)t_f + m t_f$ 的归纳（对 $j$ 归纳）；(b) 证明式 (5) 与式 (6) 的换算关系「式 (5) = 式 (6) / (1 + 式 (6))」；(c) 取 $p = 16$、 $m \in \lbrace 16, 32, 64, 128 \rbrace$ 算两方法的气泡占比各一排，并说明 GPipe「 $m \ge 4p$ 可忽略」在这两排数字里各自读到多少。校验：(c) 中 m = 64 一列，两方法应分别约 19% 与约 23%。
 
 2.（代码 · [20]）先按正文的跨度公式写出各组参数下 T 的预测值，再跑通 §3 的模拟器核对：(a) 扫 $(t_f, t_b) \in \lbrace 1 \rbrace \times \lbrace 1, 2, 4 \rbrace$ 与 $(p, m) \in \lbrace 4, 8 \rbrace \times \lbrace 8, 16, 64 \rbrace$，验证式 (3) 与「GPipe 峰值 = $m$、1F1B 峰值 = $\min(p, m)$」全部成立；(b) 把 1F1B 的 warmup 强行减 1（ $w_i = p - i - 1$），观察 $T$ 是否变差、峰值是否变小，解释结果；(c) 在 GPipe 队列里把反向按 micro-batch 逆序排（B(m) 先做）， $T$ 变不变？为什么。校验：各组 T 恰等于 (m + p − 1)·(tf + tb) 的预测值。
 
@@ -333,8 +381,8 @@ Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/
 
 ## 参考
 
-- [Huang et al., 2019](../references.md)：GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism，arXiv:1811.06965，[B]（key: gpipe）——全前向再全反向调度与同步语义（§2.2）、气泡 $O((K-1)/(M+K-1))$ 与 $M \ge 4K$ 经验规则（§2.3）、re-materialization 显存口径
-- [Narayanan et al., 2021](../references.md)：Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM，arXiv:2104.04473，[A]（key: megatron-cluster）——气泡两口径（§2.2.1）、1F1B 与峰值激活 $\le p$（§2.2.1）、interleaved 调度与式 (8)（§2.2.2）、scatter/gather 优化（机制 §4.1 / Figure 9，11% 数字 §5.7）、1T @ 3072 A100 @ 502 PFLOP/s（摘要/§5）
+- [Huang et al., 2019](../references.md)：GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism，arXiv:1811.06965，[B]（key: gpipe）——全前向再全反向调度与同步语义（§2.2）、气泡 $O((K-1)/(M+K-1))$ 与 $M \ge 4K$ 经验规则（§2.3）、re-materialization 显存设定
+- [Narayanan et al., 2021](../references.md)：Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM，arXiv:2104.04473，[A]（key: megatron-cluster）——气泡两方法（§2.2.1）、1F1B 与峰值激活 $\le p$（§2.2.1）、interleaved 调度与式 (8)（§2.2.2）、scatter/gather 优化（机制 §4.1 / Figure 9，11% 数字 §5.7）、1T @ 3072 A100 @ 502 PFLOP/s（摘要/§5）
 - [Qi et al., 2024](../references.md)：Zero Bubble Pipeline Parallelism，arXiv:2401.10241，[A]（key: zero-bubble）——B/W 拆分（§1-2）、ZB-H1/ZB-H2 与气泡-显存公式（Table 2）、post-validation（§4）、自动调度 ZB-1p/ZB-2p（§3）与 ZB-V（§6）、23%/31% 提速与 bit-identical 验证（§5）
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——DualPipe 机制与论文 Table 2 三行对照（§3.2.1）、通信-计算约 1:1 的动机、PP16 × EP64 × ZeRO-1 配置（§3.2）、embedding/head 同 rank 部署（§3.2.3）
 - [Shoeybi et al., 2019](../references.md)：Megatron-LM，arXiv:1909.08053，[A]（key: megatron-lm）——NVIDIA/Megatron-LM repo `megatron/core/pipeline_parallel/schedules.py`：`get_forward_backward_func` / `forward_backward_pipelining_without_interleaving` / `forward_backward_pipelining_with_interleaving` / `get_pp_rank_microbatches`（warmup 公式）/ `P2PCommunicator`；核实于 2026-11-17
