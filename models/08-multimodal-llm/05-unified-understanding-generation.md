@@ -18,7 +18,7 @@ $$
 | --- | --- | --- | --- |
 | 1 离散 token | VQ code 网格（6.3） | next-token CE（可与文本同目标，或换离散扩散） | Emu3、Chameleon、Janus（生成侧）、Show-o |
 | 2 连续 latent | VAE latent 切 patch | 主干内扩散（ $L_{DDPM}$，7.2） | Transfusion、Bagel（生成专家） |
-| 3 diffusion head | 不进主干；主干只产条件向量 | 主干外的小型扩散头 | SEED-X / Emu2 式（无收录条目，机制描述） |
+| 3 diffusion head | 不进主干；主干只产条件向量 | 主干外的小型扩散头 | SEED-X / Emu2 式（暂无开放论文锚点，只讲机制） |
 
 三条路线对同一组问题给出不同答案：图像表征的瓶颈在哪（码本 / VAE / head 容量）；两个方向的梯度在同一参数集上如何相处（Chameleon 的发散与 Janus 的冲突论证是同一场冲突的两个证词）；推理时生成循环在哪里跑（逐 token / 主干内逐步 / 主干外）。本章按路线展开，§9 收对照总表。
 
@@ -289,7 +289,7 @@ $$
 
 ## 7. 路线 3：diffusion head——把去噪循环移出主干
 
-路线 2 把扩散搬进了主干；路线 3 反向操作：主干只做理解式的条件化，扩散循环整个外包给一个小型 head。机制骨架：LLM 终层 hidden state（生图指令位、或一组可学 query 位置的代表） $h \in \mathbb{R}^{d}$ 作为条件向量 $c$，一台小型扩散 / FM 解码器（参数比主干小一到两个量级）以 $c$ 为条件跑完整去噪循环，逐块输出图像 latent。SEED-X / Emu2 式系统属此族（本条无收录引用条目，按机制描述处理，不引具体文献）。
+路线 2 把扩散搬进了主干；路线 3 反向操作：主干只做理解式的条件化，扩散循环整个外包给一个小型 head。机制骨架：LLM 终层 hidden state（生图指令位、或一组可学 query 位置的代表） $h \in \mathbb{R}^{d}$ 作为条件向量 $c$，一台小型扩散 / FM 解码器（参数比主干小一到两个量级）以 $c$ 为条件跑完整去噪循环，逐块输出图像 latent。SEED-X / Emu2 式系统属此族（暂无开放论文锚点，只讲机制、不引具体文献）。
 
 与路线 2 的分界只有一句话：**去噪循环在哪个网络上跑**。Transfusion 是主干自己跑 $T$ 步；head 式是主干前向一次（或逐条件 token AR 若干步）交出 $c$， $T$ 步循环全部在小 head 内。成本与弱点同源于此：
 
@@ -297,11 +297,11 @@ $$
 - **条件化带宽**：每步去噪能读到的条件只有 $c$（或逐 patch 的对应行），不是主干全序列的逐层 attention——§6.2 的 in-context 条件注入（patch 全程 attend 前缀）被换成一次性的向量交接，细节条件化的通道收窄。
 - **主干免疫**：主干可以完全不参与扩散训练（甚至冻结），文本能力零风险——这是 8.1 §5「冻结保资产」哲学在生成方向的延伸；代价是生成质量的全部容量压力落在 head 上。
 
-Bagel（[Deng et al., 2025](../references.md)，arXiv:2505.14683，[A]——论文标题为 *Emerging Properties in Unified Multimodal Pretraining*，勿以系统名代标题；代码对照 [ByteDance-Seed/Bagel](../references.md)）给出一个难以归入单一格子的组合：双视觉编码器（SigLIP 理解 + VAE 生成——Janus 式解耦），加 MoT（mixture-of-transformers）双专家结构（理解与生成 token 各走各的专家参数、joint attention 保持跨模态交互，按论文），加生成侧在连续 VAE latent 上的扩散目标（Transfusion 式主干内扩散，但只在生成专家的参数里跑）；规模 7B active / 14B total（按 repo README，[A]）。读法：§4 的「解耦编码器」+ §6 的「主干内扩散」+ 4.5 的「参数按路由分工」。这是表征冲突问题（式 (8)(9)）的第三种答案：不解耦任务、不解耦编码器，而解耦参数。
+Bagel（[Deng et al., 2025](../references.md)，arXiv:2505.14683，[A]——论文标题为 *Emerging Properties in Unified Multimodal Pretraining*，而非系统名 Bagel；代码对照 [ByteDance-Seed/Bagel](../references.md)）给出一个难以归入单一格子的组合：双视觉编码器（SigLIP 理解 + VAE 生成——Janus 式解耦），加 MoT（mixture-of-transformers）双专家结构（理解与生成 token 各走各的专家参数、joint attention 保持跨模态交互，按论文），加生成侧在连续 VAE latent 上的扩散目标（Transfusion 式主干内扩散，但只在生成专家的参数里跑）；规模 7B active / 14B total（按 repo README，[A]）。读法：§4 的「解耦编码器」+ §6 的「主干内扩散」+ 4.5 的「参数按路由分工」。这是表征冲突问题（式 (8)(9)）的第三种答案：不解耦任务、不解耦编码器，而解耦参数。
 
 ## 8. GPT-4o 生图：[C] 已披露信息分析
 
-GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构，公开信息只有官方发布材料与产品的可观测行为（没有可引的论文，只讲已披露信息、不引 arXiv）。已披露信息有两层：
+GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构，公开信息只有官方发布材料与产品的可观测行为（无可引论文，仅据已披露信息）。已披露信息有两层：
 
 - 官方说法把其生图描述为模型以自回归方式逐段生成，与 DALL·E 系的外挂扩散路线明确区分；
 - 可观测行为：流式渲染中图像按水平带自上而下渐次清晰，文字渲染与多轮编辑一致性强于同期扩散产品。
@@ -318,7 +318,7 @@ GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构
 | 训练稳定 | 单 CE 目标；混合模态需稳定性全套（§3 四件） | 双目标同主干；掩码与 CE 共存 | 异质 loss， $\lambda$ 配平（式 (14)） | 主干可冻结，最稳 |
 | 推理成本（式 (17)） | $S_0 + N$，串行深度 $N$ | $T_r$ 轮全序列双向、无 cache（4.8 成本） | $S_0 + T \cdot n$，串行深度 $T$ | $S_0 + n_q + T n f$，主干一次 |
 | 与 LLM scaling / 基建兼容 | 完全兼容（纯 next-token；从头训则放弃 LLM 资产） | 高（AR 目标保留；LLM 初始化可借） | 高（主干即 Llama 式；loss 异质） | 最高（主干不动；文本推理栈原样复用） |
-| 证据与锚点 | Emu3 [A]、Chameleon [B] | Show-o / Show-o2 [A] | Transfusion [B]、Bagel（MoT 变体）[A] | 无收录条目（机制描述） |
+| 证据与锚点 | Emu3 [A]、Chameleon [B] | Show-o / Show-o2 [A] | Transfusion [B]、Bagel（MoT 变体）[A] | 暂无开放论文锚点（只讲机制） |
 
 选型读法与 7.7 §9 的三路线表互补：那张表按生成范式分（diffusion vs AR vs mask-predict），这张表按**统一模型内部的分工**分。格局判断：离散全 AR 的系统最简、瓶颈最硬；连续 latent 把瓶颈换软、把异质共训的配平问题引进门；diffusion head 把工程风险降到零、把容量压力集中到 head。冲突问题的三个答案——Janus 解耦编码器、Bagel 解耦参数、Chameleon 硬扛并以稳定性技术全套支付成本——各有已验证的生存区，统一模型的架构尚未收敛。
 

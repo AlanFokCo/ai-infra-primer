@@ -256,8 +256,8 @@ function qformerFlow() {
 
   const u = gnode(UID, 'data', { id: 'u', x: 580, y: 62, w: 120, h: 44, title: 'U [T × 768]', mono: true, sub: '文本 token', titleSize: 12.5, subSize: 10 });
   const tout = gnode(UID, 'plain', { id: 'to', x: 576, y: 132, w: 128, h: 48, title: '文本侧输出', sub: 'ITC / ITM / ITG', subSize: 10 });
-  const wp = gnode(UID, 'proj', { id: 'wp', x: 470, y: 292, w: 110, h: 44, title: '线性投影', sub: '到 d_llm · stage 2', titleSize: 12.5, subSize: 9.5 });
-  const v = gnode(UID, 'data', { id: 'v', x: 596, y: 292, w: 112, h: 44, title: 'v [32 × d_llm]', mono: true, sub: '拼进 LLM 前缀', titleSize: 11, subSize: 9.5 });
+  const wp = gnode(UID, 'proj', { id: 'wp', x: 576, y: 228, w: 110, h: 44, title: '线性投影', sub: '到 d_llm · stage 2', titleSize: 12.5, subSize: 9.5 });
+  const v = gnode(UID, 'data', { id: 'v', x: 576, y: 292, w: 112, h: 44, title: 'v [32 × d_llm]', mono: true, sub: '拼进 LLM 前缀', titleSize: 11, subSize: 9.5 });
   [u, tout, wp, v].forEach((n) => { nodes.push(n); body.push(n.svg); });
 
   body.push(edge(q, sa, { nodes, portFrom: q.bottom, portTo: [380, 132], pulse: true, dur: 1.6, delay: 0.2, uid: UID, eid: 0, arrow: false }));
@@ -266,13 +266,13 @@ function qformerFlow() {
   body.push(arrowHead(xa.left[0], xa.left[1], 1, 0));
   body.push(cap(206, 200, '作为 K/V（隔层）', { size: 10, color: 'var(--ink-faint)' }));
   body.push(edge(sa, xa, { nodes, portFrom: [360, 180], portTo: [360, 212], pulse: true, dur: 1.6, delay: 0.9, uid: UID, eid: 3, arrow: false }));
-  body.push(edge(sa, tout, { nodes, pulse: true, dur: 1.6, delay: 0.7, uid: UID, eid: 4 }));
+  body.push(edge(sa, tout, { nodes, portFrom: sa.right, portTo: tout.left, pulse: true, dur: 1.6, delay: 0.7, uid: UID, eid: 4 }));
   body.push(arrowHead(tout.left[0], tout.left[1], 1, 0));
   body.push(edge(xa, qo, { nodes, portFrom: [390, 260], portTo: [355, 292], pulse: true, dur: 1.6, delay: 1.2, uid: UID, eid: 5, arrow: false }));
-  body.push(edge(qo, wp, { nodes, pulse: true, dur: 1.4, delay: 1.4, uid: UID, eid: 6 }));
+  body.push(edge(qo, wp, { nodes, portFrom: qo.right, portTo: wp.left, pulse: true, dur: 1.4, delay: 1.4, uid: UID, eid: 6 }));
   body.push(arrowHead(wp.left[0], wp.left[1], 1, 0));
-  body.push(edge(wp, v, { nodes, pulse: true, dur: 1.4, delay: 1.55, uid: UID, eid: 7 }));
-  body.push(arrowHead(v.left[0], v.left[1], 1, 0));
+  body.push(edge(wp, v, { nodes, portFrom: wp.bottom, portTo: v.top, pulse: true, dur: 1.4, delay: 1.55, uid: UID, eid: 7 }));
+  body.push(arrowHead(v.top[0], v.top[1], 0, 1));
 
   body.push(sealCallout(30, 372, 660, 26, '「文本永远看不到图像特征」：唯一通道 = 32 × 768 瓶颈；取舍函数靠三目标从 129M 对学出（§3.4）'));
   return scene(720, 406, body, { label: 'Q-Former：可学 query 瓶颈与共享 self-attn，文本侧只能经 32 个 query 读图像' }).svg();
@@ -491,8 +491,17 @@ function anyresTiling() {
   // 缩略图支路：原图整图缩放（虚线，避让选网格）
   body.push(edge(src, thumb, { nodes, portFrom: src.bottom, portTo: thumb.left, dash: true, arrow: false, uid: UID, eid: 2 }));
   body.push(cap(150, 200, '整图缩放', { size: 9.5 }));
-  const vy = [86, 96, 106, 116];
-  tiles.forEach((t, i) => body.push(edge(t, [584, vy[i]], { nodes, portFrom: t.right, pulse: true, dur: 1.5, delay: 0.6 + i * 0.12, uid: UID, eid: `v${i}`, arrow: false })));
+  const vy = [92, 96, 104, 116];
+  // 右列两块（块2/块4）右缘直连 v 序列；左列两块（块1/块3）走两行之间的间隙母线绕行，
+  // 避免同行直连横穿右列邻卡卡身（几何必然：2×2 并列 + v 序列在右）。
+  body.push(edge(tiles[1], [584, vy[1]], { nodes, portFrom: tiles[1].right, pulse: true, dur: 1.5, delay: 0.72, uid: UID, eid: 'v1', arrow: false }));
+  body.push(edge(tiles[3], [584, vy[3]], { nodes, portFrom: tiles[3].right, pulse: true, dur: 1.5, delay: 0.96, uid: UID, eid: 'v3', arrow: false }));
+  const busTop = `M432 76 L432 106 L568 106 L568 ${vy[0]} L584 ${vy[0]}`;
+  const busBot = `M432 140 L432 110 L572 110 L572 ${vy[2]} L584 ${vy[2]}`;
+  body.push(`<path class="dia-edge" d="${busTop}"/>`);
+  body.push(pathPulse(busTop, { dur: 1.5, delay: 0.6 }));
+  body.push(`<path class="dia-edge" d="${busBot}"/>`);
+  body.push(pathPulse(busBot, { dur: 1.5, delay: 0.84 }));
   body.push(edge(thumb, [584, 124], { nodes, portFrom: thumb.right, pulse: true, dur: 1.5, delay: 1.1, uid: UID, eid: 'vt', arrow: false }));
   body.push(edge(vseq, llm, { nodes, portFrom: vseq.bottom, portTo: llm.top, pulse: true, dur: 1.5, delay: 1.3, uid: UID, eid: 8, arrow: false }));
 
@@ -798,13 +807,13 @@ function videoPipeline() {
   const cards = [
     { y: 193, seg: 224, title: '位置一：输入侧 3D patch（τ_p = 2，式 6）', line: 'τ_p 帧合一的无损重排：差分进通道，ViT 序列 ÷τ_p——encoder 侧就省' },
     { y: 268, seg: 299, title: '位置二：encoder 后时空 pooling ÷c_t（式 7）', line: 'encoder 成本照付；LLM 侧 ÷c_t、attention 二次项 ÷c_t²（LLaVA-OneVision）' },
-    { y: 332, seg: 363, title: '位置三：temporal queries resampler → 定长 B（§4.3）', line: '瓶颈取舍可学；视觉段长度与片长解耦——长视频最激进方案（Flamingo）' },
+    { y: 344, seg: 375, title: '位置三：temporal queries resampler → 定长 B（§4.3）', line: '瓶颈取舍可学；视觉段长度与片长解耦——长视频最激进方案（Flamingo）' },
   ];
   cards.forEach((c, i) => {
     body.push(zone({ x: 290, y: c.y, w: 414, h: 62, tone: 'seal' }));
     body.push(cap(302, c.y + 22, c.title, { size: 11.5, color: 'var(--ink)', weight: 600 }));
     body.push(cap(302, c.y + 44, c.line, { size: 10.5 }));
-    body.push(edge([240, c.seg], [290, c.seg], { dash: true, arrow: false, uid: UID, eid: `c${i}` }));
+    body.push(edge([145, c.seg], [290, c.seg], { dash: true, arrow: false, uid: UID, eid: `c${i}` }));
   });
 
   body.push(cap(30, 448, '+ (t,h,w) 三元组进 LLM（§3）：τ_f = round(t_f·ν)，ν = 2——采样与编码由「秒」咬合', { size: 11 }));
@@ -837,7 +846,7 @@ function frameSampling() {
   const longTicks = Array.from({ length: 8 }, (_, i) => 36 + i * 92.6);
   lane(140, 'uniform F = 8 · 600 s 片：间隔 75 s', longTicks, [36 + 3 * 92.6 + 20, 36 + 3 * 92.6 + 44]);
   body.push(cap(36 + 3 * 92.6 + 32, 168, '1 s 事件落在两采样点之间 = 丢（混叠）', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(cap(36, 190, '刻度为采样帧；朱砂带 = 时长 δ = 1 s 的事件。固定 F ⇒ 时间分辨率随片长退化', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 190, '刻度为采样帧；朱砂带 = 时长 δ = 1 s 的事件（带宽示意放大，非轨比例）。固定 F ⇒ 时间分辨率随片长退化', { size: 9.5, color: 'var(--ink-faint)' }));
 
   // dynamic fps：分辨率与片长解耦，但 F 线性涨
   body.push(gradCard(UID, 'ok', 36, 208, 316, 84, 12));
@@ -1106,7 +1115,7 @@ function transfusionMask() {
   body.push(`<line class="dia-edge" x1="384" y1="160" x2="680" y2="160"/>`);
   body.push(cap(384, 180, '块内双向为什么不泄漏标签（式 16）', { size: 11.5, color: 'var(--ink)', weight: 600 }));
   body.push(cap(384, 200, '各 patch 噪声独立采样：ε⁽ʲ⁾ ⊥ ε⁽ⁱ⁾', { size: 10.5 }));
-  body.push(cap(384, 218, 'H(ε⁽ⁱ⁾ | {x_t⁽ʲ⁾}_j≠i, prefix) = H(ε⁽ⁱ)', { mono: true, size: 10.5 }));
+  body.push(cap(384, 218, 'H(ε⁽ⁱ⁾ | {x_t⁽ʲ}_j≠i, prefix) = H(ε⁽ⁱ)', { mono: true, size: 10.5 }));
   body.push(cap(384, 236, '可见的是加噪未来——可见内容里不含答案', { size: 10.5 }));
 
   body.push(cap(36, 304, 'Emu3 严格 AR：目标是干净 id，见未来 = 泄漏答案本身', { size: 10.5 }));
