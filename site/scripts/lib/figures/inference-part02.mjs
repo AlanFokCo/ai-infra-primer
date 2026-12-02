@@ -33,10 +33,11 @@ const slot = (x, y, label, { lit = null, empty = false, w = 40, h = 26 } = {}) =
   return lit !== null ? `<g class="sig-cell" style="--i:${lit}">${inner}</g>` : inner;
 };
 
-// 块芯片（COW / 分页池用）：tone = shared(seal) / own(warm) / free(dash)
+// 块芯片（COW / 分页池用）：tone = shared(seal) / own(warm) / cool(中性冷色) / free(dash)
+// cool 用于「独立请求各占一块」的非共享场景——seal 保留给真正的共享/COW 语义（fig-3）
 const chip = (x, y, label, tone, { w = 38, h = 24, lit = null } = {}) => {
-  const fill = tone === 'shared' ? 'var(--seal-wash)' : tone === 'own' ? '#f3ecdc' : 'var(--paper-raised)';
-  const stroke = tone === 'shared' ? 'var(--seal)' : tone === 'own' ? '#cbb98d' : 'var(--rule)';
+  const fill = tone === 'shared' ? 'var(--seal-wash)' : tone === 'own' ? '#f3ecdc' : tone === 'cool' ? '#e2e7ec' : 'var(--paper-raised)';
+  const stroke = tone === 'shared' ? 'var(--seal)' : tone === 'own' ? '#cbb98d' : tone === 'cool' ? '#9fb0c6' : 'var(--rule)';
   const dash = tone === 'free' ? ' stroke-dasharray="2 3"' : '';
   const inner =
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="1.1"${dash}/>` +
@@ -95,8 +96,8 @@ function contigVsPaged() {
 
   body.push(zone({ x: 36, y: 176, w: 648, h: 130, label: '分页分配：物理块定长、无需连续（块间无空隙，按需取用）' }));
   body.push(cap(52, 214, 'A 逻辑', { size: 9.5 }));
-  body.push(chip(110, 202, '0', 'shared', { lit: 0.3 }));
-  body.push(chip(150, 202, '1', 'shared', { lit: 0.6 }));
+  body.push(chip(110, 202, '0', 'cool', { lit: 0.3 }));
+  body.push(chip(150, 202, '1', 'cool', { lit: 0.6 }));
   body.push(cap(129, 238, '0→7', { mono: true, size: 8.5, anchor: 'middle' }));
   body.push(cap(169, 238, '1→1', { mono: true, size: 8.5, anchor: 'middle' }));
   body.push(cap(52, 262, 'B 逻辑', { size: 9.5 }));
@@ -104,14 +105,15 @@ function contigVsPaged() {
   body.push(chip(150, 250, '1', 'own', { lit: 1.2 }));
   body.push(cap(129, 286, '0→2', { mono: true, size: 8.5, anchor: 'middle' }));
   body.push(cap(169, 286, '1→5', { mono: true, size: 8.5, anchor: 'middle' }));
-  body.push(cap(250, 214, '物理池', { size: 9.5 }));
+  // 「物理池」header 放 chip 行左侧空白（原 (250,214) 被首块 chip 完全盖住）
+  body.push(cap(242, 218, '物理池', { size: 9.5, anchor: 'end' }));
   const pool = [7, 2, 1, 5, 4, 3, 6, 0];
   pool.forEach((n, i) => {
-    const tone = n === 7 || n === 1 ? 'shared' : n === 2 || n === 5 ? 'own' : 'free';
+    const tone = n === 7 || n === 1 ? 'cool' : n === 2 || n === 5 ? 'own' : 'free';
     const lit = tone === 'free' ? null : [0.3, 0.9, 0.6, 1.2][[7, 2, 1, 5].indexOf(n)];
     body.push(chip(250 + i * 46, 202, String(n), tone, { w: 40, h: 26, lit }));
   });
-  body.push(cap(250, 246, 'A 占 7,1 · B 占 2,5 · 其余空闲 —— 无预留、无外部碎片', { size: 9 }));
+  body.push(cap(250, 246, 'A 占 7,1（冷色）· B 占 2,5（暖色）· 其余空闲（虚线）—— 无预留、无外部碎片', { size: 9 }));
   body.push(cap(250, 262, '内部碎片 ≤ 每请求最后一块（命题 1：waste ≤ b−1）', { size: 9 }));
   body.push(cap(250, 286, '同一 48 GiB 池：连续 192 条 vs 分页 768 条 —— 4× 并发 → 权重 GEMM 强度同翻 4×', { size: 9.5, color: 'var(--seal-deep)' }));
 
@@ -365,7 +367,7 @@ function kvThreeFactors() {
   body.push(cap(112, 166, '量化：16 bit → q bit', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(112, 182, '（有界扰动 · token 全在）', { size: 8.5, anchor: 'middle' }));
   body.push(cap(112, 202, '几何：MLA 576 元素（V3）', { size: 9.5, anchor: 'middle' }));
-  body.push(cap(112, 218, '（训练期低秩 · 不可 retrofit）', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(112, 218, '（训练期低秩 · 不可事后改造）', { size: 8.5, anchor: 'middle' }));
   body.push(`<line class="dia-edge dash" x1="376" y1="120" x2="376" y2="146"/>`);
   body.push(cap(376, 166, '驱逐：T → ηT', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(376, 182, '（无界丢失 · 召回风险）', { size: 8.5, anchor: 'middle' }));
@@ -512,12 +514,16 @@ function tieredStorage() {
   body.push(cap(300, 216, '跨机命中走 400G VLAN 拉取', { size: 9 }));
   body.push(cap(300, 320, 'paged block KV：专用 3FS 集群', { size: 9.5 }));
   body.push(cap(300, 336, '无应用层副本 · 靠 3FS 自身冗余', { size: 9 }));
-  body.push(cap(560, 80, '逻辑容量 ~14.4 TB/GPU', { mono: true, size: 9 }));
-  body.push(cap(560, 96, '集群 ~100 PiB SSD', { mono: true, size: 9 }));
-  body.push(cap(560, 200, 'write-back best-effort：', { size: 9 }));
-  body.push(cap(560, 216, '写可丢 · 读是正确性边界', { size: 9, color: 'var(--seal-deep)' }));
-  body.push(cap(560, 320, '20 × 30.73 TB/服务器', { mono: true, size: 9 }));
-  body.push(cap(560, 336, '保留 24h 数据', { mono: true, size: 9 }));
+  // 3FS 集群事实独立成组（带列头、底边对齐 SSD 行）：14.4 TB/GPU、100 PiB、write-back
+  // 全部属于 SSD/3FS 层——原先按三层行对齐会把它们错挂到 HBM / DRAM 行
+  body.push(gradCard(UID, 'cold', 544, 240, 140, 120, '#9fb0c6', 10));
+  body.push(cap(556, 258, '3FS 集群（SSD 层）', { size: 9.5, weight: '650' }));
+  body.push(cap(556, 276, '逻辑容量 ~14.4 TB/GPU', { mono: true, size: 8.5 }));
+  body.push(cap(556, 292, '集群 ~100 PiB SSD', { mono: true, size: 8.5 }));
+  body.push(cap(556, 308, '20 × 30.73 TB/服务器', { mono: true, size: 8.5 }));
+  body.push(cap(556, 324, '保留 24h 数据', { mono: true, size: 8.5 }));
+  body.push(cap(556, 340, 'write-back best-effort：', { size: 8.5 }));
+  body.push(cap(556, 354, '写可丢 · 读是正确性边界', { size: 8.5, color: 'var(--seal-deep)' }));
 
   body.push(callout(36, 376, 648, '容量：8B 满窗 16 GiB/seq · B=32 → 512 GiB = 6.9× 单卡 HBM —— offload 把 batch 上限从「装得下」改绑「取回得及」', { h: 28, size: 9.5 }));
   body.push(cap(36, 422, '延迟列 = GPU 侧访问延迟（含 PCIe / 网络 / 文件系统栈）；介质本征另有一组数字：DRAM ~50–100 ns / NVMe ~10–100 μs', { size: 9, color: 'var(--ink-faint)' }));
@@ -632,7 +638,8 @@ function hashChain() {
     body.push(edge([a, 80], [b, 80], { pulse: true, dur: 1.2, delay: i * 0.3, uid: UID, eid: `h${i}` }));
     body.push(arrowHead(b, 80, 1, 0));
   });
-  body.push(cap(580, 84, '链首 h_{-1}=NONE', { size: 8.5 }));
+  // 链首注释放 h0 上方（原在链尾 h63 右侧，方向反）：NONE 是 h0 的前驱输入
+  body.push(cap(52, 48, '链首 h_{-1}=NONE（h0 的输入）', { size: 8.5 }));
   body.push(cap(36, 124, 'h_i 依赖 h_{i-1} → 覆盖整个前缀 [0,(i+1)b)，不只本块 token；前缀相同当且仅当链上每步输入相同', { size: 9.5 }));
 
   // 64 块命中/未命中比例条（48/64 = 75%）
@@ -692,7 +699,7 @@ function criticalBandwidth() {
   // 左：各层带宽比例条 + BW* 朱砂阈值线
   body.push(gradCard(UID, 'panel', 36, 44, 330, 200, '#cbb98d', 14));
   body.push(cap(52, 66, '各层带宽 vs 临界值（GB/s）', { size: 10, weight: '650' }));
-  const bw = [['PCIe Gen5 单向 64', 64, '#cf9d92'], ['400G 网络 50', 50, '#cbb98d'], ['SSD 服务器读 40', 40, '#c6c0af'], ['单盘 NVMe ≈2（分界）', 2, '#9fb0c6']];
+  const bw = [['PCIe Gen5 单向 64', 64, '#cf9d92'], ['400G 网络 50', 50, '#cbb98d'], ['SSD 服务器读 40', 40, '#c6c0af'], ['单盘 NVMe ≈4（分界）', 4, '#9fb0c6']];
   bw.forEach(([lab, v, c], i) => {
     const y = 80 + i * 30;
     body.push(cap(52, y - 4, lab, { size: 9 }));
@@ -707,6 +714,9 @@ function criticalBandwidth() {
   });
   const bwx = 52 + (4.05 / 70) * 280;
   body.push(`<line x1="${bwx}" y1="196" x2="${bwx}" y2="210" stroke="var(--seal)" stroke-width="2"/>`);
+  // 2.64（含 attention 项的实际临界值）刻度补画，与 4.05 并排、略矮区分
+  const bwx2 = 52 + (2.64 / 70) * 280;
+  body.push(`<line x1="${bwx2.toFixed(2)}" y1="198" x2="${bwx2.toFixed(2)}" y2="208" stroke="var(--seal)" stroke-width="1.5"/>`);
   body.push(cap(52, 232, 'BW*≈4.05 / 2.64（朱砂刻度）', { size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(220, 232, '三层高于 BW* 一个量级', { size: 9 }));
 

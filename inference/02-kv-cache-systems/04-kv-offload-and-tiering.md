@@ -164,7 +164,7 @@ write-back 与版本（doc L195 / L199 官方披露）：写失败不上报引�
 
 三个引擎三条 offload 路线：vLLM 通用分层框架，SGLang 三层 HiCache 加 DSA 专用 HiSparse，DeepInfer decode 不开 offload。分歧不是实现偏好，是 decode 是否被容量约束。
 
-**vLLM**（[vLLM, vllm-project/vllm repo](../references.md)，[A]，main，核实 2026-11-23，两模块均在 vllm/v1/ 下）：`kv_offload/` = 通用 offload / 分层框架——base.py（「Core abstractions for KV cache offloading in vLLM v1」）、config / factory / file_mapper / pointer_utils；cpu/（manager、gpu_worker、swap_blocks_triton、host_register、shared_offload_region、policies/{lru,arc}）；tiering/（manager、async_lookup、backpressure、metrics + fs/ obj/ p2p/ kvcr/ 子后端，p2p = nixl 数据面 + zmq 控制面 + session）。`simple_kv_offload/` = SimpleCPUOffloadConnector 简化 CPU offload connector（manager.py docstring「Scheduler-side manager for SimpleCPUOffloadConnector」；worker / host_buffer / copy_backend / disk_backend / cuda_mem_ops / sizing / metadata / metrics）。分工：前者多后端分层框架，后者单一 CPU offload connector；模块全量走读归 5.2 / 5.3。vLLM 侧 hisparse/ 与 kv_hints/ 目录存在但语义未核实，留 5.3，本章不展开。
+**vLLM**（[vLLM, vllm-project/vllm repo](../references.md)，[A]，main，核实 2026-11-23，两模块均在 vllm/v1/ 下）：`kv_offload/` = 通用 offload / 分层框架——base.py（「Core abstractions for KV cache offloading in vLLM v1」）、config / factory / file_mapper / pointer_utils；cpu/（manager、gpu_worker、swap_blocks_triton、host_register、shared_offload_region、policies/{lru,arc}）；tiering/（manager、async_lookup、backpressure、metrics + fs/ obj/ p2p/ kvcr/ 子后端，p2p = nixl 数据面 + zmq 控制面 + session）。`simple_kv_offload/` = SimpleCPUOffloadConnector 简化 CPU offload connector（manager.py docstring「Scheduler-side manager for SimpleCPUOffloadConnector」；worker / host_buffer / copy_backend / disk_backend / cuda_mem_ops / sizing / metadata / metrics）。分工：前者多后端分层框架，后者单一 CPU offload connector；模块全量走读归 5.2 / 5.3。vLLM 侧 hisparse/ 与 kv_hints/ 目录存在，语义见 5.3，本章不展开。
 
 **SGLang HiCache**（[SGLang, sgl-project/sglang repo](../references.md)，[A]，main，核实 2026-11-23）：L1 GPU HBM / L2 host DRAM / L3 distributed storage；**L1/L2 每实例私有，L3 是否跨实例共享取决于 backend 配置**（hicache_design.mdx tier sharing 表）；L3 backends：file / mooncake / hf3fs（3FS）/ nixl / aibrix / lmcache / eic / flexkv / seaweedfs 等（mem_cache/storage/）；HiRadixTree 元数据 + prefetch 策略 + write-back 策略 + zero-copy 传输：prefetch 决定何时把 L3 拉向 L2 / L1（调度前预取，对应 §4 的 swap-in 时机），write-back 决定何时持久化（对应 §4 的 write-back 时机）——两个策略就是 §2 命中率计算的执行器。路径（python/sglang/srt/ 下）：mem_cache/hicache_storage.py（HiCacheStorage ABC）、hybrid_cache/hybrid_cache_controller.py、memory_pool_host.py、hicache_auto_size.py。
 
@@ -202,8 +202,11 @@ DeepInfer QA（官方披露，doc L203-207）：(1) V4.1 KV 小（MLA + 低精�
 ## 练习
 
 1.（计算 · [10]）StateBlock 计算：验证 20 × 134 × 528 = 1,415,040 B 并换算 MiB；按 MXFP8 per-32 格式（512 维共享 KV 向量 = 448 latent + 64 rope、E8M0 scale）推导 528 B 的构成。校验：与 doc 披露 state_size_to_disk = 1,415,040 B 一致；528 = 512 + 512/32。
+
 2.（计算 · [20]）临界带宽代入：8B 本章数字、H100 bf16 峰值 989.5 TFLOPS、 $F_{\mathrm{eff}}$ = 50%。(a) $T$ = 32768 的重算时间（含 attention 二次项 $2 L T^{2} d_{\mathrm{model}}$ ，已含 causal 减半，1.2 式 (1)）；(b) $\mathrm{BW}^{\ast}$ = KV 字节 / $t_{\mathrm{recompute}}$ ；(c) 与式 (2) 权重项对照并解释差异方向。先写出 (b) 的数量级预测再计算。校验：(c) 权重项 ≈ 4.05 GB/s，(b) 应更低（attention 项使重算更贵）。
+
 3.（推导 · [30]）命题 1 证明闭环：(a) 推导式 (2) 并证明权重项 regime 下 $\mathrm{BW}^{\ast}$ 与 $T$ 无关；(b) 给出命题前提失效的边界（attention 项主导 / 小 KV 延迟项主导）及 $\mathrm{BW}^{\ast}$ 随 $T$ 的变化方向；(c) 代入 $h_1$ = 0.5、 $h_2$ = 0.2、 $h_3$ = 0.2、 $h_0$ = 0.1 与 §2 数值算 $E[t_{\mathrm{KV}}]$ ，对比全 miss。校验：(a) $T$ = 1024 与 $T$ = 32768 的权重项 $\mathrm{BW}^{\ast}$ 相同；(c) ≈ 198 ms。
+
 4.（计算 · [30]）压缩与跨 DC：4 GiB KV、CacheGen 压缩 3.5–4.3×、跨 DC 400 Gbps（= 50 GB/s）。(a) 压缩后传输时间区间；(b) 8 GPU 份额的每 GPU 带宽，是否高于 8B 临界带宽 4.05 GB/s；(c) TTFT 传输预算 0.2 s 时，单块 NVMe SSD（设 4 GB/s，教学设定）要达标所需的最小压缩比。先写出 (c) 的预测再计算。校验：(a) 20–25 ms；(b) 50/8 = 6.25 GB/s > 4.05 GB/s；(c) 需求带宽 21.5 GB/s 除以 4 GB/s。
 
 ## 参考

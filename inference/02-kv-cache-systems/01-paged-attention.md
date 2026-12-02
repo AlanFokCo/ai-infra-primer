@@ -237,7 +237,7 @@ V1 的实现形态（机制级，2026-11-23 main 核实）：parallel sampling �
 
 ## 6. 混合 KV 几何：协调器与逐类型管理器
 
-同一模型里同时有 full attention、SWA、MLA 层时，各层类型的 $\kappa$ 与驻留量不同——一个块池如何服务不同块几何？V4.1-Flash 的 serving 含义正在此：config 给出 `sliding_window` = 128 与 MLA 几何（共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64；head_dim 512 已含 rope，kv_lora_rank 448 由引擎导出，见 1.2 §3）（[V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实），模型侧形式化归 models 维度（V4.1 部分后续补充）；serving 侧的事实是不同层类型的 KV 生命周期不同——SWA 窗外 KV 可丢，full attention 全量保留。
+同一模型里同时有 full attention、SWA、MLA 层时，各层类型的 $\kappa$ 与驻留量不同——一个块池如何服务不同块几何？V4.1-Flash 的 serving 含义正在此：config 给出 `sliding_window` = 128 与 MLA 几何（共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64；head_dim 512 已含 rope，kv_lora_rank 448 由引擎导出，见 1.2 §3）（[V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实），模型侧形式化归 models 维度；serving 侧的事实是不同层类型的 KV 生命周期不同——SWA 窗外 KV 可丢，full attention 全量保留。
 
 V1 的答案是分组协调（机制片段，2026-11-23 main 核实）：同几何的层划为一个 KVCacheGroup，每组一个 `SingleTypeKVCacheManager`（`single_type_kv_cache_manager.py`：`FullAttentionManager` / `SlidingWindowManager` / `MambaManager` 等类）；`KVCacheCoordinator`（`kv_cache_coordinator.py`）持 `single_type_managers` 元组，调度粒度 `scheduler_block_size` = 各组块大小的最小公倍数，分配需求逐组求和：
 
@@ -264,7 +264,7 @@ $$
 
 **符号**： $w$ = 窗口长度（token 数）；+1 来自窗口跨块边界时多压一个块。代入 $w$ = 128、 $b$ = 64：至多 3 块 = 192 slot，与 $T$ 无关。
 
-数值例（教学反事实层分布；换一组数字的原因：V4.1 实际层分布本轮未核实，用反事实演示计算的结构）：40 层 = 30 full + 10 SWA，各层均 GQA $\kappa$ = 4 KiB， $w$ = 128、 $b$ = 64、 $T$ = 4096。full 组每请求 64 块 × 64 token × 30 层 × 4 KiB = 480 MiB；SWA 组至多 3 块 × 64 × 10 层 × 4 KiB = 7.5 MiB；合计 ≈ 487.5 MiB，对照全 full 的 640 MiB 省 23.8%。 $B$ = 32 时 15.2 GiB 对 20 GiB——混合架构的 KV 容量必须逐组算，不能拿单一 $\kappa$ 乘总层数。MLA 组同理另立： $\kappa = (d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}$（1.2 的数字），块几何由 latent 维决定，协调器视其为又一个组，无特殊分支。
+数值例（教学反事实层分布；换一组数字的原因：V4.1 实际层分布未核实，用反事实演示计算的结构）：40 层 = 30 full + 10 SWA，各层均 GQA $\kappa$ = 4 KiB， $w$ = 128、 $b$ = 64、 $T$ = 4096。full 组每请求 64 块 × 64 token × 30 层 × 4 KiB = 480 MiB；SWA 组至多 3 块 × 64 × 10 层 × 4 KiB = 7.5 MiB；合计 ≈ 487.5 MiB，对照全 full 的 640 MiB 省 23.8%。 $B$ = 32 时 15.2 GiB 对 20 GiB——混合架构的 KV 容量必须逐组算，不能拿单一 $\kappa$ 乘总层数。MLA 组同理另立： $\kappa = (d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}$（1.2 的数字），块几何由 latent 维决定，协调器视其为又一个组，无特殊分支。
 
 ## 总结
 
@@ -283,8 +283,11 @@ $$
 ## 练习
 
 1.（计算 · [10]）本章数字（ $\kappa L$ = 128 KiB，KV 池 48 GiB）：(a) $b$ = 16 与 $b$ = 64 时池各含多少块，token 容量各多少？(b) $T$ = 1000 的请求在两种 $b$ 下各占多少块、浪费多少字节？校验：(a) 两种 $b$ 的 token 容量相等（块数 × $b$）；(b) 浪费 slot 数严格小于 $b$，且与式 (4) 的 $\lceil T/b \rceil b - T$ 一致。
+
 2.（推导 · [20]）从头推导 block size 取舍：(a) 在余数 $r(T)$ 均匀分布假设下求 $E[\mathrm{waste}]$；(b) 写出总 overhead $W(b)$（期望碎片字节 + 块表字节， $s_{\mathrm{table}}$ = 8 字节）并解出 $b^{\ast}$；(c) 代入 8B 数字的 $T$ = 4096 与 $T$ = 131072，解释为何实际默认 $b$ 远大于 $b^{\ast}$。校验：(c) 两档 $b^{\ast}$ 分别 ≈ 0.71 与 4，与式 (7) 一致；结论方向与论文 §7.2「16 is large enough... small enough」一致（下界来自 kernel 侧而非内存侧）。
+
 3.（证明 · [30]）补全命题 2（COW 正确性）的保持步：设第 $t$ 步后不变式成立（凡 `ref_cnt` $\gt$ 1 的块内容不可变、由公共前缀确定），证第 $t+1$ 步后仍成立。要求分两种情形：(a) 新 token 落在块边界；(b) 新 token 落在共享半满块内。指明哪一步用到前缀不可变性（models 2.4），并说明拷贝目标块 `ref_cnt` = 1 为何保证后续写入不影响其他共享者。校验：你的证明应蕴含「公共前缀长度为 $b$ 的整数倍时全程零拷贝」这一特例。
+
 4.（代码 · [30]）读 `vllm/v1/core/block_pool.py` 的 `free_blocks` 与 `get_new_blocks`（main 2026-11-23）：先写出预测——请求结束释放块时，有 `block_hash` 的块与无 hash 的块各进 free 队列哪一端、谁先被驱逐？再对照源码 `prepend_n` / `append_n` 验证；并解释无 hash 块用 LIFO 的理由（源码注释给了一条）。校验：源码注释「LIFO reuse of non-cached blocks for better GPU locality」与「FIFO reuse of cached blocks for LRU eviction behavior」；预测应与这两条的队列端语义一致。
 
 ## 参考
