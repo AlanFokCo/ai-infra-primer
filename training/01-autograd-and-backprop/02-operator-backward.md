@@ -41,7 +41,7 @@ shape 逐项核对与 FLOPs：
 
 代入一组真实尺度。Llama-3.1-8B 的 FFN down 投影（ $m$ = 4096 token、 $k$ = 14336、 $n$ = 4096 ）：前向 $2 \times 4096 \times 14336 \times 4096 \approx 4.8 \times 10^{11}$ FLOPs，反向两次同样形状的 matmul 合计约 $9.6 \times 10^{11}$。逐层逐算子都是这个 1:2。
 
-每条反向推导写完，先做断步检查： $\partial L / \partial A$ 必须与 $A$ 形状相同—— $G B^{\top}$ 是 $[m, n] \times [n, k] = [m, k]$，对； $\partial L / \partial B$ 是 $[k, m] \times [m, n] = [k, n]$，对。形状对不上的反向公式必错；形状对得上的，再交给 gradcheck（§4）。
+每条反向推导写完，先做形状断言检查： $\partial L / \partial A$ 必须与 $A$ 形状相同—— $G B^{\top}$ 是 $[m, n] \times [n, k] = [m, k]$，对； $\partial L / \partial B$ 是 $[k, m] \times [m, n] = [k, n]$，对。形状对不上的反向公式必错；形状对得上的，再交给 gradcheck（§4）。
 
 这里有两条直接推论。**推论 1（共享权重跨 token 求和）**：逐位置线性层 $y_t = x_t W$ 对 $M$ 个 token 共享 $W$。把 token 堆成 $X \in \mathbb{R}^{M \times k}$、上游梯度堆成 $G \in \mathbb{R}^{M \times n}$，则 $\partial L / \partial W = X^{\top} G = \sum_t x_t^{\top} G_t$——与 models 1.2 式 (3) 的 $\sum_b x_b^{\top} G_b$ 逐项一致。而输入梯度 $\partial L / \partial x_t = G_t W^{\top}$ 逐行独立。「权重梯度跨 token 求和、输入梯度逐 token 独立」是同一条式 (2) 的两半，也是梯度累积（1.5）与数据并行梯度平均（4.1）的合法性的算子级根据。**推论 2（batched matmul）**： $Y^{(b)} = A^{(b)} B^{(b)}$ 的式 (2) 逐 batch 成立——attention 的 $QK^{\top}$ 与 $PV$（§9）就靠它。
 
@@ -51,7 +51,7 @@ shape 逐项核对与 FLOPs：
 
 ## 3. softmax 反向
 
-路线只有一步：把已知的 softmax Jacobian 从左边乘上游梯度，认出行向量乘这个结构化矩阵的闭式——关键是不展开矩阵本身。 $p = \mathrm{softmax}(z)$ 逐行作用（沿词表维 $V$ 或序列维 $T$）。其 Jacobian $J = \mathrm{diag}(p) - p p^{\top}$ 已在 models 2.3 式 (8) 完整推出（含饱和分析），此处只登记 vjp 形式与成本。给定行上游梯度 $g = \partial L / \partial p$，行向量左乘 $J$：
+路线只有一步：把已知的 softmax Jacobian 从左边乘上游梯度，认出行向量乘这个结构化矩阵的闭式——关键是不展开矩阵本身。 $p = \mathrm{softmax}(z)$ 逐行作用（沿词表维 $V$ 或序列维 $T$）。其 Jacobian $J = \mathrm{diag}(p) - p p^{\top}$ 已在 models 2.3 式 (8) 完整推出（含饱和分析），此处只写出 vjp 形式与成本。给定行上游梯度 $g = \partial L / \partial p$，行向量左乘 $J$：
 
 $$
 \frac{\partial L}{\partial z} = g \thinspace J = g \odot p - \langle g, p \rangle \thinspace p = p \odot \bigl( g - \langle p, g \rangle \bigr) \qquad (3)
@@ -85,13 +85,13 @@ $$
 
 生产实现（`torch.nn.functional.cross_entropy`，pytorch/pytorch repo `torch/nn/functional.py`，教学参照）前向走 logsumexp 稳定形；eager 反向是 log_softmax 与 nll_loss 两个 ATen 算子反向的复合，其代数效果恒等于 $p - e_y$—— $1 / p_y$ 这个中间量在任意一条实现路径上都不出现。
 
-式 (5) 还直接给出 CE 梯度的两个 regime。预测自信且正确（ $p_y \to 1$ ）时，整行梯度 $\to 0$——已学会的 token 不再产生信号。预测错误（ $p_y \to 0$ ）时，目标分量 $\approx -1$、其余分量 $\approx p_j$——梯度分量恒有界， $\lvert \partial L / \partial z_j \rvert \le 2$。CE 经这个算子永不爆炸；训练中观测到的 logit 失控另有出处（z-loss 的动机，3.1）。
+式 (5) 还直接给出 CE 梯度的两种情形。预测自信且正确（ $p_y \to 1$ ）时，整行梯度 $\to 0$——已学会的 token 不再产生信号。预测错误（ $p_y \to 0$ ）时，目标分量 $\approx -1$、其余分量 $\approx p_j$——梯度分量恒有界， $\lvert \partial L / \partial z_j \rvert \le 2$。CE 经这个算子永不爆炸；训练中观测到的 logit 失控另有出处（z-loss 的动机，3.1）。
 
 归约语义是隐藏的坑：训练 loss 通常是逐 token 平均 $\bar{L} = (1/M) \sum_t L_t$（mean 归约），梯度因此带 $1/M$ 因子；sum 归约则没有。这个因子在梯度累积（1.5）与 fused CE 的分块实现（§10）里都必须显式处理，处理错一位就是 $M$ 倍的梯度尺度错误。
 
 > **坑**：mean 归约的因子漏乘或乘两次——梯度尺度错一个 batch 因子，表现为学习率「疑似失灵」。规避：把归约因子写成单独一行缩放，再用单 token 手算对照（自查四件套第 (b) 条）。
 
-全链 shape 逐项核对一遍： $z$ 从 $[M, V]$ 进，softmax 保持 $[M, V]$，逐行取目标分量后得 $[M]$，mean 归约成标量；反向从标量的种子 1 出发，按式 (5) 直接落回 $[M, V]$ 的 $p - e_y$——中间概率 $p$ 在融合实现里从不单独占一份内存（它与前向的 $z$ 复用同一份内存语义）。
+全链 shape 逐项核对一遍： $z$ 从 $[M, V]$ 进，softmax 保持 $[M, V]$，逐行取目标分量后得 $[M]$，mean 归约成标量；反向从标量的种子 1 出发，按式 (5) 直接落回 $[M, V]$ 的 $p - e_y$——中间概率 $p$ 在融合实现里从不单独占一份内存（它就地复用前向 $z$ 的那份内存）。
 
 教学代码（教学用，非优化实现）：
 
@@ -155,7 +155,7 @@ $$
 
 ### 5.2 LayerNorm：多一项中心化
 
-LayerNorm 前向多一步减均值： $\hat{x} = (x - \mu) / \sigma$， $y = \gamma \odot \hat{x} + \beta$，其中 $\mu = (1/D) \sum_i x_i$、 $\sigma^{2} = (1/D) \sum_i (x_i - \mu)^{2}$。其 Jacobian 引理 $J = (I - \mathbf{1} \mathbf{1}^{\top} / D - \hat{x} \hat{x}^{\top} / D) / \sigma$ 已在 models 2.7 推出（纯文字指引，不重复推导），vjp 形式为：
+LayerNorm 前向多一步减均值： $\hat{x} = (x - \mu) / \sigma$， $y = \gamma \odot \hat{x} + \beta$，其中 $\mu = (1/D) \sum_i x_i$、 $\sigma^{2} = (1/D) \sum_i (x_i - \mu)^{2}$。其 Jacobian 引理 $J = (I - \mathbf{1} \mathbf{1}^{\top} / D - \hat{x} \hat{x}^{\top} / D) / \sigma$ 已在 models 2.7 推出，vjp 形式为：
 
 $$
 \frac{\partial L}{\partial x} = \frac{1}{\sigma} \left( u - \bar{u} \thinspace \mathbf{1} - \frac{\hat{x} \thinspace \langle u, \hat{x} \rangle}{D} \right), \qquad u = g \odot \gamma, \quad \bar{u} = \frac{1}{D} \sum_i u_i \qquad (9)
@@ -197,7 +197,7 @@ $$
 
 **符号**： $`e_{\mathrm{id}_t} \in \mathbb{R}^{V}`$：one-hot；右式即「第 $v$ 行收到全部取词 $v$ 的 token 的梯度之和」——scatter-add（`index_add` 语义）。
 
-两个结构性后果。其一，梯度行稀疏：一个 step 触及的行数 $\le \min(M, V)$； $M$ = 32768、 $V$ = 128256 时即使词表全覆盖也只有约 26% 的行非零，实际 batch 的 distinct token 数更低（高频词在一个 batch 内复现，只合并成一行求和）。`nn.Embedding` 的 `sparse=True` 选项据此把权重梯度以稀疏张量返回（配稀疏感知优化器使用，`torch/nn/modules/sparse.py`，教学参照；优化器侧归 Part 2），dense 反向仍是训练默认。其二，成本的形态：FLOPs 上前向 gather 与反向 scatter-add 都约等于零——embedding 是「纯搬运」算子，它的成本在内存带宽与参数字节数（models 1.2 的同一设定），不在 FLOPs。save 什么？只需整数下标列（每 token 一个 4–8 字节的 id），不必存输出——反向按式 (13) 只需要「哪个 token 查了哪一行」。
+两个结构性后果。其一，梯度行稀疏：一个 step 触及的行数 $\le \min(M, V)$； $M$ = 32768、 $V$ = 128256 时即使词表全覆盖也只有约 26% 的行非零，实际 batch 的 distinct token 数更低（高频词在一个 batch 内复现，只合并成一行求和）。`nn.Embedding` 的 `sparse=True` 选项据此把权重梯度以稀疏张量返回（配稀疏感知优化器使用，`torch/nn/modules/sparse.py`，教学参照；优化器侧归 2.1），dense 反向仍是训练默认。其二，成本的形态：FLOPs 上前向 gather 与反向 scatter-add 都约等于零——embedding 是「纯搬运」算子，它的成本在内存带宽与参数字节数（models 1.2 的同一设定），不在 FLOPs。save 什么？只需整数下标列（每 token 一个 4–8 字节的 id），不必存输出——反向按式 (13) 只需要「哪个 token 查了哪一行」。
 
 一个组合注记：embedding 与输出头共享权重（weight tying）时，同一矩阵的梯度是式 (13)（查表侧）与式 (2)（matmul 侧）两路之和——1.1 式 (2) 求和规则的又一个实例；Llama-3.1-8B 不共享（tie_word_embeddings = false，models 1.2 §9 的同一设定），两路各自计算。同样形状参数的两种算子命运也值得对照：embedding 矩阵 $[V, d]$ 查表、FLOPs 为零；输出头矩阵形状相同，却是每 token 全价 $2Vd$ 的 matmul（models 1.2 式 (2) 输出头项的出处）。参数字节数相同，FLOPs 天壤之别——原因就是查表与乘加的算子差异。
 

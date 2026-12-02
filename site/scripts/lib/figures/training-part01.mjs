@@ -431,7 +431,7 @@ function fusedCeBound() {
   body.push(`<line class="dia-edge" x1="52" y1="150" x2="340" y2="150"/>`);
   body.push(`<path d="M 60 148 C 120 146, 150 140, 162 96" fill="none" stroke="var(--seal)" stroke-width="1.6"/>`);
   body.push(arrowHead(162, 96, 0.2, -1));
-  body.push(cap(180, 112, 'p_y → 0 时 −1/p_y → −∞', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(180, 112, 'p_y → 0 时 |−1/p_y| 爆炸', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(52, 176, 'bf16 上限 ≈ 3.4×10³⁸', { mono: true, size: 9.5 }));
   body.push(cap(200, 176, 'p_y < 3×10⁻³⁹ 即溢出', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
 
@@ -439,7 +439,7 @@ function fusedCeBound() {
   body.push(cap(396, 78, '融合：p − e_y 一步到位', { size: 10.5, weight: '650' }));
   body.push(`<rect x="396" y="112" width="272" height="28" rx="6" fill="#dfe9df" stroke="#a9bfa9"/>`);
   body.push(`<line x1="396" y1="126" x2="668" y2="126" stroke="#a9bfa9" stroke-width="0.8"/>`);
-  body.push(cap(532, 130, '每个分量恒在 [−1, 1]', { mono: true, size: 10, anchor: 'middle' }));
+  body.push(cap(532, 104, '每个分量恒在 [−1, 1]', { mono: true, size: 10, anchor: 'middle' }));
   body.push(cap(396, 156, '−1', { mono: true, size: 9, anchor: 'middle' }));
   body.push(cap(532, 156, '0', { mono: true, size: 9, anchor: 'middle' }));
   body.push(cap(668, 156, '1', { mono: true, size: 9, anchor: 'middle' }));
@@ -526,7 +526,7 @@ function mixedPrecisionLoop() {
   body.push(card(UID, 'op', 52, 176, 136, 48, '#9fb0c6', 'unscale', '÷S + inf/NaN 检查', { tsize: 12, ssize: 8.5 }));
   body.push(card(UID, 'warm', 52, 248, 136, 36, '#cbb98d', 'g fp32', null, { tsize: 12 }));
   body.push(card(UID, 'op', 52, 300, 136, 40, '#9fb0c6', 'optimizer.step', '更新 θ', { tsize: 10.5, ssize: 9 }));
-  body.push(`<circle class="sig-diag" style="--i:1.2" cx="192" cy="174" r="7" fill="none" stroke="var(--seal)" stroke-width="1.2"/>`);
+  body.push(`<circle class="sig-diag" style="--i:1.2" cx="200" cy="166" r="7" fill="none" stroke="var(--seal)" stroke-width="1.2"/>`);
 
   body.push(zone({ x: 240, y: 48, w: 450, h: 210, label: 'fp16 前向反向（乘 fp16 · 累加 fp32）', tone: 'seal' }));
   const W = node({ id: 'w', x: 262, y: 76, w: 130, h: 48 });
@@ -565,8 +565,9 @@ function mixedPrecisionLoop() {
   body.push(easePulse(ret, 2.3, 2.2));
   body.push(cap(26, 296, 'θ ← θ − η·u(g)', { mono: true, size: 8.5 }));
 
-  body.push(edge(W, BK, { nodes, portFrom: W.bottom, portTo: BK.top, uid: UID, eid: 'x', dash: true, arrow: true }));
-  body.push(cap(250, 146, 'fp16 激活存给反向', { size: 8.5 }));
+  // 激活产自前向卡：虚线源挂 FW（权重副本 w 只是前向的输入，不是激活的来源）
+  body.push(edge(FW, BK, { nodes, portFrom: FW.bottom, portTo: BK.top, uid: UID, eid: 'x', dash: true, arrow: true }));
+  body.push(cap(518, 142, 'fp16 激活存给反向', { size: 8.5 }));
 
   body.push(cap(240, 286, 'S 的可行窗口（式 4）：2⁻²⁴/g_min ≤ S < 65504/g_max —— 下不压死、上不溢出', { mono: true, size: 9.5 }));
   body.push(cap(240, 304, 'bf16 与 fp32 同动态范围 ⇒ 这套 scaling 整个消失（§4），但 master weights 更不能省', { size: 9.5 }));
@@ -615,13 +616,15 @@ function scaleWindow() {
   const body = [];
   body.push(gradDefs(UID, [['cool', '#eef1f4', '#e2e7ec'], ['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf']]));
 
-  body.push(cap(36, 26, 'loss scaling 的可行窗口：下不压死（2⁻²⁴）、上不溢出（65504）', { size: 12.5, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 26, 'loss scaling：选 S 使 S·g 下不压死（2⁻²⁴）、上不溢出（65504）', { size: 12.5, color: 'var(--ink-soft)' }));
 
   const X = (e) => 60 + (e + 30) * 12;
-  body.push(cap(70, 50, '实际梯度直方图（小值主导）', { size: 9.5 }));
+  body.push(cap(70, 50, '实际梯度直方图（小值主导，左尾跌破 2⁻²⁴ 被压成零）', { size: 9.5 }));
   body.push(`<path d="M 60 108 C 100 100, 140 70, 180 60 C 220 52, 260 90, 300 106 L 300 108 Z" fill="var(--seal-wash)" opacity="0.85"/>`);
-  body.push(`<rect x="${X(-24)}" y="74" width="${X(15) - X(-24)}" height="14" rx="4" fill="#dfe9df" stroke="#a9bfa9" fill-opacity="0.7"/>`);
-  body.push(cap(366, 68, 'S 的可行窗口（式 4）', { size: 9.5, anchor: 'middle' }));
+  // 绿带 = 梯度幅度轴上的 fp16 可表范围 [2⁻²⁴, 65504]（65504 ≈ 2¹⁶，右端取 X(16)）。
+  // S 的可行窗口（式 4）是对乘数的约束、不在这条轴上——只留在底部公式行，两个量不混轴。
+  body.push(`<rect x="${X(-24)}" y="74" width="${X(16) - X(-24)}" height="14" rx="4" fill="#dfe9df" stroke="#a9bfa9" fill-opacity="0.7"/>`);
+  body.push(cap(372, 68, 'fp16 可表范围：S·g 应落进的区间', { size: 9.5, anchor: 'middle' }));
   body.push(`<line class="dia-edge strong" x1="60" y1="110" x2="660" y2="110"/>`);
   [[-24, '2⁻²⁴'], [-14, '2⁻¹⁴'], [0, '2⁰'], [15, '2¹⁵']].forEach(([e, lab]) => {
     body.push(`<line class="dia-edge" x1="${X(e)}" y1="105" x2="${X(e)}" y2="115"/>`);
@@ -629,10 +632,10 @@ function scaleWindow() {
   });
   body.push(`<line x1="${X(-24)}" y1="110" x2="${X(-24)}" y2="90" stroke="var(--seal)" stroke-width="1.2"/>`);
   body.push(arrowHead(X(-24), 90, 0, -1));
-  body.push(`<line x1="${X(15)}" y1="110" x2="${X(15)}" y2="90" stroke="var(--seal)" stroke-width="1.2"/>`);
-  body.push(arrowHead(X(15), 90, 0, -1));
-  body.push(cap(X(-24), 146, '下界 2⁻²⁴/g_min', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(X(15), 146, '上界 65504/g_max', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(`<line x1="${X(16)}" y1="110" x2="${X(16)}" y2="90" stroke="var(--seal)" stroke-width="1.2"/>`);
+  body.push(arrowHead(X(16), 90, 0, -1));
+  body.push(cap(X(-24), 146, '2⁻²⁴ 次正规下界', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(X(16), 146, '65504 溢出线（≈2¹⁶）', { mono: true, size: 9, anchor: 'middle' }));
 
   const gs = [
     ['S₀ = 2¹⁶ 起步', 'cool', 36, 150],
@@ -648,11 +651,12 @@ function scaleWindow() {
     }
   });
 
-  body.push(cap(36, 252, '语义：把 S 维持在「偶尔溢出」的边缘 —— 越大下溢越少，但离溢出上限越近', { size: 9.5 }));
-  body.push(cap(36, 270, 'unscale 在 optimizer step 之前完成 ⇒ 裁剪阈值、weight decay 等超参一律不用改', { size: 9.5 }));
-  body.push(callout(36, 286, 648, '坑：裁剪若在 unscale 之前做，阈值作用在放大后的梯度上，等效裁剪点随 scale 漂移'));
+  body.push(cap(36, 246, 'S 的可行窗口（式 4）：2⁻²⁴/g_min ≤ S < 65504/g_max —— 乘 S 把直方图右移 log₂S 格，落进 fp16 可表范围', { mono: true, size: 9.5 }));
+  body.push(cap(36, 264, '语义：把 S 维持在「偶尔溢出」的边缘 —— 越大下溢越少，但离溢出上限越近', { size: 9.5 }));
+  body.push(cap(36, 282, 'unscale 在 optimizer step 之前完成 ⇒ 裁剪阈值、weight decay 等超参一律不用改', { size: 9.5 }));
+  body.push(callout(36, 296, 648, '坑：裁剪若在 unscale 之前做，阈值作用在放大后的梯度上，等效裁剪点随 scale 漂移'));
 
-  return scene(720, 326, body, { label: 'loss scaling 可行窗口数轴：下界 2 的 −24 次方除 g_min、上界 65504 除 g_max；GradScaler 起步 2 的 16 次方、溢出减半跳步、2000 步翻倍' }).svg();
+  return scene(720, 338, body, { label: 'fp16 可表范围数轴（2⁻²⁴ 到 65504）与实际梯度直方图：S 的可行窗口 2⁻²⁴/g_min ≤ S < 65504/g_max 把直方图移进可表范围；GradScaler 起步 2¹⁶、溢出减半跳步、2000 步翻倍' }).svg();
 }
 
 /* ============================================================
@@ -684,8 +688,9 @@ function checkpointTimeline() {
     body.push(cap((BOUND[i] + BOUND[i + 1]) / 2, BY - 8, `段${i + 1}`, { size: 9.5, anchor: 'middle' }));
   }
   body.push(edge(bounds[K], loss, { nodes, pulse: true, dur: 1.1, delay: K * 0.35, uid: UID, eid: 'fl' }));
-  body.push(`<line class="dia-edge strong" x1="${BOUND[0]}" y1="${BY + 46}" x2="${BOUND[K]}" y2="${BY + 46}"/>`);
-  body.push(cap((BOUND[0] + BOUND[K]) / 2, BY + 62, 'k 份边界 checkpoint 全程驻留', { size: 10, anchor: 'middle' }));
+  // k=4 份 checkpoint 是 x₀..x₃；x₄（loss 输入）由反向重算段 k 得出，横线只盖到 x₃
+  body.push(`<line class="dia-edge strong" x1="${BOUND[0]}" y1="${BY + 46}" x2="${BOUND[K - 1]}" y2="${BY + 46}"/>`);
+  body.push(cap((BOUND[0] + BOUND[K - 1]) / 2, BY + 62, 'k 份边界 checkpoint 全程驻留（x₀ 到 x₃；x₄ 由重算得出）', { size: 10, anchor: 'middle' }));
 
   const KY = 176;
   body.push(cap(36, 200, '反向', { size: 11, weight: '650' }));
@@ -695,7 +700,7 @@ function checkpointTimeline() {
   body.push(card(UID, 'seal', 438, KY, 136, 44, '#a83228', '重算段 k', '激活即用即弃', { tsize: 12, ssize: 9, tcolor: 'var(--paper-raised)', scolor: 'var(--paper-raised)' }));
   body.push(card(UID, 'op', 288, KY, 110, 44, '#9fb0c6', 'vjp', '段内逐算子', { tsize: 12.5, ssize: 9 }));
   body.push(edge([BOUND[3], BY + 36], rc, { nodes, portTo: rc.top, uid: UID, eid: 'take', dash: true }));
-  body.push(cap(300, 164, '取 x_{k−1}（+ 恢复 RNG 态）', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(475, 135, '取段 k 的入口激活（+ 恢复 RNG 态）', { size: 9.5 }));
   body.push(edge(loss, rc, { nodes, portFrom: loss.bottom, portTo: rc.right, pulse: true, dur: 1.4, delay: 2.2, uid: UID, eid: 'b0' }));
   body.push(edge(rc, vj, { nodes, portFrom: rc.left, portTo: vj.right, pulse: true, dur: 1.3, delay: 2.5, uid: UID, eid: 'b1' }));
   body.push(cap(210, 240, '… 段 k−1 … 段 2 … 段 1 同法', { size: 10, anchor: 'middle' }));

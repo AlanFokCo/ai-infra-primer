@@ -28,7 +28,7 @@ $$
 \mathrm{Mem}_{\mathrm{layer}} = sbh\left( 34 + 5\frac{as}{h} \right) \text{ bytes} \qquad (1)
 $$
 
-**符号**：定长项 34 来自全部随 $s$ 线性的张量； $5as/h$ 项来自 attention 核心（ $QK^{\top}$ 、softmax、softmax dropout、 $PV$ 四处共存的 $T^{2}$ 级张量）。式 (1) 是论文 Equation 1（无并行设定）；论文的 Equation 5 再把 pipeline、embedding、输出头等修正项补齐，并注明那些项相对式 (1) 可忽略（22B 模型上小于 0.01%）。
+**符号**：定长项 34 来自全部随 $s$ 线性的张量（含 $QK^{\top}$ 存下的 Q、K）； $5as/h$ 项来自 attention 核心的三处 $T^{2}$ 级保存量——softmax 输出（系数 2）、softmax dropout 掩码（系数 1）、 $PV$ 的 dropout 输出（系数 2），合计 5。式 (1) 是论文 Equation 1（无并行设定）；论文的 Equation 5 再把 pipeline、embedding、输出头等修正项补齐，并注明那些项相对式 (1) 可忽略（22B 模型上小于 0.01%）。
 
 读式 (1) 的方式与 models 1.2 的激活预算相同：定长项随 $B \cdot T$ 线性， $5as^{2}b$ 项随 $T^{2}$ 二次。models 1.2 的「 $65536 + 16T$ 」结构与这里「 $34 + 5as/h$ 」是同一件事的两种实现清单——SwiGLU 三矩阵对 GeLU 双矩阵、causal 平均对全量 $T^{2}$ 、存的张量清单不同，结构项不变。代入 GPT-3 175B（ $a = 96$ 、 $s = 2048$ 、 $h = 12288$ ）： $5as/h = 80$ ，定长项 34， $T^{2}$ 张量占全层激活的 70%。这个比例是第 3 节 selective recompute 的全部动机。
 
@@ -36,7 +36,7 @@ $$
 
 代入一组现代训练设定的数字（ $h = 4096$ 、 $a = 32$ 、 $s = 4096$ 、 $b = 1$ ，近 Llama-3.1-8B 的几何）。每 token 每层 $34h + 5as \approx 7.9 \times 10^{5}$ 字节 ≈ 776 KB；32 层累计约 24 MB/token；一个 $B \cdot T = 32768$ token 的 step 全存约 800 GB。80 GB 级单卡无望，「重计算与并行切分至少启用其一」由此从经验变成算术。models 1.2 对同规模模型给出约 256 GiB 的估算，与本段相差约 3 倍，差异来自所存张量清单的精简程度与 causal 平均的取法；两份清单同阶同结构：定长项 $\propto BTLh$ ， $T^{2}$ 项 $\propto BLaT^{2}$ 。
 
-本章设定：字节数按激活 2 字节、掩码 1 字节计；GPT-3 175B 与 MT-NLG 530B 两组实例按 Megatron 论文报告值引用，另一组现代设定（h = 4096、a = 32、s = 4096）为本书自选、首次出现处已注明。
+本章设定：字节数按激活 2 字节、掩码 1 字节计；GPT-3 175B 与 MT-NLG 530B 两组实例按 Megatron 论文报告值引用，另一组现代设定（h = 4096、a = 32、s = 4096）为本书自选。
 
 ## 2. 重计算换内存： $\sqrt{L}$ 分段最优
 
@@ -76,7 +76,7 @@ Megatron 的实测与此一致：full recomputation 的执行时间开销 30–4
 
 式 (3) 的段取到最细（每段一层）就是 full activation recomputation：只存层输入，每层 $2sbh$ 字节、全模型 $2sbhL$ ，激活从式 (1) 的 $(34 + 5as/h)$ 倍压到 2 倍；代价即第 2 节的一次额外前向，30–40% 时间开销。介于「全存」与「full」之间的粗粒度折中——只 checkpoint 一部分层、其余层全存——在 PP 下经常失效：层已按 stage 切薄，可调的层数所剩无几（MT-NLG 每设备只有 3 层，论文 §5）。
 
-Megatron 论文的观察是，这项交易可以拆细：**不是所有激活都同样难算**（[Korthikanti et al., 2022](../references.md)，[A]，§5）。式 (1) 里 $5as^{2}b$ 那五项—— $QK^{\top}$ 、softmax、softmax dropout、 $PV$ ——字节数占全层大头但每元素 FLOPs 极低（softmax、dropout 是逐元素算子；两个 matmul 的收缩维只有 head 维 $h/a$ ）；其余 34 项对应的投影与 MLP matmul 才是算力大头。selective activation recomputation 据此只重算 attention 核心、保留其余全部激活：字节大头消失，重算的 FLOPs 只是零头。
+Megatron 论文的观察是，这项交易可以拆细：**不是所有激活都同样难算**（[Korthikanti et al., 2022](../references.md)，[A]，§5）。式 (1) 里 $5as^{2}b$ 那部分——softmax 输出、softmax dropout 掩码、 $PV$ 的 dropout 输出三处保存量（重算范围连同 $QK^{\top}$ 共四个算子）——字节数占全层大头但每元素 FLOPs 极低（softmax、dropout 是逐元素算子；两个 matmul 的收缩维只有 head 维 $h/a$ ）；其余 34 项对应的投影与 MLP matmul 才是算力大头。selective activation recomputation 据此只重算 attention 核心、保留其余全部激活：字节大头消失，重算的 FLOPs 只是零头。
 
 论文的两个实例（§5）：GPT-3 175B（ $5as/h = 80$ ）省 70% 激活内存、重算仅引入 2.7% FLOPs 开销；MT-NLG 530B（ $5as/h = 64$ ）省 65%、1.6%。这两个 FLOPs 数可以独立复核。重算内容是 $QK^{\top}$ 与 $PV$ 两个 matmul（softmax / dropout 的逐元素开销相对低一个 head 维因子）：每序列每层 $4 s^{2} h$ FLOPs。朴素实现先算满 $s \times s$ 矩阵再 mask，causal 不减这项计算（models 1.2 式 (6) 的减半是 causal 感知实现的取法）。对照层前向 matmul 总量 $24 s h^{2}$（QKV 投影 $6sh^{2}$ 、输出投影 $2sh^{2}$ 、MLP $16sh^{2}$ ）：
 
