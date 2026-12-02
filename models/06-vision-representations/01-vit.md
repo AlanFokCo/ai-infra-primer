@@ -92,7 +92,7 @@ $$
 z_0 = \left[ x_{\mathrm{cls}};\hspace{5mu} z^{(1)};\hspace{5mu} \ldots;\hspace{5mu} z^{(N)} \right] + P, \qquad z'_l = z_{l-1} + \mathrm{MHA}\left( \mathrm{LN}(z_{l-1}) \right), \qquad z_l = z'_l + \mathrm{MLP}\left( \mathrm{LN}(z'_l) \right) \qquad (5)
 $$
 
-读出取第 $L$ 层第 0 行再过一次 LN： $y = \mathrm{LN}\left( z_L^{(0)} \right)$，接分类头。 $x_{\mathrm{cls}}$ 就是 BERT 的 [CLS] 做法（3.1）：一个不对应任何输入 patch 的专用槽位。它靠双向 attention 逐层汇聚全图信息，最后只读它一个——好比一个不分管任何区域、只把全场意见汇总成一份纪要的记录员。
+读出取第 $L$ 层第 0 行再过一次 LN： $y = \mathrm{LN}\left( z_L^{(0)} \right)$，接分类头。 $x_{\mathrm{cls}}$ 就是 BERT 的 [CLS] 做法（3.2 §3）：一个不对应任何输入 patch 的专用槽位。它靠双向 attention 逐层汇聚全图信息，最后只读它一个——好比一个不分管任何区域、只把全场意见汇总成一份纪要的记录员。
 
 为什么一个槽位就够用？机制在 mask 的有无上。文本 decoder 里，causal mask 把「见过全部前缀」的位置固定在末位，读出口没有自由。视觉塔全双向、无 mask，**任何固定位置都能聚合全局**，读出口因此成为自由设计变量。常见路线有三条：
 

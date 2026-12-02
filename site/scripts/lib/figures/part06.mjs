@@ -63,7 +63,7 @@ function vitShapeFlow() {
     body.push(`<line x1="56" y1="${76 + k * 22}" x2="144" y2="${76 + k * 22}" stroke="var(--rule)" stroke-width="1"/>`);
   }
   body.push(`<rect class="dia-mx-hot" x="78" y="98" width="22" height="22" rx="3"/>`);
-  body.push(cap(100, 182, '224 × 224 图像', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(100, 182, '224 × 224 图像（4×4 示意）', { size: 9.5, anchor: 'middle' }));
 
   // 主链：六级 shape（渐变卡）
   const defs = [
@@ -186,7 +186,7 @@ function swinWindows() {
 
   // 左：常规分窗（示意 4×4 窗 over 8×8 token）
   body.push(gradCard(UID, 'panel', 36, 52, 300, 176, '#cbb98d'));
-  body.push(cap(52, 74, '第 l 层：常规分窗（示意）', { size: 10, color: 'var(--ink-soft)' }));
+  body.push(cap(52, 74, '第 l 层：常规分窗（示意 M = 4）', { size: 10, color: 'var(--ink-soft)' }));
   const gx = 60, gy = 86, cs = 16;
   for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
     body.push(`<rect x="${gx + j * cs}" y="${gy + i * cs}" width="${cs - 2}" height="${cs - 2}" rx="2" fill="#f3f1ea" stroke="var(--rule)" stroke-width="0.6"/>`);
@@ -199,15 +199,16 @@ function swinWindows() {
 
   // 右：移位分窗 + mask
   body.push(gradCard(UID, 'panel', 356, 52, 328, 176, '#aebcd2'));
-  body.push(cap(372, 74, '第 l+1 层：窗口原点平移 (3, 3)（示意）', { size: 10, color: 'var(--ink-soft)' }));
+  body.push(cap(372, 74, '第 l+1 层：整体滚动 (3,3) 重新分窗（示意 M = 4）', { size: 10, color: 'var(--ink-soft)' }));
   const hx = 380, hy = 86;
   for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
     body.push(`<rect x="${hx + j * cs}" y="${hy + i * cs}" width="${cs - 2}" height="${cs - 2}" rx="2" fill="#f3f1ea" stroke="var(--rule)" stroke-width="0.6"/>`);
   }
-  // 移位后的窗（cyclic shift 示意：偏移 3 格，跨边界）
+  // 移位后的窗（滚动 (3,3) 的原坐标视图：新窗原点 −3 mod 4 = 1，虚线为跨边界补位）
   body.push(`<rect x="${hx + 1 * cs - 1}" y="${hy + 1 * cs - 1}" width="${4 * cs}" height="${4 * cs}" rx="4" fill="none" stroke="#aebcd2" stroke-width="1.6"/>`);
   body.push(`<rect x="${hx + 5 * cs - 1}" y="${hy + 1 * cs - 1}" width="${3 * cs}" height="${4 * cs}" rx="4" fill="none" stroke="#aebcd2" stroke-width="1.2" stroke-dasharray="3 3"/>`);
   body.push(`<rect x="${hx + 1 * cs - 1}" y="${hy + 5 * cs - 1}" width="${4 * cs}" height="${3 * cs}" rx="4" fill="none" stroke="#aebcd2" stroke-width="1.2" stroke-dasharray="3 3"/>`);
+  body.push(cap(520, 224, '新窗原点落 (1,1)：−3 mod 4 = 1；虚线为跨边界补位', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
   body.push(cap(520, 244, '新窗横跨旧窗边界 → 信息跨窗流动', { size: 9.5, anchor: 'middle' }));
 
   // FLOPs 二次项对比条（比例：N² vs M²N，首 stage N=3136 M=7 → 1/64）
@@ -449,7 +450,7 @@ function batchMonteCarlo() {
   body.push(cap(528, 91, '≈ 6%', { mono: true, size: 10, weight: '650', color: 'var(--seal-deep)' }));
   body.push(cap(150, 123, 'B = 32768', { mono: true, size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="112" width="36" height="16" rx="3" fill="url(#${UID}-ok)" stroke="#a9bfa9"/>`);
-  body.push(cap(204, 123, '≈ 0.6%（缩 10 倍 = √(32768/256)）', { mono: true, size: 9.5 }));
+  body.push(cap(204, 123, '≈ 0.6%（缩 √(32768/256) ≈ 11.3 倍；条按舍入 6% → 0.6%）', { mono: true, size: 9.5 }));
 
   body.push(gradCard(UID, 'panel', 36, 150, 648, 96, '#cbb98d'));
   body.push(cap(52, 174, '渐近分解（式 13，M → ∞）：L_row − log M → alignment 项 + uniformity 项', { size: 10, color: 'var(--ink-soft)' }));
