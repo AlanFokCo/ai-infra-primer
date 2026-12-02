@@ -61,7 +61,7 @@ function arFactorization() {
   ];
   bars.forEach((b, i) => {
     p.push(`<rect class='sig-step' style='--i:${i}' x='94' y='${b.y}' width='${b.wdt}' height='13' rx='3' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-    p.push(`<text class='sig-step' style='--i:${i}' ${MONO_S} x='${b.end + 8}' y='${b.y - 4}' fill='var(--ink-faint)'>x_&lt;${i + 1}${i === 0 ? ' = bos' : ''}</text>`);
+    p.push(`<text class='sig-step' style='--i:${i}' ${MONO_S} x='${b.end + 8}' y='${b.y - 4}' fill='var(--ink-faint)'>x₀${i === 0 ? '（bos）' : ' + x_&lt;' + (i + 1)}</text>`);
   });
   // 窗口 → 因子 chip 的连接与流光（走 token 间隙的竖直通道）
   const ports = [168, 272, 376, 480];
