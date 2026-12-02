@@ -44,12 +44,33 @@ const chip = (x, y, label, tone, { w = 38, h = 24, lit = null } = {}) => {
   return lit !== null ? `<g class="sig-cell" style="--i:${lit}">${inner}</g>` : inner;
 };
 
+// 缓动脉冲（spline 配速：端点慢中段快），沿手工路径；reduced-motion 由 CSS 隐藏 dia-pulse
+const easePulse = (d, delay, dur = 1.8) =>
+  `<circle class="dia-pulse" r="4" fill="url(#${PULSE_GRAD_ID})">` +
+  `<animateMotion dur="${dur}s" begin="${delay}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" path="${d}"/></circle>`;
+
+// 渐变 defs + 软阴影（沿 gpu-p02 cacheHierarchy/amat 视觉语言）
+const gradDefs = (UID, grads, horizontal = false) => {
+  const [x2, y2] = horizontal ? [1, 0] : [0, 1];
+  const g = grads.map(([id, a, b]) => `<linearGradient id="${UID}-${id}" x1="0" y1="0" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`).join('');
+  return `<defs>${g}<filter id="${UID}-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`;
+};
+const gradCard = (UID, g, x, y, w, h, stroke, rx = 10) =>
+  `<g filter="url(#${UID}-sh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="url(#${UID}-${g})" stroke="${stroke}" stroke-width="1.1"/></g>`;
+// 设计化 callout：朱砂 wash 底 + 边框，取代密集 monospace dump
+const callout = (x, y, w, text, { h = 26, size = 10 } = {}) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>` +
+  cap(x + 12, y + h / 2 + 3.5, text, { size, color: 'var(--seal-deep)' });
+// 暖→冷 ramp（存储层级 / 代价梯度用）
+const RAMP = [['warm', '#f7edde', '#f0e1c8'], ['mid', '#f4f0e3', '#ece4d0'], ['cool', '#eef1f4', '#e2e7ec'], ['cold', '#e9edf2', '#d9e1ea'], ['seal', '#c4503f', '#a83228'], ['panel', '#fbf7ef', '#f4ecdd']];
+
 /* ============================================================
  * 2.1 §1（block 0）— 连续分配三浪费 vs 分页（b=4 示意）
  * ============================================================ */
 function contigVsPaged() {
   const UID = 'i2a';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, '连续分配的三种浪费 vs 分页（b = 4 示意）：实测有效显存仅 20.4%–38.2%', { size: 12, color: 'var(--ink-soft)' }));
 
@@ -94,11 +115,11 @@ function contigVsPaged() {
   body.push(cap(250, 262, '内部碎片 ≤ 每请求最后一块（命题 1：waste ≤ b−1）', { size: 9 }));
   body.push(cap(250, 286, '同一 48 GiB 池：连续 192 条 vs 分页 768 条 —— 4× 并发 → 权重 GEMM 强度同翻 4×', { size: 9.5, color: 'var(--seal-deep)' }));
 
-  body.push(cap(36, 330, '三种浪费各个击破：按需分配消灭预留 · 定长块消灭外部碎片 · 内部碎片压到 ≤ 1 块/请求', { size: 10.5 }));
-  body.push(cap(36, 348, '连续动态扩容不可行：逐 token 搬运累计 ≈ T²κL/2（T=4096 ≈ 1.1 TB ≈ 0.33 s）；分页每步 O(1) 登记', { size: 10 }));
-  body.push(cap(36, 366, '预留 vs 内部碎片是时间性的：存活期叫预留，终止后坐实为内部碎片', { size: 10 }));
+  body.push(callout(36, 318, 648, '三种浪费各个击破：按需分配消灭预留 · 定长块消灭外部碎片 · 内部碎片 ≤ 1 块/请求', { h: 28, size: 10.5 }));
+  body.push(cap(36, 364, '连续动态扩容不可行：逐 token 搬运累计 ≈ T²κL/2（T=4096 ≈ 1.1 TB ≈ 0.33 s）；分页每步 O(1) 记录', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 382, '预留 vs 内部碎片是时间性的：存活期叫预留，终止后坐实为内部碎片', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 380, body, { label: '连续分配的预留、内部、外部三种浪费，对照分页定长块按需取用：物理池无空隙，每请求浪费不超过一块' }).svg();
+  return scene(720, 394, body, { label: '连续分配的预留、内部、外部三种浪费，对照分页定长块按需取用：物理池无空隙，每请求浪费不超过一块' }).svg();
 }
 
 /* ============================================================
@@ -107,6 +128,7 @@ function contigVsPaged() {
 function blockTableWalk() {
   const UID = 'i2b';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, '块表走读（论文 Fig.6：prompt 7 token、b = 4）：逻辑 → 物理的地址翻译 + decode 追加', { size: 12, color: 'var(--ink-soft)' }));
 
@@ -120,8 +142,8 @@ function blockTableWalk() {
   body.push(slot(52, 216, 't8', { lit: 2.0 }));
   [1, 2, 3].forEach((i) => body.push(slot(52 + i * 44, 216, '', { empty: true })));
 
-  // 块表卡
-  body.push(`<rect x="266" y="100" width="180" height="140" rx="12" fill="var(--paper-raised)" stroke="rgb(24 27 32 / 0.22)" stroke-width="1.2"/>`);
+  // 块表卡（渐变 + 软阴影）
+  body.push(gradCard(UID, 'panel', 266, 100, 180, 140, '#c6c0af', 12));
   body.push(cap(356, 120, '块表（append-only）', { size: 10.5, anchor: 'middle', weight: '650' }));
   body.push(cap(280, 146, '0 → 物理 7', { mono: true, size: 10 }));
   body.push(cap(432, 146, '#filled=4', { mono: true, size: 8.5, anchor: 'end' }));
@@ -153,9 +175,9 @@ function blockTableWalk() {
   body.push(cap(36, 318, '式 (3)：j(t) = ⌊t/b⌋ · r(t) = t − j·b · slot(t) = bt[j]·b + r —— t=5：j=1, r=1 → slot = 1×4+1 = 5', { mono: true, size: 10 }));
   body.push(cap(36, 340, 'decode 第 1 步：t7 → 逻辑 1 偏移 3 → 写入物理 1 空 slot（不分配新块，#filled 3→4）', { size: 10 }));
   body.push(cap(36, 358, 'decode 第 2 步：t8 → 逻辑 1 已满 → 新逻辑 2 → 分配物理 3、块表追加一项（映射不改、只追加）', { size: 10 }));
-  body.push(cap(36, 376, '#filled 管「读多少」：末块未写 slot 是垃圾值，kernel 据此 mask —— 分块不改 attention 可见集', { size: 10 }));
+  body.push(callout(36, 370, 648, '#filled 管「读多少」：末块未写 slot 是垃圾值，kernel 据此 mask —— 分块不改 attention 可见集', { h: 26, size: 9.5 }));
 
-  return scene(720, 392, body, { label: '块表把逻辑块映射到物理块并记录已填充数；decode 第一步写半满块空 slot，第二步追加新块表项' }).svg();
+  return scene(720, 408, body, { label: '块表把逻辑块映射到物理块并记录已填充数；decode 第一步写半满块空 slot，第二步追加新块表项' }).svg();
 }
 
 /* ============================================================
@@ -165,6 +187,7 @@ function blockLifecycle() {
   const UID = 'i2c';
   const body = [];
   const nodes = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, '块池状态机：ref_cnt = 0 ≠ 内容失效 —— 驱逐发生在重新分配那一刻', { size: 12, color: 'var(--ink-soft)' }));
 
@@ -172,7 +195,7 @@ function blockLifecycle() {
   const Z = node({ id: 'Z', x: 280, y: 128, w: 120, h: 56, role: 'op', title: 'ref_cnt = 0', sub: '无人引用 = 可驱逐', mono: true, titleSize: 12, subSize: 9 });
   const H = node({ id: 'H', x: 480, y: 56, w: 204, h: 60, role: 'cache', title: '有 hash → free 队列尾', sub: '驱逐候选 · 内容仍有效（FIFO/LRU）', titleSize: 12, subSize: 8.5 });
   const N = node({ id: 'N', x: 480, y: 216, w: 204, h: 60, role: 'plain', title: '无 hash → free 队列头', sub: 'LIFO 立即复用（GPU locality）', titleSize: 12, subSize: 8.5 });
-  [A, Z, H, N].forEach((n) => { nodes.push(n); body.push(n.svg); });
+  [A, Z, H, N].forEach((n) => { nodes.push(n); body.push(`<g filter="url(#${UID}-sh)">${n.svg}</g>`); });
 
   body.push(edge(A, Z, { nodes, pulse: true, dur: 1.4, delay: 0, uid: UID, eid: 'az' }));
   body.push(arrowHead(Z.left[0], Z.left[1], 1, 0));
@@ -195,7 +218,7 @@ function blockLifecycle() {
   body.push(`<path class="dia-edge" d="${gn}"/>`);
   body.push(pathPulse(gn, { dur: 2, delay: 1.2 }));
   body.push(arrowHead(180, 128, -0.5, 1));
-  body.push(cap(320, 86, 'get_new_blocks：清 hash 登记 · ref_cnt=1 · 内容将被覆盖', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(320, 86, 'get_new_blocks：清 hash 记录 · ref_cnt=1 · 内容将被覆盖', { size: 8.5, anchor: 'middle' }));
   // 无 hash 队列头立即复用（下弧）
   const reuse = 'M 480 246 C 380 282, 240 282, 150 184';
   body.push(`<path class="dia-edge" d="${reuse}"/>`);
@@ -203,9 +226,9 @@ function blockLifecycle() {
   body.push(arrowHead(150, 184, -0.5, -1));
   body.push(cap(320, 290, 'get_new_blocks 取队列头：立即覆盖复用', { size: 9, anchor: 'middle' }));
 
-  body.push(cap(36, 318, 'free_block_queue 双向链表：头 = LIFO 无缓存价值块，尾 = FIFO 缓存块按 LRU 驱逐；touch 命中即复活', { size: 10 }));
+  body.push(callout(36, 306, 648, 'free_block_queue 双向链表：头 = LIFO 无缓存价值块，尾 = FIFO 缓存块按 LRU 驱逐；touch 命中即复活', { h: 26, size: 9.5 }));
 
-  return scene(720, 330, body, { label: '块池状态机：释放后按有无 hash 分流到 free 队列尾或头；touch 复活驱逐候选，get_new_blocks 才覆盖内容' }).svg();
+  return scene(720, 344, body, { label: '块池状态机：释放后按有无 hash 分流到 free 队列尾或头；touch 复活驱逐候选，get_new_blocks 才覆盖内容' }).svg();
 }
 
 /* ============================================================
@@ -214,6 +237,7 @@ function blockLifecycle() {
 function beamCow() {
   const UID = 'i2d';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, 'beam 宽度 2 的共享演化（论文 Fig.9 语义）：继承前缀 = 复制块表映射 + ref_cnt+1，不搬 KV 字节', { size: 12, color: 'var(--ink-soft)' }));
 
@@ -248,11 +272,11 @@ function beamCow() {
   body.push(cap(582, 224, 'P0 P1 ref_cnt 只减 1 · 内容不动', { size: 8.5, anchor: 'middle' }));
   body.push(cap(582, 240, '共享块从未被写（命题 2）', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
 
-  body.push(cap(36, 282, '拷贝账（式 8）：copy = b·κL = 16 × 128 KiB = 2 MiB ≈ 0.63 μs；整段 prompt 拷贝 256 MiB ≈ 80 μs —— 差 128× = T_p/b', { mono: true, size: 10 }));
+  body.push(cap(36, 282, '拷贝多少（式 8）：copy = b·κL = 16 × 128 KiB = 2 MiB ≈ 0.63 μs；整段 prompt 拷贝 256 MiB ≈ 80 μs —— 差 128× = T_p/b', { mono: true, size: 10 }));
   body.push(cap(36, 300, 'n = 4、T_p = 2048：save = (n−1)·T_p·κL = 768 MiB = prompt KV 的 75%；beam 共享至多省 55%（论文 §6.3，workload 依赖）', { size: 10 }));
-  body.push(cap(36, 318, '块边界结束的前缀全程零拷贝；COW 只发生在尾部半满共享块被写入时（OS fork 语义直译）', { size: 10 }));
+  body.push(callout(36, 312, 648, '块边界结束的前缀全程零拷贝；COW 只发生在尾部半满共享块被写入时（OS fork 语义直译）', { h: 26, size: 9.5 }));
 
-  return scene(720, 336, body, { label: 'beam 共享演化：prompt 块共享一份，分裂只复制块表映射加引用计数，写共享半满块时触发单块 COW' }).svg();
+  return scene(720, 350, body, { label: 'beam 共享演化：prompt 块共享一份，分裂只复制块表映射加引用计数，写共享半满块时触发单块 COW' }).svg();
 }
 
 /* ============================================================
@@ -262,12 +286,13 @@ function radixTree() {
   const UID = 'i2e';
   const body = [];
   const nodes = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, 'RadixAttention 基数树（论文 Fig.3 简化）：边标 = token 子序列，节点 value = KV 池索引（不是拷贝）', { size: 12, color: 'var(--ink-soft)' }));
 
   const mk = (id, x, y, w, h, role, title, ts = 11) => {
     const n = node({ id, x, y, w, h, role, title, titleSize: ts });
-    nodes.push(n); body.push(n.svg);
+    nodes.push(n); body.push(`<g filter="url(#${UID}-sh)">${n.svg}</g>`);
     return n;
   };
   const root = mk('root', 40, 168, 64, 36, 'plain', 'root', 11);
@@ -304,25 +329,26 @@ function radixTree() {
   body.push(cap(560, 100, '叶 = LRU 驱逐候选', { size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(560, 214, 'lock_ref 锁 running 路径', { size: 9 }));
 
-  body.push(cap(36, 330, 'LRU 叶优先：逐叶损害最小；父在孩子全逐后才成叶入堆 —— 共享祖先的命中被保留到最后一刻', { size: 10 }));
-  body.push(cap(36, 348, 'match_prefix O(T)：整段匹配下行、部分匹配 _split_node（只拷索引 tensor，KV 池不动）；缓存与 running 共池', { size: 10 }));
-  body.push(cap(36, 366, '缓存感知调度 LPM ≈ DFS 序：cache ≥ 最长请求时最优命中（贪心有饥饿风险，4.2）', { size: 10 }));
+  body.push(callout(36, 330, 648, 'LRU 叶优先：逐叶损害最小；父在孩子全逐后才成叶入堆 —— 共享祖先的命中保留到最后一刻', { h: 26, size: 9.5 }));
+  body.push(cap(36, 370, 'match_prefix O(T)：整段匹配下行、部分匹配 _split_node（只拷索引 tensor，KV 池不动）；缓存与 running 共池', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 388, '缓存感知调度 LPM ≈ DFS 序：cache ≥ 最长请求时最优命中（贪心有饥饿风险，4.2）', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 380, body, { label: '基数树：边标为 token 子序列、节点存 KV 池索引；会话命中走全路径，LRU 叶优先驱逐、lock_ref 保护 running 路径' }).svg();
+  return scene(720, 400, body, { label: '基数树：边标为 token 子序列、节点存 KV 池索引；会话命中走全路径，LRU 叶优先驱逐、lock_ref 保护 running 路径' }).svg();
 }
 
 /* ============================================================
- * 2.3 §1（block 0）— KV 字节三因子 × 三条路线节省账
+ * 2.3 §1（block 0）— KV 字节三因子 × 三条路线节省
  * ============================================================ */
 function kvThreeFactors() {
   const UID = 'i2f';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
-  body.push(cap(36, 24, 'KV 总字节 = κ × L × T × B：三个可砍因子对应三条路线（章脊 8B：κL = 128 KiB/token）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, 'KV 总字节 = κ × L × T × B：三个可砍因子对应三条路线（本章 8B：κL = 128 KiB/token）', { size: 12, color: 'var(--ink-soft)' }));
 
   const fac = (id, x, w, role, title, sub) => {
     const n = node({ id, x, y: 64, w, h: 56, role, title, sub, mono: true, titleSize: 16, subSize: 9 });
-    body.push(n.svg);
+    body.push(`<g filter="url(#${UID}-sh)">${n.svg}</g>`);
     return n;
   };
   const K = fac('K', 52, 120, 'cache', 'κ', '4096 B/token/层');
@@ -359,9 +385,9 @@ function kvThreeFactors() {
   body.push(cap(430, 297, 'g=128→6.25%（式 3）', { mono: true, size: 9 }));
   body.push(cap(430, 319, '组合召回风险仍由驱逐侧定', { size: 9 }));
 
-  body.push(cap(36, 344, '量化改「每元素存几字节」· 驱逐改「存几个元素」· MLA 改「元素是什么」—— 前两者运行时可切换，后者上线不可改', { size: 10 }));
+  body.push(callout(36, 338, 648, '量化改「每元素存几字节」· 驱逐改「存几个元素」· MLA 改「元素是什么」—— 前两者运行时可切换，后者上线不可改', { h: 26, size: 9.5 }));
 
-  return scene(720, 356, body, { label: 'KV 字节账 κLTB 的三个可砍因子：量化砍每元素字节、驱逐砍 token 数、MLA 砍几何；节省账条对照' }).svg();
+  return scene(720, 376, body, { label: 'KV 字节 κLTB 的三个可砍因子：量化砍每元素字节、驱逐砍 token 数、MLA 砍几何；节省条对照' }).svg();
 }
 
 /* ============================================================
@@ -372,11 +398,13 @@ function kvThreeFactors() {
 function quantLattice() {
   const UID = 'i2g';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, '量化粒度 = 哪些元素共享一个极差 R：误差界 Δ/2 = R/(2(2^q−1)) 由 R 单独决定（q = 2）', { size: 12, color: 'var(--ink-soft)' }));
 
   /* ---- 左：g=2 反例 ---- */
-  body.push(zone({ x: 36, y: 44, w: 320, h: 200, label: '反例 g=2：per-channel 反而输（横截划分）' }));
+  body.push(gradCard(UID, 'panel', 36, 44, 320, 200, '#cbb98d', 14));
+  body.push(cap(52, 66, '反例 g=2：per-channel 反而输（横截划分）', { size: 10, weight: '650' }));
   body.push(cap(140, 80, '通道 1', { size: 9, anchor: 'middle' }));
   body.push(cap(220, 80, '通道 2', { size: 9, anchor: 'middle' }));
   body.push(cap(96, 106, 'token 1', { size: 9, anchor: 'end' }));
@@ -402,7 +430,8 @@ function quantLattice() {
   body.push(cap(196, 230, '「per-channel 普适更好」被否证', { size: 9, anchor: 'middle' }));
 
   /* ---- 右：持久 outlier ---- */
-  body.push(zone({ x: 376, y: 44, w: 308, h: 200, label: '持久 outlier（M ≥ 3m）：per-channel 隔离' }));
+  body.push(gradCard(UID, 'panel', 376, 44, 308, 200, '#aebcd2', 14));
+  body.push(cap(392, 66, '持久 outlier（M ≥ 3m）：per-channel 隔离', { size: 10, weight: '650' }));
   body.push(cap(470, 80, '正常 1', { size: 8.5, anchor: 'middle' }));
   body.push(cap(540, 80, '正常 2', { size: 8.5, anchor: 'middle' }));
   body.push(cap(610, 80, 'outlier', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
@@ -425,28 +454,37 @@ function quantLattice() {
   body.push(cap(530, 230, '正常通道被 outlier 绑架（塌到两格点）', { size: 8.5, anchor: 'middle' }));
 
   body.push(cap(36, 272, 'KIVI 分布事实：K 有持久 outlier 通道 → K per-channel；V 无通道结构 → V per-token（非对称 2 bit、tuning-free）', { size: 10 }));
-  body.push(cap(36, 290, '章脊代入：127 正常通道 [−1,1]（m=1）+ 1 outlier [8,10]（M=8）：per-token 界 ≥ 7/6 ≈ 1.17 vs per-channel 0.333', { mono: true, size: 9.5 }));
+  body.push(cap(36, 290, '本章代入：127 正常通道 [−1,1]（m=1）+ 1 outlier [8,10]（M=8）：per-token 界 ≥ 7/6 ≈ 1.17 vs per-channel 0.333', { mono: true, size: 9.5 }));
   body.push(cap(36, 308, '最坏 token R=11：格点 −1, 2.67, 6.33, 10 —— 正常通道幅度信息尽失（相对界 92%）；per-channel 正常通道 Δ ≈ 0.667', { size: 9.5 }));
-  body.push(cap(36, 326, '节省账：2 bit 理想 8×（128→16 KiB/token、16→2 GiB）；scale 开销 16/(gq)；尾部不足一组留全精度（residual）', { size: 9.5 }));
-  body.push(cap(36, 344, '命题 1 只对 per-tensor 占优；对 per-token 无普适界 —— 粒度选择依据分布事实，不是定理', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 326, '节省：2 bit 理想 8×（128→16 KiB/token、16→2 GiB）；scale 开销 16/(gq)；尾部不足一组留全精度（residual）', { size: 9.5 }));
+  body.push(callout(36, 338, 648, '命题 1 只对 per-tensor 占优；对 per-token 无普适界 —— 粒度选择依据分布事实，不是定理', { h: 26, size: 9.5 }));
 
-  return scene(720, 360, body, { label: '量化粒度格点：g=2 反例中 per-token 误差界更小；持久 outlier 分布下 per-channel 把正常通道误差限回自身极差' }).svg();
+  return scene(720, 376, body, { label: '量化粒度格点：g=2 反例中 per-token 误差界更小；持久 outlier 分布下 per-channel 把正常通道误差限回自身极差' }).svg();
 }
 
 /* ============================================================
- * 2.4 §1（block 0）— 三层存储账 + 按 KV 类型分列放置 + swap 双向
+ * 2.4 §1（block 0）— 三层存储 + 按 KV 类型分列放置 + swap 双向
  * ============================================================ */
 function tieredStorage() {
   const UID = 'i2h';
   const body = [];
-  const nodes = [];
+  body.push(gradDefs(UID, RAMP));
 
-  body.push(cap(36, 24, '三层存储账（GPU 侧口径）：按 KV 类型分列放置，不是统一热度 L1/L2/L3', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, '三层存储（GPU 侧访问延迟）：按 KV 类型分列放置，不是统一热度 L1/L2/L3', { size: 12, color: 'var(--ink-soft)' }));
 
-  const H = node({ id: 'H', x: 60, y: 56, w: 210, h: 64, role: 'attn', title: 'HBM', sub: '3.35 TB/s · 百 ns · 80 GB', mono: true, titleSize: 14, subSize: 9.5 });
-  const D = node({ id: 'D', x: 60, y: 176, w: 210, h: 64, role: 'cache', title: 'host DRAM', sub: 'GPU 侧受 PCIe 封顶 · μs · TB', titleSize: 13, subSize: 9 });
-  const S = node({ id: 'S', x: 60, y: 296, w: 210, h: 64, role: 'proj', title: 'SSD（3FS 集群）', sub: '≥40 GB/s 读 / 5 GB/s 写 · ms', titleSize: 13, subSize: 9 });
-  [H, D, S].forEach((n) => { nodes.push(n); body.push(n.svg); });
+  // 层级卡：暖→冷渐变 + 软阴影，左名/右指标双栏扫读（越往下越慢越大）
+  const tiers = [
+    ['warm', 56, '#cf9d92', 'HBM', '80 GB（百 GB）', '3.35 TB/s', '百 ns'],
+    ['mid', 176, '#c6c0af', 'host DRAM', 'TB 量级', 'PCIe ~64 GB/s', 'μs 量级'],
+    ['cold', 296, '#9fb0c6', 'SSD（3FS）', '百 TB 量级', '≥40 GB/s 读', 'ms · 写 5 GB/s'],
+  ];
+  tiers.forEach(([g, y, stroke, name, capacity, bw, lat]) => {
+    body.push(gradCard(UID, g, 60, y, 210, 64, stroke, 10));
+    body.push(`<text class="dia-title" x="76" y="${y + 26}" font-size="13.5">${name}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="76" y="${y + 46}" font-size="9.5">${capacity}</text>`);
+    body.push(`<text class="dia-mono" x="254" y="${y + 26}" text-anchor="end" font-size="11" fill="var(--ink-soft)">${bw}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="254" y="${y + 46}" text-anchor="end" font-size="9">${lat}</text>`);
+  });
 
   // HBM ↔ DRAM（D2H / H2D 双通道）
   body.push(`<path class="dia-edge" d="M 150 120 V 176"/>`);
@@ -481,10 +519,10 @@ function tieredStorage() {
   body.push(cap(560, 320, '20 × 30.73 TB/服务器', { mono: true, size: 9 }));
   body.push(cap(560, 336, '保留 24h 数据', { mono: true, size: 9 }));
 
-  body.push(cap(36, 384, '容量账：8B 满窗 16 GiB/seq · B=32 → 512 GiB = 6.9× 单卡 HBM —— offload 把 batch 上限从「装得下」改绑「取回得及」', { size: 10 }));
-  body.push(cap(36, 402, '延迟列 = GPU 侧访问口径（含 PCIe / 网络 / 文件系统栈）；介质本征另账：DRAM ~50–100 ns / NVMe ~10–100 μs', { size: 9.5 }));
+  body.push(callout(36, 376, 648, '容量：8B 满窗 16 GiB/seq · B=32 → 512 GiB = 6.9× 单卡 HBM —— offload 把 batch 上限从「装得下」改绑「取回得及」', { h: 28, size: 9.5 }));
+  body.push(cap(36, 422, '延迟列 = GPU 侧访问延迟（含 PCIe / 网络 / 文件系统栈）；介质本征另有一组数字：DRAM ~50–100 ns / NVMe ~10–100 μs', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 412, body, { label: '三层存储：HBM、host DRAM、SSD 以 PCIe 与 RDMA 相连，swap-out 与 swap-in 双向流动，按 KV 类型分列放置' }).svg();
+  return scene(720, 434, body, { label: '三层存储：HBM、host DRAM、SSD 以 PCIe 与 RDMA 相连，swap-out 与 swap-in 双向流动，按 KV 类型分列放置' }).svg();
 }
 
 /* ============================================================
@@ -493,6 +531,7 @@ function tieredStorage() {
 function swapInPipeline() {
   const UID = 'i2i';
   const body = [];
+  body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, 'DeepInfer 三段流水：存储读 / H2D / forward 各占一种资源轴，互不抢占', { size: 12, color: 'var(--ink-soft)' }));
   body.push(cap(52, 60, '时间 →', { size: 9.5 }));
@@ -508,7 +547,7 @@ function swapInPipeline() {
     body.push(cap(52, y + 33, sub, { size: 8 }));
     for (let l = 0; l < 4; l++) {
       const n = node({ id: `${lab}${l}`, x: x0 + l * 82, y, w: 64, h: 30, role, title: `L${l}`, mono: true, titleSize: 10 });
-      body.push(`<g class="sig-cell" style="--i:${(i0 + l * 0.3).toFixed(1)}">${n.svg}</g>`);
+      body.push(`<g class="sig-cell" style="--i:${(i0 + l * 0.3).toFixed(1)}"><g filter="url(#${UID}-sh)">${n.svg}</g></g>`);
     }
   });
   body.push(cap(510, 95, '…', { size: 12 }));
@@ -525,11 +564,166 @@ function swapInPipeline() {
   });
   body.push(cap(560, 196, '第 i 层计算 ∥ 第 i+1 层传输', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
 
-  body.push(cap(36, 282, '逐层 KV = κT = 128 MiB：PCIe 传输 2.1 ms ≪ 每层 prefill 计算 ≈ 51 ms —— 传输完全藏进计算（2.2 式 4 同构）', { mono: true, size: 9.5 }));
+  body.push(cap(36, 282, '逐层 KV = κT = 128 MiB：PCIe 传输 2.1 ms ≪ 每层 prefill 计算 ≈ 51 ms —— 传输完全藏进计算（与 2.2 式 4 结构相同）', { mono: true, size: 9.5 }));
   body.push(cap(36, 300, 'GDR：RDMA NIC 绕过 host memory 与 CPU 拷贝栈直写 HBM、不占 SM；copy engine 细粒度块拷贝差（b=64 → 16384 次小拷贝）', { size: 9.5 }));
-  body.push(cap(36, 318, '匹配（CHECK，metadata only）在路由前、不可隐藏；取 KV 异步独立进程；swap-in 引擎线程逐层与 forward 重叠', { size: 9.5 }));
+  body.push(callout(36, 312, 648, '匹配（CHECK，metadata only）在路由前、不可隐藏；取 KV 异步独立进程；swap-in 引擎线程逐层与 forward 重叠', { h: 26, size: 9.5 }));
 
-  return scene(720, 332, body, { label: '三段流水：3FS 读、H2D GDR、forward 三条资源轴逐层错开并行，第 i 层计算与第 i+1 层传输重叠' }).svg();
+  return scene(720, 350, body, { label: '三段流水：3FS 读、H2D GDR、forward 三条资源轴逐层错开并行，第 i 层计算与第 i+1 层传输重叠' }).svg();
+}
+
+/* ============================================================
+ * 2.1 §3（afterHeading）— 碎片上界 × 内存最优 b* vs kernel 下界
+ * ============================================================ */
+function blockSizeTradeoff() {
+  const UID = 'i2j';
+  const body = [];
+  body.push(gradDefs(UID, RAMP));
+  body.push(cap(36, 24, 'block size 取舍：碎片上界 ≤ b−1；内存最优 b* 被压到 1 以下，真实下界来自 kernel（16）', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(gradCard(UID, 'panel', 36, 44, 330, 190, '#cbb98d', 14));
+  body.push(cap(52, 66, '碎片上界（T=1000，κL=128 KiB）', { size: 10, weight: '650' }));
+  body.push(gradCard(UID, 'warm', 52, 80, 140, 64, '#cf9d92', 8));
+  body.push(`<text class="dia-title dia-mono" x="122" y="104" text-anchor="middle" font-size="13">b=16</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="122" y="122" text-anchor="middle" font-size="8.5">63 块 · 浪费 8 slot</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="122" y="136" text-anchor="middle" font-size="8.5">1 MiB（0.8%）</text>`);
+  body.push(gradCard(UID, 'mid', 208, 80, 140, 64, '#c6c0af', 8));
+  body.push(`<text class="dia-title dia-mono" x="278" y="104" text-anchor="middle" font-size="13">b=64</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="278" y="122" text-anchor="middle" font-size="8.5">16 块 · 浪费 24 slot</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="278" y="136" text-anchor="middle" font-size="8.5">3 MiB（2.4%）</text>`);
+  body.push(cap(52, 166, 'waste ≤ b−1 < b；相对浪费 < b/T', { mono: true, size: 9.5 }));
+  body.push(cap(52, 184, 'b 翻 4 倍，浪费翻 3 倍；T 整除 b 时浪费=0', { size: 9 }));
+  body.push(cap(52, 202, '「<4%」是经验均值，不是保证上界', { size: 9, color: 'var(--seal-deep)' }));
+
+  body.push(gradCard(UID, 'panel', 386, 44, 298, 190, '#aebcd2', 14));
+  body.push(cap(402, 66, '内存最优 b* vs kernel 下界', { size: 10, weight: '650' }));
+  body.push(cap(402, 92, 'b* = √(2T·s_table / κL)，s_table=8 B', { mono: true, size: 9 }));
+  body.push(gradCard(UID, 'cool', 402, 104, 120, 48, '#9fb0c6', 8));
+  body.push(`<text class="dia-sub dia-mono" x="462" y="124" text-anchor="middle" font-size="9">T=4096</text>`);
+  body.push(`<text class="dia-title dia-mono" x="462" y="142" text-anchor="middle" font-size="12">b*≈0.71</text>`);
+  body.push(gradCard(UID, 'cold', 538, 104, 120, 48, '#9fb0c6', 8));
+  body.push(`<text class="dia-sub dia-mono" x="598" y="124" text-anchor="middle" font-size="9">T=131072</text>`);
+  body.push(`<text class="dia-title dia-mono" x="598" y="142" text-anchor="middle" font-size="12">b*=4</text>`);
+  body.push(cap(402, 176, '两档都 < 论文实验下界 16', { size: 9.5 }));
+  body.push(cap(402, 194, '16 = kernel 并行度 / swap 效率下界', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(402, 212, '块表内存可忽略（128K·b16 → 64 KiB/请求）', { size: 8.5 }));
+
+  body.push(callout(36, 246, 648, '短请求上界失去约束力：T=100、b=64 时 b/T=64%；Alpaca 20 token 指令 b=128 浪费 84%', { h: 26, size: 9.5 }));
+  body.push(cap(36, 288, '共享概率随 b 降：分叉点平均作废 b/2 token —— b=16 作废 8、b=64 作废 32', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 300, body, { label: 'block size 取舍：T=1000 时 b16 浪费 8 slot、b64 浪费 24 slot，上界 b−1；内存最优 b* 约 0.71 与 4 远低于 kernel 下界 16' }).svg();
+}
+
+/* ============================================================
+ * 2.2 §2（afterHeading）— hash 链递推 × 命中/未命中比例条 × 尾部损失
+ * ============================================================ */
+function hashChain() {
+  const UID = 'i2k';
+  const body = [];
+  body.push(gradDefs(UID, RAMP));
+  body.push(cap(36, 24, 'hash 链：h_i = H(h_{i-1}, τ_i, e_i) —— 每块 O(1) 查找，命中粒度 = b 的整数倍', { size: 12, color: 'var(--ink-soft)' }));
+
+  const cards = [['h0', 52, '[0,64)', 'warm'], ['h1', 168, '[0,128)', 'warm'], ['h2', 284, '[0,192)', 'warm'], ['h63', 470, '[0,4096)', 'cold']];
+  cards.forEach(([t, x, sub, g]) => {
+    body.push(gradCard(UID, g, x, 56, 90, 48, g === 'warm' ? '#cf9d92' : '#9fb0c6', 8));
+    body.push(`<text class="dia-title dia-mono" x="${x + 45}" y="76" text-anchor="middle" font-size="12">${t}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="${x + 45}" y="94" text-anchor="middle" font-size="8.5">${sub}</text>`);
+  });
+  body.push(cap(410, 84, '…', { size: 12, anchor: 'middle' }));
+  [[142, 168], [258, 284], [374, 470]].forEach(([a, b], i) => {
+    body.push(edge([a, 80], [b, 80], { pulse: true, dur: 1.2, delay: i * 0.3, uid: UID, eid: `h${i}` }));
+    body.push(arrowHead(b, 80, 1, 0));
+  });
+  body.push(cap(580, 84, '链首 h_{-1}=NONE', { size: 8.5 }));
+  body.push(cap(36, 124, 'h_i 依赖 h_{i-1} → 覆盖整个前缀 [0,(i+1)b)，不只本块 token；前缀相同当且仅当链上每步输入相同', { size: 9.5 }));
+
+  // 64 块命中/未命中比例条（48/64 = 75%）
+  body.push(cap(283, 146, '前 48 块命中 = 3072 token 复用', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(591, 146, '后 16 块 = 1024 token prefill', { size: 9.5, anchor: 'middle' }));
+  body.push(`<g class="sig-bar" style="--i:0.2"><rect x="52" y="152" width="462" height="26" rx="4" fill="var(--seal-wash)" stroke="var(--seal)"/></g>`);
+  body.push(`<rect x="517" y="152" width="151" height="26" rx="4" fill="var(--paper-raised)" stroke="#c6c0af"/>`);
+  body.push(cap(36, 200, '块粒度尾部损失：命中按 b 对齐，期望损失 b/2 = 32 token ≈ 4 MiB ≈ 0.48 TFLOP ≈ 0.49 ms', { size: 9.5 }));
+  body.push(callout(36, 216, 648, 'extra_keys 隔离：LoRA / 多模态 / salt 不同则 KV 不同，不隔离就共享会产出错误输出', { h: 26, size: 9.5 }));
+  body.push(cap(36, 258, 'DeepInfer CHECK 只查 metadata、不读 KV 字节；hit length 路由前算出、不可隐藏', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 272, body, { label: 'hash 链递推覆盖整个前缀；T_p4096、b64 产生 64 个 hash，前 48 块命中复用 3072 token、后 16 块走 prefill；尾部期望损失 b/2' }).svg();
+}
+
+/* ============================================================
+ * 2.3 §5（afterHeading）— 三家驱逐统计量 × 静态窗口召回比例条
+ * ============================================================ */
+function evictionRecall() {
+  const UID = 'i2l';
+  const body = [];
+  body.push(gradDefs(UID, RAMP));
+  body.push(cap(36, 24, '驱逐砍 token 数：保留部分的值原封不动，但删掉的永久丢失 —— 代价是召回', { size: 12, color: 'var(--ink-soft)' }));
+
+  const stats = [
+    ['warm', 36, 'H2O', '累积 attention score', 'heavy hitter + recent'],
+    ['mid', 262, 'SnapKV', 'prompt 末端观察窗', 'per-head 聚类选位置'],
+    ['cool', 488, 'StreamingLLM', '不打分、只留位置', 'sink + recent window'],
+  ];
+  stats.forEach(([g, x, name, stat, keep]) => {
+    body.push(gradCard(UID, g, x, 44, 208, 64, '#c6c0af', 10));
+    body.push(`<text class="dia-title" x="${x + 14}" y="66" font-size="12.5">${name}</text>`);
+    body.push(`<text class="dia-sub" x="${x + 14}" y="84" font-size="9">${stat}</text>`);
+    body.push(`<text class="dia-sub" x="${x + 14}" y="98" font-size="9">${keep}</text>`);
+  });
+
+  body.push(cap(36, 140, '静态窗口召回 = (w + n_sink)/T：T=32768、w=4096、n_sink=4', { mono: true, size: 10 }));
+  body.push(`<rect x="60" y="156" width="600" height="26" rx="4" fill="var(--paper-raised)" stroke="#c6c0af"/>`);
+  body.push(`<rect x="60" y="156" width="2" height="26" fill="var(--seal)"/>`);
+  body.push(`<g class="sig-bar" style="--i:0.3"><rect x="585" y="156" width="75" height="26" rx="4" fill="var(--seal-wash)" stroke="var(--seal)"/></g>`);
+  body.push(cap(330, 173, '窗口外 87.5%：needle 永久不可达', { size: 9.5, anchor: 'middle', color: 'var(--ink-faint)' }));
+  body.push(cap(60, 196, 'sink 4', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(622, 196, 'recent 4096', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(60, 214, '保留 4100/32768 ≈ 12.5%（seal）；sink 4 按比例 <1 px，画 2 px 示意', { size: 9.5 }));
+  body.push(callout(36, 232, 648, '动态打分（H2O/SnapKV）召回上限 = 打分器召回率：needle 没被关注过就被逐，未来 query 永久失败', { h: 26, size: 9.5 }));
+  body.push(cap(36, 274, '驱逐不可逆、截断前缀 hash/radix 路径 —— 与 prefix caching 命中率耦合（2.2）', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 288, body, { label: '驱逐召回：三家统计量各留不同 token；静态窗口保留 sink4 加 recent4096 约 12.5%，窗口外 87.5% needle 不可达；动态打分召回上限等于打分器召回率' }).svg();
+}
+
+/* ============================================================
+ * 2.4 §2（afterHeading）— 临界带宽 BW* × 取回 vs 重算墙钟比例条
+ * ============================================================ */
+function criticalBandwidth() {
+  const UID = 'i2m';
+  const body = [];
+  body.push(gradDefs(UID, RAMP));
+  body.push(cap(36, 24, '临界带宽 BW* = κL·F_eff/(2N_act)：高于它取回就比重算便宜，权重项主导时与 T 无关', { size: 12, color: 'var(--ink-soft)' }));
+
+  // 左：各层带宽比例条 + BW* 朱砂阈值线
+  body.push(gradCard(UID, 'panel', 36, 44, 330, 200, '#cbb98d', 14));
+  body.push(cap(52, 66, '各层带宽 vs 临界值（GB/s）', { size: 10, weight: '650' }));
+  const bw = [['PCIe Gen5 单向 64', 64, '#cf9d92'], ['400G 网络 50', 50, '#cbb98d'], ['SSD 服务器读 40', 40, '#c6c0af'], ['单盘 NVMe ≈2（分界）', 2, '#9fb0c6']];
+  bw.forEach(([lab, v, c], i) => {
+    const y = 80 + i * 30;
+    body.push(cap(52, y - 4, lab, { size: 9 }));
+    body.push(`<g class="sig-bar" style="--i:${(i * 0.2).toFixed(1)}"><rect x="52" y="${y}" width="${(v / 70) * 280}" height="14" rx="3" fill="${c}"/></g>`);
+  });
+  // 底部数轴 + BW* 朱砂阈值刻度（不穿过行标签）
+  body.push(`<line class="dia-edge strong" x1="52" y1="204" x2="332" y2="204"/>`);
+  [0, 20, 40, 60].forEach((v) => {
+    const x = 52 + (v / 70) * 280;
+    body.push(`<line class="dia-edge" x1="${x}" y1="200" x2="${x}" y2="208"/>`);
+    body.push(cap(x, 218, String(v), { mono: true, size: 8, anchor: 'middle' }));
+  });
+  const bwx = 52 + (4.05 / 70) * 280;
+  body.push(`<line x1="${bwx}" y1="196" x2="${bwx}" y2="210" stroke="var(--seal)" stroke-width="2"/>`);
+  body.push(cap(52, 232, 'BW*≈4.05 / 2.64（朱砂刻度）', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(220, 232, '三层高于 BW* 一个量级', { size: 9 }));
+
+  // 右：取回 vs 重算墙钟比例条（1630 ms 满scale）
+  body.push(gradCard(UID, 'panel', 386, 44, 298, 200, '#aebcd2', 14));
+  body.push(cap(402, 66, '取回 vs 重算墙钟（ms，T=32768）', { size: 10, weight: '650' }));
+  const tt = [['重算 prefill ≈1630 ms', 1630, 'var(--seal)'], ['SSD 取回 ≈107 ms', 107, '#c6c0af'], ['400G 网络 ≈86 ms', 86, '#cbb98d'], ['PCIe 取回 ≈67 ms', 67, '#cf9d92']];
+  tt.forEach(([lab, v, c], i) => {
+    const y = 84 + i * 32;
+    body.push(cap(402, y - 4, lab, { size: 9 }));
+    body.push(`<g class="sig-bar" style="--i:${(i * 0.2).toFixed(1)}"><rect x="402" y="${y}" width="${(v / 1630) * 260}" height="14" rx="3" fill="${c}"/></g>`);
+  });
+  body.push(cap(402, 216, '最慢的 SSD 层也便宜一个量级', { size: 9 }));
+
+  body.push(callout(36, 256, 648, '取回比重算便宜 15–24×；命中率加权期望 198 ms 被 miss 主导（0.1 miss 贡献 163 ms ≈82%）', { h: 26, size: 9.5 }));
+  body.push(cap(36, 298, '小 KV 时固定延迟项主导，「与 T 无关」失效；提升命中率的边际收益集中在消灭 miss', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 312, body, { label: '临界带宽约 4.05 GB/s：PCIe64、网络50、SSD40 都高于它一个量级，单盘在附近；取回 67 到 107 ms 远小于重算 1630 ms，便宜 15 到 24 倍' }).svg();
 }
 
 /* ============ 注册表 ============ */
@@ -573,7 +767,7 @@ export const FIGURES = [
     dim: 'inference',
     slug: '02-kv-cache-systems/03-kv-quantization-and-eviction',
     replacesBlock: 0,
-    title: 'KV 字节三因子：量化 × 驱逐 × MLA 的节省账',
+    title: 'KV 字节三因子：量化 × 驱逐 × MLA 的节省',
     svg: kvThreeFactors,
   },
   {
@@ -587,7 +781,7 @@ export const FIGURES = [
     dim: 'inference',
     slug: '02-kv-cache-systems/04-kv-offload-and-tiering',
     replacesBlock: 0,
-    title: '三层存储账：HBM / DRAM / SSD × 按 KV 类型放置',
+    title: '三层存储：HBM / DRAM / SSD × 按 KV 类型放置',
     svg: tieredStorage,
   },
   {
@@ -596,5 +790,33 @@ export const FIGURES = [
     replacesBlock: 1,
     title: '三段流水：3FS 读 × H2D GDR × forward 逐层重叠',
     svg: swapInPipeline,
+  },
+  {
+    dim: 'inference',
+    slug: '02-kv-cache-systems/01-paged-attention',
+    afterHeading: /^## 3\. /,
+    title: 'block size 取舍：碎片上界 ≤ b−1，内存最优 b* < 1 vs kernel 下界 16',
+    svg: blockSizeTradeoff,
+  },
+  {
+    dim: 'inference',
+    slug: '02-kv-cache-systems/02-prefix-caching',
+    afterHeading: /^## 2\. /,
+    title: 'hash 链：覆盖整个前缀，48/64 块命中 = 3072 token 复用',
+    svg: hashChain,
+  },
+  {
+    dim: 'inference',
+    slug: '02-kv-cache-systems/03-kv-quantization-and-eviction',
+    afterHeading: /^## 5\. /,
+    title: '驱逐召回：静态窗口留 12.5%，窗口外 87.5% needle 不可达',
+    svg: evictionRecall,
+  },
+  {
+    dim: 'inference',
+    slug: '02-kv-cache-systems/04-kv-offload-and-tiering',
+    afterHeading: /^## 2\. /,
+    title: '临界带宽 ≈4.05 GB/s：取回 67–107 ms vs 重算 1630 ms',
+    svg: criticalBandwidth,
   },
 ];
