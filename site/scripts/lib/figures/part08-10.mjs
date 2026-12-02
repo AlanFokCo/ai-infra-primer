@@ -181,7 +181,7 @@ const p9Card = (uid, role, x, y, w, h, rx = 8) =>
 /* ============ 9.1 §1 — video VAE 时空压缩：三个维度各压各的 ============ */
 function videoVaeCompression() {
   const UID = 'm9a';
-  const p = [open(356, 'Video VAE：T×H×W×3 压成 t×h×w×c，通用档 (τ,s,s,c)=(4,8,8,16)，数值体积缩约 48 倍'), p9Defs(UID)];
+  const p = [open(356, 'Video VAE：T×H×W×3 压成 t×h×w×c，通用档 (τ,s,s,c)=(4,8,8,16)，元素数缩约 48 倍（原始 uint8、潜变量 bf16，字节比≈23×）'), p9Defs(UID)];
   p.push(`<text ${CJK_S} x='36' y='28' fill='var(--ink-soft)'>通用档 (τ, s, s, c) = (4, 8, 8, 16)：三个维度各压各的，token 数与数值体积分开算</text>`);
   // 大立方体（前视 + 顶面 + 侧面），首帧切片朱砂
   const bx = 44, by = 96, bw = 150, bh = 104, dx = 26, dy = -22;
