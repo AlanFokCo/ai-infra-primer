@@ -1,12 +1,12 @@
 # 3.2 权重量化算法（Weight Quantization Algorithms）
 
-> 把权重从 16 bit 压到 4 bit，为什么直接就近舍入（RTN）会让 OPT-66B 的 perplexity 从 9.34 爆到 110，而 GPTQ 能压回 9.55、加 act-order 后追平 9.34？本章拆三族算法——二阶误差补偿（GPTQ）、激活感知缩放（AWQ）、outlier 迁移（SmoothQuant / LLM.int8）——各自怎么改量化映射，并交付 INT4 / FP8 / MXFP4 / NVFP4 的格式字节账 | 前置：1.2（decode 带宽账与算术强度）、2.3 §2（均匀量化误差界）、2.3 §4（KV 侧格式账，本章回链）、training 1.3（FP8 E4M3/E5M2 与 V3 blockwise） | 锚点：GPTQ（arXiv:2210.17323）[A]、AWQ（arXiv:2306.00978）[A]、SmoothQuant（arXiv:2211.10438）[A]、LLM.int8（arXiv:2208.07339）[A]、OCP MX v1.0 规范 [C]（官方格式规范、开放标准、非闭源）、NVIDIA NVFP4 官方文档 [C]（开放文档、非闭源）、DeepSeek-V3（arXiv:2412.19437）[A]、V4.1-Flash config [W]、DeepInfer doc（教学参照 + 官方实现，生产数字为官方披露）
+> 把权重从 16 bit 压到 4 bit，为什么直接就近舍入（RTN）会让 OPT-66B 的 perplexity 从 9.34 爆到 110，而 GPTQ 能压回 9.55、加 act-order 后追平 9.34？本章拆三族算法——二阶误差补偿（GPTQ）、激活感知缩放（AWQ）、outlier 迁移（SmoothQuant / LLM.int8）——各自怎么改量化映射，并算清 INT4 / FP8 / MXFP4 / NVFP4 的格式字节计算 | 前置：1.2（decode 带宽计算与算术强度）、2.3 §2（均匀量化误差界）、2.3 §4（KV 侧格式计算，本章接着算权重侧）、training 1.3（FP8 E4M3/E5M2 与 V3 blockwise） | 锚点：GPTQ（arXiv:2210.17323）[A]、AWQ（arXiv:2306.00978）[A]、SmoothQuant（arXiv:2211.10438）[A]、LLM.int8（arXiv:2208.07339）[A]、OCP MX v1.0 规范 [C]（官方格式规范、开放标准、非闭源）、NVIDIA NVFP4 官方文档 [C]（开放文档、非闭源）、DeepSeek-V3（arXiv:2412.19437）[A]、V4.1-Flash config [W]、DeepInfer doc（教学参照 + 官方实现，生产数字为官方披露）
 
 ## 1. 为什么压权重：decode 带宽下界与三族算法
 
 权重占 decode 每步访存的大头，压位宽能直接砍带宽下界——可为什么不能把每个权重就近舍入到 4 bit 格点就完事？先回答这个更基本的问题：量化省的是什么、代价是什么形状。
 
-recap 1.2 式 (4)：decode 每步把全量权重读一遍，bf16 下合 $2N$ 字节（ $N$ = 参数量），权重项主导分母时算术强度 $I \approx B$ 。把权重压到 4 bit（每参数 0.5 字节），权重读字节砍到 1/4，同 batch 强度升到 $4B$ ——AWQ 原文的「W4A16 把算术强度提 4×」正是这笔账（[Lin et al., 2023](../references.md)，arXiv:2306.00978，[A]，图 3）。所谓 weight-only 量化（W4A16），是指只压权重存储位宽、激活仍走 16 bit 计算：省的是权重读带宽，不是算力。decode 是 memory-bound（1.2 §4），所以这笔节省直接落到步时下界上。
+1.2 式 (4) 算过：decode 每步把全量权重读一遍，bf16 下合 $2N$ 字节（ $N$ = 参数量），权重项主导分母时算术强度 $I \approx B$ 。把权重压到 4 bit（每参数 0.5 字节），权重读字节砍到 1/4，同 batch 强度升到 $4B$ ——AWQ 原文的「W4A16 把算术强度提 4×」正是这个计算（[Lin et al., 2023](../references.md)，arXiv:2306.00978，[A]，图 3）。所谓 weight-only 量化（W4A16），是指只压权重存储位宽、激活仍走 16 bit 计算：省的是权重读带宽，不是算力。decode 是 memory-bound（1.2 §4），所以这笔节省直接落到步时下界上。
 
 代价是数值扰动。量化把连续权重映到有限格点，每个权重引入舍入误差；误差经矩阵乘累积、再经层间传播放大，端到端表现为 perplexity 上升或 task 精度下降。三族算法的区别不在「压不压」，而在**怎么改量化映射让输出误差最小**：
 
@@ -21,15 +21,15 @@ recap 1.2 式 (4)：decode 每步把全量权重读一遍，bf16 下合 $2N$ 字
                                      ── LLM.int8：outlier 维隔离走 fp16
 ```
 
-三族并非互斥：GPTQ 与 AWQ 都作用在 weight-only 路线，SmoothQuant / LLM.int8 作用在 W8A8（权重激活同压 INT8）路线。格式字节账（§2）是所有路线共用的底座——先算清一个元素实际占几字节，再谈算法怎么压。
+三族并非互斥：GPTQ 与 AWQ 都作用在 weight-only 路线，SmoothQuant / LLM.int8 作用在 W8A8（权重激活同压 INT8）路线。格式字节计算（§2）是所有路线共用的底座——先算清一个元素实际占几字节，再谈算法怎么压。
 
-**本章口径**：字节账脊柱取单个线性层权重 $W \in \mathbb{R}^{4096 \times 4096}$ （16,777,216 个参数，bf16 = 32 MiB），全章格式开销与压缩比复用；算法推导的数字实例用 $2 \times 2$ / $2 \times 3$ 小矩阵（教学 toy，随文声明）；质量（perplexity）实例引 GPTQ / AWQ / SmoothQuant / LLM.int8 论文自报的 OPT / BLOOM / GLM 数字（换口径原因：论文实验在这些模型族上，PPL 只能引原文，不在字节脊柱模型上）；§7 的 FP8/FP4 部署对照换 V3 / V4.1-Flash 口径（原因：格式披露只存在于这两者的 config / doc）。
+**本章统一参数**：字节计算的基准层取单个线性层权重 $W \in \mathbb{R}^{4096 \times 4096}$ （16,777,216 个参数，bf16 = 32 MiB），全章格式开销与压缩比复用；算法推导的数字实例用 $2 \times 2$ / $2 \times 3$ 小矩阵（教学 toy，随文声明）；质量（perplexity）实例引 GPTQ / AWQ / SmoothQuant / LLM.int8 论文自报的 OPT / BLOOM / GLM 数字（换模型的原因：论文实验在这些模型族上，PPL 只能引原文，不在字节基准模型上）；§7 的 FP8/FP4 部署对照换 V3 / V4.1-Flash 参数（原因：格式披露只存在于这两者的 config / doc）。
 
-**符号约定**： $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ = 权重矩阵， $X \in \mathbb{R}^{d_{\mathrm{in}} \times n}$ = 校准激活（ $n$ = 校准 token 数），层输出 $Y = WX$ ； $q$ = 量化位宽、 $g$ = 量化组大小（元素数）、 $k$ = 块内元素数（沿 OCP 规范记号，本章局部，与 MoE top-k 的 $k$ 无关）； $\Delta$ = 量化步长； $\alpha$ = 缩放指数 / 迁移强度（**本章局部记号，沿 AWQ / SmoothQuant 原文，与 4.4 投机解码接受率 $\alpha$ 无关**）；bytes 一律文字「字节」或 $\mathrm{bytes}$ ，不占字母（ $b$ 专归 KV block size，2.1）。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。
+**符号约定**： $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ = 权重矩阵， $X \in \mathbb{R}^{d_{\mathrm{in}} \times n}$ = 校准激活（ $n$ = 校准 token 数），层输出 $Y = WX$ ； $q$ = 量化位宽、 $g$ = 量化组大小（元素数）、 $k$ = 块内元素数（按 OCP 规范记号，本章局部，与 MoE top-k 的 $k$ 无关）； $\Delta$ = 量化步长； $\alpha$ = 缩放指数 / 迁移强度（**本章局部记号，按 AWQ / SmoothQuant 原文，与 4.4 投机解码接受率 $\alpha$ 无关**）；bytes 一律文字「字节」或 $\mathrm{bytes}$ ，不占字母（ $b$ 专归 KV block size，2.1）。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。
 
-## 2. 量化格式账：粒度、scale 与每元素字节
+## 2. 量化格式：粒度、scale 与每元素字节
 
-一个 INT4 权重实际占多少字节？不是 0.5 就完——scale 也要存，粒度决定 scale 的数量。2.3 §4 已交付 KV 侧的格式账（该章式 (4)），本节把同一笔账推广到权重侧并补齐 INT 对称 / 非对称与二维块，正式回链 2.3 的前瞻引用。
+一个 INT4 权重实际占多少字节？不是 0.5 就完——scale 也要存，粒度决定 scale 的数量。2.3 §4 算过 KV 侧每个元素占几字节（该章式 (4)）；本节把同一个算法推广到权重侧，补齐 INT 对称 / 非对称与二维块——2.3 预告的权重侧计算在这里补上。
 
 所谓均匀量化（uniform quantization），是指把取值区间等分成格点、每个值就近落入格点的映射（2.3 §2 已定义）。**对称量化**以零为中心，只需一个 scale：
 
@@ -43,7 +43,7 @@ $$
 Q(x) = \Delta \cdot \left( \mathrm{clamp}\left( \mathrm{Round}\left( \frac{x}{\Delta} \right) + z, 0, 2^{q}-1 \right) - z \right), \qquad \Delta = \frac{x_{\max} - x_{\min}}{2^{q} - 1} \qquad (2)
 $$
 
-符号表： $z = \mathrm{Round}(-x_{\min}/\Delta)$ = zero-point（整数偏移）； $\mathrm{clamp}(u, 0, 2^{q}-1)$ = 把整数代码截到 $[0, 2^{q}-1]$ ； $Q(x)$ = 重构值（与式 (1) 同语义，先量化成代码再减 $z$ 乘 $\Delta$ 还原）。其余同式 (1)。GPTQ 用非对称 min-max（§3），AWQ 用对称 absmax（§4）。非对称比对称多存一个 zero-point，开销翻倍——这是式 (4) 的口径来源。代入脊柱 $q$ = 4、组内 $\mathrm{absmax}$ = 1.0：对称 $\Delta$ = 1.0/8 = 0.125，格点间距 0.125；一个取值 0.6 的权重落格点 0.625（ $5 \times 0.125$ ），舍入误差 0.025。
+符号表： $z = \mathrm{Round}(-x_{\min}/\Delta)$ = zero-point（整数偏移）； $\mathrm{clamp}(u, 0, 2^{q}-1)$ = 把整数代码截到 $[0, 2^{q}-1]$ ； $Q(x)$ = 重构值（与式 (1) 同语义，先量化成代码再减 $z$ 乘 $\Delta$ 还原）。其余同式 (1)。GPTQ 用非对称 min-max（§3），AWQ 用对称 absmax（§4）。非对称比对称多存一个 zero-point，开销翻倍——这是式 (4) 的来源。代入基准层 $q$ = 4、组内 $\mathrm{absmax}$ = 1.0：对称 $\Delta$ = 1.0/8 = 0.125，格点间距 0.125；一个取值 0.6 的权重落格点 0.625（ $5 \times 0.125$ ），舍入误差 0.025。
 
 粒度是「哪些元素共享一个 $\Delta$ 」的划分，四档由粗到细：**per-tensor**（整矩阵一个 scale）、**per-channel / per-row**（每输出通道一个 scale）、**group**（每 $g$ 个连续输入通道一个 scale，AWQ / GPTQ 用 $g$ = 128）、**block**（二维 $r \times c$ 块一个 scale，V3 / V4.1 权重块）。粒度越细，outlier 只抬高自己所在组的 scale，其余组的小元素保住——这正是 training 1.3 §6 论证的 blockwise 精度收益，此处不重推。每元素字节数（推广 2.3 式 (4) 到二维块 + zero-point）：
 
@@ -57,11 +57,11 @@ $$
 \text{overhead} = \frac{16}{g \thinspace q} \qquad (4)
 $$
 
-代入脊柱 INT4-g128 对称： $g$ = 128、 $q$ = 4，开销 16/512 = 3.125%；非对称加 zero-point 翻倍到 6.25%。脊柱总账：数据 16,777,216 × 0.5 = 8,388,608 字节 = 8 MiB，组数 16,777,216/128 = 131,072，对称 scale 131,072 × 2 = 262,144 字节 = 256 KiB，合计 8.25 MiB，对 bf16（32 MiB）压缩 32/8.25 ≈ 3.88×；非对称合计 8.5 MiB、压缩 ≈ 3.76×。
+代入基准层 INT4-g128 对称： $g$ = 128、 $q$ = 4，开销 16/512 = 3.125%；非对称加 zero-point 翻倍到 6.25%。基准层总量：数据 16,777,216 × 0.5 = 8,388,608 字节 = 8 MiB，组数 16,777,216/128 = 131,072，对称 scale 131,072 × 2 = 262,144 字节 = 256 KiB，合计 8.25 MiB，对 bf16（32 MiB）压缩 32/8.25 ≈ 3.88×；非对称合计 8.5 MiB、压缩 ≈ 3.76×。
 
-低精度浮点格式把 scale 收进格式本身。FP8 E4M3 / E5M2 的位布局与范围 recap training 1.3 §1 表（E4M3 最大 448、18 个 binade、无 inf；E5M2 最大 57344、inf/NaN 齐全），分工与 per-tensor scaling 归 training 1.3 §5，本章不重推。块格式（MX / NVFP4）的规范事实如下，字节账按式 (3) 代入脊柱：
+低精度浮点格式把 scale 收进格式本身。FP8 E4M3 / E5M2 的位布局与范围见 training 1.3 §1 表（E4M3 最大 448、18 个 binade、无 inf；E5M2 最大 57344、inf/NaN 齐全），分工与 per-tensor scaling 归 training 1.3 §5，本章不重推。块格式（MX / NVFP4）的规范事实如下，字节数按式 (3) 代入基准层：
 
-| 格式 | 元素 | 块大小 $k$ | scale 类型 | 每元素字节 | 脊柱总量 | 对 bf16 压缩 | 出处 |
+| 格式 | 元素 | 块大小 $k$ | scale 类型 | 每元素字节 | 基准层总量 | 对 bf16 压缩 | 出处 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | INT8 per-tensor 对称 | INT8 | 整矩阵 | fp32 ×1 | ≈1.0 | 16 MiB | 2× | 式 (3) |
 | INT4-g128 对称 | INT4 | 128 | fp16 ×1 | 0.515625 | 8.25 MiB | 3.88× | 式 (4) |
@@ -76,9 +76,9 @@ $$
 
 V4.1-Flash config 的量化字段（[DeepSeek-AI, V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实，2026-11-23）：`quant_method` fp8、`activation_scheme` dynamic、`weight_block_size` [32,32]、`scale_fmt` ue8m0、`expert_dtype` fp4。读法：非 expert 权重走 FP8 + 32×32 块 + ue8m0 scale，routed expert 走 FP4。ue8m0 是 8-bit 无符号纯指数（与 OCP E8M0 同构），scale 取 2 的整数幂——乘除是精确的指数加减，不引入额外量化误差（training 1.3 §6 的 round-scaled 同理）。expert FP4 的块格式与 DeepInfer 生产披露对照见 §7。
 
-> **坑**：把 NVFP4_PLUS 当成 NVFP4——后者是 Rubin（SM107）的另一格式：per-32 UE5M3 scale、无 FP32 global scale，块大小与 scale 类型都不同。触发条件：跨代际文档混读；后果：式 (3) 代入错误的 $k$ 与 scale 字节，开销账全错。规避：格式名绑定代际（NVFP4 = SM100，NVFP4_PLUS = SM107），逐字核对官方文档（2.3 §4 同坑）。
+> **坑**：把 NVFP4_PLUS 当成 NVFP4——后者是 Rubin（SM107）的另一格式：per-32 UE5M3 scale、无 FP32 global scale，块大小与 scale 类型都不同。触发条件：跨代际文档混读；后果：式 (3) 代入错误的 $k$ 与 scale 字节，开销全错。规避：格式名绑定代际（NVFP4 = SM100，NVFP4_PLUS = SM107），逐字核对官方文档（2.3 §4 同坑）。
 
-> **坑**：把 scale 类型读成元素类型——V4.1 `scale_fmt` ue8m0 说的是 scale 的编码，元素仍是 FP8 E4M3（1 字节）；DeepInfer 主 KV「per-16, e4m3」的 e4m3 也是 scale 类型、元素是 FP4 E2M1（0.5 字节，2.3 §4 已辨析）。误读使每元素字节虚高，整条压缩比账同步错。规避：格式三元组（元素类型、块大小、scale 类型）分开读。
+> **坑**：把 scale 类型读成元素类型——V4.1 `scale_fmt` ue8m0 说的是 scale 的编码，元素仍是 FP8 E4M3（1 字节）；DeepInfer 主 KV「per-16, e4m3」的 e4m3 也是 scale 类型、元素是 FP4 E2M1（0.5 字节，2.3 §4 已辨析）。误读使每元素字节虚高，整条压缩比同步错。规避：格式三元组（元素类型、块大小、scale 类型）分开读。
 
 ## 3. GPTQ：二阶误差补偿
 
@@ -128,7 +128,7 @@ $$
 
 式 (7) 就是 OBS / OBQ 的更新式：误差 $e_q$ 按逆 Hessian 第 $q$ 列的方向分摊到其余权重，归一化因子是对角元 $[H^{-1}]_{qq}$ 。正例：toy 中 $w = (0.6, 0.24)$ 、格点 $\lbrace 0, 0.5, 1.0 \rbrace$ ，先量化列 1： $e_1 = 0.6 - 0.5 = 0.1$ ， $[H^{-1}]_{11} = 1/3$ 、 $[H^{-1}]_{2,1} = -1/6$ ， $\delta_2 = -(0.1/(1/3)) \times (-1/6) = 0.05$ ，列 2 更新为 $0.24 + 0.05 = 0.29$ 、再量化落 0.5。边界反例：若 $H$ 对角占优到非对角全零（ $X$ 各通道正交）， $[H^{-1}]_{F,q} = 0$ ，补偿为零——GPTQ 退化为 RTN，二阶信息无相关可利用。
 
-全数字对账（toy，式 (5) 目标）：RTN 直接舍入 $\hat{w} = (0.5, 0.0)$ ， $e = (0.1, 0.24)$ ， $\frac{1}{2} e^{\top} H e = 0.1832$ ；GPTQ 补偿后 $\hat{w} = (0.5, 0.5)$ ， $e = (0.1, -0.26)$ ， $\frac{1}{2} e^{\top} H e = 0.1032$ ——输出 MSE 降 43.7%。注意列 2 的逐权重误差反而从 0.24 涨到 0.26，但输出误差下降：补偿利用的是误差经 $X$ 的相关结构，不是逐权重误差最小。这正是「二阶」相对 RTN 的全部增量。
+全数字核对（toy，式 (5) 目标）：RTN 直接舍入 $\hat{w} = (0.5, 0.0)$ ， $e = (0.1, 0.24)$ ， $\frac{1}{2} e^{\top} H e = 0.1832$ ；GPTQ 补偿后 $\hat{w} = (0.5, 0.5)$ ， $e = (0.1, -0.26)$ ， $\frac{1}{2} e^{\top} H e = 0.1032$ ——输出 MSE 降 43.7%。注意列 2 的逐权重误差反而从 0.24 涨到 0.26，但输出误差下降：补偿利用的是误差经 $X$ 的相关结构，不是逐权重误差最小。这正是「二阶」相对 RTN 的全部改进。
 
 ### 3.3 逆 Hessian 更新与三步松弛
 
@@ -148,9 +148,9 @@ $$
 
 GPTQ 的三步松弛（原文 §3，Fig 2）：
 
-**Step 1 任意序量化**。OBQ 按贪心序（每步选当前误差最小的权重）量化，GPTQ 发现固定任意序在大层上精度损失很小——因为贪心序把大误差权重留到末尾、届时可补偿的未量化权重已少，两者大致抵消。于是所有行按同一列序量化， $F$ 与 $H_F^{-1}$ 对所有行相同。关键收益： $H_F$ 只依赖 $X_F$ （所有行共享），式 (8) 的逆更新只需做 $d_{\mathrm{in}}$ 次（每列一次）而非 $d_{\mathrm{out}} \cdot d_{\mathrm{in}}$ 次（每权重一次），复杂度从 $O(d_{\mathrm{out}} \cdot d_{\mathrm{in}}^{3})$ 降到 $O(\max\lbrace d_{\mathrm{out}} \cdot d_{\mathrm{in}}^{2}, d_{\mathrm{in}}^{3}\rbrace)$ ，降 $\min\lbrace d_{\mathrm{out}}, d_{\mathrm{in}}\rbrace$ 倍。脊柱 $d_{\mathrm{out}} = d_{\mathrm{in}} = 4096$ ：降 4096 倍。
+**Step 1 任意序量化**。OBQ 按贪心序（每步选当前误差最小的权重）量化，GPTQ 发现固定任意序在大层上精度损失很小——因为贪心序把大误差权重留到末尾、届时可补偿的未量化权重已少，两者大致抵消。于是所有行按同一列序量化， $F$ 与 $H_F^{-1}$ 对所有行相同。关键收益： $H_F$ 只依赖 $X_F$ （所有行共享），式 (8) 的逆更新只需做 $d_{\mathrm{in}}$ 次（每列一次）而非 $d_{\mathrm{out}} \cdot d_{\mathrm{in}}$ 次（每权重一次），复杂度从 $O(d_{\mathrm{out}} \cdot d_{\mathrm{in}}^{3})$ 降到 $O(\max\lbrace d_{\mathrm{out}} \cdot d_{\mathrm{in}}^{2}, d_{\mathrm{in}}^{3}\rbrace)$ ，降 $\min\lbrace d_{\mathrm{out}}, d_{\mathrm{in}}\rbrace$ 倍。基准层 $d_{\mathrm{out}} = d_{\mathrm{in}} = 4096$ ：降 4096 倍。
 
-**Step 2 Lazy Batch-Updates**。直接实现式 (8) 每步只算几 FLOPs 却要更新整个大矩阵，计算 / 访存比低、被带宽卡死。观察：列 $i$ 的最终舍入决策只受落在该列上的更新影响，对后续列的更新此刻无关。于是把 $B$ = 128 列分成一块，块内逐列量化、更新只限制在本块与对应的 $B \times B$ 逆 Hessian 子块；块处理完才用多权重版式 (7)(8) 全局更新剩余权重。脊柱 $d_{\mathrm{in}}$ = 4096 分 32 块。这一步不减理论计算量，但解决访存瓶颈，大模型上带来一个数量级的实际加速。
+**Step 2 Lazy Batch-Updates**。直接实现式 (8) 每步只算几 FLOPs 却要更新整个大矩阵，计算 / 访存比低、被带宽卡死。观察：列 $i$ 的最终舍入决策只受落在该列上的更新影响，对后续列的更新此刻无关。于是把 $B$ = 128 列分成一块，块内逐列量化、更新只限制在本块与对应的 $B \times B$ 逆 Hessian 子块；块处理完才用多权重版式 (7)(8) 全局更新剩余权重。基准层 $d_{\mathrm{in}}$ = 4096 分 32 块。这一步不减理论计算量，但解决访存瓶颈，大模型上带来一个数量级的实际加速。
 
 ```
 GPTQ 块更新（B=128，Fig 2 重绘）
@@ -167,13 +167,13 @@ GPTQ 块更新（B=128，Fig 2 重绘）
 
 repo README 的三个开关（[Frantar et al., 2022](../references.md)，[A]，IST-DASLab/gptq）：`--act-order` 按激活幅度降序量化列（即按 $H_{jj} = 2\sum_i X_{j,i}^2$ 降序，先量化激活能量大的通道）；`--static-groups` 预先定死 group 网格，使 act-order 无需推理侧改动（否则列重排会拖慢推理）；`--true-sequential` 在单个 Transformer block 内也顺序量化。act-order 对 outlier 模型收益显著：OPT-66B 4 bit Wiki2 PPL 9.55 → 9.34、3 bit 14.16 → 9.95；LLaMA-7B 7.15 → 6.09（act-order + true-sequential）。机制：大激活通道对输出误差贡献大（式 (6) 的 $H_{jj}$ ），先量化它们时其余列尚未量化、可供补偿；留到末尾则补偿空间枯竭。GPTQ 量化 OPT-175B / BLOOM-176B 约 4 GPU 小时（单 A100-80GB），校准集仅 128 × 2048 token 的 C4 片段、不见任务数据（zero-shot）。
 
-> **提点**：GPTQ 与 AWQ 的取舍是「重建 vs 泛化」——GPTQ 在校准集上最小化层重建误差，AWQ 原文指出这可能过拟合校准集、且对 LLaMA-7B / OPT-66B 需要 reorder 技巧才 work；AWQ 只测逐通道激活平均幅度、对校准集依赖极小。两者不是谁取代谁，是校准数据敏感度与硬件友好度的不同权衡。
+> **说明**：GPTQ 与 AWQ 的取舍是「重建 vs 泛化」——GPTQ 在校准集上最小化层重建误差，AWQ 原文指出这可能过拟合校准集、且对 LLaMA-7B / OPT-66B 需要 reorder 技巧才 work；AWQ 只测逐通道激活平均幅度、对校准集依赖极小。两者不是谁取代谁，是校准数据敏感度与硬件友好度的不同权衡。
 
 ## 4. AWQ：激活感知逐通道缩放
 
-OPT-6.7B INT3-g128 量化，把 1% 的 salient 权重通道留 fp16，perplexity 从 43.2 降到 13.0（[Lin et al., 2023](../references.md)，arXiv:2306.00978，[A]，图 2 口径；与表 1/2 的 RTN 基线差见 §4.2 口径注）——但 mixed-precision 硬件不友好。能不能不留 fp16、只靠缩放就保护这 1%？AWQ 的答案是：能，而且缩放是一个数学等价变换。
+OPT-6.7B INT3-g128 量化，把 1% 的 salient 权重通道留 fp16，perplexity 从 43.2 降到 13.0（[Lin et al., 2023](../references.md)，arXiv:2306.00978，[A]，图 2 原文；与表 1/2 的 RTN 基线差见 §4.2 说明）——但 mixed-precision 硬件不友好。能不能不留 fp16、只靠缩放就保护这 1%？AWQ 的答案是：能，而且缩放是一个数学等价变换。
 
-关键观察：salient 通道由**激活分布**定，不是权重分布。按权重 L2 范数选 1% 留 fp16，收益与随机选相近；按激活幅度选，0.1%-1% 的通道就能把 PPL 从 43.2 压到 13.0。机制：激活幅度大的输入通道处理更重要的特征，对应权重通道更 salient。所谓 salient weights，是指对应输入通道激活幅度大、对层输出误差贡献集中的那 0.1%-1% 权重通道（AWQ 原文口径）。
+关键观察：salient 通道由**激活分布**定，不是权重分布。按权重 L2 范数选 1% 留 fp16，收益与随机选相近；按激活幅度选，0.1%-1% 的通道就能把 PPL 从 43.2 压到 13.0。机制：激活幅度大的输入通道处理更重要的特征，对应权重通道更 salient。所谓 salient weights，是指对应输入通道激活幅度大、对层输出误差贡献集中的那 0.1%-1% 权重通道（AWQ 原文）。
 
 ### 4.1 缩放等价性（命题 3）
 
@@ -205,7 +205,7 @@ $$
 
 但 $s$ 不能无限大：放大 salient 元素可能让它变成组内最大值，抬高 $\Delta'$ ，非 salient 通道的误差被 $\Delta'/\Delta$ 放大。原文表 2（OPT-6.7B，1% salient 通道乘 $s$ ）给出权衡的全数字： $s$ = 1 时 PPL 23.54（即 RTN）、 $\Delta'/\Delta$ = 1； $s$ = 2 时 PPL 11.92、8.2% 的组 $\Delta$ 改变、平均 $\Delta'/\Delta$ = 1.038、误差比 0.519； $s$ = 4 时 PPL 反弹到 12.36、21.2% 的组 $\Delta$ 改变、 $\Delta'/\Delta$ = 1.213。最优在 $s$ = 2：再大则非 salient 通道误差反超收益。
 
-> **口径注**（AWQ 两套 RTN 基线）：§4 开场引图 2 的「RTN 43.2 → 1% salient fp16 13.0」与本节表 2 的「s=1（RTN）23.54」在原文即不一致——图 2 caption 写 INT3-g128 RTN=43.2，表 1/2 同设置 RTN=23.54（表 1 act-1%=11.39）。两处各引出处（图 2 / 表 1/2）、不混算同一基线；本书引图 2 标「图 2 口径」、引表 2 标「表 2 口径」。差异来源原文未解释，读者对账时以各自出处为准。
+> **说明**（AWQ 两套 RTN 基线）：§4 开场引图 2 的「RTN 43.2 → 1% salient fp16 13.0」与本节表 2 的「s=1（RTN）23.54」在原文即不一致——图 2 caption 写 INT3-g128 RTN=43.2，表 1/2 同设置 RTN=23.54（表 1 act-1%=11.39）。两处各引出处（图 2 / 表 1/2）、不混算同一基线；本书引图 2 标「图 2 原文」、引表 2 标「表 2 原文」。差异来源原文未解释，读者核对时以各自出处为准。
 
 ### 4.3 grid search α
 
@@ -229,7 +229,7 @@ $$
 
 W8A8 把权重和激活都压到 INT8，权重好压、激活难压——激活 outlier 幅度可达正常值的 ~100×（[Xiao et al., 2022](../references.md)，arXiv:2211.10438，[A]）。per-channel 激活量化能保精度，却和 INT8 GEMM kernel 不兼容。怎么办？SmoothQuant 的答案：不在运行时做 per-channel 激活量化，而是离线把激活的量化难度**迁移**到权重上，让两者都变好压。
 
-三个分布事实（原文 §2）：(1) 少数激活通道幅度极大（大于 70）；(2) 同一通道跨 token 的方差小（outlier 通道持续地大）；(3) 原始权重分布平坦均匀。outlier 持续落在固定通道，所以可以离线统计、离线迁移。per-tensor INT8 下，通道 $i$ 的有效量化级数为 $2^{8} \cdot m_i / m$ （ $m_i$ = 通道 $i$ 最大幅度， $m$ = 整矩阵最大幅度）：outlier 把 $m$ 抬到 100、正常通道 $m_i$ = 1，有效级数只剩 256/100 ≈ 2.56（2-3 级），信息基本尽毁。per-channel 激活量化能救，但 INT8 GEMM 的 scale 只能沿外维（激活的 token 维、权重的输出通道维）施加、在内维（输入通道维）插不进低吞吐指令——所以 per-channel 激活量化硬件不可行（原文 §3、Fig 3；per-channel 保精度的模拟验证见表 1）。
+三个分布事实（原文 §2）：(1) 少数激活通道幅度极大（大于 70）；(2) 同一通道跨 token 的方差小（outlier 通道持续地大）；(3) 原始权重分布平坦均匀。outlier 持续落在固定通道，所以可以离线统计、离线迁移。per-tensor INT8 下，通道 $i$ 的有效量化级数为 $2^{8} \cdot m_i / m$ （ $m_i$ = 通道 $i$ 最大幅度， $m$ = 整矩阵最大幅度）：outlier 把 $m$ 抬到 100、正常通道 $m_i$ = 1，有效级数只剩 256/100 ≈ 2.56（2-3 级），信息基本尽毁。per-channel 激活量化能救，但 INT8 GEMM 的 scale 只能按外维（激活的 token 维、权重的输出通道维）施加、在内维（输入通道维）插不进低吞吐指令——所以 per-channel 激活量化硬件不可行（原文 §3、Fig 3；per-channel 保精度的模拟验证见表 1）。
 
 ### 5.1 迁移等价与 α 权衡
 
@@ -251,7 +251,9 @@ $$
 
 推论（ $\alpha$ = 0.5）：两者都等于几何平均 $\sqrt{m_{X,j} m_{W,j}}$ ——权重与激活在对应通道共享相同的最大幅度，量化难度均分。这正是原文「 $\alpha$ = 0.5 是 OPT/BLOOM 的 well-balanced point」的数学根据。 $\alpha \to 1$ 激活最大幅度 $\to 1$（全压平）、权重 $\to m_X m_W$（难度全归权重）； $\alpha \to 0$ 相反。
 
-全数字实例（教学 toy，outlier 通道 $m_X$ = 100、平坦权重 $m_W$ = 1，积 = 100）： $\alpha$ = 0.5 时 $s$ = 10，平滑激活最大 10、调整后权重最大 10（几何平均 $\sqrt{100}$ = 10，均分）； $\alpha$ = 0.75 时 $s$ = 100^{0.75} ≈ 31.6，激活最大 100^{0.25} ≈ 3.16、权重最大 100^{0.75} ≈ 31.6； $\alpha$ = 1 时激活最大 1、权重最大 100。有效量化级数账（另取正常通道 $m_X$ = 1、 $m_W$ = 1，与上方 outlier 通道对照）：迁移前 per-tensor max 被 outlier 抬到 100，正常通道 256 × 1/100 ≈ 2.56 级； $\alpha$ = 0.5 迁移后 outlier 通道激活 max 100 → 10、正常通道 $s$ = 1 故 max 仍 1，per-tensor max 降到 10，正常通道 256 × 1/10 = 25.6 级（10× 改善）； $\alpha$ = 1 才把激活全压平到 max 1、正常通道满级 256（难度全归权重）。注意「迁移后各通道激活 max 统一到 10」不成立：命题 4 给的是通道 max = $(m_X m_W)^{1-\alpha}$ ，正常通道积 1 → max 1、outlier 通道积 100 → max 10，两者不等——均分的是**同一通道内**权重与激活的难度，不是跨通道激活幅度。原文口径： $\alpha$ = 0.5 对 OPT/BLOOM 是 sweet spot（原文图 10 消融区间 0.4-0.6，过小激活难压、过大权重难压）；GLM-130B 激活 outlier 占比更高（~30%），取 $\alpha$ = 0.75 把更多难度迁给权重。SmoothQuant 使 OPT-175B / BLOOM-176B / GLM-130B / MT-NLG 530B 的 W8A8 保住精度，530B 单节点（8 GPU）serving、OPT-175B 用 FP16 一半的 GPU 数且更快。官方实现 mit-han-lab/smoothquant（论文摘要逐字自链）。
+全数字实例（教学 toy，outlier 通道 $m_X$ = 100、平坦权重 $m_W$ = 1，积 = 100）： $\alpha$ = 0.5 时 $s$ = 10，平滑激活最大 10、调整后权重最大 10（几何平均 $\sqrt{100}$ = 10，均分）； $\alpha$ = 0.75 时 $s$ = 100^{0.75} ≈ 31.6，激活最大 100^{0.25} ≈ 3.16、权重最大 100^{0.75} ≈ 31.6； $\alpha$ = 1 时激活最大 1、权重最大 100。
+
+有效量化级数计算（另取正常通道 $m_X$ = 1、 $m_W$ = 1，与上方 outlier 通道对照）：迁移前 per-tensor max 被 outlier 抬到 100，正常通道 256 × 1/100 ≈ 2.56 级； $\alpha$ = 0.5 迁移后 outlier 通道激活 max 100 → 10、正常通道 $s$ = 1 故 max 仍 1，per-tensor max 降到 10，正常通道 256 × 1/10 = 25.6 级（10× 改善）； $\alpha$ = 1 才把激活全压平到 max 1、正常通道满级 256（难度全归权重）。注意「迁移后各通道激活 max 统一到 10」不成立：命题 4 给的是通道 max = $(m_X m_W)^{1-\alpha}$ ，正常通道积 1 → max 1、outlier 通道积 100 → max 10，两者不等——均分的是**同一通道内**权重与激活的难度，不是跨通道激活幅度。原文： $\alpha$ = 0.5 对 OPT/BLOOM 是 sweet spot（原文图 10 消融区间 0.4-0.6，过小激活难压、过大权重难压）；GLM-130B 激活 outlier 占比更高（~30%），取 $\alpha$ = 0.75 把更多难度迁给权重。SmoothQuant 使 OPT-175B / BLOOM-176B / GLM-130B / MT-NLG 530B 的 W8A8 保住精度，530B 单节点（8 GPU）serving、OPT-175B 用 FP16 一半的 GPU 数且更快。官方实现 mit-han-lab/smoothquant（论文摘要逐字自链）。
 
 ```
 SmoothQuant 迁移（α=0.5，outlier 通道）
@@ -261,7 +263,7 @@ SmoothQuant 迁移（α=0.5，outlier 通道）
 全精度等价：(W diag(s))(diag(s)⁻¹ X) = WX；离线融合，运行时零额外 scaling
 ```
 
-> **提点**：AWQ 与 SmoothQuant 是同一个等价变换的两种用法——AWQ 的 $s = s_X^{\alpha}$ 放大 salient 权重通道以保护它（weight-only），SmoothQuant 的 $s_j = m_X^{\alpha}/m_W^{1-\alpha}$ 把激活 outlier 摊到权重（W8A8）。前者 $\alpha$ 调「保护多少 salient」，后者 $\alpha$ 调「难度迁多少给权重」；数学骨架都是命题 3，差别在 $s$ 的物理意图。
+> **说明**：AWQ 与 SmoothQuant 是同一个等价变换的两种用法——AWQ 的 $s = s_X^{\alpha}$ 放大 salient 权重通道以保护它（weight-only），SmoothQuant 的 $s_j = m_X^{\alpha}/m_W^{1-\alpha}$ 把激活 outlier 摊到权重（W8A8）。前者 $\alpha$ 调「保护多少 salient」，后者 $\alpha$ 调「难度迁多少给权重」；数学骨架都是命题 3，差别在 $s$ 的物理意图。
 
 ## 6. LLM.int8()：outlier 维 fp16 分解
 
@@ -283,21 +285,23 @@ $$
 C_{\mathrm{f16}} \approx \sum_{h \in O} X_{\mathrm{f16}}^{h} W_{\mathrm{f16}}^{h} + S_{\mathrm{f16}} \cdot \sum_{h \notin O} X_{\mathrm{i8}}^{h} W_{\mathrm{i8}}^{h} \qquad (17)
 $$
 
-符号表： $O$ = outlier 特征维集合（ $\vert O \vert \le 7$ 对 ≤13B 模型）；上标 $h$ = 第 $h$ 个特征维的子矩阵；两部分输出在 fp16 累加。最小代入（结构例， $n$ = 1 token、 $h$ = 2 特征、 $o$ = 1 输出）： $X=[20, 1]$ 、 $W=[0.5, 0.5]^{\top}$ ，特征 0 为 outlier（ $O=\lbrace 0\rbrace$ ）。真值 $C=20×0.5+1×0.5=10.5$ ；式 (17) 拆两部分——outlier 部 fp16 $20×0.5=10$ （精确）、normal 部 int8 $1×0.5=0.5$ （本例落格点），和 10.5 与真值一致。对照不隔离 outlier、整行 int8（行 absmax=20、 $\Delta$ =20/127≈0.157）：正常值 1 落格点 0.945（ $6×0.157$ ）、误差 0.055——outlier 抬高步长、正常值精度被牺牲；分解后 normal 部用自己的 absmax=1 归一，该误差消失。因 $\vert O \vert \le 7$ ，分解只多占 ~0.1% 内存，>99.9% 的值仍走 int8——BLOOM-176B 内存降 1.96×。LLM.int8() 在 125M 到 175B 全程保住 16-bit perplexity 与 zero-shot 精度，是唯一有良好 scaling 趋势的 8-bit 方法（普通 absmax / row-wise / zeropoint 在 6.7B 后崩坏）。
+符号表： $O$ = outlier 特征维集合（ $\vert O \vert \le 7$ 对 ≤13B 模型）；上标 $h$ = 第 $h$ 个特征维的子矩阵；两部分输出在 fp16 累加。最小代入（结构例， $n$ = 1 token、 $h$ = 2 特征、 $o$ = 1 输出）： $X=[20, 1]$ 、 $W=[0.5, 0.5]^{\top}$ ，特征 0 为 outlier（ $O=\lbrace 0\rbrace$ ）。真值 $C=20×0.5+1×0.5=10.5$ ；式 (17) 拆两部分——outlier 部 fp16 $20×0.5=10$ （精确）、normal 部 int8 $1×0.5=0.5$ （本例落格点），和 10.5 与真值一致。对照不隔离 outlier、整行 int8（行 absmax=20、 $\Delta$ =20/127≈0.157）：正常值 1 落格点 0.945（ $6×0.157$ ）、误差 0.055——outlier 抬高步长、正常值精度被牺牲；分解后 normal 部用自己的 absmax=1 归一，该误差消失。
+
+因 $\vert O \vert \le 7$ ，分解只多占 ~0.1% 内存，>99.9% 的值仍走 int8——BLOOM-176B 内存降 1.96×。LLM.int8() 在 125M 到 175B 全程保住 16-bit perplexity 与 zero-shot 精度，是唯一有良好 scaling 趋势的 8-bit 方法（普通 absmax / row-wise / zeropoint 在 6.7B 后崩坏）。
 
 与 SmoothQuant 的对照是理解 W8A8 两条路线的钥匙：LLM.int8() 用 mixed-precision 分解（outlier 留 fp16），精度稳但分解在硬件加速器上难高效实现；SmoothQuant 用等价迁移把 outlier 摊平、全矩阵统一 INT8，硬件友好（标准 INT8 GEMM）。前者保精度靠「隔离」，后者靠「摊平」——隔离要 mixed-precision kernel，摊平只要离线改权重。
 
-> **坑**：把 LLM.int8() 的「无退化」外推到 4 bit——触发条件：看到「175B 无性能退化」就以为低 bit 都无损；现象：忽略那是 8-bit（INT8）且 outlier 走 fp16 的口径；后果：误判 4 bit weight-only 也能无损。规避：LLM.int8() 的无损口径限定 8-bit + outlier fp16 分解；4 bit 的精度账归 GPTQ/AWQ（§3/§4），且依赖模型与任务（§8）。
+> **坑**：把 LLM.int8() 的「无退化」外推到 4 bit——触发条件：看到「175B 无性能退化」就以为低 bit 都无损；现象：忽略那是 8-bit（INT8）且 outlier 走 fp16 的设置；后果：误判 4 bit weight-only 也能无损。规避：LLM.int8() 的无损结论限定 8-bit + outlier fp16 分解；4 bit 的精度代价归 GPTQ/AWQ（§3/§4），且依赖模型与任务（§8）。
 
 ## 7. FP8 / FP4 部署：从 V3 blockwise 到 V4.1 MXFP4 expert
 
-V3 用 128×128 权重块 + fp32 scale，V4.1-Flash config 写的是 `weight_block_size` [32,32]、`scale_fmt` ue8m0、`expert_dtype` fp4（[W]）。粒度细了 16 倍、scale 从 4 字节变 1 字节、expert 从 FP8 变 FP4——这笔账怎么算？
+V3 用 128×128 权重块 + fp32 scale，V4.1-Flash config 写的是 `weight_block_size` [32,32]、`scale_fmt` ue8m0、`expert_dtype` fp4（[W]）。粒度细了 16 倍、scale 从 4 字节变 1 字节、expert 从 FP8 变 FP4——这个数怎么算？
 
-V3 的 FP8 方案 recap training 1.3 §6（不重推）：全 E4M3、激活 $1 \times 128$ tile / 权重 $128 \times 128$ 块、在线量化（ $s_g = \mathrm{absmax}/448$ ）、每 128 个元素把部分和提升到 CUDA Core fp32 累加（ $N_C$ = 128，对抗 Tensor Core ~14 bit 累加精度）、E5M6 例外、相对 BF16 基线 loss 偏差 <0.25%（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§3.3）。权重块 scale 开销 4/16384 ≈ 0.024%（training 1.3 §6.3）。
+V3 的 FP8 方案 training 1.3 §6 讲过（不重推）：全 E4M3、激活 $1 \times 128$ tile / 权重 $128 \times 128$ 块、在线量化（ $s_g = \mathrm{absmax}/448$ ）、每 128 个元素把部分和提升到 CUDA Core fp32 累加（ $N_C$ = 128，对抗 Tensor Core ~14 bit 累加精度）、E5M6 例外、相对 BF16 基线 loss 偏差 <0.25%（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§3.3）。权重块 scale 开销 4/16384 ≈ 0.024%（training 1.3 §6.3）。
 
-V4.1-Flash 把粒度推到 32×32 + ue8m0。字节账（式 (3)）：32×32 = 1024 个 FP8 元素（1024 字节）配 1 字节 ue8m0 scale，每元素 (1024+1)/1024 ≈ 1.00098 字节，scale 开销 1/1024 ≈ 0.098%——约是 V3 的 4 倍（块细 16 倍但 scale 从 4 字节缩到 1 字节，净 4 倍）。代价换收益：更细的块把 outlier 限制在更小范围，精度收益沿 training 1.3 §6 的 blockwise 论证；ue8m0 纯指数 scale 的乘除是精确指数加减，不引入额外量化误差，且对 Blackwell 硬件友好——DeepGEMM 在 SM100 用 packed UE8M0（4 个 pack 进一个 int），SM90 用 FP32 scale（repo README，归 3.3 走读）。
+V4.1-Flash 把粒度推到 32×32 + ue8m0。字节数（式 (3)）：32×32 = 1024 个 FP8 元素（1024 字节）配 1 字节 ue8m0 scale，每元素 (1024+1)/1024 ≈ 1.00098 字节，scale 开销 1/1024 ≈ 0.098%——约是 V3 的 4 倍（块细 16 倍但 scale 从 4 字节缩到 1 字节，净 4 倍）。代价换收益：更细的块把 outlier 限制在更小范围，精度收益按 training 1.3 §6 的 blockwise 论证；ue8m0 纯指数 scale 的乘除是精确指数加减，不引入额外量化误差，且对 Blackwell 硬件友好——DeepGEMM 在 SM100 用 packed UE8M0（4 个 pack 进一个 int），SM90 用 FP32 scale（repo README，3.3 展开）。
 
-expert 侧换 FP4。DeepInfer 生产披露（官方披露，doc 逐字，核实 2026-11-23，[DeepSeek-AI, DeepInfer doc](../references.md)，教学参照 + 官方实现）「Where is FP4 used?」标题下三条：主 KV per-16 e4m3「like NVFP4 but without the global scale」、indexer KV per-32 ue8m0 MXFP4、**MoE routed-expert weights per-32 ue8m0 MXFP4**。第三条与 config `expert_dtype` fp4 互证：routed expert 权重走 MXFP4（E2M1 元素 + per-32 E8M0 scale），每元素 0.53125 字节（式 (3)），对 FP8 权重再砍半。主 KV / indexer KV 的格式账已在 2.3 §4 交付（回链），本章只登记权重侧。
+expert 侧换 FP4。DeepInfer 生产披露（官方披露，doc 逐字，核实 2026-11-23，[DeepSeek-AI, DeepInfer doc](../references.md)，教学参照 + 官方实现）「Where is FP4 used?」标题下三条：主 KV per-16 e4m3「like NVFP4 but without the global scale」、indexer KV per-32 ue8m0 MXFP4、**MoE routed-expert weights per-32 ue8m0 MXFP4**。第三条与 config `expert_dtype` fp4 互证：routed expert 权重走 MXFP4（E2M1 元素 + per-32 E8M0 scale），每元素 0.53125 字节（式 (3)），对 FP8 权重再砍半。主 KV / indexer KV 每个元素占几字节已在 2.3 §4 算过，本章只算权重侧。
 
 | 维度 | V3 | V4.1-Flash | 出处 |
 | --- | --- | --- | --- |
@@ -308,30 +312,41 @@ expert 侧换 FP4。DeepInfer 生产披露（官方披露，doc 逐字，核实 
 | routed expert | FP8 | FP4（MXFP4 per-32 ue8m0） | config [W] + doc 官方披露 |
 | expert 每元素字节 | ≈1.00024 | 0.53125 | 式 (3) |
 
-对照读法：V4.1 非 expert 权重仍 FP8（字节数与 V3 几乎相同，差别在粒度与 scale 编码），真正的位宽下探在 expert——FP8 → FP4 砍半。这与 MoE 的结构一致：routed expert 占参数大头（V4.1 384 routed + 1 shared，1.2 §5），压 expert 收益最大；attention / 非 expert 部分对精度更敏感，保 FP8。模型侧形式化（为何 expert 可压更狠）归 models 维度（V4.1 待补），本章只引 config / doc 做 serving 字节账。量化 GEMM 与 fused MoE kernel 怎么消费这些格式（DeepGEMM fine-grained scaling / Marlin W4A16 / Mega MoE FP8×FP4）归 3.3，指令级归 gpu 6.2。
+对照读法：V4.1 非 expert 权重仍 FP8（字节数与 V3 几乎相同，差别在粒度与 scale 编码），真正的位宽下探在 expert——FP8 → FP4 砍半。这与 MoE 的结构一致：routed expert 占参数大头（V4.1 384 routed + 1 shared，1.2 §5），压 expert 收益最大；attention / 非 expert 部分对精度更敏感，保 FP8。模型侧形式化（为何 expert 可压更狠）归 models 维度，本章只引 config / doc 做 serving 字节计算。量化 GEMM 与 fused MoE kernel 怎么消费这些格式（DeepGEMM fine-grained scaling / Marlin W4A16 / Mega MoE FP8×FP4）归 3.3，指令级归 gpu 6.2。
 
-## 8. 质量评估口径：perplexity / task，没有普适「无损」
+## 8. 质量评估：perplexity / task，没有普适「无损」
 
 GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 上「无退化」——能不能据此说量化「无损」？不能。这些是**特定模型 × 特定位宽 × 特定粒度 × 特定任务**下的论文自报结果，不是普适定理。
 
-评估口径有两层。**perplexity**（语言建模，WikiText-2 / C4）是严格指标：对数似然的指数，量化误差直接抬高它。GPTQ 原文称 perplexity 是「very stringent accuracy metric」。**task benchmark**（zero-shot：LAMBADA / HellaSwag / PIQA / WinoGrande / MMLU 等）测下游能力：perplexity 接近不代表 task 精度保持，两者要分别报。SmoothQuant 对 GLM-130B 换用 MMLU / MNLI / QNLI / LAMBADA（因部分 benchmark 在其训练集里），正是 task 口径随模型变的例子。
+评估指标有两层。**perplexity**（语言建模，WikiText-2 / C4）是严格指标：对数似然的指数，量化误差直接抬高它。GPTQ 原文称 perplexity 是「very stringent accuracy metric」。**task benchmark**（zero-shot：LAMBADA / HellaSwag / PIQA / WinoGrande / MMLU 等）测下游能力：perplexity 接近不代表 task 精度保持，两者要分别报。SmoothQuant 对 GLM-130B 换用 MMLU / MNLI / QNLI / LAMBADA（因部分 benchmark 在其训练集里），正是 task 指标随模型变的例子。
 
-为什么没有普适无损：量化误差经层间传播累积，影响取决于模型规模、outlier 结构、位宽、粒度、校准集与任务。同一方法在不同模型上表现可以相反——GPTQ 4 bit 在 OPT-66B 追平全精度，但 3 bit RTN 崩坏（PPL 上千）；LLM.int8() 的「无退化」限定 8-bit + outlier fp16 分解，不外推到 4 bit（§6 坑注）；SmoothQuant 原文表 6/7 用「lossless W8A8」描述 LLaMA / Llama-2 / Falcon / Mistral / Mixtral 的特定设置，那是条件论断不是普适保证。本章口径：**不写普适「无损」**，所有收益数字标论文自报口径，端到端影响以 perplexity / task benchmark 实测为准。
+为什么没有普适无损：量化误差经层间传播累积，影响取决于模型规模、outlier 结构、位宽、粒度、校准集与任务。同一方法在不同模型上表现可以相反——GPTQ 4 bit 在 OPT-66B 追平全精度，但 3 bit RTN 崩坏（PPL 上千）；LLM.int8() 的「无退化」限定 8-bit + outlier fp16 分解，不外推到 4 bit（§6 坑注）；SmoothQuant 原文表 6/7 用「lossless W8A8」描述 LLaMA / Llama-2 / Falcon / Mistral / Mixtral 的特定设置，那是条件论断不是普适保证。所以本章不写普适「无损」：所有收益数字都标注论文自报的设置，端到端影响以 perplexity / task benchmark 实测为准。
 
-校准集是另一处口径。GPTQ 用 128 × 2048 token 的 C4 随机片段（generic text、不见任务数据，结果保持 zero-shot）；AWQ 用 Pile 小子集、只测逐通道平均幅度（对校准集依赖极小，防过拟合）；SmoothQuant 用校准样本离线统计 $\mathrm{absmax}$ 。校准集分布与部署分布的偏移会改变量化质量——AWQ 原文指出 GPTQ 的重建可能过拟合校准集、损失校准分布外的泛化能力（§3 提点）。所以「无损」还隐含「校准与部署同分布」的前提。
+校准集是另一个变量。GPTQ 用 128 × 2048 token 的 C4 随机片段（generic text、不见任务数据，结果保持 zero-shot）；AWQ 用 Pile 小子集、只测逐通道平均幅度（对校准集依赖极小，防过拟合）；SmoothQuant 用校准样本离线统计 $\mathrm{absmax}$ 。校准集分布与部署分布的偏移会改变量化质量——AWQ 原文指出 GPTQ 的重建可能过拟合校准集、损失校准分布外的泛化能力（§3 说明）。所以「无损」还隐含「校准与部署同分布」的前提。
 
 | 算法 | 路线 | 关键机制 | 论文自报质量锚 | 校准依赖 |
 | --- | --- | --- | --- | --- |
 | GPTQ | weight-only W4A16 | 二阶误差补偿 + Cholesky + act-order | OPT-66B 4bit PPL 9.55→9.34（追平 full） | 128×2048 C4，重建可能过拟合 |
-| AWQ | weight-only W4A16 | 激活感知逐通道缩放 + grid search α | OPT-6.7B INT3-g128 近 1% FP16（13.0，图 2 口径） | Pile 小子集，依赖极小 |
+| AWQ | weight-only W4A16 | 激活感知逐通道缩放 + grid search α | OPT-6.7B INT3-g128 近 1% FP16（13.0，图 2 原文） | Pile 小子集，依赖极小 |
 | SmoothQuant | W8A8 | outlier 迁移 α=0.5/0.75 | OPT-175B/BLOOM-176B/GLM-130B/530B 保精度 | 校准样本统计 absmax |
 | LLM.int8() | W8A8 + fp16 分解 | vector-wise + outlier 维隔离 | 125M-175B 保 16-bit PPL | 无需校准（运行时分解） |
 
 四算法的系统含义汇到一处：weight-only（GPTQ/AWQ）省权重读带宽、利好 memory-bound decode（§1），但 dequant 要融进 GEMM mainloop（W4A16 混合精度，kernel 归 3.3 Marlin）；W8A8（SmoothQuant/LLM.int8）权重激活同精度、dequant 可放 epilogue，标准 INT8 GEMM 即可，但 LLM.int8() 的 mixed-precision 分解硬件难高效。格式与算法的选择最终落到 3.3 的算子决策表（精度 × 硬件 × batch 形态）。
 
+本章只到算法与格式层，想继续深入的读者按下表跳转：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| 量化 GEMM 与 fused MoE kernel 怎么消费这些格式 | 3.3 |
+| 指令级实现 | gpu 6.2 |
+| KV 侧格式计算 | 2.3 §4 |
+| FP8 E4M3/E5M2 与 V3 blockwise | training 1.3 |
+| decode 带宽计算与算术强度 | 1.2 |
+| 模型侧形式化 | models |
+
 ## 总结
 
-| 论断 | 账 | 回指 |
+| 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | weight-only 量化砍权重读字节，decode 强度 $`\propto 1/\mathrm{bytes}_{\mathrm{param}}`$ | bf16→4bit 强度 ×4，带宽下界 ÷4 | §1、1.2 式 (4) |
 | 每元素字节 = (数据 + scale + zero-point)/块元素数；group 对称开销 $16/(gq)$ | INT4-g128 对称 3.125%、非对称 6.25% | 式 (3)(4)、§2 |
@@ -346,7 +361,7 @@ GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 
 
 ## 练习
 
-1.（计算 · [10]）格式字节账（脊柱 $W$ 4096×4096，bf16 = 32 MiB）：(a) INT4-g128 对称的每元素字节、scale 总字节、压缩比；(b) 非对称（加 fp16 zero-point）的压缩比；(c) MXFP4（per-32 E8M0）与 NVFP4（per-16 UE4M3 + FP32 global，global 按整矩阵 4 字节摊薄）的每元素字节与压缩比。校验：(a) 开销 = 16/(128×4) = 3.125%，与式 (4) 一致；(c) 块内口径与式 (3) 代入 $k$=32 / $k$=16 一致，且与 2.3 §4 的 MXFP4 0.53125 / NVFP4 0.5625 相同。
+1.（计算 · [10]）格式字节计算（基准层 $W$ 4096×4096，bf16 = 32 MiB）：(a) INT4-g128 对称的每元素字节、scale 总字节、压缩比；(b) 非对称（加 fp16 zero-point）的压缩比；(c) MXFP4（per-32 E8M0）与 NVFP4（per-16 UE4M3 + FP32 global，global 按整矩阵 4 字节摊薄）的每元素字节与压缩比。校验：(a) 开销 = 16/(128×4) = 3.125%，与式 (4) 一致；(c) 块内计算与式 (3) 代入 $k$=32 / $k$=16 一致，且与 2.3 §4 的 MXFP4 0.53125 / NVFP4 0.5625 相同。
 
 2.（推导 · [20]）重证命题 3（逐通道缩放等价，式 (9)），写出等式成立的充要条件（ $\mathrm{diag}(s)$ 可逆）；再构造一个量化打破等式的反例：取 $W=[0.4, 1.0]$ 、 $X=[10, 1]^{\top}$ 、per-tensor 对称 INT3（ $\Delta=\mathrm{absmax}(W)/4$ ），算 $WX$ 与 $Q(W)X$ ，验证两者不等；再取 $s=[2, 1]$ 算 $Q(W\mathrm{diag}(s))(\mathrm{diag}(s)^{-1}X)$ ，说明它也不等于 $WX$ 、且与 $Q(W)X$ 不同。校验：全精度 $WX=5$ ； $s=[2,1]$ 时 $Ws=[0.8,1.0]$ 组内 absmax 不变、 $\Delta'=\Delta$ （单元素组则 absmax 随 $s$ 变、量化恒精确，故反例须用多元素组）。
 
@@ -357,10 +372,10 @@ GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 
 ## 参考
 
 - [Frantar et al., 2022](../references.md)：GPTQ，arXiv:2210.17323，[A]（key: gptq）——OBS→OBQ→GPTQ 谱系、层重建目标式 (5)、Hessian $H=2XX^{\top}$、误差补偿式 (7)、逆 Hessian 降阶式 (8)、三步松弛（任意序 / lazy batch B=128 / Cholesky + dampening λ=1% 平均对角）、act-order / static-groups / true-sequential、OPT-66B 4bit PPL 9.55→9.34、175B 约 4 GPU 小时
-- [Lin et al., 2023](../references.md)：AWQ，arXiv:2306.00978，[A]（key: awq）——0.1%-1% salient 由激活幅度定、缩放等价式 (9)、误差比式 (11)、目标式 (12)、grid search $s=s_X^{\alpha}$（grid 20）+ weight clipping、group 128、INT4/INT3 weight-only、Pile 校准、OPT-6.7B INT3-g128 PPL 43.2→13.0（1% FP16，图 2 口径）、表 2 s=2 最优 11.92（表 2 口径，RTN 基线 23.54 与图 2 的 43.2 原文即不一致，见 §4.2 口径注）
+- [Lin et al., 2023](../references.md)：AWQ，arXiv:2306.00978，[A]（key: awq）——0.1%-1% salient 由激活幅度定、缩放等价式 (9)、误差比式 (11)、目标式 (12)、grid search $s=s_X^{\alpha}$（grid 20）+ weight clipping、group 128、INT4/INT3 weight-only、Pile 校准、OPT-6.7B INT3-g128 PPL 43.2→13.0（1% FP16，图 2 原文）、表 2 s=2 最优 11.92（表 2 原文，RTN 基线 23.54 与图 2 的 43.2 原文即不一致，见 §4.2 说明）
 - [Xiao et al., 2022](../references.md)：SmoothQuant，arXiv:2211.10438，[A]（key: smoothquant，官方 repo mit-han-lab/smoothquant）——W8A8、迁移等价式 (14)、s_j = absmax(X_j)^α / absmax(W_j)^(1-α) 式 (15)、α=0.5 OPT/BLOOM sweet spot（0.4-0.6）、GLM-130B α=0.75、有效量化级数 2^8 · m_i/m、530B 单节点、OPT-175B 半 GPU
 - [Dettmers et al., 2022](../references.md)：LLM.int8()，arXiv:2208.07339，[A]（key: llm-int8，repo TimDettmers/bitsandbytes）——vector-wise 量化式 (16) + mixed-precision 分解式 (17)、outlier 6.7B 相变（所有层 / 75% 序列维 / 幅度 20× / 150,000 outliers 集中 ≤6-7 维）、置零 outlier top-1 概率降 >20% / PPL 恶化 600-1000%、outlier 维数 ≤7 多占 ~0.1% 内存、BLOOM-176B 1.96×、125M-175B 保 16-bit
-- [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——§3.3 FP8 方案 recap training 1.3：全 E4M3、128×128 权重块 / 1×128 激活 tile、在线量化、 $N_C$ = 128 提升累加、loss 偏差小于 0.25%
+- [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——§3.3 FP8 方案见 training 1.3：全 E4M3、128×128 权重块 / 1×128 激活 tile、在线量化、 $N_C$ = 128 提升累加、loss 偏差小于 0.25%
 - [OCP, 2023](../references.md)：OCP Microscaling Formats (MX) Specification v1.0，[C]（key: ocp-mx，官方格式规范、开放标准、非闭源）——MXFP8/MXFP6/MXFP4/MXINT8 块 32 + E8M0 scale、MXFP4 元素 E2M1
 - [NVIDIA, cuBLAS / TensorRT-LLM 官方文档](../references.md)：NVFP4 格式，[C]（key: nvidia-nvfp4，开放文档、非闭源；blog 正文反爬，格式事实以官方文档为据）——E2M1 + per-16 UE4M3 + tensor-wide FP32 global、SM100、VEC16_UE4M3 + SCALAR_32F、KV cache nvfp4
 - [DeepSeek-AI, V4.1-Flash config](../references.md)：config.json（key: v41-flash-config，[W]，hf-mirror 传输核实，2026-11-23）——quant_method fp8 / activation_scheme dynamic / weight_block_size [32,32] / scale_fmt ue8m0 / expert_dtype fp4
