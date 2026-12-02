@@ -95,7 +95,9 @@ $$
 - **rand 支**： $u$ 与 $x_t$ 独立，同样只能靠上下文，地板同为 $H(x_t \mid \mathrm{ctx})$ ；
 - **keep 支**： $`x'_t = x_t`$ 即答案本身，地板 0。
 
-混合地板 = $0.9\thinspace H(x_t \mid \mathrm{ctx})$。这是**按分支可知情形算出的下界**：[MASK] 支的分支身份可以从输入确知，keep / rand 两支从显示 token 上却不可区分（§3.3 的后验分析）。真实地板略高于 $0.9\thinspace H$，但作为下界它已足够支撑后面的比较论证。
+混合地板 = $0.9\thinspace H(x_t \mid \mathrm{ctx})$。
+
+> **注意**：这个地板是**按分支可知情形算出的下界**：[MASK] 支的分支身份可以从输入确知，keep / rand 两支从显示 token 上却不可区分（§3.3 的后验分析）。真实地板略高于 $0.9\thinspace H$，但作为下界它已足够支撑后面的比较论证。
 
 结论：一个已达最优的模型，其 MLM 损失读数天然比「纯 mask」目标低约 10%。这个偏移与模型质量无关，是比较任何 MLM 系损失数字之前要先剥掉的常数（§8 会用到它）。
 
@@ -113,7 +115,7 @@ $$
 
 ### 3.4 信号密度
 
-$\mathbb{E}|S| / T = 0.15$：同一条序列一次前向，MLM 只在 15% 的位置上产出监督，CLM 是 100%——监督密度差约 6.7 倍。ELECTRA 的 RTD 目标正是从这一格出发：判别器逐位置二分类，每个位置都有信号。公式与样本效率论证在 3.2 展开。
+$\mathbb{E}|S| / T = 0.15$：同一条序列一次前向，MLM 只在 15% 的位置上产出监督，CLM 是 100%——监督密度差约 6.7 倍。ELECTRA 的 RTD 目标正是从监督密度这一项出发：判别器逐位置二分类，每个位置都有信号。公式与样本效率论证在 3.2 展开。
 
 ### 3.5 官方实现走读：create_pretraining_data.py
 
@@ -173,7 +175,9 @@ $$
 L_{\mathrm{GLM}} = - \mathbb{E}_{\pi}\left[ \sum_{i=1}^{m} \sum_{j=1}^{|s_{\pi(i)}|} \log q_\theta\big(s_{\pi(i),\thinspace j} \mid x^{c},\thinspace s_{\pi(\lt i)},\thinspace s_{\pi(i),\thinspace \lt j}\big) \right] \qquad (8)
 $$
 
-**符号**： $s_{i,\thinspace j}$ ：第 $i$ 条 span 的第 $j$ 个 token； $s_{\pi(\lt i)}$ ：排列 $\pi$ 下先于它的全部 span； $s_{\pi(i),\thinspace \lt j}$ ：本 span 内前 $j - 1$ 个 token。式 (8) 按论文原文为未归一形式（双重求和、不除 token 数）；本章式 (2)(4)(7) 的 $1/\cdot$ 因子是本书加的逐 token 归一约定，式 (1)(8) 保留原文形式——归一只改梯度尺度，不改最优解。
+**符号**： $s_{i,\thinspace j}$ ：第 $i$ 条 span 的第 $j$ 个 token； $s_{\pi(\lt i)}$ ：排列 $\pi$ 下先于它的全部 span； $s_{\pi(i),\thinspace \lt j}$ ：本 span 内前 $j - 1$ 个 token。
+
+> **说明**：式 (8) 按论文原文为未归一形式（双重求和、不除 token 数）；本章式 (2)(4)(7) 的 $1/\cdot$ 因子是本书加的逐 token 归一约定，式 (1)(8) 保留原文形式——归一只改梯度尺度，不改最优解。
 
 结构读法（对应 $M(\omega)$ 的分块）：Part A 内部双向（A-A 块全 0）。Part B 的每个位置能看见全部 Part A、排列序上先于本 span 的其他 span、以及本 span 内自己的左侧（span 内因果）；未来 span 不可见。 $\ell$ 只落 Part B。对 $\pi$ 取期望，使「先填哪个空」不构成偏置。mask 随每次抽样变化，是 $M(\omega)$ 依赖 $\omega$ 的实例。原文在同一机制上还定义了更长跨度的变体：整句级 span；文档级单 span，长度取原文的 50%–100%。它们把填空连续推向长文生成（同篇，[A]）。该文档级长 blank 变体在 GLM-130B 中记为 [gMASK] token（[Zeng et al., 2022](../references.md)，arXiv:2210.02414，[A]）。
 
@@ -363,7 +367,7 @@ $$
 | T5 span corruption | sentinel 序列 | enc 全 0 + dec 因果 | target | 104 | 能（对 $y \mid x'$ ） | T5 |
 | UL2 | 随 denoiser 模式 | 随模式 | 随模式 | 随模式 | 随模式 | UL2 |
 
-表内「代表」列的古今两格：MLM 行里 ModernBERT（[Warner et al., 2024](../references.md)，arXiv:2412.13663，[A]）把同一目标带进现代配方（RoPE、长上下文、local/global attention 交替），其架构走读在 3.2；GLM 行的谱系延续在 5.4。这张表是后续章节的接口：3.2 展开 MLM 行的 encoder 形态与不可生成证明，3.3 展开 CLM 行的 in-context 性质，4.x 的效率讨论全部在这个 $(C, M, \ell)$ 空间内定位。
+表内「代表」列还列着现代延续：MLM 行里 ModernBERT（[Warner et al., 2024](../references.md)，arXiv:2412.13663，[A]）把同一目标带进现代配方（RoPE、长上下文、local/global attention 交替），其架构走读在 3.2；GLM 行的谱系延续在 5.4。这张表是后续章节的接口：3.2 展开 MLM 行的 encoder 形态与不可生成证明，3.3 展开 CLM 行的 in-context 性质，4.x 的效率讨论全部在这个 $(C, M, \ell)$ 空间内定位。
 
 ## 8. Perplexity 跨 objective 不可比
 

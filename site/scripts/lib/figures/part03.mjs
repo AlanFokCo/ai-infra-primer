@@ -94,7 +94,7 @@ function fiveObjectives() {
     L.toks.forEach((_, i) => body.push(lsq(X0 + i * L.step + L.w / 2, y + 32, L.ell(i), li * 0.4 + i * 0.08)));
     if (L.divider) {
       const dx = X0 + (L.divider.after + 1) * L.step - 4;
-      body.push(`<line class="dia-edge dash" x1="${dx}" y1="${y - 4}" x2="${dx}" y2="${y + 44}"/>`);
+      body.push(`<line class="dia-edge dash" x1="${dx}" y1="${y + 2}" x2="${dx}" y2="${y + 44}"/>`);
       body.push(cap(X0, y - 8, L.divider.left, { size: 9 }));
       body.push(cap(dx + 6, y - 8, L.divider.right, { size: 9 }));
     }
@@ -142,8 +142,11 @@ function glm2dLayout() {
   body.push(bracket(X0 + STEP, X0 + 2 * STEP + W, 'span · 起点 1'));
   body.push(bracket(X0 + 4 * STEP, X0 + 4 * STEP + W, 'span · 起点 4'));
 
-  body.push(zone({ x: 62, y: 100, w: 296, h: 140, label: 'Part A · 双向 · p⁽²⁾≡0' }));
-  body.push(zone({ x: 366, y: 100, w: 286, h: 140, label: 'Part B · 乱序 span（π = 恒等）', tone: 'seal' }));
+  // zone 标签放分区底部空带（ℓ 行之下）：顶部带让给 x2/x3/x5 → [M] 的塌缩虚线边，互不穿字
+  body.push(zone({ x: 62, y: 100, w: 296, h: 148 }));
+  body.push(`<text class="dia-zone-label" x="78" y="242">${esc('Part A · 双向 · p⁽²⁾≡0')}</text>`);
+  body.push(zone({ x: 366, y: 100, w: 286, h: 148, tone: 'seal' }));
+  body.push(`<text class="dia-zone-label" x="382" y="242">${esc('Part B · 乱序 span（π = 恒等）')}</text>`);
 
   body.push(edge([cx(1), 74], [cx(1), 130], { dash: true, pulse: true, dur: 1.8, delay: 0, uid: UID, eid: E(), arrow: false }));
   body.push(edge([cx(2), 74], [cx(1) + 6, 130], { dash: true, pulse: true, dur: 1.8, delay: 0.2, uid: UID, eid: E(), arrow: false }));
@@ -287,7 +290,7 @@ function modernBertStack() {
 
   body.push(cap(28, 22, 'ModernBERT-base：22 层 local/global 交替 · unpad 入栈 · tied MLM head —— 形态不变（M≡0+MLM），零件全换', { size: 11, color: 'var(--ink-soft)' }));
 
-  const outH = node({ id: 'mlm', x: 200, y: 32, w: 320, h: 36, role: 'proj', title: 'MLM head · tied Emb', sub: 'vocab 50368 · 同形表征', mono: true, titleSize: 12 });
+  const outH = node({ id: 'mlm', x: 200, y: 32, w: 320, h: 36, role: 'proj', title: 'MLM head · tied Emb', sub: 'vocab 50368 · 表征形状不变', mono: true, titleSize: 12 });
   body.push(outH.svg);
   const inp = node({ id: 'inp', x: 200, y: 348, w: 320, h: 40, role: 'data', title: 'unpad 拼接 [ΣᵢTᵢ, 768]', sub: '边界 cu_seqlens · varlen', mono: true, titleSize: 12 });
   body.push(inp.svg);
@@ -311,8 +314,10 @@ function modernBertStack() {
     );
   });
 
-  body.push(`<line class="dia-edge strong" x1="120" y1="368" x2="120" y2="50"/>`);
-  body.push(easePulse('M 120 368 V 50', 0, 3.2));
+  // 前向 bus 顶/底加水平接头：unpad 卡左缘 → bus → MLM head 卡左缘（不再两端悬空）
+  body.push(`<path class="dia-edge strong" d="M 200 368 H 120 V 50 H 200"/>`);
+  body.push(arrowHead(200, 50, 1, 0));
+  body.push(easePulse('M 200 368 H 120 V 50 H 200', 0, 3.2));
   [93, 127, 161, 195, 265, 299, 333].forEach((y) => body.push(`<line class="dia-edge" x1="120" y1="${y}" x2="218" y2="${y}"/>`));
   body.push(cap(120, 396, '前向 ↑', { size: 9.5, anchor: 'middle' }));
 
@@ -356,7 +361,7 @@ function iclLayout() {
   body.push(cap(56, 176, 'prefill 一次付清 · s_K 的 KV cache 常驻会话', { size: 10, color: 'var(--ink)' }));
   body.push(cap(56, 196, '2·L·H_kv·d_head·|s_K|·b 字节（2.4 式 9，B=1）· 同一会话后续 query 复用同一份 cache', { mono: true, size: 9 }));
 
-  const yhat = node({ id: 'yhat', x: 536, y: 240, w: 120, h: 44, role: 'attn', title: 'ŷ = 正', sub: 'argmax / 采样', mono: true, titleSize: 13 });
+  const yhat = node({ id: 'yhat', x: 536, y: 240, w: 120, h: 44, role: 'attn', title: 'ŷ = 正', sub: 'argmax / 采样', mono: true, titleSize: 13, subSize: 9.5 });
   body.push(yhat.svg);
   body.push(edge([572, 144], [596, 236], { pulse: true, strong: true, dur: 1.8, delay: 0.4, uid: UID, eid: 0, arrow: false }));
   body.push(cap(596, 294, '模型续写位：ŷ ~ p_θ(· | s_K)', { mono: true, size: 9.5, anchor: 'middle' }));
@@ -397,11 +402,11 @@ function inductionLayout() {
       body.push(tok(140 + i * 74, 180, 64, 30, t, tone, 12, i === 5 ? 'sig-cell' : '', i === 5 ? '--i:1.6' : ''));
     }
   });
-  body.push(cap(246, 228, 'i', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(320, 228, 'i+1', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(468, 228, 't', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(542, 228, 't+1（预测）', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(320, 246, 'stream：我是 B + 前驱是 A', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(246, 236, 'i', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(320, 236, 'i+1', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(468, 236, 't', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(542, 236, 't+1（预测）', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(320, 250, 'stream：我是 B + 前驱是 A', { size: 8.5, anchor: 'middle' }));
 
   body.push(edge([468, 180], [468, 112], { pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: E(), arrow: false }));
   body.push(edge([320, 180], [320, 112], { pulse: true, dur: 1.2, delay: 0.2, uid: UID, eid: E(), arrow: false }));
@@ -416,7 +421,8 @@ function inductionLayout() {
   body.push(easePulse(lgPath, 1.4, 1.8));
 
   body.push(zone({ x: 40, y: 258, w: 660, h: 56, label: '第 1 层 · previous-token head' }));
-  const prevPath = 'M 246 210 C 246 302, 320 302, 320 210';
+  // 浅弧只走 token 底与下标标签之间的空带（y211..216），不再穿过 i / i+1 标签与 stream 注记
+  const prevPath = 'M 246 211 C 262 218, 304 218, 320 211';
   body.push(`<path class="dia-edge dash" d="${prevPath}"/>`);
   body.push(easePulse(prevPath, 0, 1.6));
   body.push(cap(352, 306, 'A⁽¹⁾_{j+1, j} ≈ 1：把前驱表征拷进当前 stream（式 6）', { size: 9 }));
@@ -472,7 +478,7 @@ function mlmBranches() {
   body.push(cap(36, 296, '已达最优的模型，MLM 读数天然比「纯 mask」目标低约 10%——比较数字前要先剥掉这个常数（与模型质量无关）', { size: 9.5, color: 'var(--ink-faint)' }));
 
   body.push(sealCallout(36, 310, 648, '[MASK] 在预训练输入占 12%，下游 fine-tuning 占 0 —— 80/10/10 用两支真实 token 把查询接口铺回真实分布'));
-  body.push(sealCallout(36, 342, 648, '监督密度：MLM 只有 15% 位置计损失，CLM 是 100%——差约 6.7×；ELECTRA 的 RTD 正是从这一格出发（3.2）'));
+  body.push(sealCallout(36, 342, 648, '监督密度：MLM 只有 15% 位置计损失，CLM 是 100%——差约 6.7×；ELECTRA 的 RTD 正是从监督密度这一项出发（3.2）'));
 
   return scene(720, 384, body, { label: 'MLM 出题流程：15% 选中位置，选中位按 80/10/10 三支腐蚀，加权地板 0.9H；[MASK] 输入率 12% 对下游 0，监督密度 15% 对 CLM 100%' }).svg();
 }
@@ -851,11 +857,11 @@ function taskSlice() {
   body.push(cap(36, 26, '任何条件建模任务 p(y|c) 都可写成序列续写：把 c 与 y 拼成 z = c ⊕ y，链式法则给出 CLM 联合分布的一个切片', { size: 11, color: 'var(--ink-soft)' }));
 
   // z = c ⊕ y 条
-  body.push(`<rect x="36" y="48" width="430" height="34" rx="8" fill="url(#${UID}-c)" stroke="#c6c0af" stroke-width="1.1"/>`);
-  body.push(cap(251, 70, 'c：任务规范 + 输入（instruction / 演示 / query）', { size: 10, anchor: 'middle', color: 'var(--ink)' }));
-  body.push(`<rect x="470" y="48" width="214" height="34" rx="8" fill="url(#${UID}-y)"/>`);
-  body.push(cap(577, 70, 'y：输出段', { size: 10.5, anchor: 'middle', color: 'var(--paper-raised)', weight: 650 }));
-  body.push(cap(468, 68, '⊕', { mono: true, size: 13, anchor: 'middle' }));
+  body.push(`<rect x="36" y="48" width="420" height="34" rx="8" fill="url(#${UID}-c)" stroke="#c6c0af" stroke-width="1.1"/>`);
+  body.push(cap(246, 70, 'c：任务规范 + 输入（instruction / 演示 / query）', { size: 10, anchor: 'middle', color: 'var(--ink)' }));
+  body.push(`<rect x="476" y="48" width="208" height="34" rx="8" fill="url(#${UID}-y)"/>`);
+  body.push(cap(580, 70, 'y：输出段', { size: 10.5, anchor: 'middle', color: 'var(--paper-raised)', weight: 650 }));
+  body.push(cap(466, 68, '⊕', { mono: true, size: 13, anchor: 'middle' }));
   body.push(cap(36, 100, '式 (1)：p(y|c) = ∏_t p(z_{|c|+t} | z_{<|c|+t}) —— 每个因子都是 CLM 前向在对应位置的 next-token 条件分布', { mono: true, size: 9.5, color: 'var(--ink-soft)' }));
   body.push(cap(36, 118, '对应三元组取值：x′ = z 原样、M 取 causal 下三角、ℓ 只在 y 区段为 1 —— 纯 CLM 的一个 loss mask 取值', { size: 9.5, color: 'var(--ink-faint)' }));
 
