@@ -1,14 +1,22 @@
 # 1.3 Tensor Core 与 MMA 微架构（Tensor Core and MMA Microarchitecture）
 
-> 一条指令做到 4096 个 FLOP，Tensor Core 的 16 倍吞吐并不需要 16 倍的寄存器端口。本章交付 MMA 指令几何（mma.sync m16n8k16 / wgmma m64nNk16 / tcgen05）、操作数来源与 FP32 累加器、三代数据流、格式支持矩阵，以及 MMA 吞吐推导（指令几何 FLOPs ÷ 每周期吞吐 = 稳态发射间隔）与操作数复用带宽计算 | 前置：1.1（式 (1)(2) 峰值反推、 $c_{\mathrm{BF16}} = 4096$、逐精度 clock）、1.2（命题 1 单发射、§3 寄存器带宽计算 512 B/warp FMA、式 (3) occupancy 上界、RF 256 KB）；下游 6.1（格式位布局计算回链本章指令几何）、5.2（GEMM 走读 MMA atom）、4.2（ldmatrix/swizzle）、4.4（TMA/cp.async）、1.4（wgmma 延迟实测与异步流水） | 锚点：PTX ISA MMA/wgmma/tcgen05 节（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、CUTLASS MMA atom（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
+> 一条指令做到 4096 个 FLOP，Tensor Core 的 16 倍吞吐并不需要 16 倍的寄存器端口。本章交付 MMA 指令几何（mma.sync m16n8k16 / wgmma m64nNk16 / tcgen05）、操作数来源与 FP32 累加器、三代数据流、格式支持矩阵，以及 MMA 吞吐推导（指令几何 FLOPs ÷ 每周期吞吐 = 稳态发射间隔）与操作数复用带宽计算 | 前置：1.1（式 (1)(2) 峰值反推、 $c_{\mathrm{BF16}} = 4096$、逐精度 clock）、1.2（命题 1 单发射、§3 寄存器带宽计算 512 B/warp FMA、式 (3) occupancy 上界、RF 256 KB）；下游 6.1（格式位布局计算回指本章指令几何）、5.2（GEMM 走读 MMA atom）、4.2（ldmatrix/swizzle）、4.4（TMA/cp.async）、1.4（wgmma 延迟实测与异步流水） | 锚点：PTX ISA MMA/wgmma/tcgen05 节（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、CUTLASS MMA atom（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
 
 ## 1. 一条指令 4096 个 FLOP：本章基准与两层纪律
 
-1.1 §3 留了一个待核对的基准：一条 mma.sync m16n8k16 含 $16 \times 8 \times 16 \times 2 = 4096$ 个 FLOP，按每 Tensor Core 每周期 1024 个 BF16 FLOP 折 4 个周期。这个「4 周期」是稳态吞吐还是单条延迟，两者差一个流水线填充，本章先分清。Tensor Core 每周期 1024 个 FLOP 由官方峰值反推而来，CUDA Core 一个 lane 每周期只有 2 个，差距靠操作数复用撑住。本章讲三件事：MMA 指令的几何与操作数路径长什么样、从指令几何怎么推出稳态吞吐并与芯片级峰值闭环、Tensor Core 相对 CUDA Core 的吞吐优势机制上靠什么撑住。
+1.1 §3 留了一个待核对的基准：一条 mma.sync m16n8k16 含 $16 \times 8 \times 16 \times 2 = 4096$ 个 FLOP，按每 Tensor Core 每周期 1024 个 BF16 FLOP 折 4 个周期。这个「4 周期」是稳态吞吐还是单条延迟，两者差一个流水线填充，本章先分清。
 
-**本章基准**（本章基准）：主基准 **H100 SXM，BF16 dense，TC-boost 1830 MHz**（按 1.1， $n_{\mathrm{SM}} = 132$、 $c_{\mathrm{BF16}} = 4096$ FLOPs/cycle/SM = 4 Tensor Core × 1024）；B200 第 5 代作对照（HGX B200 SKU，BF16 dense 2250 TFLOPS，按 1.1 §4）。指令几何一律用字面数 $m \times n \times k$（spec §4.3）；`m64nNk16` 里的 N 是 PTX 指令字面占位（ $N \in \lbrace 8, 16, \ldots, 256 \rbrace$，8 的倍数），**不是参数量 $N$**——本章凡 N 均指指令字面维。累加器精度基准：FP32 accumulate（指令语义层）。单位约定：片上存储 KB = 1024 B（TMEM 256 KB = 262144 B，式 (5)；RF 256 KB 同基准，按 1.2），带宽 GB/s 按 $10^{9}$ B/s（spec §4.3 混用注换算）。
+Tensor Core 每周期 1024 个 FLOP 由官方峰值反推而来，CUDA Core 一个 lane 每周期只有 2 个，差距靠操作数复用撑住。本章讲三件事：MMA 指令的几何与操作数路径长什么样、从指令几何怎么推出稳态吞吐并与芯片级峰值闭环、Tensor Core 相对 CUDA Core 的吞吐优势机制上靠什么撑住。
 
-**两层纪律**（1.3 ↔ 6.1，spec §4.2）：本章只交付**指令几何层**——指令形状、操作数来源、累加器位置、吞吐推导、格式「支持与否」。格式的**位布局计算**（sign/exponent/mantissa 表、动态范围、量化误差、逐格式吞吐倍数、MX 族与 NVFP4 的 scale 粒度）归 6.1，届时回链本章几何为起点。所以本章格式矩阵只标「哪代支持哪个格式」，不拆位布局；FP32 累加只标「指令语义如此」，不推「为什么必须 FP32」的精度计算（归 6.1）。代码 scope = 机制片段级（PTX 指令例证），CUTLASS MMA atom 的模块全量走读归 5.2。
+**本章基准**：主基准 **H100 SXM，BF16 dense，TC-boost 1830 MHz**（按 1.1， $n_{\mathrm{SM}} = 132$、 $c_{\mathrm{BF16}} = 4096$ FLOPs/cycle/SM = 4 Tensor Core × 1024）；B200 第 5 代作对照（HGX B200 SKU，BF16 dense 2250 TFLOPS，按 1.1 §4）。
+
+指令几何一律用字面数 $m \times n \times k$（本书符号约定 §4.3）；`m64nNk16` 里的 N 是 PTX 指令字面占位（ $N \in \lbrace 8, 16, \ldots, 256 \rbrace$，8 的倍数），**不是参数量 $N$**——本章凡 N 均指指令字面维。累加器精度基准：FP32 accumulate（指令语义层）。
+
+单位约定：片上存储 KB = 1024 B（TMEM 256 KB = 262144 B，式 (5)；RF 256 KB 同基准，按 1.2），带宽 GB/s 按 $10^{9}$ B/s（本书单位混用注 §4.3 换算）。
+
+**两层纪律**（1.3 ↔ 6.1 分工，本书约定 §4.2）：本章只交付**指令几何层**——指令形状、操作数来源、累加器位置、吞吐推导、格式「支持与否」。格式的**位布局计算**（sign/exponent/mantissa 表、动态范围、量化误差、逐格式吞吐倍数、MX 族与 NVFP4 的 scale 粒度）归 6.1，届时回指本章几何为起点。
+
+所以本章格式矩阵只标「哪代支持哪个格式」，不拆位布局；FP32 累加只标「指令语义如此」，不推「为什么必须 FP32」的精度计算（归 6.1）。代码 scope = 机制片段级（PTX 指令例证），CUTLASS MMA atom 的模块全量走读归 5.2。
 
 Tensor Core 代际与指令族（代际映射经一手核实；指令族 ↔ 架构按 PTX target ISA 注，V100/A100 列标反推）：
 
@@ -20,7 +28,9 @@ Tensor Core 代际与指令族（代际映射经一手核实；指令族 ↔ 架
 | 第 4 代 | H100 / Hopper（sm_90a） | wgmma.mma_async（warp-group） | 异步 warp-group + TMA + FP8 | [NVIDIA, Hopper whitepaper](../references.md) + PTX，[C] |
 | 第 5 代 | B200 / Blackwell（sm_100a） | tcgen05.mma（+ TMEM） | Tensor Memory + FP4/FP6 + 2-SM 协作 | [NVIDIA, Blackwell brief](../references.md) + PTX，[C] |
 
-**基准注**：V100/A100 两列的格式与指令族按 PTX mma 家族 target architecture（sm_70/sm_75/sm_80）反推，非逐代 whitepaper 一手（A100/V100 whitepaper 不在本波引用白名单）；Hopper/Blackwell 两列是官方规格披露（[C]）。第 2 代 Turing 非数据中心主线，本表按 spec 四代基准（V100/A100/H100/B200）列出、Turing 仅作代际编号衔接。B200 双 die 封装与 NV-HBI 见 1.1 §5（**NV-HBI 是 die↔die，NVLink-C2C 是 GB200 Grace↔Blackwell，勿混**——按 1.1 坑注）。
+**基准注**：V100/A100 两列的格式与指令族按 PTX mma 家族 target architecture（sm_70/sm_75/sm_80）反推，非逐代 whitepaper 一手（A100/V100 whitepaper 不在本书引用范围）；Hopper/Blackwell 两列是官方规格披露（[C]）。
+
+第 2 代 Turing 非数据中心主线，本表按本书四代基准（V100/A100/H100/B200）列出、Turing 仅作代际编号衔接。B200 双 die 封装与 NV-HBI 见 1.1 §5（**NV-HBI 是 die↔die，NVLink-C2C 是 GB200 Grace↔Blackwell，勿混**——按 1.1 坑注）。
 
 ## 2. mma.sync m16n8k16：warp 级同步指令与 fragment 布局
 
@@ -94,9 +104,9 @@ $$
 
 > **坑**：把实测延迟当稳态间隔。触发条件：拿 wgmma 128 cycles 延迟直接当发射间隔代式 (2) 反推吞吐；现象： $c_{\mathrm{SM}} = 262144/128 = 2048$ FLOPs/cycle，芯片级 BF16 算成 $132 \times 2048 \times 1.83 \times 10^{9} = 494.7$ TFLOPS，较官方 989.4 低估一半；规避：延迟（latency）与吞吐（throughput）是两个基准，稳态吞吐用几何反推（式 (2)）、延迟用实测 [B]，异步流水把两者解耦（§5）。
 
-sparse 一笔（实测值）：2:4 结构化稀疏让有效 FLOPs 翻倍（k 维压缩一半），但实测延迟 144 对 dense 128（+12.5%，metadata 路径开销），净加速 $2 \times 128/144 = 1.78$ 倍而非理论 2 倍。这是「稀疏峰值 = dense × 2」的 datasheet 基准（1.1 §6）与实测可用加速之间的差——datasheet 印的是理论几何翻倍，实测要扣 metadata 开销。
+稀疏的实测净加速：2:4 结构化稀疏让有效 FLOPs 翻倍（k 维压缩一半），但实测延迟 144 对 dense 128（+12.5%，metadata 路径开销），净加速 $2 \times 128/144 = 1.78$ 倍而非理论 2 倍。这是「稀疏峰值 = dense × 2」的 datasheet 基准（1.1 §6）与实测可用加速之间的差——datasheet 印的是理论几何翻倍，实测要扣 metadata 开销。
 
-Tensor Core vs CUDA Core 的 FLOPS 比（回链 1.1 §3，不重推）：每周期吞吐比 $c_{\mathrm{BF16}}/c_{\mathrm{FP32}} = 4096/256 = 16$ 倍；芯片级再叠 clock 比 $1830/1980 = 0.924$，合 $16 \times 0.924 = 14.8$ 倍（ $989.4/66.9 = 14.8$）。1.1 交付了这个比值的芯片级反推，本章 §4 回答它的**机制来源**：不是「lane 多 16 倍」这么简单，而是操作数复用让 16 倍 FLOPs 不需要 16 倍寄存器带宽。
+Tensor Core vs CUDA Core 的 FLOPS 比（回指 1.1 §3，不重推）：每周期吞吐比 $c_{\mathrm{BF16}}/c_{\mathrm{FP32}} = 4096/256 = 16$ 倍；芯片级再叠 clock 比 $1830/1980 = 0.924$，合 $16 \times 0.924 = 14.8$ 倍（ $989.4/66.9 = 14.8$）。1.1 交付了这个比值的芯片级反推，本章 §4 回答它的**机制来源**：不是「lane 多 16 倍」这么简单，而是操作数复用让 16 倍 FLOPs 不需要 16 倍寄存器带宽。
 
 ## 4. 操作数复用：16 倍 FLOPs 为什么不需要 16 倍寄存器端口
 
@@ -112,17 +122,27 @@ $$
 
 对比标量 warp FMA（1.2 式 (1)：512 B / 64 FLOPs）： $512/64 = 8$ B/FLOP。比值 $8/0.4375 = 18.3$——MMA 每 FLOP 的寄存器带宽需求只有标量 FMA 的约 1/18。机制：标量 FMA 每 2 个 FLOP 要读 3 个 operand（a、b、c 各一次），operand 不复用；MMA 把 A 的一行广播给 n 列、B 的一列广播给 m 行，1792 B 的寄存器读喂了 4096 个 FLOP。
 
-**命题 2**（MMA 流的寄存器 operand 需求不超过满 FMA 流）。在 H100 单发射基准下，每 processing block 持续发射 mma.sync m16n8k16（每 4 周期一条）的寄存器 operand 需求为 448 B/cycle，低于持续发射标量 FMA（每周期一条）的 512 B/cycle。**证明**（计数）：MMA 流每 4 周期读写 1792 B，折 $1792/4 = 448$ B/cycle；FMA 流每周期读写 512 B（1.2 式 (1)）。 $448 \lt 512$，故 MMA 流需求更低。全 SM 4 个 block：MMA 流 $4 \times 448 = 1792$ B/cycle，低于 1.2 式 (2) 的满 FMA 上界 2048 B/cycle。∎
+**命题 2**（MMA 流的寄存器 operand 需求不超过满 FMA 流）。在 H100 单发射基准下，每 processing block 持续发射 mma.sync m16n8k16（每 4 周期一条）的寄存器 operand 需求为 448 B/cycle，低于持续发射标量 FMA（每周期一条）的 512 B/cycle。
+
+**证明**（计数）：MMA 流每 4 周期读写 1792 B，折 $1792/4 = 448$ B/cycle；FMA 流每周期读写 512 B（1.2 式 (1)）。 $448 \lt 512$，故 MMA 流需求更低。全 SM 4 个 block：MMA 流 $4 \times 448 = 1792$ B/cycle，低于 1.2 式 (2) 的满 FMA 上界 2048 B/cycle。∎
 
 这条命题解释了 §3 的 16 倍比值为什么物理上可行：Tensor Core 的 16 倍 FLOPs 不仅不需要 16 倍寄存器端口，反而比满 FMA 流**更省** operand 带宽（448 对 512 B/cycle/block）。乘加阵列把 operand 读摊销到阵列内多次复用，寄存器堆端口预算（1.2 §3）因此撑得住。这是「Tensor Core 为什么快」的机制答案的一半；另一半是阵列本身的并行乘加单元数（闭源，不推定）。
 
-wgmma 把复用进一步推高：B（乃至 A）直接从 shared 经描述符喂 Tensor Core，**跳过寄存器中转**。wgmma m64n128k16（BF16，A/B 均 shared）的 shared 流量：A $64 \times 16 \times 2 = 2048$ B + B $16 \times 128 \times 2 = 4096$ B = 6144 B/指令，稳态 64 周期折 $6144/64 = 96$ B/cycle/SM。对比 shared 峰值 128 B/cycle/SM（1.2 §4，32 banks × 4 B），占 75%——**wgmma 的 shared operand 流恰好落在 shared 带宽预算内，留 25% 余量**。**基准注**：128 B/cycle 是 bank 几何峰值（32 banks × 4 B）；TC 描述符读与 LSU shared 访问的仲裁属闭源未披露，此处按两者共享同一预算的一阶上界检查。寄存器侧则只剩累加器读写（A/B 不进寄存器），每 FLOP 寄存器字节进一步降到约 0.25 B/FLOP（C 读 + D 写 = $2 \times 64 \times 128 \times 4 = 65536$ B / 262144 FLOPs）。这解释了 Hopper 为什么把 B 操作数路径从寄存器改到 shared 描述符：省寄存器、省 ldmatrix 指令、把 operand 带宽压力从寄存器堆转给 shared。
+wgmma 把复用进一步推高：B（乃至 A）直接从 shared 经描述符喂 Tensor Core，**跳过寄存器中转**。wgmma m64n128k16（BF16，A/B 均 shared）的 shared 流量：A $64 \times 16 \times 2 = 2048$ B + B $16 \times 128 \times 2 = 4096$ B = 6144 B/指令，稳态 64 周期折 $6144/64 = 96$ B/cycle/SM。
+
+对比 shared 峰值 128 B/cycle/SM（1.2 §4，32 banks × 4 B），占 75%——**wgmma 的 shared operand 流恰好落在 shared 带宽预算内，留 25% 余量**。
+
+**基准注**：128 B/cycle 是 bank 几何峰值（32 banks × 4 B）；TC 描述符读与 LSU shared 访问的仲裁属闭源未披露，此处按两者共享同一预算的一阶上界检查。寄存器侧则只剩累加器读写（A/B 不进寄存器），每 FLOP 寄存器字节进一步降到约 0.25 B/FLOP（C 读 + D 写 = $2 \times 64 \times 128 \times 4 = 65536$ B / 262144 FLOPs）。
+
+这解释了 Hopper 为什么把 B 操作数路径从寄存器改到 shared 描述符：省寄存器、省 ldmatrix 指令、把 operand 带宽压力从寄存器堆转给 shared。
 
 ## 5. wgmma：warp-group 异步语义
 
 mma.sync 是同步的——warp 发射后 stall 等结果（1.4 的 execution dependency）。Hopper 的 wgmma 改成异步，把 warp 从「干等结果」里解放出来。
 
-所谓 warp-group，是指 4 个连续 warp（128 线程）组成的协作单位，wgmma 由整个 warp-group 协同发射、协同持有累加器。PTX ISA 逐字（[NVIDIA, PTX ISA](../references.md)，[C]）：`wgmma.mma_async.m64nNk16`（ $N \in \lbrace 8, 16, \ldots, 256 \rbrace$）；TF32 为 `m64nNk8`，FP8/FP6/FP4 族为 `m64nNk32`（kind::f8f6f4）。操作数来源：**A 可来自寄存器或 shared 描述符，B 只能来自 shared 描述符**；累加器 D 在寄存器（FP32），摊到 warp-group 的 128 线程。
+所谓 warp-group，是指 4 个连续 warp（128 线程）组成的协作单位，wgmma 由整个 warp-group 协同发射、协同持有累加器。PTX ISA 逐字（[NVIDIA, PTX ISA](../references.md)，[C]）：`wgmma.mma_async.m64nNk16`（ $N \in \lbrace 8, 16, \ldots, 256 \rbrace$）；TF32 为 `m64nNk8`，FP8/FP6/FP4 族为 `m64nNk32`（kind::f8f6f4）。
+
+操作数来源：**A 可来自寄存器或 shared 描述符，B 只能来自 shared 描述符**；累加器 D 在寄存器（FP32），摊到 warp-group 的 128 线程。
 
 异步语义三件套（PTX wgmma 节，[C]）：
 
@@ -140,11 +160,15 @@ $$
 
 **符号**： $R_{\mathrm{acc}}$ = 累加器占用的每线程寄存器数（仅 D，不含 A 操作数与其他变量）。代入： $N = 128$ 得 64 regs/thread； $N = 256$ 得 128 regs/thread——后者已占每线程上限 255（1.2 Table 4）的一半。
 
-**命题 3**（wgmma 累加器寄存器压力 → occupancy 上界）。设一个 thread block 恰含一个 warp-group（128 线程， $w_b = 4$），累加器是寄存器占用的主项（理想化下界 $R_{\mathrm{th}} = R_{\mathrm{acc}} = N/2$， $S_{\mathrm{sh}} = 0$），则 1.2 式 (3) 的 register 约束给出 occupancy 上界随 N 反比下降。**证明留作练习 3**（计数 + 代入 1.2 式 (3)）。全数字落点： $N = 128$（ $R_{\mathrm{th}} = 64$）→ register 项 $\lfloor 65536/(64 \times 128) \rfloor = 8$ blocks， $W_{\mathrm{active}} = 32$， $\mathcal{O} = 0.5$； $N = 256$（ $R_{\mathrm{th}} = 128$）→ register 项 4 blocks， $W_{\mathrm{active}} = 16$， $\mathcal{O} = 0.25$。N 翻倍，occupancy 上界减半——与 1.2 案例 C1→C2 的 register-binding 模式同构。
+**命题 3**（wgmma 累加器寄存器压力 → occupancy 上界）。设一个 thread block 恰含一个 warp-group（128 线程， $w_b = 4$），累加器是寄存器占用的主项（理想化下界 $R_{\mathrm{th}} = R_{\mathrm{acc}} = N/2$， $S_{\mathrm{sh}} = 0$），则 1.2 式 (3) 的 register 约束给出 occupancy 上界随 N 反比下降。**证明留作练习 3**（计数 + 代入 1.2 式 (3)）。
+
+全数字落点： $N = 128$（ $R_{\mathrm{th}} = 64$）→ register 项 $\lfloor 65536/(64 \times 128) \rfloor = 8$ blocks， $W_{\mathrm{active}} = 32$， $\mathcal{O} = 0.5$； $N = 256$（ $R_{\mathrm{th}} = 128$）→ register 项 4 blocks， $W_{\mathrm{active}} = 16$， $\mathcal{O} = 0.25$。
+
+N 翻倍，occupancy 上界减半——与 1.2 案例 C1→C2 的 register-binding 模式同构。
 
 这条压力正是 Blackwell 把累加器搬出寄存器的动机（§6）：大 N 的 wgmma 累加器吃掉半个寄存器堆，逼低 occupancy；若累加器有专属存储，寄存器就能腾出来给更多 warp 或更高 ILP。
 
-> **提点**：异步 MMA 是「机制与策略分离」的又一例——硬件提供异步发射 + commit/wait 同步点（机制），具体重叠多少 CUDA Core 工作、几个 group 在飞由 kernel 调度（策略，FA3 的 warp specialization 归 6.3）。删掉这条类比，上文的异步语义与式 (4) 依然完整。
+> **提点**：异步 MMA 是「机制与策略分离」的又一例——硬件提供异步发射 + commit/wait 同步点（机制），具体重叠多少 CUDA Core 工作、几个 group 在飞由 kernel 调度（策略，FA3 的 warp specialization 归 6.3）。
 
 ## 6. tcgen05 与 Tensor Memory：累加器搬出寄存器
 
@@ -173,9 +197,11 @@ tcgen05（Blackwell，sm_100a）操作数路径
   对比 wgmma：累加器从 register 搬到 TMEM，寄存器腾出给 occupancy/ILP
 ```
 
-**2-SM 协作**（PTX `.cta_group::1` / `::2`，[C]）：`cta_group::2` 让两个相邻 SM 上的 CTA 协同执行一条 MMA——两个 SM 的 Tensor Core 一起算、各持一半累加器在自己的 TMEM，有效 M 维翻倍。这建立在 Hopper thread block cluster / DSMEM 的物理相邻 SM 分组之上（1.1 §2 提点、3.1 cluster 语义）。精确形状清单与单线程发射语义等细节非本书交付（scope 注：cta_group::1/::2 存在与 TMEM 几何已经 PTX 逐字核实；更细的 operand 选项与形状表按 PTX ISA tcgen05 节，本书不展开）。
+**2-SM 协作**（PTX `.cta_group::1` / `::2`，[C]）：`cta_group::2` 让两个相邻 SM 上的 CTA 协同执行一条 MMA——两个 SM 的 Tensor Core 一起算、各持一半累加器在自己的 TMEM，有效 M 维翻倍。这建立在 Hopper thread block cluster / DSMEM 的物理相邻 SM 分组之上（1.1 §2 提点、3.1 cluster 语义）。
 
-block scaling 一笔：`tcgen05.mma ... kind::mxf4nvf4` 支持 NVFP4 的块缩放（per-16 UE4M3 scale + global FP32），这是 Blackwell FP4 吞吐翻倍的指令基础。**NVFP4 非 OCP MX v1.0 格式**（MX 族 per-32 E8M0 scale）——位布局与 scale 粒度计算归 6.1（参 inference 3.2），本章只标指令族支持。FP4/FP6 的代际吞吐倍数（FP8 2×、FP4 4× vs BF16）同样归 6.1 逐格式计算。
+cta_group::1/::2 的存在与 TMEM 几何已经 PTX 逐字核实；更细的 operand 选项与形状表见 PTX ISA tcgen05 节，本书不展开。
+
+块缩放支持：`tcgen05.mma ... kind::mxf4nvf4` 支持 NVFP4 的块缩放（per-16 UE4M3 scale + global FP32），这是 Blackwell FP4 吞吐翻倍的指令基础。**NVFP4 非 OCP MX v1.0 格式**（MX 族 per-32 E8M0 scale）——位布局与 scale 粒度计算归 6.1（参 inference 3.2），本章只标指令族支持。FP4/FP6 的代际吞吐倍数（FP8 2×、FP4 4× vs BF16）同样归 6.1 逐格式计算。
 
 ## 7. 格式支持矩阵：哪代支持哪个格式
 
@@ -193,9 +219,15 @@ block scaling 一笔：`tcgen05.mma ... kind::mxf4nvf4` 支持 NVFP4 的块缩�
 | INT4 | — | ✓ | 未列 | 未列 | PTX sm_75/80 s4 / wp、brief 表未列 |
 | FP64（TC） | — | ✓ | ✓ | ✓ | PTX sm_80 f64 / wp 66.9 / brief |
 
-**基准注**（三层）：其一，H100 列取 whitepaper Table 3 逐精度峰值行（FP64 TC 66.9 / TF32 494.7 / BF16-FP16 989.4 / FP8 1978.9 / INT8 1979 TOPS，[C]）；B200 列取 brief Table 1 数据类型（FP64/FP32/TF32/FP16/BF16/FP8/INT8/FP6/FP4，[C]）+ datasheet FP4 9000 dense。其二，FP6/FP4 的 H100 △：wgmma `kind::f8f6f4` 名字即含 FP8/FP6/FP4 三族（PTX 逐字），但 Hopper 官方规格表只列 FP8 独立峰值、FP6/FP4 无独立加速吞吐披露；Blackwell 才把 FP4/FP6 列为独立格式并给峰值。其三，INT4 在 Hopper/Blackwell 官方表「未列」是披露基准陈述（表里没有），非硬件绝对断言；V100/A100 列按 PTX target arch 反推（非逐代 whitepaper 一手）。
+**基准注**（三层）：其一，H100 列取 whitepaper Table 3 逐精度峰值行（FP64 TC 66.9 / TF32 494.7 / BF16-FP16 989.4 / FP8 1978.9 / INT8 1979 TOPS，[C]）；B200 列取 brief Table 1 数据类型（FP64/FP32/TF32/FP16/BF16/FP8/INT8/FP6/FP4，[C]）+ datasheet FP4 9000 dense。
 
-**两层纪律回扣**：本章矩阵只回答「支持与否」（指令几何层）。每个格式的 sign/exponent/mantissa 位布局、动态范围、量化误差、逐格式吞吐倍数（FP8 = 2× BF16、FP4 = 4× BF16）、MX 族与 NVFP4 的 scale 粒度，全部归 6.1 格式计算——届时回链本章矩阵为硬件支持起点，增量是位布局与精度计算。定义章早于使用章：6.1 的格式 × 硬件交叉表以本章为指令侧来源。
+其二，FP6/FP4 的 H100 △：wgmma `kind::f8f6f4` 名字即含 FP8/FP6/FP4 三族（PTX 逐字），但 Hopper 官方规格表只列 FP8 独立峰值、FP6/FP4 无独立加速吞吐披露；Blackwell 才把 FP4/FP6 列为独立格式并给峰值。
+
+其三，INT4 在 Hopper/Blackwell 官方表「未列」是披露基准陈述（表里没有），非硬件绝对断言；V100/A100 列按 PTX target arch 反推（非逐代 whitepaper 一手）。
+
+**两层纪律回顾**：本章矩阵只回答「支持与否」（指令几何层）。每个格式的 sign/exponent/mantissa 位布局、动态范围、量化误差、逐格式吞吐倍数（FP8 = 2× BF16、FP4 = 4× BF16）、MX 族与 NVFP4 的 scale 粒度，全部归 6.1 格式计算——届时回指本章矩阵为硬件支持起点，增量是位布局与精度计算。
+
+6.1 的格式 × 硬件交叉表以本章为指令侧来源。
 
 ## 总结
 

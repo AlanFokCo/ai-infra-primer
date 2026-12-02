@@ -65,7 +65,7 @@ function chipHierarchy() {
   const chain = [
     ['die', 36, 150, 'GH100 full die', '144 SM · 814 mm² · 4N'],
     ['gpc', 216, 150, 'GPC ×8', '每 GPC 9 TPC = 18 SM'],
-    ['tpc', 396, 150, 'TPC（出货 ×66）', '2 SM + 共享纹理资源'],
+    ['tpc', 396, 150, 'TPC（出货 ×66）', 'full 72 / 出货 66 · 2 SM'],
     ['sm', 576, 108, 'SM ×132', 'block 驻留单位'],
   ].map(([id, x, w, title, sub]) => {
     const n = node({ id, x, y: 44, w, h: 52, role: id === 'sm' ? 'attn' : 'proj', title, sub, titleSize: 12.5, subSize: 9 });
@@ -83,7 +83,7 @@ function chipHierarchy() {
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 4; c++) {
       const k = r * 4 + c;
-      const n = node({ id: `g${k}`, x: 52 + c * 154, y: 150 + r * 60, w: 146, h: 50, role: 'plain', title: `GPC ${k}`, sub: 'TPC×9 · SM SM…', mono: true, titleSize: 11.5, subSize: 8.5 });
+      const n = node({ id: `g${k}`, x: 52 + c * 154, y: 150 + r * 60, w: 146, h: 50, role: 'plain', title: `GPC ${k}`, sub: '9 TPC · 18 SM', mono: true, titleSize: 11.5, subSize: 8.5 });
       nodes.push(n); body.push(n.svg);
     }
   }
@@ -110,7 +110,7 @@ function chipHierarchy() {
 }
 
 /* ============================================================
- * 1.1 §3（afterHeading）— 峰值三因子乘积 + 反推闭环 + clock 坑
+ * 1.1 §3（afterHeading）— 峰值三因子乘积 + 三路互证 + clock 坑
  * ============================================================ */
 function peakProduct() {
   const UID = 'g1m';
@@ -140,7 +140,7 @@ function peakProduct() {
   body.push(arrowHead(res.left[0], res.left[1], 1, 0));
   body.push(cap(600, 70, '×', { size: 12, anchor: 'middle', color: 'var(--ink-faint)' }));
 
-  // 反推闭环：披露值定标尺 → 反推值填微架构 → 单元计数交叉验证
+  // 三路互证：披露值定标尺 → 反推值填微架构 → 单元计数交叉验证
   body.push(cap(36, 132, '反过来读就是反推式（式 2）：c = F_peak ÷ (n_SM × f)。三条独立路径互证同一个数：', { size: 10 }));
   const rows = [
     ['峰值反推', '989.4e12 ÷ (132 × 1.83e9)', 'c_BF16 = 4096', 'b0'],
@@ -303,7 +303,7 @@ function smInternals() {
   body.push(cap(52, 316, 'SM 级共享', { size: 9, weight: '650' }));
 
   body.push(cap(52, 392, 'register file 合计：4×16384 = 65536 个 32-bit = 256 KB/SM（全 GPU 132×256 KB ≈ 33 MB）', { mono: true, size: 9.5 }));
-  body.push(cap(52, 410, '命题 1（单发射互证）：4 调度器 × 1 派发 × 32 lane = 128 FP32 results/cycle/SM（Fig 7 + BP Table 5 两路同值）', { size: 9.5 }));
+  body.push(cap(52, 410, '命题 1（单发射互证）：4 调度器 × 1 派发 × 32 lane = 128 FP32 results/cycle/SM（Fig 7 + Best Practices Table 5 两路同值）', { size: 9.5 }));
   body.push(cap(52, 428, '全数字链：128 × 2 FLOPs/FMA × 1.98 GHz × 132 SM = 66.9 TFLOPS —— 发射宽度错一倍，峰值就错一倍', { mono: true, size: 9.5 }));
   body.push(sealCallout(36, 438, 648, 26, ['坑：双发射是 Kepler 旧术语（每调度器 2 派发）；若成立吞吐应 256，与 Table 5 的 128 矛盾（133.8 对 66.9 TFLOPS）']));
 
@@ -428,7 +428,7 @@ function occupancyMin() {
     body.push(edge(c, mn, { nodes, pulse: true, strong: i === 2, dur: 1.4, delay: i * 0.25, uid: UID, eid: `m${i}` }));
     body.push(arrowHead(mn.left[0], mn.left[1], 1, 0));
   });
-  body.push(cap(296, 136, 'register 项最紧 → 它说了算', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(296, 116, 'register 项最紧 → 它说了算', { size: 9.5, color: 'var(--seal-deep)' }));
 
   const wa = node({ id: 'wa', x: 512, y: 96, w: 172, h: 52, role: 'proj', title: 'W_active = 4×8', sub: '= 32 warps（式 4）', mono: true, titleSize: 12.5, subSize: 9.5 });
   const oc = node({ id: 'oc', x: 512, y: 200, w: 172, h: 52, role: 'proj', title: 'O = 32/64 = 0.50', sub: 'occupancy 上界（式 5）', mono: true, titleSize: 12.5, subSize: 9.5 });
@@ -705,10 +705,10 @@ function pipelineTiming() {
     nodes.push(n); body.push(n.svg);
   }
   body.push(cap(X(5) + 30, 88, '…', { size: 12, anchor: 'middle' }));
-  body.push(cap(616, 88, '← 每周期发射 1 条（吞吐）', { size: 8.5 }));
+  body.push(cap(684, 88, '← 每周期发射 1 条（吞吐）', { size: 8.5, anchor: 'end' }));
 
   // 三条 FMA 流水线
-  const lanes = [['FMA0', 1, 106, '写回@4'], ['FMA1', 2, 146, '写回@5'], ['FMA2', 3, 186, '@6']];
+  const lanes = [['FMA0', 1, 106, '写回@4'], ['FMA1', 2, 146, '写回@5'], ['FMA2', 3, 186, '写回@6']];
   lanes.forEach(([name, start, y, wb], li) => {
     body.push(cap(140, y + 18, `${name} 流水线`, { mono: true, size: 10, anchor: 'end' }));
     for (let s = 0; s < 4; s++) {
@@ -871,7 +871,7 @@ function ilpTlp() {
     d += (d ? ' L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
   }
   body.push(`<path class="dia-edge strong" d="${d}" stroke="var(--seal)" stroke-opacity="0.6"/>`);
-  body.push(cap(ox + 56 * sx, oy - (52 / 56) * sy - 8, 'W × ILP = 52（藏住 HBM 的边界）', { size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(cap(ox + 56 * sx, oy - (52 / 56) * sy - 16, 'W × ILP = 52（藏住 HBM 的边界）', { size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
   // C1 / C2 点
   const pts = [['C1', 32, 2, '32×2=64 ≥ 52', false], ['C2', 16, 4, '16×4=64 ≥ 52', true]];
   pts.forEach(([lab, w, ilp, note, hot]) => {
@@ -946,7 +946,7 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '01-gpu-microarchitecture/01-chip-organization-and-generations',
     afterHeading: /^## 3\. /,
-    title: '峰值三因子乘积：132 × 4096 × 1.83 GHz = 989.4 TFLOPS（反推闭环）',
+    title: '峰值三因子乘积：132 × 4096 × 1.83 GHz = 989.4 TFLOPS（三路互证）',
     svg: peakProduct,
   },
   {
