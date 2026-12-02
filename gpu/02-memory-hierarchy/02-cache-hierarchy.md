@@ -1,26 +1,26 @@
 # 2.2 缓存层级（Cache Hierarchy）
 
-> 同一条 global load，为什么命中 L1 只要 40.7 个周期、一路 miss 到 HBM 却要 478.8 个周期？本章从这个问题出发，讲清缓存层级如何决定访存的延迟与有效带宽 | 前置：1.2（shared/L1 统一 256 KB 与 carveout）、1.4（延迟实测与 Little's law 并发）、2.1（HBM 带宽式 (1) 与 MC/通道结构） | 锚点：Hopper whitepaper Fig 6 / L2 prose（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide memory / l2-cache-control 子页（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 微基准实测）、Blackwell 微基准（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Nsight Compute memory chart（[NVIDIA, Nsight Compute](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 同一条 global load，命中 L1 只要 40.7 个周期，一路 miss 到 HBM 要等 478.8 个周期。本章讲清缓存层级如何决定访存的延迟与有效带宽 | 前置：1.2（shared/L1 统一 256 KB 与 carveout）、1.4（延迟实测与 Little's law 并发）、2.1（HBM 带宽式 (1) 与 MC/通道结构） | 锚点：Hopper whitepaper Fig 6 / L2 prose（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide memory / l2-cache-control 子页（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 微基准实测）、Blackwell 微基准（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Nsight Compute memory chart（[NVIDIA, Nsight Compute](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 命中哪一层，决定一条 load 等多久
 
-先做一个思想实验：让 SM 发出一条 global load，读一个整数。如果它恰好已在 L1 里，40.7 个周期后数据就回到寄存器；如果一路 miss 到 HBM，要等 478.8 个周期。同一条指令，延迟差 11.8 倍（H800 微基准实测，[Luo et al., 2024](../references.md)，arXiv:2402.13499，Table IV，[B]）。
+SM 发出一条 global load 读一个整数：数据已经在 L1 里，40.7 个周期后就回到寄存器；一路 miss 到 HBM，要等 478.8 个周期。同一条指令，延迟差 11.8 倍（H800 微基准实测，[Luo et al., 2024](../references.md)，arXiv:2402.13499，Table IV，[B]）。差别就像从手边的书架拿一本书，和下楼去仓库取同一本书：书是同一本，花的时间差一个数量级。
 
-为什么差这么多？因为硬件不知道哪个数据「重要」。它只是按层级往下找：L1 找不到去 L2，L2 找不到去 HBM，每往下走一层，延迟就跳一档。所以一条 load 的平均延迟，取决于你有多大概率在每一层「找到它」——这就是命中率加权。
+差距来自查找方式：硬件不知道哪个数据重要，只按层级往下找——L1 找不到去 L2，L2 找不到去 HBM，每往下走一层，延迟跳一档。一条 load 的平均延迟，因此取决于在每一层找到数据的概率：大多数时候在手边的 L1 就拿到，偶尔才跑远路去 HBM。把各层延迟按「在这层找到」的概率加权求和，就是平均延迟的算法，即命中率加权。
 
-本章回答三个问题：
+本章讲三件事：
 
-1. 平均延迟怎么从命中率算出来，上下界在哪？（§2）
-2. 32 B 的 sector 粒度让散乱访存的有效带宽掉多少？（§3）
-3. L2 分区、persistence、一致性模型各管什么，边界在哪？（§4–§7）
+1. 平均延迟如何从命中率算出，上下界在哪（§2）。
+2. 32 B 的 sector 粒度让散乱访存的有效带宽掉多少（§3）。
+3. L2 分区、persistence、一致性模型各管什么，边界在哪（§4–§7）。
 
 本章统一按 H100 SXM 计算，平台参数在 §2 列出；符号在首次用到时定义。
 
-> **说明**：文中的精确周期数（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准 [B]，沿用 1.4 的实测设定，不是 H100 官方规格。官方 Best Practices 对 global 访存只给定性描述「hundreds of clock cycles」（[NVIDIA, Best Practices](../references.md)，[C]）。
+> **说明**：文中的精确周期数（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准 [B]，与 1.4 的实测设定相同，不是 H100 官方规格。官方 Best Practices 对 global 访存只给定性描述「hundreds of clock cycles」（[NVIDIA, Best Practices](../references.md)，[C]）。
 
 ## 2. 一条 load 要走多远：层级路径与平均延迟
 
-一条 global load 从 SM 出发，最远要走到哪？本章的硬件平台是 H100 SXM：132 个 SM，每 SM 的 shared/L1 统一 256 KB（1.2 已介绍），L2 50 MB 分成两个分区；GB200（L2 126 MB）只作世代对比。
+一条 global load 从 SM 出发，最远走到 HBM。本章的硬件平台是 H100 SXM：132 个 SM，每 SM 的 shared/L1 统一 256 KB（1.2 已介绍），L2 50 MB 分成两个分区；GB200（L2 126 MB）只作世代对比。
 
 路径与各级延迟如下（延迟实测 [B]，容量官方 [C]）：
 
@@ -52,7 +52,7 @@ MC ×10（每控制器 512-bit，2.1 §5）──► HBM3 5 栈 × 16 ch
 
 > **注意**：表里的延迟都是全程 load-to-use——从指令发射到数据返回的总时间，不是层间增量。263 是 L2 命中的全程延迟，478.8 是 L2 miss 后到 HBM 的全程延迟；加权时用「全程延迟 × 命中概率」，不能把 263 与 478.8 相加。register 不列入：它的访问是执行管线内的 operand 读出（1.2 §3），不构成独立的 load 延迟。
 
-平均延迟怎么算？思路是把全部访问按命中层级分成三个互斥类，分别算出概率，再加权求和。分三步：
+平均延迟的算法：把全部访问按命中层级分成三个互斥类，分别算出概率，再加权求和。分三步：
 
 1. **分类**：一条 load 只有三种结局——L1 命中、L1 miss 但 L2 命中、两级都 miss。三类互斥，概率加起来是 1。
 2. **记号**：记 $h_1$ 为 L1 命中率， $h_2$ 为 L2 命中率（**条件于 L1 miss**）； $t_{\mathrm{L1}}$、 $t_{\mathrm{L2}}$、 $t_{\mathrm{HBM}}$ 为各层命中（或到达）的全程 load-to-use 延迟（cycles）。
@@ -66,7 +66,7 @@ $$
 
 **符号**： $t_{\mathrm{avg}}$ = 平均访存延迟（cycles）； $h_1$、 $h_2$、 $t_{\mathrm{L1}}$、 $t_{\mathrm{L2}}$、 $t_{\mathrm{HBM}}$ 如上定义。三个权重 $h_1$、 $(1-h_1) h_2$、 $(1-h_1)(1-h_2)$ 非负且和为 1——式 (1) 是三个延迟的凸组合。
 
-代入实测数字（ $t_{\mathrm{L1}} = 40.7$、 $t_{\mathrm{L2}} = 263.0$、 $t_{\mathrm{HBM}} = 478.8$，[B]）；折合 ns 按 1.83 GHz 计算——这是 TC-boost 1830 MHz 下 BF16 kernel 的频率，沿用 1.4 的设定：
+代入实测数字（ $t_{\mathrm{L1}} = 40.7$、 $t_{\mathrm{L2}} = 263.0$、 $t_{\mathrm{HBM}} = 478.8$，[B]）；折合 ns 按 1.83 GHz 计算——这是 TC-boost 1830 MHz 下 BF16 kernel 的频率，与 1.4 的设定相同：
 
 | $h_1$ | $h_2$ | $t_{\mathrm{avg}}$（cycles） | 折合 ns |
 | --- | --- | --- | --- |
@@ -87,17 +87,17 @@ $$
 
 完整证明留作练习 3。
 
-这个单调性值多少？ $h_1$ 从 0.5 提到 0.9（ $h_2$ 固定 0.5），平均延迟从 205.8 降到 73.7 cycles，降 64%——这是 tiling 的延迟侧收益：把 HBM 访问换成 shared/L1 访问（4.3）。带宽侧的收益在 §3：命中替代 miss、有用字节替代浪费的 sector，是同一件事的两面。
+单调性直接对应优化收益： $h_1$ 从 0.5 提到 0.9（ $h_2$ 固定 0.5），平均延迟从 205.8 降到 73.7 cycles，降 64%——这是 tiling 的延迟侧收益：把 HBM 访问换成 shared/L1 访问（4.3）。带宽侧的收益在 §3：命中替代 miss、有用字节替代浪费的 sector，是同一件事的两面。
 
-平均延迟还决定藏住它需要多少并发。1.4 用 Little's law（1.4 式 (1)）算过：按全 miss 的 478.8 cycles，每 SM 需要约 208 个 sector（52 条 warp load）在飞——那是 $h_1 = h_2 = 0$ 的最坏并发需求。本章的 $t_{\mathrm{avg}}$ 就是这笔并发计算的延迟输入：命中率越高，所需的在飞并发越少。
+平均延迟还决定需要多少并发才能把它藏住。1.4 用 Little's law（1.4 式 (1)）算过：按全 miss 的 478.8 cycles，每 SM 需要约 208 个 sector（52 条 warp load）在飞——那是 $h_1 = h_2 = 0$ 的最坏并发需求。本章的 $t_{\mathrm{avg}}$ 就是这笔并发计算的延迟输入：命中率越高，所需的在飞并发越少。
 
-命中还有带宽侧的收益。每笔 L1/L2 命中都省掉一次 HBM 访问：到达 HBM 的请求比例是 $(1-h_1)(1-h_2)$。代入 $h_1 = 0.8$、 $h_2 = 0.5$：只有 $0.2 \times 0.5 = 0.1$（10%）的请求到达 HBM——同样的总请求率下，HBM 带宽占用降到 1/10，省出的余量可喂更大的工作集或更高的请求率。
+命中还有带宽侧的收益。每笔 L1/L2 命中都省掉一次 HBM 访问：到达 HBM 的请求比例是 $(1-h_1)(1-h_2)$。代入 $h_1 = 0.8$、 $h_2 = 0.5$：只有 $0.2 \times 0.5 = 0.1$（10%）的请求到达 HBM——同样的总请求率下，HBM 带宽占用降到 1/10，省出的余量可用于更大的工作集或更高的请求率。
 
 所以命中率是延迟（式 (1)）与带宽（HBM 流量比例）的共同输入：tiling 把访问往上层搬，两边同时改善（4.3）。
 
-## 3. 缓存按什么粒度搬数据：128 B 的 line 与 32 B 的 sector
+## 3. 缓存搬数据的粒度：128 B 的 line 与 32 B 的 sector
 
-L1 命中一次，硬件到底搬多少数据？答案由两个粒度决定：cache line 与 sector。本节先讲清它们各管什么，再算散乱访存为此付出多少有效带宽。
+L1 命中一次，硬件搬多少数据由两个粒度决定：cache line 与 sector。本节先讲清它们各管什么，再算散乱访存为此损失多少有效带宽。
 
 > **说明**：缓存侧的物理结构 1.2 §4 已介绍——L1 data cache 与 shared memory 共用一块 256 KB SRAM，按 carveout 档位切分：{0, 8, 16, 32, 64, 100, 132, 164, 196, 228} KB。最大档 shared 228 KB、L1 剩 28 KB；每 block opt-in 上限 227 KB（1 KB 预留）。
 
@@ -113,7 +113,7 @@ coalesced warp load（32 线程 × 4 B 连续）：覆盖 4 个 sector，搬 128
 散乱 warp load（每线程隔 128 B）：触及 32 个 sector，搬 1024 B，只有 128 B 有用
 ```
 
-有效带宽怎么算？两步：
+有效带宽的计算分两步：
 
 1. **算流量**：数一条 warp load 触及的 distinct sector 数 $s$，下层流量 = 32 B × sector 数（1.4 的 $s_{\mathrm{warp}}$ 是 coalesced 特例，等于 4）。
 2. **算占比**：先算这条 load 的有用字节，它占流量的比例记为 $\eta$； $\mathrm{BW}$ 为 HBM 标称带宽（2.1 式 (1)）。有效带宽 = 标称带宽 × 有用字节占比。
@@ -141,13 +141,13 @@ $$
 
 > **坑**：把流量按 line 数或地址跨度算。触发条件：把流量算成「触及 line 数 × 128 B」或「地址跨度向上取整」；现象：散乱访存流量高估（每 line 只触及 1 个 sector 却按整条 128 B 计，高估 4×），coalescing 收益误判；规避：流量 = distinct sector 数 × 32 B（命题 2），line 只是 tag 粒度；完整 coalescing 判定见 4.1。
 
-## 4. 50 MB 的 L2 为什么不是一整块
+## 4. 50 MB 的 L2 分成两个分区
 
-分区不是纸面结构——它直接决定跨分区访问的延迟，以及你的工作集实际能用多少容量。
+分区不是纸面结构：它直接决定跨分区访问的延迟，以及工作集实际能用多少容量。
 
 证据在 whitepaper Fig 6 里：左右两个 L2 Cache 块、中间双向箭头（[NVIDIA, Hopper whitepaper](../references.md)，[C]）。微基准也逐字证实「In the GH100, the L2 cache is divided into two independent partitions」（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]），对照消费级 GB203 的单片 L2。
 
-为什么这么设计？whitepaper prose 逐字给出机制理由：「Using a partitioned crossbar structure, the L2 cache localizes and caches data for memory accesses from SMs in GPCs directly connected to the partition.」——每个分区优先服务直连 GPC 的 SM，把访问 localize，缩短 crossbar 路径。
+这样设计的原因，whitepaper prose 逐字给出：「Using a partitioned crossbar structure, the L2 cache localizes and caches data for memory accesses from SMs in GPCs directly connected to the partition.」——每个分区优先服务直连 GPC 的 SM：连线短、访问快；跨分区才走长路径。
 
 分区带来三个后果：
 
@@ -161,7 +161,7 @@ $$
 
 ## 5. 让热数据留在 L2：access policy window
 
-L2 默认驱逐不区分「马上还要用的数据」——流式访问会把热数据挤出去。能不能让热数据常驻 L2？CUDA 的办法是 access policy window：把一段地址标成 persisting，L2 为它留一块 set-aside 区域，热数据不被流式访问驱逐（[NVIDIA, CUDA Programming Guide](../references.md) l2-cache-control 子页，[C]）。
+L2 默认驱逐不区分「马上还要用的数据」，流式访问会把热数据挤出去。CUDA 提供 access policy window 让热数据常驻 L2：把一段地址标成 persisting，L2 为它留一块 set-aside 区域，热数据不被流式访问驱逐（[NVIDIA, CUDA Programming Guide](../references.md) l2-cache-control 子页，[C]）。
 
 机制三参数：
 
@@ -188,13 +188,13 @@ cudaStreamSetAttribute(stream, cudaStreamAttributeAccessPolicyWindow, &attr);
 - window 覆盖 20 MB 热数据、hitRatio 0.5 → 期望 persisting 足迹 $20 \times 0.5 = 10$ MB，装进 25 MB set-aside；hitRatio 提到 1.0 → 足迹 20 MB 仍装得下。
 - window 换成 40 MB → hitRatio 至多 $25/40 = 0.625$，才能让期望足迹不超 set-aside。
 
-这值多少？热数据留在 L2，本来要落到 HBM 的访问就变成 L2 命中——式 (1) 里 L2 命中的权重更大，平均延迟更低。但 set-aside 与正常区是零和切分：set-aside 越大正常区越小，与 shared/L1 carveout 同构（1.2 §4）。
+收益直接落在延迟上：热数据留在 L2，本来要落到 HBM 的访问变成 L2 命中——式 (1) 里 L2 命中的权重更大，平均延迟更低。代价是 set-aside 与正常区零和切分：set-aside 越大正常区越小，与 shared/L1 carveout 同构（1.2 §4）。
 
 > **注意**：persistence 是驱逐优先级 hint，不是驻留保证——硬件不承诺 window 数据永不驱逐。哪些数据值得标 persisting（KV cache 热页、embedding 表）是 serving/kernel 侧决策，在 inference 维度与 4.x 展开，本节只讲硬件机制与 API 语义。
 
-## 6. SM 0 写的数据，SM 1 能看到吗：一致性四层
+## 6. 一致性四层：谁能看到谁写的新值
 
-SM 0 写了一个 global 地址，SM 1 能读到新值吗？片内可以，但不是无条件的；跨 GPU 则没有硬件保证。一致性模型分四层：
+SM 0 写了一个 global 地址，SM 1 能否读到新值，取决于在哪一层：片内可以，但不是无条件的；跨 GPU 没有硬件保证。一致性模型分四层：
 
 - **L1 之间非一致**：L1 每 SM 私有（132 份），相互之间没有硬件一致性协议——SM 0 的 L1 缓存的旧值不会被 SM 1 的写自动失效。跨 SM 可见性由内存模型语义保证（fence/atomic，编程模型侧见 3.2）。
 - **L2 是全芯片一致点**：所有 SM 的 global 访问汇聚到 L2（两分区构成统一地址空间），「GPU 内部 L2 一致」说的就是这一层。
@@ -203,7 +203,7 @@ SM 0 写了一个 global 地址，SM 1 能读到新值吗？片内可以，但�
 
 > **注意**：NV-HBI 是 die-to-die 互连（1.1 §5 已介绍），勿与 NVLink-C2C 的 Grace↔Blackwell CPU-GPU 互连混淆；CPU-GPU 一致性见 7.1。
 
-为什么这样设计？算一下一致性流量：若 L1 跨 SM 一致，每次写都要失效其余 131 个 SM 的副本，一致性流量随 SM 数增长；把一致点放在 L2，L1 保持私有、快（40.7 cycles），跨 SM 可见性收敛到 L2 一层。
+这样设计的原因是一致性流量：若 L1 跨 SM 一致，每次写都要失效其余 131 个 SM 的副本，流量随 SM 数增长；把一致点放在 L2，L1 保持私有、快（40.7 cycles），跨 SM 可见性收敛到 L2 一层。
 
 > **坑**：SM 0 写 flag、SM 1 自旋读 flag——若读侧命中自己 L1 的旧值，又没有 fence/atomic 语义，自旋可能永远读不到新值。volatile/atomic 访问绕过 L1 旧值；语义见 3.2。
 
