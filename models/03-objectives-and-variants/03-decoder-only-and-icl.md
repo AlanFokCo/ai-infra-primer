@@ -1,6 +1,6 @@
 # 3.3 Decoder-only 与 In-Context Learning（Decoder-Only and In-Context Learning）
 
-> 本章回答两个问题。第一，为什么生成式语言模型收敛到 decoder-only 形态——把「自回归作为通用接口」拆成三条机制论证（任务空间、增量计算经济学、训练-推理一致性）。第二，为什么把示例写进 prompt 就能在不更新参数的情况下改变模型行为——建立 in-context learning 的形式化与三层理论解释（隐式梯度下降、induction heads、任务识别）。最后讲 Olsson et al. 的训练相变观测与 Pythia 公共复现底座 | 前置：1.1（自回归分解、CE、teacher forcing、祖先采样）、1.3（emergence 的测量学分析）、2.4（causal mask、KV cache 推导与账、prefill / decode）、3.1（objective 与 mask 的统一框架）、3.2（encoder 形态生成边界的完整证明）| 锚点：Pythia（16 模型 × 154 checkpoints）[A]、TransformerLens [A]、GPT-2 [W]；GPT-3 [B]、von Oswald [B]、Akyürek [B]、Dai [B]、Min [B]、Olsson（induction heads，transformer-circuits.pub）[B]
+> 本章回答两个问题。第一，为什么生成式语言模型收敛到 decoder-only 形态——把「自回归作为通用接口」拆成三条机制论证（任务空间、增量计算经济学、训练-推理一致性）。第二，为什么把示例写进 prompt 就能在不更新参数的情况下改变模型行为——建立 in-context learning 的形式化与三层理论解释（隐式梯度下降、induction heads、任务识别）。最后讲 Olsson et al. 的训练相变观测与 Pythia 公共复现底座 | 前置：1.1（自回归分解、CE、teacher forcing、祖先采样）、1.3（emergence 的测量学分析）、2.4（causal mask、KV cache 推导与计算、prefill / decode）、3.1（objective 与 mask 的统一框架）、3.2（encoder 形态生成边界的完整证明）| 锚点：Pythia（16 模型 × 154 checkpoints）[A]、TransformerLens [A]、GPT-2 [W]；GPT-3 [B]、von Oswald [B]、Akyürek [B]、Dai [B]、Min [B]、Olsson（induction heads，transformer-circuits.pub）[B]
 
 ## 1. 论证一（任务空间）：任何条件建模任务都可写成序列续写
 
@@ -22,37 +22,37 @@ $$
 | 适配新任务 | 梯度回路（fine-tune，权重改变） | 写 prompt（零梯度，权重不变） |
 | 条件结构 | head 参数化 | 序列拼接 |
 
-「接口是数据而不是参数」是 ICL 存在的前提。它的账由后两条论证结，能力边界由第 4–8 节结。序列化本身不损失信息，链式法则对任意顺序成立。但有一个实现级约束：序列化必须把输入放在输出之前，否则式 (1) 的每个条件因子里混入未知量，自回归采样无从起步。模板 $\tau$ 在演示与 query 间保持一致，则是让模型把前缀识别为「同一任务的实例列」的最低结构要求（第 7 节会看到，格式本身是演示信息构成的大头之一）。序列化不保证模型学会了利用这种结构，那是实证问题。
+「接口是数据而不是参数」是 ICL 存在的前提。它的成本由后两条论证算清，能力边界由第 4–8 节回答。序列化本身不损失信息，链式法则对任意顺序成立。但有一个实现级约束：序列化必须把输入放在输出之前，否则式 (1) 的每个条件因子里混入未知量，自回归采样无从起步。模板 $\tau$ 在演示与 query 间保持一致，则是让模型把前缀识别为「同一任务的实例列」的最低结构要求（第 7 节会看到，格式本身是演示信息构成的大头之一）。序列化不保证模型学会了利用这种结构，那是实证问题。
 
-本章没有统一数值口径：机制论证用玩具规模（线性回归、两层 attention-only），测量实例用 GPT-2 small，服务账用 8B 档模型——三处各随节声明。
+本章没有统一的数值设定：机制论证用玩具规模（线性回归、两层 attention-only），测量实例用 GPT-2 small，服务成本用 8B 档模型——三处各随节说明。
 
 ## 2. 论证二（增量计算经济学）：KV cache 只适配 causal
 
-2.4 已把账算完，此处只收银。可生成的判定是可见集条件（2.4 式 (4)）： $V(i) \subseteq \lbrace1, \ldots, i\rbrace$ 对每个位置成立；causal mask 是满足该条件的最大可见集——每个位置看见全部过去，一个 token 都不浪费。prefix-LM 是它的折中（前缀块内双向、续写区因果，2.4 §2 的对照表），MLM 的全 0 mask 处处违反（不能自回归生成的完整证明，含「多轮迭代采样不能绕过」的论证，在 3.2）。
+2.4 已把计算量算完，这里只取结论。可生成的判定是可见集条件（2.4 式 (4)）： $V(i) \subseteq \lbrace1, \ldots, i\rbrace$ 对每个位置成立；causal mask 是满足该条件的最大可见集——每个位置看见全部过去，一个 token 都不浪费。prefix-LM 是它的折中（前缀块内双向、续写区因果，2.4 §2 的对照表），MLM 的全 0 mask 处处违反（不能自回归生成的完整证明，含「多轮迭代采样不能绕过」的论证，在 3.2）。
 
-经济学含义分两层。其一，可缓存性与因果性是同一性质的两面（2.4 §4.2）。双向模型追加一个 token 会改变所有位置的 stream，下游全部重算，cache 无物可存。朴素逐 token 生成的总账是 $\approx NT^{2} + \frac{2}{3}LT^{3}d$（2.4 式 (5)），而 cache decode 是 $2NT + 2LT^{2}d$（2.4 式 (8)）：attention 项差约 $T/3$ 倍，满窗 $T$ = 131072 时约 $4.4 \times 10^{4}$ 倍。生成式服务的可行性挂在这条不等式上。其二，cache 的内存形态（2.4 式 (9)：每 token 每层 $2 H_{kv} d_{\mathrm{head}} b$ 字节、随 $T$ 线性增长）使「长 prompt + 短输出」型任务的成本可预测、可定价。ICL 恰好是这个形状： $K$ 个演示的 prefill 一次付清（compute-bound 的大 matmul，2.4 §6），同一会话的后续 query 复用同一份 cache。
+经济学含义分两层。其一，可缓存性与因果性是同一性质的两面（2.4 §4.2）。双向模型追加一个 token 会改变所有位置的 stream，下游全部重算，cache 无物可存。朴素逐 token 生成的总计算量是 $\approx NT^{2} + \frac{2}{3}LT^{3}d$（2.4 式 (5)），而 cache decode 是 $2NT + 2LT^{2}d$（2.4 式 (8)）：attention 项差约 $T/3$ 倍，满窗 $T$ = 131072 时约 $4.4 \times 10^{4}$ 倍。生成式服务的可行性挂在这条不等式上。其二，cache 的内存形态（2.4 式 (9)：每 token 每层 $2 H_{kv} d_{\mathrm{head}} b$ 字节、随 $T$ 线性增长）使「长 prompt + 短输出」型任务的成本可预测、可定价。ICL 恰好是这个形状： $K$ 个演示的 prefill 一次付清（compute-bound 的大 matmul，2.4 §6），同一会话的后续 query 复用同一份 cache。
 
-把三条论证连起来看，ICL 还是一次成本移位：任务适配的代价从「训练侧的一次性梯度回路」（fine-tune：额外数据、额外优化、产出新权重）搬到「推理侧的每请求 prefill」。两笔账的结构性差异（一次性训练成本对每请求前缀成本）在练习 1 展开；哪个划算取决于请求量与任务数量，但「存在推理侧选项」本身改变了适配的工程形态。
+把三条论证连起来看，ICL 还是一次成本移位：任务适配的代价从「训练侧的一次性梯度回路」（fine-tune：额外数据、额外优化、产出新权重）搬到「推理侧的每请求 prefill」。两项成本的结构性差异（一次性训练成本对每请求前缀成本）在练习 1 展开；哪个划算取决于请求量与任务数量，但「存在推理侧选项」本身改变了适配的工程形态。
 
 这条论证同时给出 ICL 的物理载体：参数不动时，前向过程中唯一的可写存储是 KV cache 与当前 token 的 residual stream。第 4 节形式化里「无参数更新」的全部信息量，就压在这两份随序列线性增长的激活里——第 5、6 节的两层机制解释，都是在这个载体上发生的。
 
-## 3. 论证三（训练-推理一致性）：一个前向，两处结账
+## 3. 论证三（训练-推理一致性）：训练与推理共用同一个前向
 
 2.4 §7 的命题：causal mask 下，teacher forcing 并行前向第 $t$ 位的 logits 与串行 decode 第 $t$ 步的 logits 是同一数学对象。推论：训练与推理共用同一参数化、同一前向、同一条件分布族——训练 loss 的每一项都是一次推理操作的精确对应物。两处对照把这条性质的位置摆清。先看 encoder 侧：MLM 的训练操作（双向上下文下填 mask 位）与任何可行的生成操作都不对应（3.2 给出证明），训练出来的条件分布族与生成需要的条件分布族不相交。再看 fine-tune 范式侧：任务适配要开第二个梯度回路、产出新权重，部署的前向与被训练的前向之间隔着一次参数迁移。decoder-only + ICL 的适配在推理侧完成，「服务的那个前向就是被训练的那个前向」逐字成立。
 
-一致性的边界也要写清：1.1 §4 登记的暴露偏差（exposure bias，训练时条件于真实前缀、推理时条件于模型自采前缀的分布失配）不在此处解决，归 training 维度；本节保证的是架构层的一致性，不是分布层。
+一致性的边界也要写清：1.1 §4 讲过的暴露偏差（exposure bias，训练时条件于真实前缀、推理时条件于模型自采前缀的分布失配）不在此处解决，归 training 维度；本节保证的是架构层的一致性，不是分布层。
 
-三条论证合起来给出 decoder-only 的位置：式 (1) 保证任务空间不缺，2.4 的账保证服务经济可行，一致性保证训练信号不打折地落在部署形态上。剩下的是能力问题：模型在前向中「用演示做了什么」——这是 ICL 形式化与三层理论解释要回答的。
+三条论证合起来给出 decoder-only 的位置：式 (1) 保证任务空间不缺，2.4 的计算保证服务经济可行，一致性保证训练信号不打折地落在部署形态上。剩下的是能力问题：模型在前向中「用演示做了什么」——这是 ICL 形式化与三层理论解释要回答的。
 
-## 4. ICL 形式化：演示 作为条件，参数不动
+## 4. ICL 形式化：演示作为条件，参数不动
 
-GPT-3 的定义性设置（[Brown et al., 2020](../references.md)，arXiv:2005.14165，[B]）：冻结模型 $\theta$ ，把 $K$ 个演示样例与 query 经模板 $\tau$ 序列化：
+把演示写进 prompt，就像考前给模型看几道例题：参数没有更新，但例题改变了它的作答行为。GPT-3 的定义性设置（[Brown et al., 2020](../references.md)，arXiv:2005.14165，[B]）：冻结模型 $\theta$ ，把 $K$ 个演示样例与 query 经模板 $\tau$ 序列化：
 
 $$
 s_K = \tau(x_1, y_1) \oplus \tau(x_2, y_2) \oplus \cdots \oplus \tau(x_K, y_K) \oplus \tau(x_q) \qquad (2)
 $$
 
-**符号**： $(x_i, y_i)$ ：第 $i$ 个演示的输入-标签对； $\tau$ ：把一对样本渲染成文本的模板（含字段名与分隔符）； $x_q$ ：查询输入； $s_K$ ：完整 prompt。预测 $\hat{y} \sim p_\theta(\cdot \mid s_K)$（argmax 或采样，1.1 §7-8 的口径）。 $K = 0$ 为 zero-shot（ $\tau(x_q)$ 前只有任务描述）、 $K = 1$ 为 one-shot、 $K \ge 2$ 为 few-shot。
+**符号**： $(x_i, y_i)$ ：第 $i$ 个演示的输入-标签对； $\tau$ ：把一对样本渲染成文本的模板（含字段名与分隔符）； $x_q$ ：查询输入； $s_K$ ：完整 prompt。预测 $\hat{y} \sim p_\theta(\cdot \mid s_K)$（argmax 或采样，见 1.1 §7-8）。 $K = 0$ 为 zero-shot（ $\tau(x_q)$ 前只有任务描述）、 $K = 1$ 为 one-shot、 $K \ge 2$ 为 few-shot。
 
 ```
 s_K 的布局（K = 2，情感分类例）：
@@ -154,20 +154,22 @@ Min et al.（arXiv:2202.12837，[B]）的 ablation 直接拆演示的信息构�
 
 ## 8. 训练相变与 Pythia 底座
 
-Olsson et al. 的第二组结果是动力学而非结构：沿训练步数看，few-shot ICL 分数的提升集中在一个窄窗口内（相变状），且该窗口与 induction head 的 induction score 起跳窗口重合；窗口位置在不同规模模型之间按已见 token 数刻度大致对齐。这把「ICL 从哪来」从功能描述推进到一个机制事件：某个电路在训练中成形，功能随之上线——解释层 (b) 由此接上训练轴。
+Olsson et al. 的第二组结果是动力学而非结构：按训练步数看，few-shot ICL 分数的提升集中在一个窄窗口内（相变状），且该窗口与 induction head 的 induction score 起跳窗口重合；窗口位置在不同规模模型之间按已见 token 数刻度大致对齐。这把「ICL 从哪来」从功能描述推进到一个机制事件：某个电路在训练中成形，功能随之上线——解释层 (b) 由此接上训练过程。
 
-在公共底座上重做这类分析的标准仪器是 Pythia（[Biderman et al., 2023](../references.md)，arXiv:2304.01373，[A]）：16 个模型（70M–12B）、每模型 154 个公开 checkpoints、数据与数据顺序完全一致（1.3 §7 已把它作为 emergence 测量学的对照底座引入）。154 个训练轴采样点，正是分辨「平滑提升」与「相变跳变」所需的密度。两轴的判别标准不同：1.3 §7 说明规模轴上报告的涌现大多是 metric artifact；训练轴相变的证据结构更强——分数跳变有 induction score 的同步起跳作机制侧旁证，不只是 metric 形状。结论不可互相挪用。
+在公共底座上重做这类分析的标准仪器是 Pythia（[Biderman et al., 2023](../references.md)，arXiv:2304.01373，[A]）：16 个模型（70M–12B）、每模型 154 个公开 checkpoints、数据与数据顺序完全一致（1.3 §7 已把它作为 emergence 测量学的对照底座引入）。154 个训练过程采样点，正是分辨「平滑提升」与「相变跳变」所需的密度。两个方向的判别标准不同：1.3 §7 说明模型规模维度上报告的涌现大多是 metric artifact；训练步数上的相变证据更强——分数跳变有 induction score 的同步起跳作机制侧旁证，不只是 metric 形状。结论不可互相挪用。
 
 ## 9. 诚实标注：ICL 理论是开放领域
 
 - (a) 的逐项等价只在无 softmax、构造初始化、线性演示任务下精确成立；向 softmax / 深层 / 非线性任务的推广靠识别实验与类比（Akyürek、Dai），证据强度逐级递减。
 - (b) 解释了复制类 ICL 的电路；语义映射类任务是否由 induction-head 族电路承载，没有同等级的证据；「induction head 是全部 ICL 的必要条件」这一强度的因果断言只在小模型消融上得到过支持。
 - (c) 的「演示不教映射」结论随任务族翻转（第 7 节末）。三层解释是互补刻画，不是互斥终论。
-- 测量学警告贯穿全场：few-shot 曲线的跳变仍部分受 metric 形状支配（1.3 §7）；ICL 的能力结论应先过 metric 审查，再过机制审查。
+- 测量学警告贯穿始终：few-shot 曲线的跳变仍部分受 metric 形状支配（1.3 §7）；ICL 的能力结论应先过 metric 审查，再过机制审查。
 
-三层共同锁死的只有一件事（第 2 节）：参数不动时，信息只能经 token 序列进入、只能住在激活里。任何合格的 ICL 理论都必须把「学习」完整压进 KV cache 与 residual stream——这是后续章节继续推进的共同地基（4.7 的电路工具箱、training 维度的涌现讨论）。
+三层共同确定的只有一件事（第 2 节）：参数不动时，信息只能经 token 序列进入、只能住在激活里。任何合格的 ICL 理论都必须把「学习」完整压进 KV cache 与 residual stream——这是后续章节继续推进的共同地基（4.7 的电路工具箱、training 维度的涌现讨论）。
 
 ## 总结
+
+本章的心智模型：decoder-only 的收敛不是架构偏好，而是三条机制的合力——任务空间能被序列续写覆盖、增量计算只在 causal mask 下经济、训练与推理共用同一个前向。ICL 的「学习」不发生在权重里，而发生在激活里：信息只经 token 进入，只住在 KV cache 与 residual stream 中。三层解释各刻画一个侧面，共同约束就是这个物理载体。
 
 | 内容 | 公式 / 出处 | 要点 |
 | --- | --- | --- |
@@ -178,14 +180,29 @@ Olsson et al. 的第二组结果是动力学而非结构：沿训练步数看，
 | 隐式 GD | 式 (3)(4)；ridge 式 (5) | von Oswald 构造（精确、线性核）/ Akyürek 识别 / Dai 类比——三级证据 |
 | induction heads | 式 (6) previous-token；式 (7) 组合双线性型 | prefix matching + copying；induction score 可测（随机重复序列协议） |
 | 任务识别 | 第 7 节：Min et al. ablation 表 | 映射 ≠ 演示信息的大头；结论随任务新颖度翻转 |
-| 训练相变 | 第 8 节：Olsson et al.（相变观测，[B]）+ Pythia 154 checkpoints（公共底座，[A]） | few-shot 分数与 induction score 同步起跳；训练轴证据强于规模轴 |
+| 训练相变 | 第 8 节：Olsson et al.（相变观测，[B]）+ Pythia 154 checkpoints（公共底座，[A]） | few-shot 分数与 induction score 同步起跳；训练步数证据强于模型规模 |
 | 开放领域 | 第 9 节 | 三层互补不互斥；共同约束 = 信息只住在激活里 |
+
+想深入的方向：
+
+| 方向 | 章节 |
+| --- | --- |
+| objective 与 mask 的统一框架 | 3.1 |
+| encoder 生成边界的完整证明 | 3.2 |
+| KV cache 推导与 prefill/decode | 2.4 |
+| emergence 的测量学分析 | 1.3 |
+| IOI 完整电路分析 | 4.7 |
+| sparse attention 的效率讨论 | 4.2 |
+| hybrid 架构的分工 | 4.4 |
 
 ## 练习
 
-1.（计算 · [20]）ICL 的服务账：Llama-3.1-8B 口径（ $L = 32$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、bf16），每条演示 64 token、query 32 token， $K \in \lbrace0, 1, 4, 16, 64\rbrace$ ：(a) 用 2.4 式 (9) 算各 $K$ 下 prompt 的 KV cache 字节数与每多一条演示的边际字节；(b) 用 2.4 式 (8) 估算各 $K$ 的 prefill FLOPs；(c) 对照「把任务 fine-tune 进权重」的方案，指出两笔账的结构性差异（一次性训练成本对每请求 prefill 成本），说明各适用于什么请求量与任务数量的组合。先写出 cache 字节数随演示条数的增长斜率预测，再逐档计算。校验：零演示档的 cache 只含 query 的 32 token；相邻档的字节差恒定（线性口径）。
+1.（计算 · [20]）ICL 的服务成本计算：Llama-3.1-8B 字段（ $L = 32$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、bf16），每条演示 64 token、query 32 token， $K \in \lbrace0, 1, 4, 16, 64\rbrace$ ：(a) 用 2.4 式 (9) 算各 $K$ 下 prompt 的 KV cache 字节数与每多一条演示的边际字节；(b) 用 2.4 式 (8) 估算各 $K$ 的 prefill FLOPs；(c) 对照「把任务 fine-tune 进权重」的方案，指出两项成本的结构性差异（一次性训练成本对每请求 prefill 成本），说明各适用于什么请求量与任务数量的组合。先写出 cache 字节数随演示条数的增长斜率预测，再逐档计算。校验：零演示档的 cache 只含 query 的 32 token；相邻档的字节差恒定（线性关系）。
+
 2.（推导 · [30]）补全第 5 节 $W_0 \neq 0$ 的构造：给出嵌入 $z_i$ 与 $W_K, W_Q, W_V$ 的分块矩阵形式，使一层 linear attention 的 query 行输出 $\left( W_0 - \eta \nabla_W \mathcal{L} \right) x_q$ 。再把 $o_t = \sum_s v_s \langle k_s, q_t \rangle$ 换回 softmax attention，指出式 (4) 的逐项相等在哪一步断裂、断裂项的形式是什么。本题即第 5 节构造性命题的一般情形。
-3.（代码 · [30]）用 TransformerLens 加载 GPT-2 small：取 50 个随机 token 重复两遍组成序列，对每个 head 计算 induction score（attention pattern 在「偏移重复起点 +1」目标位上的平均 mass），列出得分最高的 5 个 head；对其中最强者再测 prefix-matching score 与 copying score，验证式 (6)(7) 预测的 QK / OV 分工。先预测最强 head 的大致层位再跑。校验：prefix-matching 与 copying 两个 score 的最高分应落在同一个 head 上（QK/OV 分工的预测）。（教学练习，测量口径以 TransformerLens 文档为准。）
+
+3.（代码 · [30]）用 TransformerLens 加载 GPT-2 small：取 50 个随机 token 重复两遍组成序列，对每个 head 计算 induction score（attention pattern 在「偏移重复起点 +1」目标位上的平均 mass），列出得分最高的 5 个 head；对其中最强者再测 prefix-matching score 与 copying score，验证式 (6)(7) 预测的 QK / OV 分工。先预测最强 head 的大致层位再跑。校验：prefix-matching 与 copying 两个 score 的最高分应落在同一个 head 上（QK/OV 分工的预测）。（教学练习，测量细节以 TransformerLens 文档为准。）
+
 4.（分析 · [40]）若 ablate 第 1 层的 previous-token head（ $W_{OV}^{(1)} \to 0$ ），式 (7) 的匹配项剩余什么？induction score 预期如何变化？本题要求把「prefix matching 依赖第 1 层」与「第 2 层独立形成匹配能力」两个假设分开。(a) 先写出两种假设下 induction score 各自的预期形态；(b) 用 TransformerLens 的 ablation 接口执行消融，记录观测量的变化；(c) 换 Pythia 某模型相变窗口前后的相邻 checkpoints 重做对照，判断哪个假设被证伪。校验：观测落在 (a) 写出的哪一种预期形态上，即是对应假设的判定。
 
 ## 参考
@@ -197,5 +214,5 @@ Olsson et al. 的第二组结果是动力学而非结构：沿训练步数看，
 - [Dai et al., 2022](../references.md)：Why Can GPT Learn In-Context? Language Models Implicitly Perform Gradient Descent as Meta-Optimizers，arXiv:2212.10559，[B]（key: dai-icl）——meta-optimizer 视角与 fine-tune 行为对照
 - [Min et al., 2022](../references.md)：Rethinking the Role of Demonstrations: What Makes In-Context Learning Work?，arXiv:2202.12837，[B]（key: min-icl）——random-label 等 ablation 与演示信息构成
 - [Olsson et al., 2022](../references.md)：In-context Learning and Induction Heads（transformer-circuits.pub，无 arXiv），[B]（key: induction-heads）——两层回路、induction score、训练相变
-- [Biderman et al., 2023](../references.md)：Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling，arXiv:2304.01373，[A]（key: pythia）——16 模型 × 154 checkpoints 的训练轴底座
+- [Biderman et al., 2023](../references.md)：Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling，arXiv:2304.01373，[A]（key: pythia）——16 模型 × 154 checkpoints 的训练过程底座
 - [Nanda & Bloom](../references.md)：TransformerLens，[A]（key: transformerlens）——induction / prefix-matching / copying score 的测量工具

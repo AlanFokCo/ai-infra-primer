@@ -24,6 +24,7 @@ const F = { // 角色配色（与引擎一致）
 function encVsEncDec() {
   const w = 720, h = 336;
   const p = [open(w, h, 'encoder-only 与 encoder-decoder 的结构对照：差异只在 mask 与跨栈依赖')];
+  p.push(`<defs><linearGradient id='ev-ed' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#f8ebe6'/><stop offset='1' stop-color='#f1d8cf'/></linearGradient><linearGradient id='ev-kv' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#f7edde'/><stop offset='1' stop-color='#f0e1c8'/></linearGradient><filter id='ev-sh' x='-20%' y='-20%' width='140%' height='140%'><feDropShadow dx='0' dy='1.5' stdDeviation='2.2' flood-color='#181b20' flood-opacity='0.10'/></filter></defs>`);
   p.push(`<text ${CJK} x='24' y='26' fill='var(--ink)'>encoder-only：双向读，产品是矩阵 H⁽ᴸ⁾</text>`);
   p.push(`<text ${CJK} x='384' y='26' fill='var(--ink)'>encoder-decoder：读 / 写分栈，cross-attention 接通</text>`);
   p.push(`<line x1='360' y1='40' x2='360' y2='316' stroke='var(--rule-soft)' stroke-width='1' stroke-dasharray='3 4'/>`);
@@ -42,7 +43,8 @@ function encVsEncDec() {
     p.push(`<line x1='${gx + 4 * (c + g)}' y1='${gy + 34}' x2='240' y2='${gy + 14 + k * 27}' stroke='#a9a498' stroke-width='1'/>`);
   });
   // encoder 栈 + M≡0 小网格
-  p.push(chip(30, 158, 156, 34, 'L × self-attn（M ≡ 0）', ...F.attn));
+  p.push(`<g filter='url(#ev-sh)'><rect x='30' y='158' width='156' height='34' rx='8' fill='url(#ev-ed)' stroke='#cf9d92' stroke-width='1.1'/></g>`);
+  p.push(`<text ${MONO_S} x='108' y='179' fill='var(--ink)' text-anchor='middle'>L × self-attn（M ≡ 0）</text>`);
   {
     const mx = 216, my = 148, mc = 10, mg = 2;
     for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
@@ -61,23 +63,24 @@ function encVsEncDec() {
   // 右：enc 行
   p.push(chip(384, 62, 64, 24, 'x_{1:S}', ...F.sunk, MONO));
   p.push(chip(470, 58, 110, 34, 'enc 栈（M≡0）', ...F.attn));
-  p.push(chip(606, 58, 90, 34, 'H^enc', ...F.cache, MONO));
+  p.push(`<g filter='url(#ev-sh)'><rect x='606' y='58' width='90' height='34' rx='8' fill='url(#ev-kv)' stroke='#cbb98d' stroke-width='1.1'/></g>`);
+  p.push(`<text ${MONO} x='651' y='79' fill='var(--ink)' text-anchor='middle'>H^enc</text>`);
   p.push(`<text ${MONO_S} x='650' y='106' fill='var(--ink-faint)' text-anchor='middle'>[S×d]，一次前向</text>`);
   p.push(`<line x1='448' y1='70' x2='466' y2='70' stroke='#a9a498' stroke-width='1.1'/>` + aR(470, 70));
   p.push(`<line x1='580' y1='70' x2='602' y2='70' stroke='#a9a498' stroke-width='1.1'/>` + aR(606, 70));
-  p.push(`<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='2.2s' begin='0s' repeatCount='indefinite' path='M 448 70 L 692 70'/></circle>`);
+  p.push(`<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='2.2s' begin='0s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 448 70 L 692 70'/></circle>`);
   // cross 下引
   p.push(`<path class='sig-dashflow' d='M 651 92 C 651 130, 640 140, 620 158' fill='none' stroke='var(--seal)' stroke-width='1.2'/>`);
   p.push(`<text ${CJK_S} x='384' y='132' fill='var(--ink-soft)'>K^enc,V^enc：算一次、decode 全程复用</text>`);
   // dec 栈
   p.push(chip(384, 168, 64, 24, 'y_{&lt;t}', ...F.sunk, MONO));
-  p.push(`<rect x='500' y='150' width='152' height='62' rx='4' fill='none' stroke='var(--ink-soft)' stroke-width='1.2'/>`);
+  p.push(`<g filter='url(#ev-sh)'><rect x='500' y='150' width='152' height='62' rx='8' fill='url(#ev-ed)' stroke='#cf9d92' stroke-width='1.1'/></g>`);
   p.push(chip(508, 156, 136, 20, 'causal self-attn', ...F.attn));
   p.push(chip(508, 184, 136, 20, 'cross-attn（无 mask）', ...F.attn));
   p.push(`<line x1='448' y1='180' x2='496' y2='180' stroke='#a9a498' stroke-width='1.1'/>` + aR(500, 180));
   p.push(chip(664, 168, 44, 24, 'y_t', ...F.plain, MONO));
   p.push(`<line x1='652' y1='180' x2='660' y2='180' stroke='#a9a498' stroke-width='1.1'/>` + aR(664, 180));
-  p.push(`<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='1.8s' begin='0.4s' repeatCount='indefinite' path='M 448 180 L 700 180'/></circle>`);
+  p.push(`<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='1.8s' begin='0.4s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 448 180 L 700 180'/></circle>`);
   // decode 步序
   for (let k = 0; k < 3; k++) {
     p.push(`<circle class='sig-step' style='--i:${k}' cx='${522 + k * 26}' cy='236' r='3' fill='var(--seal)'/>`);
@@ -109,9 +112,10 @@ function encVsEncDec() {
 function induction() {
   const w = 720, h = 316;
   const p = [open(w, h, 'induction head 两步电路：[A B]…[A] → B 的前缀匹配与复制')];
+  p.push(`<defs><linearGradient id='ind-hot' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#f8ebe6'/><stop offset='1' stop-color='#f1d8cf'/></linearGradient><linearGradient id='ind-bar' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='#c4503f'/><stop offset='1' stop-color='#a83228'/></linearGradient><filter id='ind-sh' x='-20%' y='-20%' width='140%' height='140%'><feDropShadow dx='0' dy='1.5' stdDeviation='2.2' flood-color='#181b20' flood-opacity='0.10'/></filter></defs>`);
   // 序列行
   const tok = (cx, label, sub, seal) => {
-    p.push(`<rect x='${cx - 25}' y='52' width='50' height='26' rx='3' fill='${seal ? 'var(--seal-wash)' : 'var(--paper-sunk)'}' stroke='${seal ? 'var(--seal)' : 'var(--rule)'}' stroke-width='1.1'/>`);
+    p.push(`<g${seal ? " filter='url(#ind-sh)'" : ''}><rect x='${cx - 25}' y='52' width='50' height='26' rx='6' fill='${seal ? 'url(#ind-hot)' : 'var(--paper-sunk)'}' stroke='${seal ? 'var(--seal)' : 'var(--rule)'}' stroke-width='1.1'/></g>`);
     p.push(`<text ${MONO} x='${cx}' y='69' fill='${seal ? 'var(--seal-deep)' : 'var(--ink)'}' text-anchor='middle'>${label}</text>`);
     p.push(`<text ${MONO_S} x='${cx}' y='46' fill='var(--ink-faint)' text-anchor='middle'>${sub}</text>`);
   };
@@ -135,15 +139,16 @@ function induction() {
   const bars = [['A', 19], ['B', 70], ['the', 12], ['store', 19]];
   bars.forEach(([t, bh], k) => {
     const bx = 566 + k * 34, hot = t === 'B';
-    p.push(`<rect class='sig-bar' style='--i:${k}' x='${bx}' y='${180 - bh}' width='20' height='${bh}' rx='2' fill='${hot ? 'var(--seal)' : 'var(--paper-sunk)'}' stroke='${hot ? 'var(--seal-deep)' : 'var(--rule)'}' stroke-width='1'/>`);
+    p.push(`<rect class='sig-bar' style='--i:${k}' x='${bx}' y='${180 - bh}' width='20' height='${bh}' rx='2' fill='${hot ? 'url(#ind-bar)' : 'var(--paper-sunk)'}' stroke='${hot ? 'var(--seal-deep)' : 'var(--rule)'}' stroke-width='1'/>`);
     p.push(`<text ${MONO_S} x='${bx + 10}' y='194' fill='${hot ? 'var(--seal-deep)' : 'var(--ink-faint)'}' text-anchor='middle'>${t}</text>`);
   });
-  p.push(`<text ${CJK_S} x='560' y='222' fill='var(--seal-deep)'>logit(B) 被抬升 → 预测 B</text>`);
+  p.push(`<text ${CJK_S} x='712' y='222' fill='var(--seal-deep)' text-anchor='end'>logit(B) 抬升 → 预测 B</text>`);
+  p.push(`<text ${MONO_S} x='712' y='238' fill='var(--ink-faint)' text-anchor='end'>（条高示意）</text>`);
   p.push(`<line x1='540' y1='30' x2='540' y2='230' stroke='var(--rule-soft)' stroke-width='1' stroke-dasharray='3 4'/>`);
   // 底部图例（编号对应弧上标记）
-  p.push(`<text ${CJK_S} x='28' y='252' fill='var(--ink-soft)'>① previous-token head（第 1 层）：A⁽¹⁾_{j+1,j} ≈ 1 —— i+1 的 stream 同时含「我是 B」与「前驱是 A」</text>`);
-  p.push(`<text ${CJK_S} x='28' y='274' fill='var(--ink-soft)'>② induction head（第 2 层）：s_{t,i+1} ∝ E_{x_t}ᵀ(W_Q⁽²⁾)ᵀW_K⁽²⁾W_OV⁽¹⁾ E_{x_i} —— 跨两层「token 相等」检测（prefix match，式 7）</text>`);
-  p.push(`<text ${CJK_S} x='28' y='296' fill='var(--ink-faint)'>③ copy：value(i+1) = B 的表征写入 t；induction score = attention mass 落在偏移对角线的比例，可测（TransformerLens）</text>`);
+  p.push(`<text ${CJK_S} x='28' y='252' fill='var(--ink-soft)'>① 第 1 层 previous-token head：把前驱表征拷进当前 stream（A⁽¹⁾_{j+1,j} ≈ 1，式 6）</text>`);
+  p.push(`<text ${CJK_S} x='28' y='274' fill='var(--ink-soft)'>② 第 2 层 induction head：query「我是 A」匹配 key「前驱是 A」—— 跨两层 token 相等检测（式 7）</text>`);
+  p.push(`<text ${CJK_S} x='28' y='296' fill='var(--ink-faint)'>③ copy：把 value(i+1)=B 写入 t；induction score = pattern 落在偏移对角线的 mass，可测（TransformerLens）</text>`);
   p.push('</svg>');
   return p.join('');
 }

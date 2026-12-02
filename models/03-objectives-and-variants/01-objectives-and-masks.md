@@ -4,7 +4,9 @@
 
 ## 1. 统一框架：腐蚀 × mask × loss mask
 
-1.1 式 (8) 把训练目标写成 $L(\theta) = - \sum_t \ell_t \log q_\theta(x_t | x'; M)$ ，但把随机性的来源留在了记号之外： $x'$ 从哪来？ $\ell$ 由谁定？补上这一环，objective 的设计空间就完整了。一个 objective 由三个对象完全确定：
+1.1 式 (8) 把训练目标写成 $L(\theta) = - \sum_t \ell_t \log q_\theta(x_t | x'; M)$ ，但把随机性的来源留在了记号之外： $x'$ 从哪来？ $\ell$ 由谁定？补上这一环，objective 的设计空间就完整了。
+
+可以把一个 objective 想成一份出题规则：腐蚀方案决定卷面怎么挖空，attention mask 决定答题时能看哪些位置，loss mask 决定哪些空要计分。三者一起完全确定一个 objective：
 
 - **腐蚀方案（corruption scheme）** $C$ ：随机映射 $x' = C(x; \omega)$ ， $\omega$ 为全部随机决策（选中哪些位置、替换成什么、如何重排拼接）；
 - **attention mask** $M(\omega) \in \lbrace0, -\infty\rbrace^{T \times T}$ ：可见性（2.4 §1 的加性语义），允许依赖同一次抽样；
@@ -18,7 +20,7 @@ $$
 
 **符号**： $x \sim p_{\mathrm{data}}$ ：原始语料序列； $\omega$ ：腐蚀方案的内部随机性； $x'(\omega)$ ：本次抽样的实际输入； $\ell_t(\omega)$ ：loss mask，1 = 该位置计入损失； $M(\omega)$ ：attention mask；求和遍历输入序列位置。
 
-encoder-decoder 形态（T5 / UL2）是同一对象的二元组写法。腐蚀序列 $x'$ 进 encoder（ $M_{\mathrm{enc}} \equiv 0$ ）；target 序列 $y$ 在 decoder 侧因果生成，损失 $- \sum_j \log q_\theta(y_j | y_{\lt j}, x')$。把它看成「loss mask 落在拼接序列后半段」，即与式 (1) 同构。GLM 正是用单序列拼接实现同一件事（§4）——两种写法只是 $M$ 的布局差异。
+encoder-decoder 形态（T5 / UL2）是同一对象的二元组写法。腐蚀序列 $x'$ 进 encoder（ $M_{\mathrm{enc}} \equiv 0$ ）；target 序列 $y$ 在 decoder 侧因果生成，损失 $- \sum_j \log q_\theta(y_j | y_{\lt j}, x')$。把它看成「loss mask 落在拼接序列后半段」，即与式 (1) 是同一结构。GLM 正是用单序列拼接实现同一件事（§4）——两种写法只是 $M$ 的布局差异。
 
 1.1 §7 已给出 CLM / MLM / prefix-LM 三行取值。本章把行数补到五，每行都给出公式、mask 实例与官方实现。先看同一条 8 token 序列在五种取值下的形态。图内简写：[M] = [MASK]、[s] = span 起始符、<X>/<Y>/<Z> = sentinel。为图示清楚把 span 画得偏大，BERT 与 T5 的实际腐蚀率均为 15%（见 §3 / §5）：
 
@@ -45,7 +47,7 @@ T5     enc x' = the <X> on the mat <Y> slept               M_enc ≡ 0
 
 五种取值的逐行判定与汇总表在 §7。
 
-本章口径：BERT 侧取词表 30522 与 15% 腐蚀率，T5 侧取序列长 512 的账贯穿 span 一节与 PPL 一节；其余模型的数字随文给出出处。
+本章的数值设定：BERT 侧取词表 30522 与 15% 腐蚀率，T5 侧取序列长 512——这组数字贯穿 span 一节与 PPL 一节；其余模型的数字随文给出出处。
 
 ## 2. CLM：零腐蚀的参照行
 
@@ -93,7 +95,9 @@ $$
 - **rand 支**： $u$ 与 $x_t$ 独立，同样只能靠上下文，地板同为 $H(x_t \mid \mathrm{ctx})$ ；
 - **keep 支**： $`x'_t = x_t`$ 即答案本身，地板 0。
 
-混合地板 = $0.9\thinspace H(x_t \mid \mathrm{ctx})$。这是**分支可知口径的下界**：[MASK] 支的分支身份可以从输入确知，keep / rand 两支从显示 token 上却不可区分（§3.3 的后验分析）。真实地板略高于 $0.9\thinspace H$，但作为下界它已足够支撑后面的比较论证。结论：一个已达最优的模型，其 MLM 损失读数天然比「纯 mask」目标低约 10%。这个偏移与模型质量无关，是比较任何 MLM 系损失数字之前要先剥掉的常数（§8 回收）。
+混合地板 = $0.9\thinspace H(x_t \mid \mathrm{ctx})$。这是**按分支可知情形算出的下界**：[MASK] 支的分支身份可以从输入确知，keep / rand 两支从显示 token 上却不可区分（§3.3 的后验分析）。真实地板略高于 $0.9\thinspace H$，但作为下界它已足够支撑后面的比较论证。
+
+结论：一个已达最优的模型，其 MLM 损失读数天然比「纯 mask」目标低约 10%。这个偏移与模型质量无关，是比较任何 MLM 系损失数字之前要先剥掉的常数（§8 会用到它）。
 
 ### 3.3 80/10/10 的分布 mismatch：定量形式
 
@@ -105,7 +109,7 @@ $$
 
 **推导**：产生「显示 $v$ 」的分支有两条。keep 支要求原 token 就是 $v$ （联合概率 $0.1\thinspace p(v)$ ，此时 $y = v$ 必中）。rand 支以 $1/V$ 采中 $v$ （联合 $0.1 / V$ ，此时目标服从数据分布， $y = v$ 的概率为 $p(v)$ ）。分子是两条支路上 $y = v$ 的联合概率之和，分母是显示 $v$ 的总概率； $p(v)$ 为上下文边际化后的 token 边际频率。
 
-代入 BERT 的 WordPiece 词表 $V$ = 30522（[Google, BERT 官方 repo](../references.md)，[A]）： $V^{-1} \approx 3.3 \times 10^{-5}$。频率为均匀水平 10 倍的 token，copy 质量已达 $10/11 \approx 0.91$；高频 token 趋于 1。也就是说，模型在真实 token 位置学到的条件分布以「照抄」为主导。在频率低于 $1/V$ 的极端长尾上，rand 支后验反超，模型把显示 token 当噪声、退回上下文条件分布。合起来看：keep / rand 两支把 3% 位置的监督信号污染成 copy 任务与「对显示 token 保持不信任」。这是消除 [MASK] 输入漂移的交换物，不是免费的（口径：「免费」指不付出监督信号的代价，与计算量无关）。
+代入 BERT 的 WordPiece 词表 $V$ = 30522（[Google, BERT 官方 repo](../references.md)，[A]）： $V^{-1} \approx 3.3 \times 10^{-5}$。频率为均匀水平 10 倍的 token，copy 质量已达 $10/11 \approx 0.91$；高频 token 趋于 1。也就是说，模型在真实 token 位置学到的条件分布以「照抄」为主导。在频率低于 $1/V$ 的极端长尾上，rand 支后验反超，模型把显示 token 当噪声、退回上下文条件分布。合起来看：keep / rand 两支把 3% 位置的监督信号污染成 copy 任务与「对显示 token 保持不信任」。这是消除 [MASK] 输入漂移的交换物，不是免费的（这里「免费」指不付出监督信号的代价，与计算量无关）。
 
 ### 3.4 信号密度
 
@@ -159,7 +163,7 @@ $$
 
 **符号**： $p$ ：前缀长度；损失只落后缀。代入前文 8 token 图示的前缀行（前缀长 4）：损失落在后 4 个后缀位置上。
 
-它坐在 CLM（ $p$ = 0）与 MLM（ $p$ = $T$ ）之间：前缀是零代价的双向上下文（口径：「零代价」指不牺牲续写区的可生成性，非指计算量为零），后缀保持可生成性（2.4 §2 的判定在续写区成立）。这个块状取值本身没有新机制。GLM 把它一般化成「任意多条空白的自回归填充」——多出来的两块机制，span 化与二维位置，是本节的主角。
+它坐在 CLM（ $p$ = 0）与 MLM（ $p$ = $T$ ）之间：前缀是零代价的双向上下文（「零代价」指不牺牲续写区的可生成性，不是说计算量为零），后缀保持可生成性（2.4 §2 的判定在续写区成立）。这个块状取值本身没有新机制。GLM 把它一般化成「任意多条空白的自回归填充」——多出来的两块机制，span 化与二维位置，是本节的主角。
 
 ### 4.2 GLM 的腐蚀方案与目标函数
 
@@ -249,7 +253,7 @@ def build_glm_example(tokens, spans, rng, MASK="[MASK]", SOP="[s]"):
 
 ### 5.1 sentinel 替换与 target 构造
 
-T5（[Raffel et al., 2019](../references.md)，arXiv:1910.10683，[A]）的片段腐蚀（span corruption）把「被掩内容」从输入里物理移除。选中若干连续 span，每条在 encoder 输入中替换为一个哨兵 token（sentinel token：词表中专留的 extra_id 位——论文口径词表 32000；发布的 checkpoint / config 口径为 32000 + 100 个 sentinel 保留位 = 32100）。被移除的内容按序移入 decoder 的 target，同样以 sentinel 分隔，并以一个收尾 sentinel 结束：
+T5（[Raffel et al., 2019](../references.md)，arXiv:1910.10683，[A]）的片段腐蚀（span corruption）把「被掩内容」从输入里物理移除。选中若干连续 span，每条在 encoder 输入中替换为一个哨兵 token（sentinel token：词表中专留的 extra_id 位——论文写词表 32000；发布的 checkpoint / config 为 32000 + 100 个 sentinel 保留位 = 32100）。被移除的内容按序移入 decoder 的 target，同样以 sentinel 分隔，并以一个收尾 sentinel 结束：
 
 ```
 原序列    :  the  cat  sat  on  the  mat  and  slept
@@ -281,7 +285,7 @@ $$
 
 （均值由 $n_s$ 段的对称性直接读出。）取大 $m$ 极限，看相邻项之比： $P(\ell = k) / P(\ell = k - 1) = (m - k - n_s + 2) / (m - k) \to 1 - n_s / m = 1 - 1 / \mu$ ——即 $\ell$ 渐近几何分布 Geometric( $1 / \mu$ )。「平均 span 长 3」的实际分布形态就是它。
 
-代入 $T$ = 512 的账： $m$ = 77、 $n_s$ = 26；enc 输入长 = $512 - 77 + 26$ = 461，target 长 = $77 + 26 + 1$ = 104。两个读数。第一，target 只有原序列的约 20%，decoder 侧计算量同比例压缩——这是原文选择 span 方案的账面理由之一。第二，loss 支撑 104 个位置，对照 CLM 同序列的 512——这是 §8 分母差异的实例。
+代入 $T$ = 512 算一遍： $m$ = 77、 $n_s$ = 26；enc 输入长 = $512 - 77 + 26$ = 461，target 长 = $77 + 26 + 1$ = 104。两个读数。第一，target 只有原序列的约 20%，decoder 侧计算量同比例压缩——这是原文选择 span 方案的理由之一。第二，loss 支撑 104 个位置，对照 CLM 同序列的 512——这是 §8 分母差异的实例。
 
 ### 5.3 代码走读
 
@@ -348,7 +352,7 @@ $$
 - **GLM**： $I$ = Part A（ $x^{c}$ 生成前已知），span 逐条生成、span 内因果，条件集 = $x^{c} \cup$ 已生成 span $\cup$ 本 span 前缀，满足式 (16)。
 - **T5 / UL2**： $I$ = encoder 输入，decoder 因果，满足式 (16)。
 
-总表（ $\mathbb{E}|\ell|$ 列按 $T$ = 512、15% 腐蚀口径；「能」= 支持自回归生成）：
+总表（ $\mathbb{E}|\ell|$ 列按 $T$ = 512、15% 腐蚀率计算；「能」= 支持自回归生成）：
 
 | objective | $x'$ | $M$ | $\ell$ 支撑 | $\mathbb{E}\vert\ell\vert$ | 可 AR 生成 | 代表 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -375,7 +379,7 @@ $$
 
 **符号**： $H(\cdot \mid \cdot)$ ：条件熵； $x_{\setminus t}$ ：除位置 $t$ 之外的完整真值序列； $x'$ ：腐蚀后输入； $g$ ：腐蚀映射（含其内部随机性 $\omega$ ）。
 
-第一条： $x_{\setminus t}$ 比 $x_{\lt t}$ 多出未来位置，条件化更多变量不增熵，所以全量双向地板不高于 CLM 地板。第二条：左半是数据处理不等式的条件形式（ $x' = g(x_{\setminus t}, \omega)$ 是腐蚀函数， $H(x_t \mid g(x_{\setminus t}, \omega)) \ge H(x_t \mid x_{\setminus t})$ ），右半是条件化不增熵。MLM 的地板落在中间区间。腐蚀只动 15% 的位置， $x'$ 保留了包括未来在内的 85% 真值，其地板一般远低于 CLM 的 $H(x_t \mid x_{\lt t})$。两个目标的地板之差是任务难度差，与模型质量无关；keep 支再把 MLM 侧地板压到约 0.9 倍（§3.2 的分支可知下界口径）。两边没有可对齐的零点。
+第一条： $x_{\setminus t}$ 比 $x_{\lt t}$ 多出未来位置，条件化更多变量不增熵，所以全量双向地板不高于 CLM 地板。第二条：左半是数据处理不等式的条件形式（ $x' = g(x_{\setminus t}, \omega)$ 是腐蚀函数， $H(x_t \mid g(x_{\setminus t}, \omega)) \ge H(x_t \mid x_{\setminus t})$ ），右半是条件化不增熵。MLM 的地板落在中间区间。腐蚀只动 15% 的位置， $x'$ 保留了包括未来在内的 85% 真值，其地板一般远低于 CLM 的 $H(x_t \mid x_{\lt t})$。两个目标的地板之差是任务难度差，与模型质量无关；keep 支再把 MLM 侧地板压到约 0.9 倍（§3.2 的分支可知下界）。两边没有可对齐的零点。
 
 **障碍三：pseudo-PPL 不是 perplexity。** MLM 评估实践里的「perplexity」通常是伪困惑度（pseudo-perplexity）：逐位置留一重掩、其余位置给真值，
 
@@ -387,26 +391,42 @@ $$
 
 其连乘不满足链式嵌套（同 §7），不等于 $\exp\big( - T^{-1} \log P(x_{1:T}) \big)$ ——对任何联合分布都不成立（条件独立的退化情形除外）。它不具备 1.1 §6 的「等效均匀分支因子」语义，与 CLM 的 PPL 不是同一泛函的两个取值。
 
-可比口径因此只剩三条。第一，同 objective、同 tokenizer、同测试集，内部比 PPL。第二，跨 objective 比下游任务指标。第三，需要绝对标度时用 bits per byte（1.1 §6）——而 bits/byte 要求全序列似然，MLM 族给不出。这是不可比性的另一种表述。
+可比的办法因此只剩三条。第一，同 objective、同 tokenizer、同测试集，内部比 PPL。第二，跨 objective 比下游任务指标。第三，需要绝对标度时用 bits per byte（1.1 §6）——而 bits/byte 要求全序列似然，MLM 族给不出。这是不可比性的另一种表述。
 
 ## 总结
+
+本章的心智模型：一个 objective 就是腐蚀方案、attention mask、loss mask 三个对象的取值组合。换目标不是换架构，而是换这三者；能不能自回归生成、损失数字能不能互比，都由这组取值决定。五种目标只是这个空间里的五个点，UL2 则把整个空间做成了可采样的混合分布。
 
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 统一框架 | 式 (1)： $C \times M(\omega) \times \ell(\omega)$ | objective = 腐蚀 × mask × loss mask；enc-dec 为其二元组写法 |
 | CLM | 式 (2) | 零腐蚀参照行；监督密度 100% |
-| MLM | 式 (3)(4)：15% 选中 + 80/10/10 | 混合地板 0.9·H（式 (5)，分支可知口径的下界）；copy 后验式 (6)；[MASK] 输入率 12% vs 下游 0；监督密度 15% |
+| MLM | 式 (3)(4)：15% 选中 + 80/10/10 | 混合地板 0.9·H（式 (5)，分支可知情形的下界）；copy 后验式 (6)；[MASK] 输入率 12% vs 下游 0；监督密度 15% |
 | GLM | 式 (8)–(11)：blank infilling + 2D 位置 | span 塌缩成单 [MASK] + 乱序拼接； $(p^{(1)}, p^{(2)})$ = 空白地址 × 空内偏移；prefix-LM 为其特例 |
 | T5 span corruption | 式 (12)–(14)：sentinel 方案 | 定总量均匀切分； $\ell$ 渐近 Geometric(1/μ)（μ = 3、r = 0.15）； $T$ = 512 时 target 仅 104 位 |
 | UL2 | 式 (15)：mixture-of-denoisers | R / S / X 三族 + mode-switch token；[B] 无官方实现 |
 | 可生成判定 | 式 (16) | $c_{\pi(\tau)} \subseteq G_\tau \cup I$ ；MLM 违反（pseudo-likelihood 非联合） |
 | PPL 不可比 | 第 8 节障碍一/二/三 | 支撑集 / 地板 / pseudo-PPL 非似然；跨 objective 只能比下游或 bits per byte |
 
+想深入的方向：
+
+| 方向 | 章节 |
+| --- | --- |
+| MLM 的 encoder 形态与不可生成的完整证明 | 3.2 |
+| ELECTRA 的 RTD 目标与样本效率 | 3.2 |
+| CLM 的 in-context 性质与 decoder-only 论证 | 3.3 |
+| GLM 谱系的后续形态 | 5.4 |
+| mask 加性形式与可生成判定式 | 2.4 |
+| ModernBERT 的现代配方 | 3.2 |
+
 ## 练习
 
-1.（计算 · [20]） $T$ = 2048、 $r$ = 0.15、 $\mu$ = 3 的 T5 账： $m$ 、 $n_s$ 、enc 输入长、target 长各是多少；用几何近似算 $P(\ell = 1)$ 与 $P(\ell \ge 10)$ ；把 target 的 loss 位置数与 CLM 同序列对照，给出监督密度之比。先按几何近似写出两档概率的预测值，再代入计算。校验：enc 输入长 = 原长 − 腐蚀 token 数 + span 条数；target 长 = 腐蚀 token 数 + span 条数 + 1（守恒口径）。
+1.（计算 · [20]） $T$ = 2048、 $r$ = 0.15、 $\mu$ = 3 的 T5 计算： $m$ 、 $n_s$ 、enc 输入长、target 长各是多少；用几何近似算 $P(\ell = 1)$ 与 $P(\ell \ge 10)$ ；把 target 的 loss 位置数与 CLM 同序列对照，给出监督密度之比。先按几何近似写出两档概率的预测值，再代入计算。校验：enc 输入长 = 原长 − 腐蚀 token 数 + span 条数；target 长 = 腐蚀 token 数 + span 条数 + 1（数量守恒）。
+
 2.（推导 · [20]）取 $x$ = [x1 … x6]、spans = {[x2 x3], [x5]}、 $\pi$ 为恒等，写出 GLM 的完整输入序列、每个位置的 $(p^{(1)}, p^{(2)})$ 与 $\ell$ ，并写出 $M$ 的分块结构（哪些块全 0、哪些块下三角、哪些块全 $-\infty$ ）。再令 span 为单条后缀 [x5 x6]，验证式 (8) 逐符号退化为式 (7)（即正文 prefix-LM 特例命题的验证目标）。
+
 3.（推导 · [30]）完成式 (6) 的推导，并证明两条极限行为： $p(v) \gg V^{-1}$ 时 copy 质量 → 1， $p(v) \ll V^{-1}$ 时 → $p(v)$ 。代入 $V$ = 30522，对 $p(v) \in \lbrace10^{-2}, 10^{-4}, 10^{-6}\rbrace$ 各算一个后验值。再证式 (5) 的混合地板 = $0.9\thinspace H(x_t \mid \mathrm{ctx})$ 。
+
 4.（代码 · [30]）实现 §3.5 与 §5.3 的两个教学函数，在 $10^{6}$ token 的玩具语料上验证：(a) BERT 输出中 [MASK] 占比 → 12%、被选中位占比 → 15%、keep 位占比 → 1.5%；(b) T5 的经验 span 均长 → 3，经验长度分布与 Geometric(1/3) 的直方图对照。先按 15% 选中率与 80/10/10 写出 (a) 三个占比的预测值，再跑统计对照。校验：占比围绕预测值的波动应随语料规模收窄；span 均长的对照锚是 3。
 
 ## 参考
