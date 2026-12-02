@@ -650,9 +650,9 @@ function ipoBounded() {
   body.push(`<path class="dia-edge strong" d="M 392 154 Q 492 246 592 154" stroke="var(--ink-soft)"/>`);
   body.push(`<line class="dia-edge dash" x1="492" y1="96" x2="492" y2="200"/>`);
   body.push(cap(492, 90, '靶值 1/(2τ) = 1', { size: 8.5, anchor: 'middle', color: 'var(--ink-soft)' }));
-  [[392, 154, 'h=0 → 损失 1'], [592, 154, 'h=2 → 损失 1']].forEach(([x, y, lab]) => {
+  [[392, 154, 'h=0 → 损失 1', 396, 'start'], [592, 154, 'h=2 → 损失 1', 592, 'middle']].forEach(([x, y, lab, lx, anchor]) => {
     body.push(`<circle cx="${x}" cy="${y}" r="4" fill="var(--ink-soft)"/>`);
-    body.push(cap(x, y - 10, lab, { mono: true, size: 8, anchor: 'middle' }));
+    body.push(cap(lx, y - 10, lab, { mono: true, size: 8, anchor }));
   });
   body.push(`<circle cx="492" cy="200" r="4" fill="var(--seal)"/>`);
   body.push(cap(492, 214, 'h=1 → 损失 0（驻点）', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
@@ -688,8 +688,8 @@ function ktoValue() {
   body.push(cap(232, 88, '参考点 z₀', { size: 8.5, color: 'var(--ink-soft)' }));
   body.push(`<path class="dia-edge strong" d="M 226 130 C 250 108, 300 96, 400 88" stroke="#a9bfa9"/>`);
   body.push(`<path class="dia-edge strong" d="M 226 130 C 200 160, 150 196, 60 220" stroke="var(--seal)"/>`);
-  body.push(cap(330, 112, '收益侧：凹（边际递减）', { size: 8.5, color: 'var(--ink-soft)' }));
-  body.push(cap(120, 176, '损失侧：更陡（损失厌恶）', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(296, 118, '收益侧：凹（边际递减）', { size: 8.5, color: 'var(--ink-soft)' }));
+  body.push(cap(60, 160, '损失侧：更陡（损失厌恶）', { size: 8.5, color: 'var(--seal-deep)' }));
 
   body.push(gradCard(UID, 'panel', 440, 52, 244, 180, '#cbb98d'));
   body.push(cap(456, 72, '单边标签，不要求成对', { size: 9.5, weight: 650 }));
@@ -774,9 +774,8 @@ function rftLoop() {
   const pi1 = mk('pi', 'pi1', 592, 110, 100, 52, 'π_θ(t+1)', null, '#cbb98d', true);
 
   body.push(edge(pi0, samp, { nodes, pulse: true, dur: 1.8, delay: 0, uid: UID, eid: 0 }));
-  body.push(edge(samp, pick, { nodes, portFrom: samp.right, portTo: [306, 122], pulse: true, dur: 1.8, delay: 0.25, uid: UID, eid: 1 }));
-  body.push(edge(pi0, score, { nodes, pulse: true, dur: 1.8, delay: 0.15, uid: UID, eid: 2 }));
-  body.push(edge(score, pick, { nodes, portFrom: score.right, portTo: [306, 148], pulse: true, dur: 1.8, delay: 0.4, uid: UID, eid: 3 }));
+  body.push(edge(samp, score, { nodes, portFrom: samp.bottom, portTo: score.top, pulse: true, dur: 1.8, delay: 0.25, uid: UID, eid: 1 }));
+  body.push(edge(score, pick, { nodes, portFrom: score.right, portTo: [306, 148], pulse: true, dur: 1.8, delay: 0.4, uid: UID, eid: 2 }));
   body.push(cap(356, 100, 'n → k', { mono: true, size: 9, anchor: 'middle' }));
   body.push(edge(pick, sft, { nodes, pulse: true, dur: 1.8, delay: 0.55, uid: UID, eid: 4, strong: true }));
   body.push(edge(sft, pi1, { nodes, pulse: true, dur: 1.8, delay: 0.7, uid: UID, eid: 5 }));
@@ -877,7 +876,7 @@ function starLoop() {
   body.push(gradCard(UID, 'num', 36, 264, 648, 44, '#aebcd2', 8));
   cardText(body, 52, 282, 'CommonsenseQA（GPT-J 6B 基座）', 'STaR 72.5% vs 直接答案微调 60.0% vs 30 倍大的微调 GPT-3 73.0% —— 高 12.5 个百分点、与 30 倍模型持平', 10, 8.5);
 
-  sealCallout(body, 324, '用信号量换信号质：rationalization 样本的推理没有正确性背书 —— 这是恢复信号供给的代价');
+  sealCallout(body, 324, '拿信号的数量换信号的质量：rationalization 样本的推理没有正确性背书 —— 这是恢复信号供给的代价');
 
   return scene(720, 364, body, { label: 'STaR 四步循环与回环；停滞（p_A≈0 零信号）与 rationalization（hint 反向生成、去 hint 入集）对照；CommonsenseQA 72.5/60.0/73.0' }).svg();
 }
@@ -1029,7 +1028,7 @@ function r1Zero() {
   body.push(`<line class="dia-edge" x1="392" y1="200" x2="664" y2="200"/>`);
   body.push(`<line class="dia-edge" x1="392" y1="200" x2="392" y2="80"/>`);
   body.push(`<path class="dia-edge strong" d="M 392 190 C 460 176, 560 130, 660 100" stroke="#cbb98d"/>`);
-  body.push(cap(400, 182, '数百 token', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(398, 166, '数百 token', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(cap(656, 92, '数千 token', { size: 8.5, anchor: 'end', color: 'var(--ink-soft)' }));
   body.push(cap(528, 214, 'thinking time 随训练持续增长', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
 
@@ -1091,7 +1090,7 @@ function lengthDyn() {
   body.push(gradCard(UID, 'ok', 36, 52, 316, 80, '#a9bfa9'));
   cardText(body, 52, 72, '归因一 · 能力侧', '长度增长与 reward 增长同步（GRPO 与 Dr.GRPO 都呈现）', 10.5, 8.5);
   body.push(cap(52, 102, '全部回答类别都增加、含正确回答 —— 真实的', { size: 8.5, color: 'var(--ink-faint)' }));
-  body.push(cap(52, 116, 'test-time 计算内化（R1 Table 5 / Fig 6）', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 116, 'test-time 计算内化（Dr.GRPO Table 5 / Fig 6）', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'bad', 368, 52, 316, 80, '#cf9d92'));
   cardText(body, 384, 72, '归因二 · 优化伪影', 'GRPO 的 1/|o_i| 归一摊薄错误回答的惩罚、推向变长', 10, 8.5, 'var(--seal-deep)');
   body.push(cap(384, 102, 'reward 改善放缓后长度仍涨；Dr.GRPO 去掉偏置后', { size: 8.5, color: 'var(--ink-faint)' }));

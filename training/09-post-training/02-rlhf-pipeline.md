@@ -87,7 +87,7 @@ $$
 
 **符号**： $m(r) \ge 0$：偏好强度分档的离散函数——「明显更好」的对给大 margin、「相近」的对给小 margin（[Touvron et al., 2023](../references.md)，[A]，§3.2.1 与其 Table 27）。
 
-**命题**（margin 移动梯度衰减区的分界）：无 margin 时，判对（ $\Delta r \gt 0$ ）即进入梯度衰减区；有 margin 时，分界被推到 $\Delta r = m(r)$ ，模型必须把「明显更好」的对拉开到 $m(r)$ 以上才出满力区。**证明**（要点）：sigmoid 损失的逐项梯度模长等于判反概率（上一小节的梯度分析）；margin 把「判反」的分界从零平移到偏好强度档。梯度模长与 margin 的定量关系留作练习 2。消融结论是双向的：margin 提升可分对上的精度，但在相近对上回退（其 App. A.3.3）。
+**命题**（margin 移动梯度衰减区的分界）：无 margin 时，判对（ $\Delta r \gt 0$ ）即进入梯度衰减区；有 margin 时，分界被推到 $\Delta r = m(r)$ ，模型必须把「明显更好」的对拉开到 $m(r)$ 以上才算进入梯度衰减区。**证明**（要点）：sigmoid 损失的逐项梯度模长等于判反概率（上一小节的梯度分析）；margin 把「判反」的分界从零平移到偏好强度档。梯度模长与 margin 的定量关系留作练习 2。消融结论是双向的：margin 提升可分对上的精度，但在相近对上回退（其 App. A.3.3）。
 
 这个变体的一生值得按出处讲清楚。Llama-2 引入它，因为其偏好数据恰好带四档强度标注，margin 有数据源；Llama-3 把它删了——原文的解释是数据规模上来之后收益递减（"we remove the margin term in the loss, as we observe diminishing improvements after data scaling"，[Grattafiori et al., 2024](../references.md)，[A]，§4.1.2）。OpenRLHF 的实现把 margin 留作开关：`openrlhf/models/loss.py` 的 `PairWiseLoss.forward` 以 `margin` 为可选参数，存在时算 $-\mathrm{logsigmoid}(r_c - r_r - m)$（2026-11-18 核实）。
 
@@ -123,7 +123,7 @@ $$
 \widehat{G}(\pi) - G(\pi) = \mathbb{E}_{y \sim \pi(\cdot \mid x)}\left[ \varepsilon(x, y) \right] - \mathbb{E}_{y \sim \pi_{\mathrm{ref}}(\cdot \mid x)}\left[ \varepsilon(x, y) \right] \qquad (4)
 $$
 
-**符号**： $`\widehat{G}(\pi) = \mathbb{E}_\pi[\hat{r}] - \mathbb{E}_{\mathrm{ref}}[\hat{r}]`$ ：代理收益； $G(\pi)$：同式的 $r^{\ast}$ 版。**命题**（Goodhart gap 恒等式）：式 (4) 成立。**证明**：把两个收益的定义代入相减即得——恒等是定义层的，机制含量全在两项的行为差上。
+**符号**： $`\widehat{G}(\pi) = \mathbb{E}_\pi[\hat{r}] - \mathbb{E}_{\mathrm{ref}}[\hat{r}]`$ ：代理收益； $G(\pi)$：同式的 $r^{\ast}$ 版。**命题**（Goodhart gap 恒等式）：式 (4) 成立。**证明**：把两个收益的定义代入相减即得——这个恒等式只是定义层面的代数，真正的内容在两项随优化压力的行为差上。
 
 两项的行为差是关键： $`\mathbb{E}_{\mathrm{ref}}[\varepsilon]`$ 被 RM 训练数据锚在小值（ $\pi_{\mathrm{ref}}$ 的样本就来自 RM 见过的分布）； $`\mathbb{E}_{\pi}[\varepsilon]`$ 则随 $\pi$ 离开数据流形而脱锚。而**最大化代理奖励的过程本身就是 $\varepsilon$ 的正向选择器**：优化器在 KL 球内专挑 $\hat{r}$ 高的区域，其中一部分是 $r^{\ast}$ 真的高，另一部分是 $\varepsilon$ 恰好为正。优化压力越大（KL 预算越宽、β 越小、步数越多），被选中区域里 $\varepsilon \gt 0$ 的占比越高。这就是 Goodhart 定律在这条链上的精确形态：「指标成为目标后便不再是好指标」——式 (4) 右端随优化压力单调变坏。
 
@@ -202,7 +202,7 @@ loop 每一轮迭代:
 
 ### 5.5 与 SFT 段的对照
 
-把三段并排读：SFT 与 RM 是静态数据上的监督训练（9.1 与 §3 的配方纪律：小 lr、防过拟合、评估器选型），PPO 是带自采样回路的在线优化（8.3 的陈旧偏差、8.5 的系统开销、本节的目标与控制器）。同一套「预训练 CE 的变体」，在离线两段是凸性尚可的判别问题，进在线段后变成「目标函数自己在动」的控制问题。
+把三段并排读：SFT 与 RM 是静态数据上的监督训练（9.1 与 §3 的配方纪律：小 lr、防过拟合、评估器选型），PPO 是带自采样回路的在线优化（8.3 的陈旧偏差、8.5 的系统开销、本节的目标与控制器）。同一套「预训练 CE 的变体」，在离线两段是静态数据上的监督拟合，进在线段后变成「目标函数自己在动」的控制问题。
 
 Llama-3 的路线选择是这个差异的直接后果：其 post-training 明确记录「探索过 PPO 等在线算法，但 DPO 在大规模模型上算力需求更低、且指令遵循基准（IFEval）上表现更好」（[Grattafiori et al., 2024](../references.md)，[A]，§4.1.4）。把在线段换成离线目标（DPO，9.3）正是绕开本节全部系统复杂度的路线；拒绝采样 + SFT 的迭代（9.4）是另一条把「在线」降级为「离线多轮」的路线。三条路线共享同一个上游：§2 的偏好数据与 §3 的 RM——数据层的事实在哪条路线里都成立。
 

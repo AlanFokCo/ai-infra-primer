@@ -86,7 +86,7 @@ $$
 
 **停滞的诊断（原文 §3.2，逐字引用其逻辑）**：「模型只在它答对的样本上训练，所以当模型无法解出训练集中的新题时，改进就终止了——根本原因是算法从失败样本里拿不到任何训练信号。」（"improvement ends when the model fails to solve new problems in the training set. This is fundamentally due to the fact that the algorithm cannot obtain any training signal from failed examples."）用 §2 的语言复述：对难度超过当前策略的 $x$， $p_A(x) \approx 0$，截断分布为空，式 (2) 对这些 $x$ 零贡献——self-improvement 的信号供给被当前能力上限钳住了。
 
-**rationalization 修正**：对解不出的题，把标准答案作为提示（hint）喂给模型，让它反向生成通往该答案的 rationale，再把**去掉 hint 的**（问题, rationale, 答案）加入训练集（原文 Figure 2 的 hint 模板与「as if the model had come up with the rationale without the hint」的拼接方式）。机制读法：hint 把搜索问题从「在整个 rationale 空间里找一条通往正确答案的链」降为「解释一条已知存在的链」——保留质量从 $p_A(x) \approx 0$ 被人为拉高，信号供给恢复。代价同样可以定位：rationalization 样本的 rationale 质量没有正确性背书（hint 保证结论对、不保证推理对），它是用信号量换信号质。
+**rationalization 修正**：对解不出的题，把标准答案作为提示（hint）喂给模型，让它反向生成通往该答案的 rationale，再把**去掉 hint 的**（问题, rationale, 答案）加入训练集（原文 Figure 2 的 hint 模板与「as if the model had come up with the rationale without the hint」的拼接方式）。机制读法：hint 把搜索问题从「在整个 rationale 空间里找一条通往正确答案的链」降为「解释一条已知存在的链」——保留质量从 $p_A(x) \approx 0$ 被人为拉高，信号供给恢复。代价同样可以定位：rationalization 样本的 rationale 质量没有正确性背书（hint 保证结论对、不保证推理对），它是拿信号的数量换信号的质量。
 
 实证锚点（原文摘要）：CommonsenseQA 上 STaR（GPT-J 6B 基座）达 72.5%，比直接答案微调（direct fine-tuning，60.0%）高 12.5 个百分点，比 few-shot 基线高 35.9 个百分点，与 30 倍大的微调 GPT-3（73.0%）持平。
 
@@ -166,7 +166,7 @@ Llama-3 把 RFT 做成后训练的标准组件之一（[Grattafiori et al., 2024
 
 3.（推导 · [30]）软加权版本的对接：验证式 (3) 恰为 9.3 式 (3) 以 $\pi_{\mathrm{ref}} = \pi_\theta$、 $\beta = \alpha$ 的特例；再求该倾斜分布与原策略的 KL 散度 $D_{\mathrm{KL}}(\widetilde{\pi} \Vert \pi_\theta)$ 的表达式（用 $\alpha$、 $s$ 的矩表示到二阶），说明 $\alpha$ 同时控制倾斜强度与偏离幅度。校验：α 趋于 0 时，你的表达式应趋向硬截断的情形。
 
-4.（分析 · [30]）把 9.3 家族总表与 §7 判据表交叉：给出「无 reference + offline」与「有 reference + on-policy」两个格子里各有哪些方法；再用「判据格 → 系统形态 → 失效模式」三段式，为「数学竞赛题库（有标准答案）」与「开放域对话偏好（人工标注存量集）」各选一个方法并给出理由。校验：两个格子的方法名单应与判据表的 reference 需求列和判据格列完全一致。
+4.（分析 · [30]）把 9.3 家族总表与 §7 判据表交叉：给出「无 reference + offline」与「有 reference + on-policy」两个格子里各有哪些方法；再用「判据格 → 系统形态 → 失效模式」三段式，为「数学竞赛题库（有标准答案）」与「开放域对话偏好（人工标注存量集）」各选一个方法并给出理由。校验：两个格子的方法名单应与 9.3 家族总表的 reference 需求列、§7 判据表的判据格列完全一致。
 
 ## 参考
 
