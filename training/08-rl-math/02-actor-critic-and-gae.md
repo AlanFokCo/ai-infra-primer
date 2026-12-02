@@ -1,6 +1,6 @@
 # 8.2 Actor-Critic 与 GAE（Actor-Critic and Generalized Advantage Estimation）
 
-> 8.1 的最优 baseline 推导落在一个不可查表的对象上：价值函数 V。本章把这个 V 学成网络。先建 critic 的学法（TD(0) 目标与 Bellman 残差），再证一个关键引理：一步残差 δ 恰好是 advantage 的一步无偏估计。然后是 GAE 的完整推导——k 步 advantage 的指数加权等于 TD 残差的 (γλ) 折扣和，配偏差-方差权衡的定量式与 GAE 论文的 γ-just 框架。工程侧走读 actor-critic 联合 loss 与 CleanRL `ppo.py`（文件级）。最后落在 LLM 场景：末端奖励下 value 函数的退化形态，以及 token 级 credit assignment 的困难——这是 8.4 GRPO 去 critic 的伏笔 | 前置：8.1（策略梯度定理、baseline 无偏性与最优 baseline）、3.2 §5（on-policy 口径）、2.4（梯度裁剪——实现走读处用到） | 锚点：GAE 论文（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL（vwxyzjn/cleanrl repo，`cleanrl/ppo.py`，教学参照）、Sutton & Barto 教材 [B]
+> 8.1 的最优 baseline 推导落在一个不可查表的对象上：价值函数 V。本章把这个 V 学成网络。先建 critic 的学法（TD(0) 目标与 Bellman 残差），再证一个关键引理：一步残差 δ 恰好是 advantage 的一步无偏估计。然后是 GAE 的完整推导——k 步 advantage 的指数加权等于 TD 残差的 (γλ) 折扣和，配偏差-方差权衡的定量式与 GAE 论文的 γ-just 框架。工程侧走读 actor-critic 联合 loss 与 CleanRL `ppo.py`（文件级）。最后落在 LLM 场景：末端奖励下 value 函数的退化形态，以及 token 级 credit assignment 的困难——这是 8.4 GRPO 去 critic 的伏笔 | 前置：8.1（策略梯度定理、baseline 无偏性与最优 baseline）、3.2 §5（on-policy 的定义）、2.4（梯度裁剪——实现走读处用到） | 锚点：GAE 论文（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL（vwxyzjn/cleanrl repo，`cleanrl/ppo.py`，教学参照）、Sutton & Barto 教材 [B]
 
 ## 1. 从 baseline 到 critic：8.1 留下的问题
 
@@ -8,11 +8,11 @@
 
 本章按问题链推进： $V$ 怎么从样本学（§2-3）→ 学到的 $V$ 怎么变成低方差的 advantage 估计（§4-5，GAE）→ 两个网络的 loss 怎么拼、生产实现长什么样（§6）→ LLM 的末端奖励结构让这套机器退化成什么样（§7）。
 
-本章口径一句：一般 MDP 的数值例沿用 CleanRL 默认超参（下文走读处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例不换档。
+本章的数值约定：一般 MDP 的数值例用 CleanRL 默认超参（下文走读处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例不换档。
 
 ## 2. V、Q 与 Bellman 方程
 
-critic 要学的对象到底是什么？先把三个价值对象定义出来。沿 8.1 的记号（ $s_t, a_t, r_t$ ， $\gamma$ ，episodic 视界 $T$ ），定义：
+critic 要学的是价值函数。先把三个价值对象定义出来。按 8.1 的记号（ $s_t, a_t, r_t$ ， $\gamma$ ，episodic 视界 $T$ ），定义：
 
 $$
 V^{\pi,\gamma}(s) = \mathbb{E}_{\tau \sim \pi}\left[ \sum_{l=0}^{\infty} \gamma^{l} \thinspace r_{t+l} \mid s_t = s \right], \qquad Q^{\pi,\gamma}(s, a) = \mathbb{E}_{\tau \sim \pi}\left[ \sum_{l=0}^{\infty} \gamma^{l} \thinspace r_{t+l} \mid s_t = s, \thinspace a_t = a \right] \qquad (1)
@@ -28,7 +28,7 @@ $$
 \mathbb{E}_{a \sim \pi(\cdot|s)}\left[ A^{\pi,\gamma}(s, a) \right] = \mathbb{E}_{a \sim \pi}\left[ Q^{\pi,\gamma}(s, a) \right] - V^{\pi,\gamma}(s) = V^{\pi,\gamma}(s) - V^{\pi,\gamma}(s) = 0 \qquad (3)
 $$
 
-Bellman 方程把价值写成一步自洽条件（[Sutton & Barto, 2018](../references.md)，[B]，§3.5-3.6；策略评估口径）：
+Bellman 方程把价值写成一步自洽条件（[Sutton & Barto, 2018](../references.md)，[B]，§3.5-3.6；策略评估的约定）：
 
 $$
 V^{\pi,\gamma}(s) = \mathbb{E}_{a \sim \pi(\cdot|s)}\left[ r(s, a) + \gamma \thinspace \mathbb{E}_{s' \sim P(\cdot|s,a)}\left[ V^{\pi,\gamma}(s') \right] \right], \qquad Q^{\pi,\gamma}(s, a) = r(s, a) + \gamma \thinspace \mathbb{E}_{s'}\left[ V^{\pi,\gamma}(s') \right] \qquad (4)
@@ -50,7 +50,7 @@ $$
 L_V(\varphi) = \frac{1}{2} \thinspace \mathbb{E}_t\left[ \left( V_\varphi(s_t) - y_t \right)^{2} \right] \qquad (6)
 $$
 
-**符号**：期望对 on-policy rollout 缓冲里的步取。三条机制注记。其一，**半梯度（semi-gradient）口径**。 $y_t$ 依赖 $\varphi$ ，但求梯度时按常数处理（stop-gradient）：对式 (6) 求导得到的是 $-(V_\varphi(s_t) - y_t) \thinspace \nabla_\varphi V_\varphi(s_t)$ ，这不是「Bellman 残差平方」的真梯度。真梯度版本（residual gradient）另有算法、性质不同；教材对这条分界有专门讨论（[Sutton & Barto, 2018](../references.md)，[B]，§9.3、§11.5）。其二，**bootstrap 的偏差-方差位置**。TD target 的方差只含一步奖励与一步转移的随机性；代价是把 $V_\varphi$ 当前的误差直接喂回目标——critic 没收敛时，监督信号本身有偏。其三，**on-policy 移动靶**。 $V^{\pi,\gamma}$ 随 actor 的每次更新而变，critic 追的是一个移动目标。PPO 系实现对两者的相对步长有明确配比（§6 的 loss 加权与 epoch 结构）。
+**符号**：期望对 on-policy rollout 缓冲里的步取。三条机制注记。其一，**半梯度（semi-gradient）约定**。 $y_t$ 依赖 $\varphi$ ，但求梯度时按常数处理（stop-gradient）：对式 (6) 求导得到的是 $-(V_\varphi(s_t) - y_t) \thinspace \nabla_\varphi V_\varphi(s_t)$ ，这不是「Bellman 残差平方」的真梯度。真梯度版本（residual gradient）另有算法、性质不同；教材对这条分界有专门讨论（[Sutton & Barto, 2018](../references.md)，[B]，§9.3、§11.5）。其二，**bootstrap 的偏差-方差位置**。TD target 的方差只含一步奖励与一步转移的随机性；代价是把 $V_\varphi$ 当前的误差直接喂回目标——critic 没收敛时，监督信号本身有偏。其三，**on-policy 移动靶**。 $V^{\pi,\gamma}$ 随 actor 的每次更新而变，critic 追的是一个移动目标。PPO 系实现对两者的相对步长有明确配比（§6 的 loss 加权与 epoch 结构）。
 
 TD 残差（Bellman residual）是后面一切的地基：
 
@@ -94,7 +94,7 @@ $$
 
 退化为「实测回报减 baseline」——Monte Carlo 形态回到台上。
 
-**命题**（k 步估计的偏差分解，本书推导，与论文「bias generally becomes smaller as $k \to \infty$ 」的论断同口径）：k 步估计与真 advantage 的条件期望之差，等于「k 步后的价值误差乘折扣」加一个只依赖当前状态的项。**证明**：对式 (9) 取条件期望并与真 advantage 比对：真值 $Q^{\pi,\gamma}(s_t, a_t) = \mathbb{E}[\sum_{l \lt k} \gamma^{l} r_{t+l} + \gamma^{k} V^{\pi,\gamma}(s_{t+k}) \mid s_t, a_t]$ ，于是
+**命题**（k 步估计的偏差分解，本书推导，与论文「bias generally becomes smaller as $k \to \infty$ 」的论断一致）：k 步估计与真 advantage 的条件期望之差，等于「k 步后的价值误差乘折扣」加一个只依赖当前状态的项。**证明**：对式 (9) 取条件期望并与真 advantage 比对：真值 $Q^{\pi,\gamma}(s_t, a_t) = \mathbb{E}[\sum_{l \lt k} \gamma^{l} r_{t+l} + \gamma^{k} V^{\pi,\gamma}(s_{t+k}) \mid s_t, a_t]$ ，于是
 
 $$
 \mathbb{E}\left[ \hat{A}_t^{(k)} \mid s_t, a_t \right] - A^{\pi,\gamma}(s_t, a_t) = \gamma^{k} \thinspace \mathbb{E}\left[ (V - V^{\pi,\gamma})(s_{t+k}) \mid s_t, a_t \right] + \left( V^{\pi,\gamma}(s_t) - V(s_t) \right) \qquad (11)
@@ -128,11 +128,11 @@ $$
 
 **符号**：左端已剔除只依赖 $s_t$ 的 baseline 型项（式 (11) 第二项，对每个 $k$ 相同，混合后不变）；右端因子由 $\sum_{k \ge 1} (1-\lambda)\lambda^{k-1}\gamma^{k} = \gamma(1-\lambda)/(1-\gamma\lambda)$ 给出。这个因子对 $\lambda$ 单调减： $\lambda = 0$ 时为 $\gamma$ （一步 bootstrap 的最大偏差）， $\lambda \to 1$ 时趋于 0 。
 
-两点读法。其一，sup 范数界是悲观口径：它假设价值误差在 $k$ 步后的状态上仍与当前动作同向。实践中 $\mathbb{E}[(V - V^{\pi,\gamma})(s_{t+k}) \mid s_t, a_t]$ 随混合向误差的平稳均值收缩，同 $\lambda$ 下的真实偏差通常远小于此界。其二，即便按悲观界，因子的形状也说明「 $\lambda$ 微调偏差」的正确理解是把它推向 1 的过程—— $\lambda$ = 0.95 处界仍约 0.83（即 0.84 $\gamma$ ）。 $V$ 的精度始终是前提， $\lambda$ 不是免检牌。
+两点读法。其一，sup 范数界是悲观估计：它假设价值误差在 $k$ 步后的状态上仍与当前动作同向。实践中 $\mathbb{E}[(V - V^{\pi,\gamma})(s_{t+k}) \mid s_t, a_t]$ 随混合向误差的平稳均值收缩，同 $\lambda$ 下的真实偏差通常远小于此界。其二，即便按悲观界，因子的形状也说明「 $\lambda$ 微调偏差」的正确理解是把它推向 1 的过程—— $\lambda$ = 0.95 处界仍约 0.83（即 0.84 $\gamma$ ）。 $V$ 的精度始终是前提， $\lambda$ 不是免检牌。
 
-另一面是方差。 $(\gamma\lambda)^{l}$ 的权重让残差求和的有效窗长（口径：几何衰减权重下求和的平均步数）为 $\sim 1/(1-\gamma\lambda)$ ： $\lambda$ 越大、参与求和的随机项越多，方差越接近 Monte Carlo。代入默认配置给这个窗长一个数： $\gamma$ = 0.99、 $\lambda$ = 0.95 时 $\gamma\lambda$ = 0.9405，有效窗长约 17 步； $\lambda$ 降到 0.9 时约 9 步； $\lambda$ = 0 时退到 1 步。换句话说，中等 $\lambda$ 已经把信用分配的时间尺度压到一个 episode 的零头。这是它相对 Monte Carlo（窗长 = 剩余全程）省方差的来源，也是对 $\gamma^{k} \Vert V - V^{\pi} \Vert$ 这条偏差链愿意多付的代价。
+另一面是方差。 $(\gamma\lambda)^{l}$ 的权重让残差求和的有效窗长（指几何衰减权重下求和的平均步数）为 $\sim 1/(1-\gamma\lambda)$ ： $\lambda$ 越大、参与求和的随机项越多，方差越接近 Monte Carlo。代入默认配置给这个窗长一个数： $\gamma$ = 0.99、 $\lambda$ = 0.95 时 $\gamma\lambda$ = 0.9405，有效窗长约 17 步； $\lambda$ 降到 0.9 时约 9 步； $\lambda$ = 0 时退到 1 步。换句话说，中等 $\lambda$ 已经把信用分配的时间尺度压到一个 episode 的零头。这是它相对 Monte Carlo（窗长 = 剩余全程）省方差的来源，也是对 $\gamma^{k} \Vert V - V^{\pi} \Vert$ 这条偏差链愿意多付的代价。
 
-论文对两个参数的原始口径值得逐字登记（[Schulman et al., 2016](../references.md)，[B]，§3）：「 $\gamma \lt 1$ 无论价值函数准不准都给策略梯度引入偏差； $\lambda \lt 1$ 只在价值函数不准时引入偏差」。前半句对应 8.1 §4.3 注记二的折扣约定，后半句正是式 (14) 的定性版。论文在其连续控制任务上的经验是：最优 $\lambda$ 明显低于最优 $\gamma$ （同节，其任务域口径；LLM 场景的实现口径随 8.3 / 8.4 展开）。
+论文对两个参数的原始表述值得逐字引用（[Schulman et al., 2016](../references.md)，[B]，§3）：「 $\gamma \lt 1$ 无论价值函数准不准都给策略梯度引入偏差； $\lambda \lt 1$ 只在价值函数不准时引入偏差」。前半句对应 8.1 §4.3 注记二的折扣约定，后半句正是式 (14) 的定性版。论文在其连续控制任务上的经验是：最优 $\lambda$ 明显低于最优 $\gamma$ （同节，其任务域的设定；LLM 场景的实现随 8.3 / 8.4 展开）。
 
 **精确 $V$ 下的一个强结论**（本书推导）：当 $V = V^{\pi,\gamma}$ 精确成立，对任意 $\lambda$ 有 $`\mathbb{E}[\hat{A}_t^{\mathrm{GAE}} \mid s_t, a_t] = A^{\pi,\gamma}(s_t, a_t)`$ 。理由是： $l \ge 1$ 的残差项经「先对 $a_{t+l} \sim \pi$ 取期望」内层为零（式 (8) 推论与式 (3)），塔性质收尾。即价值精确时 GAE 对任意 $\lambda$ 条件无偏—— $\lambda$ 此时是纯粹的方差旋钮。
 
@@ -144,7 +144,7 @@ $$
 
 ### 6.1 三项联合 loss
 
-actor 与 critic 在同一批 rollout 上联合训练，目标三项拼装（最大化口径写成 loss 即取负）：
+actor 与 critic 在同一批 rollout 上联合训练，目标三项拼装（最大化目标写成 loss 即取负）：
 
 $$
 L(\theta, \varphi) = -\mathbb{E}_t\left[ \log \pi_\theta(a_t|s_t) \thinspace \hat{A}_t \right] + c_v \thinspace \mathbb{E}_t\left[ \left( V_\varphi(s_t) - \hat{R}_t \right)^{2} \right] - c_e \thinspace \mathbb{E}_t\left[ H\left( \pi_\theta(\cdot|s_t) \right) \right] \qquad (15)
@@ -189,7 +189,7 @@ for t in reversed(range(args.num_steps)):
 returns = advantages + values
 ```
 
-逐行对回公式。 `delta` 行即式 (7)； `lastgaelam` 行即递推 $\Lambda_t = \delta_t + \gamma\lambda \cdot m_{t+1} \cdot \Lambda_{t+1}$ （ $m$ 为终止掩码）。展开看，它恰是式 (12) 在 episode 边界截断的版本： $t$ 处动作导致终止时 `dones[t+1]` = 1，下一步的 bootstrap 值与残差链同被清零。 `dones` 数组的口径值得点破： rollout 循环里 `dones[step]` 存的是与 `obs[step]` 同时到达的终止标志（上一步是否终结了 episode），所以递推里给 $V(s_{t+1})$ 配 mask 用的是 `dones[t + 1]` ——下标错位一位是存储口径，不是笔误。
+逐行对回公式。 `delta` 行即式 (7)； `lastgaelam` 行即递推 $\Lambda_t = \delta_t + \gamma\lambda \cdot m_{t+1} \cdot \Lambda_{t+1}$ （ $m$ 为终止掩码）。展开看，它恰是式 (12) 在 episode 边界截断的版本： $t$ 处动作导致终止时 `dones[t+1]` = 1，下一步的 bootstrap 值与残差链同被清零。 `dones` 数组的存储约定值得点破： rollout 循环里 `dones[step]` 存的是与 `obs[step]` 同时到达的终止标志（上一步是否终结了 episode），所以递推里给 $V(s_{t+1})$ 配 mask 用的是 `dones[t + 1]` ——下标错位一位是存储约定，不是笔误。
 
 > **坑**：GAE 递推里终止掩码挂错下标是静默错误——不报错、loss 照常降，但 episode 边界一侧的 credit 会漏进另一侧，长序列上表现为 advantage 估计被不明所以地拉平。自查法：造两段长度已知的合成 episode，断言边界处的递推值归零。
 
@@ -197,7 +197,7 @@ returns = advantages + values
 
 **更新阶段**的 loss 行与式 (15) 逐项对应（minibatch 内）。 `norm_adv` 开时，先把 advantage 标准化为 `(adv − mean) / (std + 1e-8)` 。 `pg_loss = max(−A·ratio, −A·clamp(ratio))` ——clip 的逐情形分析归 8.3；此处只需注意： `ratio = 1` 处其梯度恰为 $-\hat{A} \thinspace \nabla \log \pi$ ，即式 (15) 第一项。 `v_loss = 0.5 * ((newvalue − b_returns) ** 2).mean()` 即第二项。 `entropy_loss = entropy.mean()` 。总损失 `loss = pg_loss − args.ent_coef * entropy_loss + v_loss * args.vf_coef` （默认 `ent_coef` = 0.01、 `vf_coef` = 0.5）——式 (15) 的符号约定逐字对上。
 
-教学骨架（教学用，非优化实现）把递推写成自含函数，口径与上面代码一致（ `dones[t]` = $s_t$ 是否处于 episode 边界之后）：
+教学骨架（教学用，非优化实现）把递推写成自含函数，约定与上面代码一致（ `dones[t]` = $s_t$ 是否处于 episode 边界之后）：
 
 ```python
 # 教学用，非优化实现：GAE(γ,λ) 反向递推 + λ-return 目标（与 CleanRL ppo.py 的 lastgaelam 循环同构）
@@ -241,7 +241,7 @@ $$
 
 即 8.1 §7.2 的结论在此兑现： $\gamma = 1$ 加末端奖励下，token 级 advantage 的全部 per-token 差异都由 $V(s_t)$ 沿路径的取值承载——reward 本身对每个 token 一视同仁。 $V$ 的准确含义是 $V^{\pi}(s_t) = \mathbb{E}[R \mid x, y_{\le t}]$ ：给定前缀的结局期望。这是一个「过程分」形态的对象，但它的训练信号只有末端标量。
 
-困难在三层叠加。其一，**信号稀疏的转移而非消失**。critic 要从「整段回答一个好/坏」学出「哪个前缀好/坏」，监督信号是同一个 $R$ 在全部前缀上的复用。token 级 credit assignment 没有消失，只是从 actor 侧转移到了 critic 侧。critic 的学习动力学会按信息量排队展开：先学到的是 prompt 级均值（ $\mathbb{E}[R \mid x]$ ，同一条轨迹内所有前缀共享的最粗划分），然后才是前缀之间有分辨力的分裂——而 per-token advantage 的用处，恰恰只在这第二层之后才开始兑现。其二，**目标沿序列强相关**。 $`\hat{R}_t = \hat{A}_t + V(s_t)`$ 在同一轨迹内共享同一个末端 $R$ ，critic 每步回归的有效样本数接近序列数而非 token 数；长 response 下，critic 的收敛速度被这个相关性直接拖慢。其三，**critic 本身是第二个要驻留显存、要训练的网络**——系统账（四模型驻留）归 8.5。
+困难在三层叠加。其一，**信号稀疏的转移而非消失**。critic 要从「整段回答一个好/坏」学出「哪个前缀好/坏」，监督信号是同一个 $R$ 在全部前缀上的复用。token 级 credit assignment 没有消失，只是从 actor 侧转移到了 critic 侧。critic 的学习动力学会按信息量排队展开：先学到的是 prompt 级均值（ $\mathbb{E}[R \mid x]$ ，同一条轨迹内所有前缀共享的最粗划分），然后才是前缀之间有分辨力的分裂——而 per-token advantage 的用处，恰恰只在这第二层之后才开始兑现。其二，**目标沿序列强相关**。 $`\hat{R}_t = \hat{A}_t + V(s_t)`$ 在同一轨迹内共享同一个末端 $R$ ，critic 每步回归的有效样本数接近序列数而非 token 数；长 response 下，critic 的收敛速度被这个相关性直接拖慢。其三，**critic 本身是第二个要驻留显存、要训练的网络**——系统成本（四模型驻留）归 8.5。
 
 这三条合起来就是 8.4 的动机源头。GRPO 的选择是干脆去掉 critic，用同 prompt 下 $G$ 个采样的组均值作 baseline。在式 (18) 的形态里，这相当于用「组内经验均值」替代「学出来的前缀期望」——用一个统计量换掉一个网络。组基线的偏差-方差分析（含 $(G-1)/G$ 因子）归 8.4。工程上另一件常做的事是把 reward 整形为非退化形态：逐 token 的 KL 惩罚加末端 $R$ ，让中间步骤的 $r_t$ 不再恒零——8.4 与 9.2 展开。
 
@@ -251,11 +251,11 @@ $$
 | --- | --- | --- |
 | 价值三件套 | 式 (1)(2) | $A = Q - V$； $`\mathbb{E}_{a \sim \pi}[A] = 0`$（式 (3)） |
 | Bellman 方程 | 式 (4) | 价值 = 一步奖励 + 折扣后估值；LLM 下 $P$ 确定但 $r$ 末端退化 |
-| Critic 学习 | 式 (5)(6) | TD(0) bootstrap 目标 + 回归 loss；半梯度口径（target stop-grad）；on-policy 移动靶 |
+| Critic 学习 | 式 (5)(6) | TD(0) bootstrap 目标 + 回归 loss；半梯度约定（target stop-grad）；on-policy 移动靶 |
 | $\delta$ 无偏引理 | 式 (7)(8) | $V$ 精确时 $\mathbb{E}[\delta_t \mid s_t, a_t] = A^{\pi,\gamma}(s_t, a_t)$；GAE 的出发点 [B] |
 | k 步 advantage | 式 (9)(10) | 伸缩形式；PG 相关偏差被 $\gamma^{k} \Vert V - V^{\pi} \Vert_\infty$ 控制（式 (11)） |
 | GAE | 式 (12)(13) | k 步估计的几何混合 = $\delta$ 的 $(\gamma\lambda)^{l}$ 折扣和；反向递推 $O(T)$ [B] |
-| 偏差-方差 | 式 (14) | 偏差因子 $\gamma(1-\lambda)/(1-\gamma\lambda)$ 随 $\lambda$ 减；论文口径： $\lambda \lt 1$ 只在 $V$ 不准时引入偏差 |
+| 偏差-方差 | 式 (14) | 偏差因子 $\gamma(1-\lambda)/(1-\gamma\lambda)$ 随 $\lambda$ 减；论文表述： $\lambda \lt 1$ 只在 $V$ 不准时引入偏差 |
 | 联合 loss | 式 (15) | policy 伪损失 + value 回归（目标 $`\hat{R}_t = \hat{A}_t + V(s_t)`$）+ entropy bonus |
 | CleanRL | §6.2 | `cleanrl/ppo.py`：双 MLP 共享 optimizer；GAE 反向递推逐行对回式 (7)(12)； $\gamma$=0.99、 $\lambda$=0.95、 $c_e$=0.01、 $c_v$=0.5（教学参照） |
 | LLM 退化 | 式 (16)-(18) | $\gamma$=1 + 末端奖励 ⇒ $\lambda$=1 时 $`\hat{A}_t = R - V(s_t)`$；credit 困难转移给 critic ⇒ 8.4 去 critic 动机 |
@@ -272,6 +272,6 @@ $$
 
 ## 参考
 
-- [Schulman et al., 2016](../references.md)：High-Dimensional Continuous Control Using Generalized Advantage Estimation，arXiv:1506.02438，[B]（key: gae）—— $\delta_t^{V}$ 定义（式 (7)）、k 步估计与指数加权（式 (9)(12)，论文式 (12)-(18)）、 $\gamma$-just 框架（其 Definition 1 / Proposition 1）、「 $\gamma \lt 1$ 恒有偏、 $\lambda \lt 1$ 只在 $V$ 不准时有偏」与最优 $\lambda$ 低于最优 $\gamma$ 的经验口径（其 §3）
-- [Sutton & Barto, 2018](../references.md)：Reinforcement Learning: An Introduction（第 2 版），MIT Press，[B]（key: sutton-barto）——Bellman 方程（§3.5-3.6）、TD(0) 与半梯度口径（§6.1、§9.3、§11.5）、TD( $\lambda$ )（第 12 章，GAE 的同型对照）
+- [Schulman et al., 2016](../references.md)：High-Dimensional Continuous Control Using Generalized Advantage Estimation，arXiv:1506.02438，[B]（key: gae）—— $\delta_t^{V}$ 定义（式 (7)）、k 步估计与指数加权（式 (9)(12)，论文式 (12)-(18)）、 $\gamma$-just 框架（其 Definition 1 / Proposition 1）、「 $\gamma \lt 1$ 恒有偏、 $\lambda \lt 1$ 只在 $V$ 不准时有偏」与最优 $\lambda$ 低于最优 $\gamma$ 的经验结论（其 §3）
+- [Sutton & Barto, 2018](../references.md)：Reinforcement Learning: An Introduction（第 2 版），MIT Press，[B]（key: sutton-barto）——Bellman 方程（§3.5-3.6）、TD(0) 与半梯度约定（§6.1、§9.3、§11.5）、TD( $\lambda$ )（第 12 章，GAE 的同型对照）
 - [Huang et al., CleanRL repo](../references.md)：vwxyzjn/cleanrl（key: cleanrl，教学参照）——`cleanrl/ppo.py`：`Agent`（双 MLP）、GAE 反向递推块、 `returns = advantages + values`、联合 loss 与默认超参（ $\gamma$=0.99、 $\lambda$=0.95、 `ent_coef`=0.01、 `vf_coef`=0.5、 `max_grad_norm`=0.5）；代码事实核实于 2026-11-17

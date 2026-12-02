@@ -1,6 +1,6 @@
 # 8.1 MDP、策略梯度定理与 REINFORCE（MDP, the Policy Gradient Theorem, and REINFORCE）
 
-> LLM 后训练的 reward 对参数不可微，本章从这个硬约束出发搭 RL 的数学地基。先把生成过程写成 MDP（state = prompt + 已生成前缀、action = 下一 token、reward 集中在末端的退化结构），再逐步推出策略梯度定理（log-derivative trick、轨迹形式与状态分布形式两种）。然后回答两个方差问题：baseline 为什么可以随便减（无偏性证明）、减哪个最好（最优 baseline 的方差最小化推导）。REINFORCE 算法是这些推导的最小实现。最后两节算两笔账：方差账（噪声地板随 T 线性增长；末端奖励下 reward-to-go 失效、baseline 成为唯一杠杆）与样本效率账——on-policy 约束与 rollout 成本是 8.3 importance sampling 与 PPO 的动机 | 前置：2.2（AdamW）、3.2 §5（在线 / 离线分界定义）、models 1.1（语言建模的链式分解）、1.1（vjp 与 autograd 机制） | 锚点：Williams 1992 [B]（REINFORCE 原始出处，无 arXiv）、Sutton et al. 1999 [B]（函数逼近策略梯度定理，无 arXiv）、Sutton & Barto 教材第 13 章 [B]、Christiano et al. 2017 [B]（RLHF 语境一句）
+> LLM 后训练的 reward 对参数不可微，本章从这个硬约束出发搭 RL 的数学地基。先把生成过程写成 MDP（state = prompt + 已生成前缀、action = 下一 token、reward 集中在末端的退化结构），再逐步推出策略梯度定理（log-derivative trick、轨迹形式与状态分布形式两种）。然后回答两个方差问题：baseline 为什么可以随便减（无偏性证明）、减哪个最好（最优 baseline 的方差最小化推导）。REINFORCE 算法是这些推导的最小实现。最后两节算清两项成本：方差（噪声地板随 T 线性增长；末端奖励下 reward-to-go 空转、baseline 成为唯一杠杆）与样本效率——on-policy 约束与 rollout 成本正是 8.3 importance sampling 与 PPO 的动机 | 前置：2.2（AdamW）、3.2 §5（在线 / 离线分界定义）、models 1.1（语言建模的链式分解）、1.1（vjp 与 autograd 机制） | 锚点：Williams 1992 [B]（REINFORCE 原始出处，无 arXiv）、Sutton et al. 1999 [B]（函数逼近策略梯度定理，无 arXiv）、Sutton & Barto 教材第 13 章 [B]、Christiano et al. 2017 [B]（RLHF 语境一句）
 
 ## 1. 动机：reward 不可微，只有样本可用
 
@@ -12,17 +12,17 @@ $$
 
 注意这个结构的特殊性：期望号下的采样分布依赖 $\theta$ ，被期望的函数 $R$ 却只能前向求值。RM 是另一个网络，verifier 是符号判定，两者都不提供 $\partial R / \partial \theta$ 。「分布含参数、函数只求值」的优化问题有一个通用解法：score function estimator（对数导数技巧）。它就是策略梯度的全部内容。
 
-本章口径一句：LLM 场景一律无折扣（γ 恒为 1）、reward 只在末端；数值例全部用合成小例（三动作算例与 Bernoulli 奖励玩具模型），不引外部模型规模。
+本章的数值约定：LLM 场景一律无折扣（γ 恒为 1）、reward 只在末端；数值例全部用合成小例（三动作算例与 Bernoulli 奖励玩具模型），不引外部模型规模。
 
 ## 2. MDP 形式化与 LLM 的退化结构
 
 ### 2.1 MDP 五元组与轨迹分布
 
-把「生成一个回答」写成 MDP，五个件各对应什么？先给一般定义。所谓马尔可夫决策过程（Markov decision process, MDP），是指 $\mathcal{M} = (\mathcal{S}, \mathcal{A}, P, r, \gamma)$ 加初始状态分布 $p_0$ 这一组对象：
+要把「生成一个回答」写成 MDP，先给一般定义，再逐项映射。马尔可夫决策过程（Markov decision process, MDP）是指 $\mathcal{M} = (\mathcal{S}, \mathcal{A}, P, r, \gamma)$ 加初始状态分布 $p_0$ 这一组对象：
 
 - $\mathcal{S}$ ：状态空间； $\mathcal{A}$ ：动作空间；
 - $P(s'|s, a)$ ：转移核——在状态 $s$ 执行动作 $a$ 后转移到 $s'$ 的概率；
-- $r_t = r(s_t, a_t, s_{t+1})$ ：第 $t$ 步动作后收到的标量奖励。本书约定 $r_t$ 跟随 $(s_t, a_t)$ ，与 GAE 论文同口径（8.2 沿用），与 Sutton-Barto 的 $r_{t+1}$ 记号差一个下标平移；
+- $r_t = r(s_t, a_t, s_{t+1})$ ：第 $t$ 步动作后收到的标量奖励。本书约定 $r_t$ 跟随 $(s_t, a_t)$ ，与 GAE 论文同一约定（8.2 沿用），与 Sutton-Barto 的 $r_{t+1}$ 记号差一个下标平移；
 - $\gamma \in [0, 1]$ ：折扣因子（discount factor）。
 
 策略（policy） $\pi_\theta(a|s)$ 是参数化的动作分布。一条轨迹（trajectory） $\tau = (s_0, a_0, r_0, s_1, a_1, \ldots, s_T)$ 的联合分布分解为
@@ -70,11 +70,11 @@ $$
 
 reward 的来源交代一句。RLHF 路线里， $R$ 来自人类偏好数据训出的 reward model（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]；RM 训练归 9.2）。RLVR 路线里，它来自规则验证器，如数学等价判定、代码单测（归 9.5）。本章只需要一条性质： $R(x, y)$ 是只能前向求值的标量黑盒。
 
-终止怎么形式化？EOS 之后让状态进入吸收态（absorbing state）：转移回自身、奖励恒零。有限回合由此嵌入无穷视界的记号里， $\gamma = 1$ 下各级数因 $T$ 有界而收敛，没有发散问题。长度上限 $T_{\max}$ 造成的截断样本要单独注意。截断的意思是：轨迹在生成完成前被强行终止。它的 $R$ 仍是良定义的（RM 对截断文本照样打分），但样本已经不再代表「策略想生成的完整回答」。截断样本进不进 batch、以什么权重进，是 8.4 才处理的工程决策（DAPO 的 overlong 处理）。本章只需记住：截断 ≠ 正常终止。
+终止的形式化：EOS 之后让状态进入吸收态（absorbing state）：转移回自身、奖励恒零。有限回合由此嵌入无穷视界的记号里， $\gamma = 1$ 下各级数因 $T$ 有界而收敛，没有发散问题。长度上限 $T_{\max}$ 造成的截断样本要单独注意。截断的意思是：轨迹在生成完成前被强行终止。它的 $R$ 仍是良定义的（RM 对截断文本照样打分），但样本已经不再代表「策略想生成的完整回答」。截断样本进不进 batch、以什么权重进，是 8.4 才处理的工程决策（DAPO 的 overlong 处理）。本章只需记住：截断 ≠ 正常终止。
 
 ## 3. 目标函数与 log-derivative trick
 
-要优化什么、梯度怎么穿过采样分布？路线三步：梯度先穿过轨迹求和；再用 log-derivative trick 把「对分布求导」变成「对数求导」；最后展开轨迹分布，把环境项清零。先写目标——episodic 未折扣目标（ $\gamma = 1$ ）写成轨迹期望：
+目标是「采样回答的期望 reward」，难点在梯度要穿过采样分布。路线三步：梯度先穿过轨迹求和；再用 log-derivative trick 把「对分布求导」变成「对数求导」；最后展开轨迹分布，把环境项清零。先写目标——episodic 未折扣目标（ $\gamma = 1$ ）写成轨迹期望：
 
 $$
 J(\theta) = \mathbb{E}_{\tau \sim \pi_\theta}\left[ R(\tau) \right] = \sum_{\tau} p_\theta(\tau) \thinspace R(\tau) \qquad (3)
@@ -88,7 +88,7 @@ $$
 \nabla_\theta J(\theta) = \sum_{\tau} \nabla_\theta p_\theta(\tau) \thinspace R(\tau) \qquad (4)
 $$
 
-求和与梯度的交换在有限轨迹集下逐字成立；连续或无限视界情形需要支配收敛类的正则条件，本书按成立处理（教材同口径，[Sutton & Barto, 2018](../references.md)，[B]，§13.1-13.2）。
+求和与梯度的交换在有限轨迹集下逐字成立；连续或无限视界情形需要支配收敛类的正则条件，本书按成立处理（与教材同一约定，[Sutton & Barto, 2018](../references.md)，[B]，§13.1-13.2）。
 
 **第二步，log-derivative trick**。对任意正的概率值， $\nabla_\theta p_\theta(\tau) = p_\theta(\tau) \thinspace \nabla_\theta \log p_\theta(\tau)$ ——链式法则作用于 $\log p$ 再乘回去。代入式 (4)：
 
@@ -162,9 +162,9 @@ $$
 \nabla_\theta J = \mathbb{E}_{\tau \sim \pi_\theta}\left[ \sum_{t=0}^{T-1} \nabla_\theta \log \pi_\theta(a_t|s_t) \thinspace G_t \right] \qquad (11)
 $$
 
-这一步去掉的是估计器里「与本步动作无关的噪声源」：过去的奖励乘上零均值 score，期望为零、只贡献方差（§6 把它算成账）。
+这一步去掉的是估计器里「与本步动作无关的噪声源」：过去的奖励乘上零均值 score，期望为零、只贡献方差（§6 会把这份方差算出来）。
 
-**数值化这条引理的方差账**（本书构造）。设第 0 步奖励 $r_0$ 为 $\pm 1$ 等概率，由环境噪声决定、与后续动作无关；第 1 步 score $g_1$ 为 $\pm 1$ 等概率，与 $r_0$ 独立。式 (9) 形式的估计器含有 $r_0 \thinspace g_1$ 这样的项：期望 $\mathbb{E}[r_0 g_1] = 0$ 、二阶矩 $\mathbb{E}[r_0^{2} g_1^{2}] = 1$ 。也就是说，每个「过去奖励 × 未来 score」项贡献一份纯方差； $K$ 个无关的过去奖励，就是 $K$ 份纯方差。量级感受一下：若环境噪声的幅度是真实 credit 信号的 100 倍，未剔除的过去项会把估计器标准差放大约 100 倍（方差 $10^{4}$ 倍），信噪比掉两个数量级。因果引理不是美学化简，是方差的数量级管理。
+**用数字验证这条引理的方差效果**（本书构造）。设第 0 步奖励 $r_0$ 为 $\pm 1$ 等概率，由环境噪声决定、与后续动作无关；第 1 步 score $g_1$ 为 $\pm 1$ 等概率，与 $r_0$ 独立。式 (9) 形式的估计器含有 $r_0 \thinspace g_1$ 这样的项：期望 $\mathbb{E}[r_0 g_1] = 0$ 、二阶矩 $\mathbb{E}[r_0^{2} g_1^{2}] = 1$ 。也就是说，每个「过去奖励 × 未来 score」项贡献一份纯方差； $K$ 个无关的过去奖励，就是 $K$ 份纯方差。量级感受一下：若环境噪声的幅度是真实 credit 信号的 100 倍，未剔除的过去项会把估计器标准差放大约 100 倍（方差 $10^{4}$ 倍），信噪比掉两个数量级。因果引理不是美学化简，是方差的数量级管理。
 
 ### 4.2 Q 形式：塔性质一步
 
@@ -192,7 +192,7 @@ $$
 
 **命题**（策略梯度定理，折扣形式）：折扣目标的梯度等于折扣状态分布下「score × Q」的期望。**证明**（路线：Bellman 方程两端求导得不动点方程，逐层展开后几何级数收敛、状态访问测度浮出；全程六步，关键一步是递归的逐层展开）。
 
-**符号**： $V^{\pi}$ ：从 $s$ 出发沿 $\pi$ 的期望折扣回报。这里视界取无穷；episodic 情形用吸收态处理，结论同形。这次的推导不走轨迹 trick，改走另一条路：从 Bellman 方程 $V^{\pi}(s) = \sum_a \pi_\theta(a|s) \thinspace Q^{\pi,\gamma}(s, a)$ 两端对 $\theta$ 求导（Sutton-Barto §13.2 的路线，[Sutton & Barto, 2018](../references.md)，[B]）：
+**符号**： $V^{\pi}$ ：从 $s$ 出发沿 $\pi$ 的期望折扣回报。这里视界取无穷；episodic 情形用吸收态处理，结论形式相同。这次的推导不走轨迹 trick，改走另一条路：从 Bellman 方程 $V^{\pi}(s) = \sum_a \pi_\theta(a|s) \thinspace Q^{\pi,\gamma}(s, a)$ 两端对 $\theta$ 求导（Sutton-Barto §13.2 的路线，[Sutton & Barto, 2018](../references.md)，[B]）：
 
 $$
 \nabla_\theta V^{\pi}(s) = \sum_a \left[ \nabla_\theta \pi_\theta(a|s) \thinspace Q^{\pi,\gamma}(s, a) + \pi_\theta(a|s) \thinspace \nabla_\theta Q^{\pi,\gamma}(s, a) \right] \qquad (15)
@@ -234,7 +234,7 @@ $$
 \mathbb{E}_{a \sim \pi_\theta(\cdot|s)}\left[ \nabla_\theta \log \pi_\theta(a|s) \thinspace b(s) \right] = b(s) \thinspace \sum_a \nabla_\theta \pi_\theta(a|s) = b(s) \thinspace \nabla_\theta 1 = 0 \qquad (20)
 $$
 
-对外层状态分布再取期望仍为零，证毕。条件只有一条： $b$ 不依赖当前动作 $a$ ——它可以依赖 $s$ 与 $s$ 之前的历史（练习 3 证推广形式并给反例）。反例的存在性先记一句：b 若依赖动作，会把信号和噪声一起减掉。于是对任意 baseline：
+对外层状态分布再取期望仍为零，证毕。条件只有一条： $b$ 不依赖当前动作 $a$ ——它可以依赖 $s$ 与 $s$ 之前的历史（练习 3 证推广形式）。条件不能放松的原因：b 若依赖动作，会把信号和噪声一起减掉（练习 3 给反例）。于是对任意 baseline：
 
 $$
 \nabla_\theta J = \mathbb{E}\left[ \sum_{t=0}^{T-1} \nabla_\theta \log \pi_\theta(a_t|s_t) \thinspace \left( Q^{\pi}(s_t, a_t) - b(s_t) \right) \right] \qquad (21)
@@ -244,7 +244,7 @@ $$
 
 ### 5.2 最优 baseline：方差最小化推导
 
-哪个 $b(s)$ 把方差压得最狠？路线：固定状态，把估计器的二阶矩写成 b 的二次型，逐坐标求导置零，一步出闭式。固定 $s$ ，记 $g(a) = \nabla_\theta \log \pi_\theta(a|s)$ （向量），估计器 $X(a) = g(a) \thinspace (Q(s, a) - b)$ 。由式 (20)，均值 $\mathbb{E}[X] = \mathbb{E}[g \thinspace Q]$ 与 $b$ 无关，所以最小化方差等价于最小化
+要找把方差压得最狠的 $b(s)$ ，路线是：固定状态，把估计器的二阶矩写成 b 的二次型，逐坐标求导置零，一步出闭式。固定 $s$ ，记 $g(a) = \nabla_\theta \log \pi_\theta(a|s)$ （向量），估计器 $X(a) = g(a) \thinspace (Q(s, a) - b)$ 。由式 (20)，均值 $\mathbb{E}[X] = \mathbb{E}[g \thinspace Q]$ 与 $b$ 无关，所以最小化方差等价于最小化
 
 $$
 \mathbb{E}_a\left[ \Vert X \Vert^2 \right] = \mathbb{E}_a\left[ \Vert g(a) \Vert^2 \thinspace \left( Q(s, a) - b \right)^2 \right] \qquad (22)
@@ -270,12 +270,12 @@ $$
 
 式 (21) 留下的设计空间，按「状态依赖的粒度」排队：
 
-- **常数 baseline**： $b$ = batch 均值回报。§7 的方差分解里它恰好杀掉 $\mu_R^{2}$ 项；零学习成本，每步白拿。
+- **常数 baseline**： $b$ = batch 均值回报。§7 的方差分解里它恰好杀掉 $\mu_R^{2}$ 项；零学习成本，每步直接可用。
 - **历史依赖 baseline**： $b$ 可依赖直到 $s_t$ 为止的全部历史（练习 3 证其合法性）——§7.2 会看到，这允许 per-token 的 $b(s_t)$ ，是 LLM 退化结构下 credit assignment 的唯一入口。
 - **价值网络 baseline**： $b(s) = V_\varphi(s)$ ，用回归学出的前缀条件期望——8.2 的全部内容。
 - **同 prompt 组均值**：同一 prompt 下 $G$ 个采样回报的均值作 $b$ ——8.4 GRPO 的选择，免学价值网络。
 
-排序背后的账是这样：baseline 越贴近 $\mathbb{E}[R \mid \text{可获得信息}]$ ，残差方差越小；但越复杂的 baseline，自己要付的学习成本与偏差风险也越大。§7 的玩具模型里，baseline 的收益由 $\mu_R^{2} / \sigma_R^{2}$ 的比值决定：奖励越「确定可分」（ $p$ 远离 0.5），常数 baseline 吃掉越多；残差方差大时（难任务、训练早期），学习型 baseline 的增量收益才显著。
+排序背后的权衡是这样：baseline 越贴近 $\mathbb{E}[R \mid \text{可获得信息}]$ ，残差方差越小；但越复杂的 baseline，自己要付的学习成本与偏差风险也越大。§7 的玩具模型里，baseline 的收益由 $\mu_R^{2} / \sigma_R^{2}$ 的比值决定：奖励越「确定可分」（ $p$ 远离 0.5），常数 baseline 吃掉越多；残差方差大时（难任务、训练早期），学习型 baseline 的增量收益才显著。
 
 ## 6. REINFORCE：从随机单元到轨迹梯度
 
@@ -291,7 +291,7 @@ $$
 \hat{g} = \frac{1}{N_{\mathrm{traj}}} \sum_{i=1}^{N_{\mathrm{traj}}} \sum_{t=0}^{T_i-1} \nabla_\theta \log \pi_\theta(a_t^{(i)}|s_t^{(i)}) \thinspace \left( G_t^{(i)} - b \right), \qquad \theta \leftarrow \theta + \eta \thinspace \hat{g} \qquad (25)
 $$
 
-**符号**： $N_{\mathrm{traj}}$ ：批内轨迹数（本书约定 $N$ 专归参数量，轨迹数不占这个字母）； $T_i$ ：第 $i$ 条轨迹长度； $\hat{g}$ ：式 (11) 的 Monte Carlo 样本均值，由大数律随 $N_{\mathrm{traj}}$ 收敛到真梯度，方差按 $1/N_{\mathrm{traj}}$ 缩（§7）。算法框：
+**符号**： $N_{\mathrm{traj}}$ ：批内轨迹数（符号区分：全书用 $N$ 表示参数量，轨迹数用带下标的记号）； $T_i$ ：第 $i$ 条轨迹长度； $\hat{g}$ ：式 (11) 的 Monte Carlo 样本均值，由大数律随 $N_{\mathrm{traj}}$ 收敛到真梯度，方差按 $1/N_{\mathrm{traj}}$ 缩（§7）。算法框：
 
 ```
 loop:
@@ -310,7 +310,7 @@ $\nabla L = -\hat{g}$ ： $\log \pi$ 的梯度由 autograd 产出（1.1 的 vjp 
 
 > **坑**：伪损失里的 credit 权重必须常数化（detach）。忘了这一步，梯度会穿过 credit 回流——若 credit 由另一个网络算出（如后两章的估值网络），两个网络的梯度就串了：loss 照降、策略却学到被污染的方向。
 
-一个退化情形能把「信号从哪来」锁定下来：若所有采样的回报恒为常数 $R \equiv c$ ，式 (25) 的期望为 $c \sum_t \mathbb{E}[\nabla_\theta \log \pi_\theta(a_t|s_t)] = 0$（式 (8) 逐分量作用）——没有任何学习信号。驱动策略移动的不是 reward 的绝对水平，而是 reward 在采样分布下的**变差**。这也是 baseline 不动期望的镜像读法：减掉常数不动信号，只动噪声。
+一个退化情形能说明「信号从哪来」：若所有采样的回报恒为常数 $R \equiv c$ ，式 (25) 的期望为 $c \sum_t \mathbb{E}[\nabla_\theta \log \pi_\theta(a_t|s_t)] = 0$（式 (8) 逐分量作用）——没有任何学习信号。驱动策略移动的不是 reward 的绝对水平，而是 reward 在采样分布下的**变差**。这也是 baseline 不动期望的镜像读法：减掉常数不动信号，只动噪声。
 
 教学代码（教学用，非优化实现；省 padding / EOS mask、并行采样与 KL 正则，只保留式 (26) 的语义骨架）：
 
@@ -335,7 +335,7 @@ def reinforce_step(model, opt, prompts, reward_fn, max_len=64):
 
 ### 7.1 单样本噪声地板：随 $T$ 线性增长
 
-REINFORCE 的方差从哪来、又被什么压低？用一个显式假设的玩具模型把账算出来（本书分析；假设逐条列出——它不预测真实方差，只给结构）。设：
+要看清 REINFORCE 的方差从哪来、又被什么压低，用一个显式假设的玩具模型算一遍（本书分析；假设逐条列出——它不预测真实方差，只给结构）。设：
 
 - on-policy 采样 ⇒ 每个 token 的 score 零均值（式 (8)），且跨步不相关： $\mathbb{E}[g_t] = 0$ ， $\mathbb{E}[g_t g_{t'}^{\top}] = \sigma^{2} I \cdot [t = t']$ ；
 - 末端奖励 $R$ 与 score 的噪声分量独立， $\mathbb{E}[R] = \mu_R$ ， $\mathrm{Var}(R) = \sigma_R^{2}$ 。
@@ -361,7 +361,7 @@ $$
 §4.1 的因果引理在这个场景是空操作——没有「过去的奖励」可供剔除。两个直接推论：
 
 1. **token-level 与 sequence-level 估计器逐字相同**。由 §2.2 的链式分解， $\sum_t \nabla \log \pi_\theta(y_t|s_t) \cdot R = \nabla \log \pi_\theta(y|x) \cdot R$ ——把整个回答当一个动作的 bandit REINFORCE 与逐 token 的全回报 REINFORCE 是同一个估计器。
-2. **per-token credit 的唯一工具是 per-token baseline**。把每个 token 的权重从 $(R - b)$ 换成 $(R - b(s_t))$ ，式 (27) 中的 $\mu_R$ 就被换成「给定前缀 $s_t$ 后 $R$ 的残差」——前缀对结果的解释力越强，残差方差越小。LLM-RL 的方差缩减沿一个杠杆排序演进：常数 baseline（免费）→ 前缀条件 baseline $V(s_t)$ （要学一个网络，8.2）→ 同 prompt 组统计 baseline（8.4 的 GRPO）。
+2. **per-token credit 的唯一工具是 per-token baseline**。把每个 token 的权重从 $(R - b)$ 换成 $(R - b(s_t))$ ，式 (27) 中的 $\mu_R$ 就被换成「给定前缀 $s_t$ 后 $R$ 的残差」——前缀对结果的解释力越强，残差方差越小。LLM-RL 的方差缩减按一个杠杆排序演进：常数 baseline（免费）→ 前缀条件 baseline $V(s_t)$ （要学一个网络，8.2）→ 同 prompt 组统计 baseline（8.4 的 GRPO）。
 
 per-token baseline 的收益有一个干净的量化（本书分析）。取最优的前缀条件 baseline $b(s_t) = \mathbb{E}[R \mid s_t]$ ，每个 score 项的权重 $w_t = R - \mathbb{E}[R \mid s_t]$ 满足
 
@@ -371,19 +371,19 @@ $$
 
 **符号**：末步是全方差公式（law of total variance）。读法：per-token baseline 杀掉的，恰好是「 $R$ 中被前缀解释掉的方差份额」。极端情形对照着看：某 prompt 下「开头两个 token 就基本注定结局」时， $\mathrm{Var}(\mathbb{E}[R|s_t])$ 大、收益大；结果完全由末端偶然决定时，收益趋零。把式 (29) 代回式 (27) 的结构：噪声地板从 $T \sigma^{2} (\sigma_R^{2} + \mu_R^{2})$ 降到 $T \sigma^{2} \thinspace \mathbb{E}[\mathrm{Var}(R|s_t)]$ 量级（忽略跨步相关）。这就是 8.2 值得为 $V$ 单独养一个网络的定量理由。
 
-### 7.3 batch 与采样成本的账
+### 7.3 batch 与采样成本
 
-$N_{\mathrm{traj}}$ 条独立轨迹的样本均值，把式 (27) 整除 $N_{\mathrm{traj}}$ ；要把单步梯度噪声压到固定水平，所需 $N_{\mathrm{traj}}$ 随 $T$ 线性涨。另一边，LLM rollout 的成本也是每条约 $T$ 次解码步（自回归串行）。噪声地板与采样成本两头都挂 $T$ ——长链推理 RL 的吞吐账由此而来。系统侧（rollout 引擎、权重同步）归 8.5。
+$N_{\mathrm{traj}}$ 条独立轨迹的样本均值，把式 (27) 整除 $N_{\mathrm{traj}}$ ；要把单步梯度噪声压到固定水平，所需 $N_{\mathrm{traj}}$ 随 $T$ 线性涨。另一边，LLM rollout 的成本也是每条约 $T$ 次解码步（自回归串行）。噪声地板与采样成本两头都挂 $T$ ——长链推理 RL 的吞吐成本由此而来。系统侧（rollout 引擎、权重同步）归 8.5。
 
 ## 8. 样本效率与 on-policy 约束
 
 式 (25) 的期望号下是当前策略 $\pi_\theta$ ——按 3.2 §5 的分界定义，REINFORCE 是 on-policy：参数每更新一次，旧样本的分布假设即失效。三个直接后果：
 
 1. **数据一次性**。每个梯度步消耗的轨迹必须采自当前（或近似当前）策略，采一批只能用一次。对照离线目标（SFT / DPO）：一份静态数据可以反复过 epoch。样本成本高出一个量级维度。
-2. **rollout 常驻训练循环**。每个 step 之前先付 $N_{\mathrm{traj}} \times T$ 次解码，训练循环里必须养一个采样引擎——这是 LLM-RL 系统形态与纯训练栈分家的根源（8.5）。量级账可以先记一笔。口径 recap 自 models 1.2 的每 token 算力账：前向约 $2N$ FLOPs、训练前向加反向约 $6N$ FLOPs， $N$ 为参数量。于是 $N_{\mathrm{traj}}$ 条长度 $T$ 的 rollout 约付 $2N \cdot N_{\mathrm{traj}} \thinspace T$ FLOPs 的前向（decode 还有 KV cache 与引擎常数，系统侧归 8.5），紧随的一次训练前向反向约 $6N \cdot N_{\mathrm{traj}} \thinspace T$ 。两者比一下：rollout 与训练的 FLOPs 比约 1:3。采样不是免费的副产品，而是与训练同量级的常驻开销；梯度方差要求的 $N_{\mathrm{traj}}$ 越大（§7.3），这个比值越向 rollout 倾斜。
+2. **rollout 常驻训练循环**。每个 step 之前先付 $N_{\mathrm{traj}} \times T$ 次解码，训练循环里必须养一个采样引擎——这是 LLM-RL 系统形态与纯训练栈分家的根源（8.5）。量级可以先算一遍，复用 models 1.2 的每 token 算力结果：前向约 $2N$ FLOPs、训练前向加反向约 $6N$ FLOPs， $N$ 为参数量。于是 $N_{\mathrm{traj}}$ 条长度 $T$ 的 rollout 约付 $2N \cdot N_{\mathrm{traj}} \thinspace T$ FLOPs 的前向（decode 还有 KV cache 与引擎常数，系统侧归 8.5），紧随的一次训练前向反向约 $6N \cdot N_{\mathrm{traj}} \thinspace T$ 。两者比一下：rollout 与训练的 FLOPs 比约 1:3。采样不是免费的副产品，而是与训练同量级的常驻开销；梯度方差要求的 $N_{\mathrm{traj}}$ 越大（§7.3），这个比值越向 rollout 倾斜。
 3. **复用的偏差与校正**。拿旧策略 $\pi_{\theta_{\mathrm{old}}}$ 的样本直接更新，期望号下的分布就错了，估计有偏。校正工具是重要性比 $\pi_\theta / \pi_{\theta_{\mathrm{old}}}$ ，配套的是限制单步移动幅度的信任域思路——这两条正是 8.3 PPO 的出发点。
 
-RLHF 语境交代一句：把这套梯度估计机器嵌进后训练完整链路（人类偏好数据 → reward model → 策略优化）的流程来自 Christiano et al. 2017（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]），工程链归 9.2；本章交付的是它的梯度内核。
+RLHF 语境交代一句：把这套梯度估计机器嵌进后训练完整链路（人类偏好数据 → reward model → 策略优化）的流程来自 Christiano et al. 2017（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]），工程链归 9.2；本章给出的是它的梯度内核。
 
 ## 总结
 
@@ -415,6 +415,6 @@ RLHF 语境交代一句：把这套梯度估计机器嵌进后训练完整链路
 
 - [Williams, 1992](../references.md)：Simple statistical gradient-following algorithms for connectionist reinforcement learning，Machine Learning 8:229-256（无 arXiv），[B]（key: williams1992）——REINFORCE 原始出处，式 (24) 与 baseline 无偏性的原始证明
 - [Sutton et al., 1999](../references.md)：Policy Gradient Methods for Reinforcement Learning with Function Approximation，NeurIPS 1999（无 arXiv），[B]（key: sutton1999）——函数逼近设定下的策略梯度定理（式 (13)）与 baseline 合法性
-- [Sutton & Barto, 2018](../references.md)：Reinforcement Learning: An Introduction（第 2 版），MIT Press，[B]（key: sutton-barto）——§13.2 状态分布形式的推导路线（式 (15)-(19)）、§13.3-13.4 REINFORCE 与 baseline 无偏性（式 (20)(21) 口径）
+- [Sutton & Barto, 2018](../references.md)：Reinforcement Learning: An Introduction（第 2 版），MIT Press，[B]（key: sutton-barto）——§13.2 状态分布形式的推导路线（式 (15)-(19)）、§13.3-13.4 REINFORCE 与 baseline 无偏性（式 (20)(21) 的约定）
 - [Greensmith et al., 2004](../references.md)：Variance Reduction Techniques for Gradient Estimates in Reinforcement Learning，JMLR 5:1471-1530（无 arXiv），[B]（key: greensmith2004）——式 (23) 最优 baseline 方差最小化的标准出处
-- [Christiano et al., 2017](../references.md)：Deep Reinforcement Learning from Human Preferences，arXiv:1706.03741，[B]（key: christiano）——RLHF 链路口径（偏好 → RM → 策略优化），工程展开归 9.2
+- [Christiano et al., 2017](../references.md)：Deep Reinforcement Learning from Human Preferences，arXiv:1706.03741，[B]（key: christiano）——RLHF 链路（偏好 → RM → 策略优化），工程展开归 9.2
