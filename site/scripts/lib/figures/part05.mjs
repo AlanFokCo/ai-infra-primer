@@ -245,7 +245,7 @@ function deepseekV3Stack() {
         cap(312, 259, '组限定：8 组选 4 组 → 单 token 目标节点 ≤ 4', { size: 10 }),
       cap(592, 344, '推理可整体弃置', { size: 10, color: 'var(--seal-deep)' }),
     ],
-    foot: 'MTP ≈ 0.69B 训练期参与、推理可弃 —— 「训练时多付、推理时折现」；词表侧 2Vd ≈ 1.85B',
+    foot: 'MTP ≈ 0.69B 训练期参与、推理可弃 —— 「训练时多付、推理时收回」；词表侧 2Vd ≈ 1.85B',
     aria: 'DeepSeek-V3 层栈：3 个 dense 前导层、58 个 MoE 层与训练期 MTP 模块的构成',
   });
 }
@@ -469,7 +469,7 @@ function cacheSlopes() {
     const ym = 84 + i * 42;
     body.push(cap(36, ym - 1, r.name, { mono: true, size: 11.5, color: 'var(--ink)' }));
     body.push(cap(36, ym + 15, `${r.v} KiB/token`, { mono: true, size: 10 }));
-    const w = Math.max(10, r.v * 0.82);
+    const w = Math.max(2, r.v * 0.82);
     body.push(`<rect class="sig-bar" style="--i:${(0.2 + i * 0.9).toFixed(1)}" x="180" y="${ym - 8}" width="${w.toFixed(1)}" height="16" rx="4" fill="url(#${UID}-${r.grad})"/>`);
     body.push(cap(508, ym - 1, r.main, { mono: true, size: 11, color: 'var(--ink)' }));
     body.push(cap(508, ym + 15, r.sub, { size: 10 }));
@@ -561,7 +561,7 @@ function vocabScale() {
   body.push(cap(396, 68, 'token 数收益（与规模无关）', { size: 11, weight: 650 }));
   body.push(cap(396, 90, 'chars/token：3.17 → 3.94', { mono: true, size: 10 }));
   body.push(cap(396, 110, '同一语料 token 数 −19.5%（式 3：T′ ≈ 0.805 T）', { size: 9.5 }));
-  body.push(cap(396, 130, 'per-byte 前向 FLOPs：4.5 → 3.8（约 −15%）', { size: 9.5 }));
+  body.push(cap(396, 130, '每字符前向 FLOPs：4.5 → 3.8（×10⁹，约 −15%）', { size: 9.5 }));
   body.push(cap(396, 148, '训练 6ND 的 D、decode 串行步数、attention O(T²) 全线打八折', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(sealCallout(36, 176, 648, '命题：词表升级的相对参数代价随规模反比下降——8B 档 13.1% vs 405B 档 1.0%；token 八折收益却与规模无关', 26, 9.5));
@@ -645,21 +645,30 @@ function costSplit() {
     { v: 5, grad: 'post', t: 'post 5K' },
   ];
   let sx = 36; const scale = 600 / 2788;
+  const centers = [];
   segs.forEach((s, i) => {
     const w = s.v * scale;
+    centers.push(sx + w / 2);
     body.push(`<rect class="sig-bar" style="--i:${(i * 0.3).toFixed(1)}" x="${sx.toFixed(1)}" y="62" width="${w.toFixed(1)}" height="22" rx="3" fill="url(#${UID}-${s.grad})"/>`);
     sx += w;
   });
-  body.push(cap(36, 100, 'pre-training 2664K', { mono: true, size: 9 }));
-  body.push(cap(360, 100, 'extension 119K', { mono: true, size: 9 }));
-  body.push(cap(560, 100, 'post 5K', { mono: true, size: 9 }));
-  body.push(sumBar(36, 110, 648, '2664K + 119K + 5K = 2788K（论文 Table 1 全训练合计，不是 pre-training 单项）', 26, 10));
+  // 标签对齐到段：宽段（pre）直接置于其下；细段（extension/post）用引线牵到下方同色块标签，避免映错段
+  const labelX = [36, 300, 470];
+  segs.forEach((s, i) => {
+    if (i > 0) {
+      const railY = i === 1 ? 89 : 93;
+      body.push(`<path d="M ${centers[i].toFixed(1)} 84 V ${railY} H ${labelX[i] + 6} V 96" fill="none" stroke="rgb(24 27 32 / 0.35)" stroke-width="1"/>`);
+    }
+    body.push(`<rect x="${labelX[i]}" y="96" width="12" height="12" rx="2.5" fill="url(#${UID}-${s.grad})"/>`);
+    body.push(cap(labelX[i] + 18, 106, s.t, { mono: true, size: 9 }));
+  });
+  body.push(sumBar(36, 120, 648, '2664K + 119K + 5K = 2788K（论文 Table 1 全训练合计，不是 pre-training 单项）', 26, 10));
 
-  body.push(cap(36, 160, '与 14.8T token 核对 6ND：只能取 pre-training 2664K', { size: 10 }));
-  body.push(pbar(UID, { x: 36, y: 170, label: '取 2664K', value: 3.43, max: 3.43, w: 280, grad: 'pre', labelW: 90, suffix: '×10¹⁴ FLOPS/卡' }));
-  body.push(pbar(UID, { x: 36, y: 196, label: '误用 2788K', value: 3.27, max: 3.43, w: 280, grad: 'seal', delay: 0.2, labelW: 90, suffix: '×10¹⁴（差 5%）', hot: true }));
-  body.push(sealCallout(36, 226, 648, 'GPU-hours 是算力 × 时间，不是货币；不含数据生产、人力、失败实验与推理基建。转述前先问：全训练还是 pre-training？', 26, 9.5));
-  return scene(720, 264, body, { label: 'V3 成本 2788K 等于 2664K 加 119K 加 5K；6ND 核对取 2664K 得 3.43e14，误用 2788K 得 3.27e14 差 5%' }).svg();
+  body.push(cap(36, 170, '与 14.8T token 核对 6ND：只能取 pre-training 2664K', { size: 10 }));
+  body.push(pbar(UID, { x: 36, y: 180, label: '取 2664K', value: 3.43, max: 3.43, w: 280, grad: 'pre', labelW: 90, suffix: '×10¹⁴ FLOPS/卡' }));
+  body.push(pbar(UID, { x: 36, y: 206, label: '误用 2788K', value: 3.27, max: 3.43, w: 280, grad: 'seal', delay: 0.2, labelW: 90, suffix: '×10¹⁴（差 5%）', hot: true }));
+  body.push(sealCallout(36, 236, 648, 'GPU-hours 是算力 × 时间，不是货币；不含数据生产、人力、失败实验与推理基建。转述前先问：全训练还是 pre-training？', 26, 9.5));
+  return scene(720, 274, body, { label: 'V3 成本 2788K 等于 2664K 加 119K 加 5K；6ND 核对取 2664K 得 3.43e14，误用 2788K 得 3.27e14 差 5%' }).svg();
 }
 
 /* ============================================================
@@ -836,18 +845,18 @@ function upcycleSteps() {
   body.push(cap(36, 28, 'upcycling：从 dense checkpoint 移植 MoE 权重的四步（Qwen2-57B-A14B）', { size: 12, color: 'var(--ink-soft)' }));
 
   const steps = [
-    { x: 36, g: 's1', n: '① 复制', d: 'FFN 整体复制 ⌈n·h_E/h_FFN⌉ 份', s: '保证可切出 n 个 expert 总宽' },
+    { x: 36, g: 's1', n: '① 复制', d: 'FFN 复制 ⌈n·h_E/h_FFN⌉ 份', s: '保证可切出 n 个 expert 总宽' },
     { x: 200, g: 's2', n: '② shuffle', d: '每份拷贝沿中间维 shuffle', s: '逐拷贝不同，保证多样性' },
     { x: 364, g: 's3', n: '③ 切片', d: '切出 n 个 expert', s: '丢弃剩余维度' },
     { x: 528, g: 's4', n: '④ 重初始化', d: '每个 expert 50% 参数随机重置', s: '另一半继承 dense 值' },
   ];
   steps.forEach((st, i) => {
-    body.push(gradCard(UID, st.g, st.x, 50, 156, 92, i === 3 ? '#cf9d92' : '#cbb98d', 9));
+    body.push(gradCard(UID, st.g, st.x, 50, 146, 92, i === 3 ? '#cf9d92' : '#cbb98d', 9));
     body.push(`<text class="dia-title" x="${st.x + 14}" y="72" font-size="12">${st.n}</text>`);
     body.push(`<text class="dia-sub" x="${st.x + 14}" y="92" font-size="9">${st.d}</text>`);
     body.push(`<text class="dia-sub" x="${st.x + 14}" y="108" font-size="8.5" fill="var(--ink-faint)">${st.s}</text>`);
     if (i < 3) {
-      body.push(edge([st.x + 156, 96], [steps[i + 1].x, 96], { pulse: true, dur: 1.6, delay: i * 0.35, uid: UID, eid: i }));
+      body.push(edge([st.x + 146, 96], [steps[i + 1].x, 96], { pulse: true, dur: 1.6, delay: i * 0.35, uid: UID, eid: i }));
       body.push(arrowHead(steps[i + 1].x, 96, 1, 0));
     }
   });
@@ -974,12 +983,12 @@ function noPaperSteps() {
     { x: 528, g: 's4', n: '④ 配方不断言', d: '训练配方类断言', s: '无 paper 时不做' },
   ];
   steps.forEach((st, i) => {
-    body.push(gradCard(UID, st.g, st.x, 50, 156, 92, i === 3 ? '#cf9d92' : '#cbb98d', 9));
+    body.push(gradCard(UID, st.g, st.x, 50, 146, 92, i === 3 ? '#cf9d92' : '#cbb98d', 9));
     body.push(`<text class="dia-title" x="${st.x + 14}" y="72" font-size="11.5">${st.n}</text>`);
     body.push(`<text class="dia-sub" x="${st.x + 14}" y="92" font-size="9">${st.d}</text>`);
     body.push(`<text class="dia-sub" x="${st.x + 14}" y="108" font-size="8" fill="var(--ink-faint)">${st.s}</text>`);
     if (i < 3) {
-      body.push(edge([st.x + 156, 96], [steps[i + 1].x, 96], { pulse: true, dur: 1.6, delay: i * 0.35, uid: UID, eid: i }));
+      body.push(edge([st.x + 146, 96], [steps[i + 1].x, 96], { pulse: true, dur: 1.6, delay: i * 0.35, uid: UID, eid: i }));
       body.push(arrowHead(steps[i + 1].x, 96, 1, 0));
     }
   });
@@ -1015,7 +1024,7 @@ function glmClosure() {
   body.push(sumBar(36, 172, 648, '合计 ≈ 355.2B vs 官方 355B：残差 0.2B（约 0.06%）= QKV bias 1.3M + norm 增益 + MTP 拼接小项', 26, 10));
   body.push(cap(36, 216, '闭合反证：shared expert 与 routed 同宽 1536（否则总和溢出 355B）、MTP 恰为一层；词表 2Vd ≈ 1.55B 不入合计', { size: 9.5 }));
   body.push(sumBar(36, 228, 648, '激活侧 ≈ 32.4B ≈ 官方 32B；推理弃置 MTP 后 ≈ 32.0B', 26, 10));
-  body.push(sealCallout(36, 262, 648, '反面提醒：漏读 dense FFN 宽度与 MTP 字段会留下 4.9B「无归属残差」——两字段都在 config 里，补读后收敛到 0.2B', 26, 9.5));
+  body.push(sealCallout(36, 262, 648, '反面提醒：漏读 dense FFN 与 MTP 字段会留下不超过 4.9B 的「无归属残差」（复算 ≈4.5B）——两字段都在 config 里，补读后收敛到 0.2B', 26, 9.5));
   return scene(720, 300, body, { label: 'GLM-4.6 闭合复算：experts 341.9B、attention 12.7B、dense 0.57B、router 0.07B 合计 355.2B 对 355B 残差 0.06%，激活 32.4B' }).svg();
 }
 

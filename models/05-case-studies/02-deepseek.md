@@ -1,6 +1,6 @@
 # 5.2 DeepSeek 谱系（The DeepSeek Lineage）
 
-> 本章读 DeepSeek 谱系。本书 Part 4 的三条省算主线——MLA（4.1）、DSA（4.2）、细粒度 MoE 与 aux-loss-free 路由及 MTP（4.5）——都在这个谱系里落地，所以本章不做新推导，只做核对：把 V2 → V3 → V3.1-Terminus → V3.2 的逐代架构增量逐项对到公式与数字上，逐字段精读 DeepSeek-V3 的 config.json，并给成本数字一个经得起转述的定义 | 前置：1.2（ $6ND$ 与成本计算）、2.5（RoPE）、2.8（config 逐字段读法）、4.1（MLA）、4.2（DSA）、4.5（MoE 与 MTP）、4.6（YaRN） | 锚点：DeepSeek-V2 论文 [A]（arXiv:2405.04434）、DeepSeek-V3 论文 [A]（arXiv:2412.19437）与 HF config [A]（deepseek-ai/DeepSeek-V3）、DeepSeek-V3.2 论文与官方 repo deepseek-ai/DeepSeek-V3.2-Exp [A]（arXiv:2512.02556）
+> 本章读 DeepSeek 谱系。本书第 4 章的三条省算主线——MLA（4.1）、DSA（4.2）、细粒度 MoE 与 aux-loss-free 路由及 MTP（4.5）——都在这个谱系里落地，所以本章不做新推导，只做核对：把 V2 → V3 → V3.1-Terminus → V3.2 的逐代架构增量逐项对到公式与数字上，逐字段精读 DeepSeek-V3 的 config.json，并给成本数字一个经得起转述的定义 | 前置：1.2（ $6ND$ 与成本计算）、2.5（RoPE）、2.8（config 逐字段读法）、4.1（MLA）、4.2（DSA）、4.5（MoE 与 MTP）、4.6（YaRN） | 锚点：DeepSeek-V2 论文 [A]（arXiv:2405.04434）、DeepSeek-V3 论文 [A]（arXiv:2412.19437）与 HF config [A]（deepseek-ai/DeepSeek-V3）、DeepSeek-V3.2 论文与官方 repo deepseek-ai/DeepSeek-V3.2-Exp [A]（arXiv:2512.02556）
 
 ## 1. 谱系表：同一条架构轴上的四次增量
 
@@ -23,7 +23,7 @@
 
 读表三件事。第一，主线是顺着同一架构轴加宽、加稀疏、加长窗，而不是换架构：V2 → V3 层数 60 → 61 几乎不动，参数约 2.8 倍的增量来自 hidden（5120 → 7168）与 MoE 规模（160+2 → 256+1，MoE 层数 59 → 58 基本持平）的乘积。第二，V3.1-Terminus 与 V3.2-Exp 在架构字段上与 V3 逐字段一致——V3.2 的全部架构增量是一个 lightning indexer 模块加一套续训配方，这是「稀疏化可以 retro-fit 到存量 dense checkpoint」的谱系级证据（§4）。第三，激活比单调走低：V2 的 21 / 236 ≈ 8.9%、V3 的 37 / 671 ≈ 5.5%，MoE 层内按 9 / 257 ≈ 3.5% 计，与 4.5 §1 的稀疏度谱同向。
 
-本章的数值设定：DeepSeek-V3 的 config 实测字段是全章计算的基准；V2 侧数字出自论文，后续两代（Terminus 与 Exp）出自论文与官方 repo，差异处随文注明。
+全章计算以 DeepSeek-V3 的 config 实测字段为基准；V2 侧数字出自论文，后续两代（Terminus 与 Exp）出自论文与官方 repo，差异处随文注明。
 
 ## 2. V2：两个结构性首秀的坐标
 
@@ -47,7 +47,7 @@ V3 相对 V2 改了哪几处，每处分别解决什么问题？先给代际 dif
 | expert 中间维 | 1536 | 2048 | 单 expert 变宽，top-k 与 expert 数同步上调 |
 | 路由打分 | softmax | sigmoid | 归一化竞争推迟到 top-k 之后（4.5 式 (16)） |
 | 负载均衡 | 三路 aux loss | aux-loss-free 偏置 | §2 末的代际更替 |
-| MTP | 无 | $D = 1$ | 监督加密 + 推理草稿（4.5 §6） |
+| MTP | 无 | $D = 1$ | 每个位置多一份监督 + 推理草稿（4.5 §6） |
 | vocab | 102400（按 HF config） | 129280 | 词表加宽（tokenizer 侧计算见 2.2） |
 | 数据 | 8.1T token | 14.8T token | 约 1.8 倍（按摘要） |
 | ctx | 128K（按摘要） | 163840（YaRN f40 on 4096） | 扩窗配方见 §3.6 |
@@ -64,7 +64,7 @@ V3 相对 V2 的路由改动共三处，公式与机制推导均在 4.5：
 
 ### 3.2 MTP（推导在 4.5 §6）
 
-config 的 `num_nextn_predict_layers = 1` 对应 4.5 式 (19)–(21) 的 $D = 1$ 链式模块：主模型表示与真实下一 token 的嵌入拼接、投影、过一个完整 transformer block、共享 embedding 与输出头，预测 $t + 2$。训练侧是监督信号加密（每个位置多一个 horizon 的 CE）；推理侧翻作 self-speculative 草稿，接受率 $\alpha = 1 - D_{\mathrm{TV}}(p, q)$（4.5 式 (22)(23)）。V3 报告第二 token 接受率 85%–90%、端到端约 1.8× TPS（[A]）。该模块训练后可整体丢弃，不进推理的必要权重集。成本侧注明一项：MTP 模块约 0.69B 参数（§3.3 表）参与训练期的前向与反向，是「训练时多付、推理时折现」结构的典型案例。链式条件（模块吃真实 token 嵌入）对并行头方案的优势对照，见 4.5 §6.3 的 Medusa 分析。
+config 的 `num_nextn_predict_layers = 1` 对应 4.5 式 (19)–(21) 的 $D = 1$ 链式模块：主模型表示与真实下一 token 的嵌入拼接、投影、过一个完整 transformer block、共享 embedding 与输出头，预测 $t + 2$。训练侧是每个位置多一份监督（多一个 horizon 的 CE）；推理侧翻作 self-speculative 草稿，接受率 $\alpha = 1 - D_{\mathrm{TV}}(p, q)$（4.5 式 (22)(23)）。V3 报告第二 token 接受率 85%–90%、端到端约 1.8× TPS（[A]）。该模块训练后可整体丢弃，不进推理的必要权重集。成本侧注明一项：MTP 模块约 0.69B 参数（§3.3 表）参与训练期的前向与反向，是「训练时多付、推理时收回」结构的典型案例。链式条件（模块吃真实 token 嵌入）对并行头方案的优势对照，见 4.5 §6.3 的 Medusa 分析。
 
 ### 3.3 671B：从 config 字段复算总参数
 

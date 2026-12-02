@@ -31,7 +31,7 @@
 
 顺着四个变量轴读这张表。KV 头数轴上，MHA 在 70B 处先破（Llama-2），随后 GQA-8 普及全系（Llama-3.1）并固定为默认。词表轴上，32000 冻了两代，然后一步跳到 128256，再到 202048。上下文轴上，2048 → 4096 → 131072 → 10485760，每一步都换一套 RoPE 侧工具（base、staged extension、chunk + 缩放）。FFN 轴上，前三代是 dense SwiGLU，Llama-4 换成 MoE top-1。
 
-以下四节逐个轴拆解：每个改动换掉什么、解决什么、代价是什么。本章的数值设定：谱系章没有单一贯穿实例，全部计算数字取自谱系表与各节标明的 config 实测或论文来源，跨档对照处随文注明型号。
+以下四节逐个轴拆解：每个改动换掉什么、解决什么、代价是什么。全章计算数字取自谱系表与各节标明的 config 实测或论文来源，跨档对照处随文注明型号。
 
 ## 2. Llama-1：标准配方的确立
 
@@ -164,7 +164,7 @@ $$
 
 **符号**： $N_{\mathrm{act}}, N_{\mathrm{tot}}$：每 token 激活参数与总参数（照抄 blog 数字）； $\rho_{\mathrm{act}}$ 是整机参数占比，与 4.5 的层内稀疏度 $\rho = (k + K_s)/N_e$ 是两个不同的统计范围，勿混。机制定位即 1.2 式 (9) 的 $C \approx 6 N_{\mathrm{act}} D$：FLOPs 跟着 17B 走，容量摊薄跟着 109B/400B 走。Maverick 的 4.3% 与 DeepSeek-V3 的 37B/671B（≈5.5%）同量级——高稀疏是 2025 前后旗舰 MoE 的公共工作点（跨家对照见 5.6）。
 
-Scout 与 Maverick 的第二个差异在 MoE 频率：Scout 的 `interleave_moe_layer_step = 1`，48 层层层 MoE；Maverick 的 step = 2，24 层 MoE 与 24 层 dense FFN 交替。隔层设计可以这样读：dense 层是每 token 必过的容量地板，不经过 router，于是 4.5 §4 的路由病理（塌缩、均衡失控）影响面被限制在一半层内。代价是同 expert 数下 routed 容量减半；Maverick 用 128 个 routed expert（Scout 的 8 倍）补回，总量反而更大。两种点法孰优无公开对照，[W] 下只写明结构。
+Scout 与 Maverick 的第二个差异在 MoE 频率：Scout 的 `interleave_moe_layer_step = 1`，48 层层层 MoE；Maverick 的 step = 2，24 层 MoE 与 24 层 dense FFN 交替。隔层设计可以这样读：dense 层是每 token 必过的容量地板，不经过 router，于是 4.5 §4 的路由病理（塌缩、均衡失控）影响面被限制在一半层内。代价是同 expert 数下 routed 容量减半；Maverick 用 128 个 routed expert（Scout 的 8 倍）补回，总量反而更大。两种层型安排（层层/隔层）孰优无公开对照，[W] 下只写明结构。
 
 ### 5.2 iRoPE：3:1 无 RoPE 层、chunk 8192 与对数温度
 

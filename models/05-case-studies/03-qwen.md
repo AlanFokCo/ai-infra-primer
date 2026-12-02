@@ -1,10 +1,10 @@
 # 5.3 Qwen 谱系：双轨规模化与 hybrid 转向（The Qwen Lineage）
 
-> 本章把 Qwen 谱系读成一条架构演化链，逐代看每个型号动了哪些组件：Qwen1.5 承接标准配方（[W]，无 arXiv 论文）；Qwen2 全系普及 GQA，并给出 dense→MoE upcycling 的公开实例；Qwen2.5 补齐全尺寸档与 1M 长上下文版；Qwen3 确立 dense 6 档 + MoE 2 档双轨，并以 QK-Norm 换掉 QKV bias；Qwen3-Next 把前面各章的零件（GDN、3:1 hybrid、512-expert MoE、MTP、zero-centered norm）整体装配；Qwen3-Max 转入 API-only（[C]）。展开顺序按固定模板：先配置谱系表，再做标志性架构决策的公式级分析，然后算 vocab 151936 的多语言压缩率收益与成本，再精读 Qwen3-Next-80B-A3B-Instruct 的 config 与 modeling 代码，最后列技术开放问题 | 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 波长计算）、2.7（QK-Norm、zero-centered 增益）、2.8（head_dim 误解）、4.1（GQA）、4.3（GDN）、4.4（hybrid 内存计算）、4.5（MoE 稀疏度与 MTP）、4.6（DCA 与 YaRN 温度） | 锚点：Qwen/Qwen3-Next-80B-A3B-Instruct（config + transformers `modeling_qwen3_next.py`）[W]、Qwen3-235B-A22B-Instruct-2507 config（HF 实测 2026-11-12）[A]、Qwen3-8B config [A]；论文：Qwen1 [A]、Qwen2 [A]、Qwen2.5 [A]、Qwen2.5-1M [A]、Qwen3 [A]；[W]：Qwen1.5、Qwen3-Next；[C]：Qwen3-Max
+> 本章把 Qwen 谱系读成一条架构演化链，逐代看每个型号动了哪些组件：Qwen1.5 承接标准配方（[W]，无 arXiv 论文）；Qwen2 全系普及 GQA，并给出 dense→MoE upcycling 的公开实例；Qwen2.5 补齐全尺寸档与 1M 长上下文版；Qwen3 确立 dense 6 档 + MoE 2 档双轨，并以 QK-Norm 换掉 QKV bias；Qwen3-Next 把前面各章的零件（GDN、3:1 hybrid、512-expert MoE、MTP、zero-centered norm）整体装配；Qwen3-Max 转入 API-only（[C]）。展开顺序：先配置谱系表，再做标志性架构决策的公式级分析，然后算 vocab 151936 的多语言压缩率收益与成本，再精读 Qwen3-Next-80B-A3B-Instruct 的 config 与 modeling 代码，最后列技术开放问题 | 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 波长计算）、2.7（QK-Norm、zero-centered 增益）、2.8（head_dim 误解）、4.1（GQA）、4.3（GDN）、4.4（hybrid 内存计算）、4.5（MoE 稀疏度与 MTP）、4.6（DCA 与 YaRN 温度） | 锚点：Qwen/Qwen3-Next-80B-A3B-Instruct（config + transformers `modeling_qwen3_next.py`）[W]、Qwen3-235B-A22B-Instruct-2507 config（HF 实测 2026-11-12）[A]、Qwen3-8B config [A]；论文：Qwen1 [A]、Qwen2 [A]、Qwen2.5 [A]、Qwen2.5-1M [A]、Qwen3 [A]；[W]：Qwen1.5、Qwen3-Next；[C]：Qwen3-Max
 
 ## 1. 配置谱系表
 
-Qwen3-235B-A22B-Instruct-2507 的 config.json 里，`num_attention_heads=64` 而 `num_key_value_heads=4`——16 个 query head 共享一组 KV。同一份 config 里 `mlp_only_layers=[]`，即从第 0 层起层层 MoE，没有 DeepSeek-V3 `first_k_dense_replace=3` 那样的 dense 前导层（均 config 实测，[A]）。这两个字段已经把 Qwen 旗舰的技术取点说了一半：KV 侧压缩激进、MoE 化彻底。全谱系各代字段如下（列序为固定约定：model | total/active 参数 | layers | hidden | heads Q/KV | head_dim | attention 方案 | MoE（experts/top-k/shared）| norm | vocab | ctx（max_position_embeddings）| rope_theta | 证据 key）：
+Qwen3-235B-A22B-Instruct-2507 的 config.json 里，`num_attention_heads=64` 而 `num_key_value_heads=4`——16 个 query head 共享一组 KV。同一份 config 里 `mlp_only_layers=[]`，即从第 0 层起层层 MoE，没有 DeepSeek-V3 `first_k_dense_replace=3` 那样的 dense 前导层（均 config 实测，[A]）。这两个字段已经把 Qwen 旗舰的技术取点说了一半：KV 侧压缩激进、MoE 化彻底。全谱系各代字段如下表：
 
 | 模型 | total/active | layers | hidden | heads Q/KV | head_dim | attention 方案 | MoE | norm | vocab | ctx | rope_theta | key |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ Qwen3-235B-A22B-Instruct-2507 的 config.json 里，`num_attention_heads=64` 而
 
 rope_theta 一列也值得竖着读： $10^{6}$（Qwen3-8B）→ $5 \times 10^{6}$（235B）→ $10^{7}$（Qwen3-Next 与 Qwen2.5-1M）。规律是目标窗口越长、base 越高：最长波长 $\lambda_{\max} = 2\pi \cdot \mathrm{base}^{1 - 2/d}$ 随之抬升（2.5 式 (16) 的波长计算），慢通道的旋转周期才罩得住长窗里的位置差。
 
-读表得出的结构性观察是双轨制。Qwen2 已有一档 MoE（57B-A14B），但主线是 dense；Qwen3 把双轨制度化——dense 线 6 个尺寸档（谱系表以实测的 Qwen3-8B 为代表）+ MoE 线 2 档（30B-A3B、235B-A22B，report 数字 [A]）；到 Qwen3-Next 一代只发 MoE hybrid，dense 线缺席。命名也把 MoE 激活数写进型号：A3B / A22B 即 active 参数量。Qwen3 另有一条模型侧之外的主线：thinking / non-thinking 双模式。这是训练侧配方（post-training 与 RL），架构字段上无改动，归 training 维度；本章只注明其 token 层面的痕迹（§3 的 `<think>` 特殊 token）。本章的数值设定：多型号谱系章不设单一贯穿实例，计算逐例落到对应型号的 config 实测字段，旗舰与小档对照处随文注明。
+读表得出的结构性观察是双轨制。Qwen2 已有一档 MoE（57B-A14B），但主线是 dense；Qwen3 把双轨制度化——dense 线 6 个尺寸档（谱系表以实测的 Qwen3-8B 为代表）+ MoE 线 2 档（30B-A3B、235B-A22B，report 数字 [A]）；到 Qwen3-Next 一代只发 MoE hybrid，dense 线缺席。命名也把 MoE 激活数写进型号：A3B / A22B 即 active 参数量。Qwen3 另有一条模型侧之外的主线：thinking / non-thinking 双模式。这是训练侧配方（post-training 与 RL），架构字段上无改动，归 training 维度；本章只注明其 token 层面的痕迹（§3 的 `<think>` 特殊 token）。计算逐例落到对应型号的 config 实测字段，旗舰与小档对照处随文注明。
 
 Qwen3-Max 单独一段，按 [C] 级约束写。截至 2026-11-12，该模型无 arXiv 论文、无开放权重（HF Qwen/Qwen3-Max 返回 404，实测），仅以 API 形式服务；「>1T 参数」为厂商宣称（公告 URL 在案，页面为 JS 渲染、无法机械取证）。旁证渠道（OpenRouter 模型清单，2026-11-12）显示该 API 线已迭代至 qwen3.7-max / qwen3.8-max-prime（ctx 标称 1M）。除「2025-09 起作为 API-only 旗舰线存在」与上述厂商宣称外，本章不断言它的任何架构字段——它是谱系表里唯一填不出数字的一行，本身就是 [C] 级证据边界的实例。
 
@@ -70,7 +70,7 @@ $d_k$ = 128 时，全部 logit 落在 $[-11.3, 11.3]$，与位置差 $m - n$ 无
 
 ### 2.3 upcycling：dense→MoE 的权重移植
 
-所谓 upcycling，是指从训练好的 dense checkpoint 向 MoE 结构移植权重的初始化做法。Qwen2-57B-A14B 的 MoE 化走的就是这条路，源模型在 report 里有明文：§2.2.3 写道「Qwen2-57B-A14B is upscaled from Qwen2-7B」（ar5iv 全文复核，2026-11-12）。形状证据与之互证：HF config 实测 57B-A14B 为 hidden 3584 / 28 层 / FFN 中间维 18944，与 Qwen2-7B 逐项一致（实测复核）；而 Qwen1.5-32B 是 5120 / 64 层 / 27392。upcycling 要逐元素搬运 FFN 权重，shape 不同在几何上就不成立，所以「源是 Qwen1.5-32B」的流传说法由明文与形状双重排除。另校正一处归属：该技术常被记到 Moonlight 名下，但 Moonlight 论文全文 0 次提及 upcycling（逐文核实）。公开谱系里的旗舰级实例是 Qwen2 这一例，5.5 章回引本节。
+所谓 upcycling，是指从训练好的 dense checkpoint 向 MoE 结构移植权重的初始化做法。Qwen2-57B-A14B 的 MoE 化走的就是这条路，源模型在 report 里有明文：§2.2.3 写道「Qwen2-57B-A14B is upscaled from Qwen2-7B」（ar5iv 全文复核，2026-11-12）。形状证据与之互证：HF config 实测 57B-A14B 为 hidden 3584 / 28 层 / FFN 中间维 18944，与 Qwen2-7B 逐项一致（实测复核）；而 Qwen1.5-32B 是 5120 / 64 层 / 27392。upcycling 要逐元素搬运 FFN 权重，shape 不同在几何上就不成立，所以「源是 Qwen1.5-32B」的流传说法由明文与形状双重排除。另校正一处归属：该技术常被记到 Moonlight 名下，但 Moonlight 论文全文 0 次提及 upcycling（逐文核实）。公开谱系里的旗舰级实例是 Qwen2 这一例（与 5.5 的归属互查见该章）。
 
 程序层面（report §2.2.2 Expert Initialization 节原文），这套 upcycling 不是朴素拷贝。设 expert 中间维 $h_E$、expert 数 $n$、源 dense FFN 中间维 $h_{\mathrm{FFN}}$，分四步：第一，把 FFN 整体复制 $\lceil n h_E / h_{\mathrm{FFN}} \rceil$ 份，保证可切出 $n$ 个 expert 的总宽度；第二，每份拷贝沿中间维 shuffle，逐拷贝不同，保证跨拷贝多样性；第三，从这些拷贝中切出 $n$ 个 expert，丢弃剩余维度；第四，对每个 fine-grained expert 的 50% 参数随机重初始化。公式化：
 
@@ -118,7 +118,7 @@ $\rho_{\mathrm{tok}}$ 上升同时改善三个量：同一文本的 $T$ 下降�
 
 **成本一：词表参数 $2Vd$。** 全谱系 `tie_word_embeddings=false`，输入 embedding 与输出头是两份参数： $2Vd = 2 \times 151936 \times 4096 \approx 1.24$ B（ $d$=4096 档）。占比随模型规模稀释：8B 档约 15%（按型号名量级估），235B 档同一绝对值只占约 0.5%；Qwen3-Next 的 $d$=2048 把词表参数降到约 0.62 B，占 80B 的约 0.8%。结论的形状是：多语言大词表是小模型档的奢侈、旗舰档的零头。谱系能把 151936 一路用到 235B，正因为旗舰的参数里它几乎免费（占该档总参数不足 1%）。
 
-**成本二：输出头 FLOPs 与 softmax。** 每 token 的输出头是 $2Vd \approx 1.24$ GFLOPs 的一次大 matmul，外加对 $V$ 的 softmax 归一化（训练期每个位置都付）。对照 Qwen3-8B 层部分 $2N \approx 14$ GFLOPs 量级，输出头约占整机前向的 8%——这是 2.2 式 $T \times V \times d$ 三方面计算里 $V$ 侧的价格。另有两项隐性成本注明在案：初始 loss 地板 $\ln 151936 \approx 11.9$（1.1）、长尾 token 的冷启动（2.2 §5）。
+**成本二：输出头 FLOPs 与 softmax。** 每 token 的输出头是 $2Vd \approx 1.24$ GFLOPs 的一次大 matmul，外加对 $V$ 的 softmax 归一化（训练期每个位置都付）。对照 Qwen3-8B 层部分 $2N \approx 14$ GFLOPs 量级，输出头约占整机前向的 8%——这是 2.2 式 $T \times V \times d$ 三方面计算里 $V$ 侧的价格。另有两项隐性成本注明在案：初始 loss 地板 $\ln 151936 \approx 11.9$（1.1）、长尾 token 的冷启动（2.2 §7）。
 
 特殊 token 侧再注明一项：`<think>` / `</think>` 占 added token 段。thinking 模式在模型侧的全部痕迹，就是这 26 个 id 里的两个；机制本体归 training 维度。
 
@@ -149,7 +149,7 @@ $\rho_{\mathrm{tok}}$ 上升同时改善三个量：同一文本的 $T$ 下降�
 
 > **坑**：用 hidden_size ÷ num_attention_heads 反推 head_dim——本模型得到 2048 ÷ 16 = 128，与实际 256 不符，上游投影的 shape 全部推错。读 config 先查显式 head_dim 字段，查不到再回看 modeling 代码的投影定义。
 
-> **提点**：hybrid 的层型配比在 config 里有三种写法。Qwen3-Next 用 `full_attention_interval` 周期生成；Kimi Linear 用 `linear_attn_config` 下两个显式列表（`kda_layers` / `full_attn_layers`，还带末层例外）；MiniMax-01 用 `attn_type_list` 全列表。同一结构决策的三种序列化方案，5.6 的 config 字段字典表会回收这个例子。
+> **提点**：hybrid 的层型配比在 config 里有三种写法。Qwen3-Next 用 `full_attention_interval` 周期生成；Kimi Linear 用 `linear_attn_config` 下两个显式列表（`kda_layers` / `full_attn_layers`，还带末层例外）；MiniMax-01 用 `attn_type_list` 全列表。同一结构决策的三种序列化方案，5.6 的字段字典表会对照这三种写法。
 
 ### 4.2 config → 层装配的 shape 逐步看
 

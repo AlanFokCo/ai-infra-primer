@@ -1,6 +1,6 @@
 # 5.5 Kimi / Moonshot 谱系（The Kimi / Moonshot Lineage）
 
-> Kimi-K2 的 config.json 第一行写着 `architectures: ["DeepseekV3ForCausalLM"]`。这不是笔误，而是这个谱系最诚实的一个字段：Moonshot 的旗舰站在 DeepSeek-V3 的架构类上。它自己的增量集中在三处。第一，Muon 系的训练稳定性技术（Moonlight 的规模化证据、K2 的 MuonClip/QK-clip）。第二，KDA/linear attention 支线（Kimi Linear → K3 的 hybrid 主干）。第三，LatentMoE 一档更激进的稀疏度。本章按固定模板展开：配置谱系表 → MuonClip 的 qk-clip 公式详拆与 K2/V3 逐字段 diff → 1T 参数复算与 576 元素 cache 计算 → K2 config 精读 → 开放问题 | 前置：2.3（softmax 饱和 §3.4）、2.5（RoPE 波长计算）、2.6（SwiGLU）、2.7（QK-Norm、soft-capping、weight decay）、4.1（MLA 的 576 元素 cache）、4.3 §7（KDA 式 (16)）、4.4（hybrid 内存计算、Kimi Linear 与 K3 实例）、4.5（sigmoid 路由、shared expert、aux-loss-free）、4.6（YaRN）、5.2（DeepSeek-V3 config 精读）、5.3 §2.3（upcycling 归属） | 锚点：MoonshotAI/Kimi-K2 [A]、moonshotai/Kimi-K2-Instruct config [A]、MoonshotAI/Moonlight [A]、MoonshotAI/Kimi-Linear [A]；论文：Moonlight（Muon is Scalable）2502.16982 [A]、K1.5 2501.12599 [A]、K2 2507.20534 [A]、Kimi Linear 2510.26692 [A]、K3 2607.24653 [A]；Muon 原始出处 Keller Jordan 博客 [W]
+> Kimi-K2 的 config.json 第一行写着 `architectures: ["DeepseekV3ForCausalLM"]`。这不是笔误，而是这个谱系最诚实的一个字段：Moonshot 的旗舰站在 DeepSeek-V3 的架构类上。它自己的增量集中在三处。第一，Muon 系的训练稳定性技术（Moonlight 的规模化证据、K2 的 MuonClip/QK-clip）。第二，KDA/linear attention 支线（Kimi Linear → K3 的 hybrid 主干）。第三，LatentMoE 一档更激进的稀疏度。本章展开顺序：配置谱系表 → MuonClip 的 qk-clip 公式详拆与 K2/V3 逐字段 diff → 1T 参数复算与 576 元素 cache 计算 → K2 config 精读 → 开放问题 | 前置：2.3（softmax 饱和 §3.4）、2.5（RoPE 波长计算）、2.6（SwiGLU）、2.7（QK-Norm、soft-capping、weight decay）、4.1（MLA 的 576 元素 cache）、4.3 §7（KDA 式 (16)）、4.4（hybrid 内存计算、Kimi Linear 与 K3 实例）、4.5（sigmoid 路由、shared expert、aux-loss-free）、4.6（YaRN）、5.2（DeepSeek-V3 config 精读）、5.3 §2.3（upcycling 归属） | 锚点：MoonshotAI/Kimi-K2 [A]、moonshotai/Kimi-K2-Instruct config [A]、MoonshotAI/Moonlight [A]、MoonshotAI/Kimi-Linear [A]；论文：Moonlight（Muon is Scalable）2502.16982 [A]、K1.5 2501.12599 [A]、K2 2507.20534 [A]、Kimi Linear 2510.26692 [A]、K3 2607.24653 [A]；Muon 原始出处 Keller Jordan 博客 [W]
 
 ## 1. 配置谱系表
 
@@ -88,7 +88,7 @@ MuonClip 的名字由此也读得通：Muon 管更新几何（动量更新正交
 
 ### 2.3 K2 = DeepSeek-V3 架构类的第二次实例化
 
-`architectures: ["DeepseekV3ForCausalLM"]` 意味着 transformers 加载 K2 权重时，跑的是 DeepSeek 的 modeling 代码。MLA + DeepSeekMoE 的组合从「一家旗舰」变成「跨实验室架构基座」（5.2 §6 拓扑注记的回收）。把 5.2 §6 的逐字段计算与 K2 config 实测并排（K2 侧为 2026-11-12 实测，[A]）：
+`architectures: ["DeepseekV3ForCausalLM"]` 意味着 transformers 加载 K2 权重时，跑的是 DeepSeek 的 modeling 代码。MLA + DeepSeekMoE 的组合从「一家旗舰」变成「跨实验室架构基座」（5.2 §6 提点）。把 5.2 §6 的逐字段计算与 K2 config 实测并排（K2 侧为 2026-11-12 实测，[A]）：
 
 | 字段 | DeepSeek-V3（5.2 §6） | Kimi-K2 | 机制读法 |
 | --- | --- | --- | --- |
@@ -206,7 +206,7 @@ decode 侧再补一项（2.4 §5 的算术强度框架）。每生成一个 toke
 
 **位置块**。`rope_theta = 5e4` + YaRN factor 32 on 4096 → 131072：与 V3 的「 $10^{4}$ + f40 → 163840」同配方不同刻度（4.6 §2.3 的逐通道 ramp 与 mscale 温度修正同族适用）。注意 K2 的原生窗只有 4096，131072 整窗靠 YaRN 外推。工作窗数字与 Kimi Linear 的 1M（hybrid 结构计算，4.4 §7）是两条不同的长窗路线，同谱系并存。
 
-**未出现而值得点名的字段**：无 QK-Norm 对应配置项，无 logit soft-capping 参数。logit 稳定三路线（§2.2 表）里，K2 的选择不在 config 里，而在训练循环的事后控制器里。「稳定性技术不一定有 config 签名」本身就是 config 读法的一课（5.6 方法论章回收）。
+**未出现而值得点名的字段**：无 QK-Norm 对应配置项，无 logit soft-capping 参数。logit 稳定三路线（§2.2 表）里，K2 的选择不在 config 里，而在训练循环的事后控制器里。「稳定性技术不一定有 config 签名」本身就是 config 读法的一课（见 5.6 方法论）。
 
 ## 5. 技术开放问题清单
 
@@ -214,7 +214,7 @@ decode 侧再补一项（2.4 §5 的算术强度框架）。每生成一个 toke
 2. **组限定取消的代价未公开**：n_group 8（V3）→ 1（K2）——V3 组限定的动机在 all-to-all 通信（4.5 §7），K2 取消分组后的通信拓扑与路由质量取舍无公开消融。
 3. **heads 128 → 64 的质量代价**：MLA cache 不变（§3.2），动机是参数与 score 侧 FLOPs；检索头数减半的质量代价无公开消融——4.1 §4.2「latent 秩兜底检索分辨率」的论证是否覆盖头数减半，开放。
 4. **`first_k_dense_replace` 的端点取点**：1（K2、Kimi Linear）对 3（V3、GLM-4.5）——5.2 §7 的开放问题在 K2 侧多一个数据点，但跨家对照仍非受控消融。
-5. **LatentMoE 与 Attention Residuals 的机制细节**：K3 两件套以 report 正文为准（4.4 §5 同样处理）；896 / 16 的稀疏度是否逼近路由与通信开销的反折点（4.5 §6 的进行时问题），无公开扫描。
+5. **LatentMoE 与 Attention Residuals 的机制细节**：K3 两件套以 report 正文为准（4.4 §5 同样处理）；896 / 16 的稀疏度是否逼近路由与通信开销的反折点（4.5 §5 的进行时问题），无公开扫描。
 6. **谱系的 optimizer 路径未完整公开**：Moonlight 立 Muon 可扩展性、K2 立 MuonClip；K1.5 / Kimi Linear / K3 各代的优化器与稳定性配方细节归 training 维度或未披露。
 
 想继续往下挖的方向：
