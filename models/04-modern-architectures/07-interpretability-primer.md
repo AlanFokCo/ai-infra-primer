@@ -1,6 +1,6 @@
 # 4.7 机制可解释性基础（Mechanistic Interpretability Primer）
 
-> 本章把「读懂一台训练好的 Transformer」落成四件可计算的东西。第一，logit lens：以 residual stream 的纯加法结构为地基，做中间层读出。第二，superposition 的叠加几何（ $n > d$ 时近似正交编码的干扰账）与它的换基工具 SAE（字典学习 $h \approx Dz$）。第三，circuit 方法论：induction head 回链与 IOI 全流程。第四，activation patching 的因果语义：do 算子与恢复率。章末用一张方法工具箱对照表和一张结论可信度分级表收尾 | 前置：2.1（residual stream 式 (1)(2)）、2.7（norm 语义）、3.3 §6–§8（induction heads、Pythia 训练相变） | 锚点：TransformerLens [A]、SAELens [A] + Gemma Scope SAEs（arXiv:2408.05147）[A]、Pythia（arXiv:2304.01373）[A]；IOI（arXiv:2211.00593）[A]、Toy Models of Superposition [B]、induction heads [B]
+> 本章把「读懂一台训练好的 Transformer」落成四件可计算的东西。第一，logit lens：以 residual stream 的纯加法结构为地基，做中间层读出。第二，superposition 的叠加几何（ $n > d$ 时近似正交编码的干扰）与它的换基工具 SAE（字典学习 $h \approx Dz$）。第三，circuit 方法论：induction head（3.3 §6 讲过的回路）与 IOI 全流程。第四，activation patching 的因果语义：do 算子与恢复率。章末用一张方法工具箱对照表和一张结论可信度分级表收尾 | 前置：2.1（residual stream 式 (1)(2)）、2.7（norm 语义）、3.3 §6–§8（induction heads、Pythia 训练相变） | 锚点：TransformerLens [A]、SAELens [A] + Gemma Scope SAEs（arXiv:2408.05147）[A]、Pythia（arXiv:2304.01373）[A]；IOI（arXiv:2211.00593）[A]、Toy Models of Superposition [B]、induction heads [B]
 
 ## 1. 地基：residual stream 是 read-modify-write 总线
 
@@ -16,13 +16,13 @@ x⁽⁰⁾ ═► ═► ═► ═► x⁽¹⁾ ═► ═► x⁽²⁾ ═► 
                   └─ ablation = 从和中删去一项；patching = 把一项换成它在别的输入下的取值（§6）
 ```
 
-从这条结构直接读出三个可操作推论（2.1 §2 已登记过第三条）：
+从这条结构直接读出三个可操作推论（2.1 §2 已给出过第三条）：
 
 1. 任意中间态 $x^{(\ell)}$ 乘上同一个 $W_U$ 仍是一个合法的词表读出 → logit lens（§2）；
 2. 从和中删去某项 $a_\ell$ 即「关掉」该组件 → ablation；
 3. 把某项替换成它在另一个输入下的取值即一次受控干预 → activation patching（§6）。
 
-记号约定沿用 2.1： $x^{(\ell)} \in \mathbb{R}^{B \times T \times d}$ ；本章多在单位置讨论，记 $h \in \mathbb{R}^{d}$ 为某位置某层的 stream 向量（文献常写作 $h_\ell$ ）。组件粒度取「一个 head 的输出（ $W_O$ 之后、残差加之前）或一个 MLP 的输出」，这是干预的最小单位。本章口径：circuit 与 patching 的实例固定在 GPT-2 small 的 IOI 任务上，SAE 与工具链实例用 Gemma Scope 与 TransformerLens 的公开件。
+记号约定沿用 2.1： $x^{(\ell)} \in \mathbb{R}^{B \times T \times d}$ ；本章多在单位置讨论，记 $h \in \mathbb{R}^{d}$ 为某位置某层的 stream 向量（文献常写作 $h_\ell$ ）。组件粒度取「一个 head 的输出（ $W_O$ 之后、残差加之前）或一个 MLP 的输出」，这是干预的最小单位。本章的实例设定：circuit 与 patching 固定在 GPT-2 small 的 IOI 任务上，SAE 与工具链实例用 Gemma Scope 与 TransformerLens 的公开件。
 
 ## 2. Logit lens：中间层的词表投影
 
@@ -73,7 +73,7 @@ $$
 
 两项各有内容。self 项： $\lVert W_{:i} \rVert < 1$ 即「该特征以缩短的向量存储」，自身重建被压缩——superposition 里范数是特征分到的带宽。interference 项：方向两两不正交造成的交叉读出，是叠加的代价。
 
-几何侧的容量账： $d$ 维单位球上两个随机方向的内积近似 $\mathcal{N}(0, 1/d)$ ； $n$ 个随机单位向量的最大成对内积按 $\sim \sqrt{4 \ln n / d}$ 增长（对 $\sim n^{2}$ 个成对事件取 max 的集中估计，常数依赖尾界口径）。固定可容忍干扰 $\epsilon$ ，可容纳的特征数 $n \sim \exp(\epsilon^{2} d / 4)$ 量级—— $n$ 对 $d$ 是指数的，「近似正交」远比「正交」能装。
+几何侧的容量： $d$ 维单位球上两个随机方向的内积近似 $\mathcal{N}(0, 1/d)$ ； $n$ 个随机单位向量的最大成对内积按 $\sim \sqrt{4 \ln n / d}$ 增长（对 $\sim n^{2}$ 个成对事件取 max 的集中估计，常数依赖尾界的取法）。固定可容忍干扰 $\epsilon$ ，可容纳的特征数 $n \sim \exp(\epsilon^{2} d / 4)$ 量级—— $n$ 对 $d$ 是指数的，「近似正交」远比「正交」能装。
 
 但叠加真正成立靠的是稀疏。设各特征以概率 $S$ 独立激活、激活时二阶矩 $\mathbb{E}[x^{2}]$ ，式 (4) 干扰项的方差
 
@@ -97,7 +97,7 @@ $$
 \mathcal{L}_{\mathrm{SAE}} = \left\lVert h - \hat{h} \right\rVert_{2}^{2} + \lambda \left\lVert z \right\rVert_{1} \qquad (7)
 $$
 
-**符号**： $z \in \mathbb{R}^{n}$ ：稀疏特征激活， $z_i$ 读作「特征 $i$ 在此位置的强度」； $D$ ：字典，列 $D_{:i}$ 归一化为单位范数（防止用列范数膨胀来逃逸 L1 惩罚），希望对齐式 (2) 的 $W_{:i}$ ； $n$ 常见为 $d$ 的数十到数百倍。式 (7) 两项分工：重构项保真、L1 项压稀疏；沿 $\lambda$ 扫出一条 Pareto 前沿，评估时点按 $L_0 = \lVert z \rVert_0$ （每位置平均激活特征数）归档。
+**符号**： $z \in \mathbb{R}^{n}$ ：稀疏特征激活， $z_i$ 读作「特征 $i$ 在此位置的强度」； $D$ ：字典，列 $D_{:i}$ 归一化为单位范数（防止用列范数膨胀来逃逸 L1 惩罚），希望对齐式 (2) 的 $W_{:i}$ ； $n$ 常见为 $d$ 的数十到数百倍。式 (7) 两项分工：重构项保真、L1 项压稀疏；按 $\lambda$ 扫出一条 Pareto 前沿，评估时点按 $L_0 = \lVert z \rVert_0$ （每位置平均激活特征数）归档。
 
 ```
 h ∈ R^d ─► encoder（ReLU / TopK / 门控）─► z ∈ R^n（稀疏：L0 ≪ n）
@@ -121,7 +121,7 @@ $$
 
 实证锚点。Gemma Scope [A]：在 Gemma 2（9B 与 2B）全部层、逐层三个挂载点（residual stream、attention 输出、MLP 输出）训练 JumpReLU SAE，宽度档从 16K 到 1M 特征、多档稀疏度，全套开放；配套训练与分析库 SAELens（[Bloom et al.](../references.md)，[A]，decoderesearch/SAELens）。其 monosemanticity 实证：训出的 SAE 特征中「对单一概念族选择性响应」的比例远高于以 neuron 为单位的基线——单义坐标是学出来的，不是模型的原生坐标。
 
-三条局限随工具一起交付：
+三条局限随工具一起给出：
 
 1. **特征分裂**（feature splitting）：加宽 $n$ 时，粗特征被拆成更细粒度的多个——「特征」的粒度本身是 $n$ 与 $\lambda$ 的函数，不是模型的内在量。
 2. **重构 ≠ 计算**：字典只被要求重构 $h$ ，可能学到重构捷径；SAE 特征是否就是下游计算实际读取的方向，要靠 §6 的干预实验另证。
@@ -153,7 +153,7 @@ name mover heads（晚层，L9H6 / L9H9 / L10H0 档）：从 IO（Mary）位置�
 3. **逐组件 patching**：定位哪些组件的激活携带行为相关信号（恢复率公式即 §6 式 (10)）；
 4. **完备性压力测试**：knockout 主组件、观察是否有 backup 接管。backup name movers 的存在直接说明「组件必要性」结论对 ablation 协议敏感：置零某 head 后行为仍在，不等于该 head 无功能。
 
-工具归属注记：IOI 的实验在 Easy-Transformer（TransformerLens 的前身）上完成，现行复现与走读用 TransformerLens [A]；沿训练轴测量 circuit 成形（induction head 相变，回链 3.3 §8）的仪器底座是 Pythia 的 154 个公开 checkpoints（[Biderman et al., 2023](../references.md)，arXiv:2304.01373，[A]）。
+工具归属注记：IOI 的实验在 Easy-Transformer（TransformerLens 的前身）上完成，现行复现与测量用 TransformerLens [A]；按训练轴测量 circuit 成形（induction head 相变，见 3.3 §8）的仪器底座是 Pythia 的 154 个公开 checkpoints（[Biderman et al., 2023](../references.md)，arXiv:2304.01373，[A]）。
 
 ## 6. Activation patching：从相关到因果
 
@@ -163,7 +163,7 @@ $$
 f\left( x;\thinspace \mathrm{do}\left( h_i \leftarrow v \right) \right) \qquad (9)
 $$
 
-这不是近似记号而是精确的执行定义：residual stream 的加法结构保证组件输出是可独立替换的对象（§1 推论 2/3），干预只沿 $h_i$ 的下游传播。这套协议（因果追踪，causal tracing）的方法论定型见 IOI 论文（[Wang et al., 2022](../references.md)，[A]）。
+这不是近似记号而是精确的执行定义：residual stream 的加法结构保证组件输出是可独立替换的对象（§1 推论 2/3），干预只顺着 $h_i$ 的下游传播。这套协议（因果追踪，causal tracing）的方法论定型见 IOI 论文（[Wang et al., 2022](../references.md)，[A]）。
 
 标准协议（corrupt → patch-clean）：clean 输入 $x_c$ 与 corrupted 输入 $x_r$ 只差关键变量；行为标量指标 $m$ （IOI 用 LD）。组件 $i$ 的恢复率
 
@@ -175,7 +175,7 @@ $$
 
 两个细化：
 
-- **path patching**：把干预单位从节点换成边。sender $s$ 的输出只沿「到 receiver $r$ 输入」的那条路径替换为 clean 值、其余路径保持 corrupted，测的是 $s \to r$ 这条边是否在传行为相关信号——circuit 的边结构就是这样钉出来的；代价是实验数随节点对数平方增长。
+- **path patching**：把干预单位从节点换成边。sender $s$ 的输出只在「到 receiver $r$ 输入」的那条路径上替换为 clean 值、其余路径保持 corrupted，测的是 $s \to r$ 这条边是否在传行为相关信号——circuit 的边结构就是这样钉出来的；代价是实验数随节点对数平方增长。
 - **probing 的对照定位**：在冻结激活上训线性探针 $\hat{y} = w^{\top} h$ ，测「该属性在激活里是否线性可解码」。探针给出的是相关证据的下限（线性探针都读得出，则信息必在）；但可解码 ≠ 被下游使用——探针自己能读出模型从不读取的方向（superposition 保证这种方向存在）。工具链的分工因此是：probing 圈假设，patching 定因果。
 
 ## 7. 方法工具箱对照表
@@ -200,10 +200,20 @@ $$
 | 档位 | 结论 | 依据与注脚 |
 | --- | --- | --- |
 | 高 | induction head 机制与其训练相变；IOI circuit 主干在 GPT-2 small 上成立 | 多团队复现 + 机制闭环（组合双线性型可解析验证，3.3 §6；Pythia 154 checkpoints 底座 [A]）；IOI 自带注脚：backup heads 说明「完备性」主张要打折 |
-| 中 | superposition 是真实模型的编码策略；SAE 特征的单义性统计 | 玩具模型内严格成立（[B]），真实模型中是 linear representation hypothesis 假设 + 间接证据；Gemma Scope 的可解释性统计依赖评分口径（[A]，自述局限） |
+| 中 | superposition 是真实模型的编码策略；SAE 特征的单义性统计 | 玩具模型内严格成立（[B]），真实模型中是 linear representation hypothesis 假设 + 间接证据；Gemma Scope 的可解释性统计依赖评分方式（[A]，自述局限） |
 | 低 / 开放 | 小模型 circuit 结论向 frontier 模型的迁移；SAE 特征清单的完备性；「一个特征 = 一个概念」的读法 | 无正面判据；已知反例模式：feature splitting、重构吸收（§4） |
 
 Gemma Scope 与 transformer-circuits.pub 系列的自述局限可以压成一句：SAE 的目标函数只保证重构与稀疏，不保证与模型内部计算对齐——任何由 SAE 特征出发的因果断言，都必须再过一次 §6 的干预实验才算数。这也是本章工具链的排序原则：观测工具负责提出可检验的假设，因果工具负责宣判。
+
+想继续往下挖的方向：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| residual stream 的纯加法结构 | 2.1 |
+| tied / untied 输出头 | 2.2 |
+| norm 语义与 final RMSNorm | 2.7 |
+| induction head 与 Pythia 训练相变 | 3.3 |
+
 
 ## 总结
 
@@ -220,13 +230,16 @@ Gemma Scope 与 transformer-circuits.pub 系列的自述局限可以压成一句
 ## 练习
 
 1.（推导 · [20]）从 2.1 式 (2) 出发，证明「把第 $k$ 层 MLP 置零」与「把第 $k$ 层 MLP 输出替换为它在输入 $x'$ 下的取值」都对应前向计算图上的良定义操作，并写出两者在加和形式下各自的编辑方式。若把 Pre-LN 换成 Post-LN（ $x \leftarrow \mathrm{LN}(x + f(x))$ ），这两个操作还良定义吗？（提示：对照 2.1 §2 末的 Post-LN 注记，纯加法展开是先决条件。）
+
 2.（计算 · [20]）superposition 的两条独立约束：取 $d = 4096$ 、 $\epsilon = 0.1$ ，用 $\sqrt{4 \ln n / d} \le \epsilon$ 估算随机方向可容纳特征数 $n$ 的量级；再取稀疏度 $S = 0.01$ ，用式 (5) 的判据 $nS \ll d$ 给出第二个上界。哪个先咬紧？说明「几何容量」与「稀疏负载」为什么必须分开算。校验：两个上界都可由对数恒等式手算复核——几何上界随维度指数放大，稀疏上界随维度线性放大。
+
 3.（推导 · [20]）L1 的 shrinkage：对标量问题 $\min_z\thinspace (h - z)^{2} + \lambda |z|$ （ $h > 0$ ），证明解为软阈值 $`z^{*} = \max(h - \lambda/2,\ 0)`$ 。由此说明式 (7) 为何系统性低估特征幅度，以及 TopK 与门控变体各自在哪个环节取消这个偏差。
-4.（代码 + 分析 · [40]）用 TransformerLens 对 GPT-2 small 跑 IOI 协议（教学练习，测量口径以 TransformerLens 文档为准）：(a) 构造 20 条 Mary/John 模板与对应的随机名腐蚀版，定义 $\mathrm{LD} = \mathrm{logit}(\mathrm{IO}) - \mathrm{logit}(\mathrm{S})$ ；(b) 对第 9、10 层全部 head 做 activation patching，按式 (10) 的恢复率排序列出前 5 个 head，与论文报告的 name mover 位置（L9H6 / L9H9 / L10H0）对照；(c) 再对恢复率最高者做 zero ablation，报告 LD 下降幅度；(d) 用 backup name mover 解释「ablation 后行为仍在」的可能原因。先按正文 IOI 段的结论预测哪几个 head 会进前 5，再跑实验对照。校验：前 5 名应与论文报告的三个 name mover 位置有交集。
+
+4.（代码 + 分析 · [40]）用 TransformerLens 对 GPT-2 small 跑 IOI 协议（教学练习，测量方式以 TransformerLens 文档为准）：(a) 构造 20 条 Mary/John 模板与对应的随机名腐蚀版，定义 $\mathrm{LD} = \mathrm{logit}(\mathrm{IO}) - \mathrm{logit}(\mathrm{S})$ ；(b) 对第 9、10 层全部 head 做 activation patching，按式 (10) 的恢复率排序列出前 5 个 head，与论文报告的 name mover 位置（L9H6 / L9H9 / L10H0）对照；(c) 再对恢复率最高者做 zero ablation，报告 LD 下降幅度；(d) 用 backup name mover 解释「ablation 后行为仍在」的可能原因。先按正文 IOI 段的结论预测哪几个 head 会进前 5，再跑实验对照。校验：前 5 名应与论文报告的三个 name mover 位置有交集。
 
 ## 参考
 
-- [Olsson et al., 2022](../references.md)：In-context Learning and Induction Heads（transformer-circuits.pub，无 arXiv），[B]（key: induction-heads）——最小 circuit 与训练相变，回链 3.3 §6/§8
+- [Olsson et al., 2022](../references.md)：In-context Learning and Induction Heads（transformer-circuits.pub，无 arXiv），[B]（key: induction-heads）——最小 circuit 与训练相变，见 3.3 §6/§8
 - [Elhage et al., 2022](../references.md)：Toy Models of Superposition（transformer-circuits.pub，无 arXiv），[B]（key: toy-models）——式 (2)–(5) 的玩具模型、稀疏度-叠加相图
 - [Wang et al., 2022](../references.md)：Interpretability in the Wild: a Circuit for Indirect Object Identification in GPT-2 small，arXiv:2211.00593，[A]（key: ioi）——IOI circuit（26 heads / 7 类）与 patching 方法论全流程
 - [Lieberum et al., 2024](../references.md)：Gemma Scope: Open Sparse Autoencoders Everywhere All At Once on Gemma 2，arXiv:2408.05147，[A]（key: gemma-scope）——JumpReLU SAE 套件、monosemanticity 实证与自述局限
