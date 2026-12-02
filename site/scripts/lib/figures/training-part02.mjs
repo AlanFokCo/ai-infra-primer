@@ -108,7 +108,14 @@ function optimalStep() {
   const OX = 70, OY = 250, XW = 380, YH = 176;
   const px = (x) => OX + ((Math.log10(x) + 2) / 4) * XW;
   const py = (y) => OY - y * YH;
-  body.push(`<path d="M${OX} ${OY} L${px(100)} ${py(100 / 101)} L${px(100)} ${OY} Z" fill="url(#${UID}-area)" opacity="0.5"/>`);
+  const pts = [];
+  for (let i = 0; i <= 60; i++) {
+    const x = Math.pow(10, -2 + (4 * i) / 60);
+    pts.push(`${px(x).toFixed(1)} ${py(x / (1 + x)).toFixed(1)}`);
+  }
+  const d = 'M' + pts.join(' L');
+  // 填充沿曲线闭合（曲线下面积），不再留直边三角
+  body.push(`<path d="M${OX} ${OY} L${pts.join(' L')} L${px(100).toFixed(1)} ${OY} Z" fill="url(#${UID}-area)" opacity="0.5"/>`);
   body.push(`<line class="dia-edge strong" x1="${OX}" y1="${OY}" x2="${OX + XW + 16}" y2="${OY}"/>`);
   body.push(`<line class="dia-edge strong" x1="${OX}" y1="${OY}" x2="${OX}" y2="${OY - YH - 16}"/>`);
   body.push(arrowHead(OX + XW + 16, OY, 1, 0));
@@ -123,18 +130,12 @@ function optimalStep() {
     body.push(`<line x1="${OX}" y1="${py(y)}" x2="${OX + XW}" y2="${py(y)}" stroke="var(--rule)" stroke-width="0.8" stroke-dasharray="3 4"/>`);
     body.push(cap(OX - 8, py(y) + 4, String(y), { mono: true, size: 9, anchor: 'end' }));
   });
-  const pts = [];
-  for (let i = 0; i <= 60; i++) {
-    const x = Math.pow(10, -2 + (4 * i) / 60);
-    pts.push(`${px(x).toFixed(1)} ${py(x / (1 + x)).toFixed(1)}`);
-  }
-  const d = 'M' + pts.join(' L');
   body.push(`<path d="${d}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linecap="round"/>`);
   body.push(pathPulse(d, { dur: 3.4, delay: 0.3 }));
   // 拐点 B = B_simple
   body.push(`<line class="dia-edge dash" x1="${px(1)}" y1="${OY}" x2="${px(1)}" y2="${py(0.5)}"/>`);
   body.push(`<g filter="url(#${UID}-sh)"><circle cx="${px(1)}" cy="${py(0.5)}" r="4.5" fill="var(--seal)"/></g>`);
-  body.push(cap(px(1) + 8, py(0.5) - 8, '拐点 B ≈ B_simple', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(px(1) + 8, py(0.5) + 18, '拐点 B ≈ B_simple', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(px(20), py(0.95) - 10, '饱和 → 1/L', { size: 9.5, anchor: 'middle' }));
 
   // 右侧两工作区卡
@@ -348,8 +349,11 @@ function adamChannels() {
   body.push(arrowHead(480, 80, 1, 0));
   body.push(edge([420, 192], [480, 192], { pulse: true, dur: 1.2, delay: 0.6, uid: UID, eid: 'd' }));
   body.push(arrowHead(480, 192, 1, 0));
-  body.push(edge([582, 104], [557, 262], { pulse: true, dur: 1.4, delay: 0.9, uid: UID, eid: 'e' }));
-  body.push(arrowHead(557, 262, 0, 1));
+  // m̂ → 更新卡：绕 v̂ 卡右缘外侧下行，避免灰线压过 v̂ 公式
+  const mhatD = 'M684 80 H 700 V 240 H 660 V 262';
+  body.push(`<path class="dia-edge" d="${mhatD}"/>`);
+  body.push(pathPulse(mhatD, { dur: 1.4, delay: 0.9 }));
+  body.push(arrowHead(660, 262, 0, 1));
   body.push(edge([582, 216], [600, 262], { pulse: true, dur: 1.4, delay: 1.05, uid: UID, eid: 'f' }));
   body.push(arrowHead(600, 262, 0, 1));
 
@@ -612,7 +616,7 @@ function radamWarmup() {
   body.push(cap(500, 158, 'ρ_t>4 时乘修正因子 r_t，', { size: 9.5 }));
   body.push(cap(500, 174, '从 0 单调升到 1', { size: 9.5 }));
   body.push(cap(500, 204, '小 β2 的 r_t 上来更快', { size: 9.5, color: 'var(--ink-soft)' }));
-  body.push(cap(500, 220, '（2.2 §7 缩短记忆窗的对偶面）', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(500, 220, '（2.2 §7 缩短记忆窗的另一面）', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(sealNote(36, 278, 648, '实践中 LLM 预训练照旧用显式 warmup（千步级）而不是 RAdam：RAdam 只是把响应自动化，没有改变 v̂ 的测量事实'));
   body.push(cap(36, 322, 'warmup 的另一半理由在架构侧：Post-LN 初始化梯度近输出端大，单一全局 lr 需要时变近似（models 2.7 §5）', { size: 9.5, color: 'var(--ink-faint)' }));
@@ -713,8 +717,10 @@ function stabilityPlacement() {
     body.push(gradCard(UID, 'bus', cx - w / 2, 216, w, 28, '#cf9d92', 6));
     body.push(`<text class="dia-title dia-mono" x="${cx}" y="234" text-anchor="middle" font-size="9.5">${t}</text>`);
   });
-  body.push(`<path class="dia-edge dash" d="M446 174 V 216"/>`);
-  body.push(cap(456, 198, 'clip 返回值顺带得到 total_norm', { size: 8.5, color: 'var(--ink-faint)' }));
+  // 监控连线：从 grad clip 列（542）接到 grad norm 卡（170），与旁注「clip 返回值→total_norm」一致
+  body.push(`<path class="dia-edge dash" d="M542 174 V 196 H 170 V 216"/>`);
+  body.push(arrowHead(170, 216, 0, 1));
+  body.push(cap(356, 188, 'clip 返回值顺带得到 total_norm', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   body.push(cap(40, 268, 'grad norm spike 先行于 collapse 数步、多由 embedding 层异常梯度引起（GLM-130B §3）—— 分位数定阈值 + 触发率监控', { size: 9.5 }));
   body.push(cap(40, 286, 'LR 端：warmup / schedule 改的是 LR 这个标量序列、不改数据流（→ 2.3），贯穿全程', { size: 9.5, color: 'var(--ink-faint)' }));
@@ -820,7 +826,7 @@ function clipHangover() {
   body.push(cap(540, 206, 'spike 方向在 m 里', { size: 9 }));
   body.push(cap(540, 222, '驻留约 10 步', { size: 9 }));
 
-  body.push(sealNote(36, 278, 648, '罕见触发 = 保险丝（保护 v，两笔代价都不发生）；每步都裁 = 归一化 regime，阈值与 LR 共同决定有效更新幅度，调参语义改变'));
+  body.push(sealNote(36, 278, 648, '罕见触发 = 保险丝（保护 v，两项代价都不发生）；每步都裁 = 归一化 regime，阈值与 LR 共同决定有效更新幅度，调参语义改变'));
   body.push(cap(36, 322, '常数缩放免疫：c_t 恒定时 m→c·m、v→c^2·v，比值 m̂/√v̂ 精确不变；变系数时被裁步信息确实丢了', { size: 9.5, color: 'var(--ink-faint)' }));
   return scene(720, 336, body, { label: 'spike 宿醉：不裁一路 √v̂ 跳到 22 倍后按 20 步时间常数指数回落，裁一路平直，右侧 500 倍与时间常数算例' }).svg();
 }
@@ -841,7 +847,7 @@ function newtonSchulz() {
   };
   card('data', 36, 62, 104, 48, '#c6c0af', 'G [n, m]', null, 12);
   card('op', 186, 62, 168, 48, '#aebcd2', 'X0 = G/‖G‖_F', '谱范数压进 [0, 1]', 11.5);
-  body.push(zone({ x: 396, y: 44, w: 248, h: 176, label: '× T = 5 · bf16' }));
+  body.push(zone({ x: 396, y: 36, w: 248, h: 176, label: '× T = 5 · bf16' }));
   card('data', 412, 66, 100, 40, '#c6c0af', 'X_k', '[m, n]', 12);
   card('op', 540, 60, 92, 44, '#aebcd2', 'A = X·X^T', '2m^2n', 10);
   card('op', 540, 126, 92, 44, '#aebcd2', 'B = bA + cA^2', '2m^3', 9.5);
@@ -883,7 +889,7 @@ function newtonSchulz() {
     body.push(`<circle class="sig-cell" style="--i:${(1.2 + i * 0.2).toFixed(1)}" cx="${(446 + s * 122).toFixed(1)}" cy="${SY}" r="3.6" fill="var(--seal)"/>`);
   });
   body.push(cap(36, 392, '开销 ≤ 6T·nm^2 FLOPs，对照该层前向+反向 6nmB：相对开销 ≤ T·m/B ≈ 0.7%（m=768）/ 0.5%（405B 档 m=16384）', { mono: true, size: 9 }));
-  body.push(cap(36, 410, '谱轴为线性刻度；归一化用 Frobenius 范数（一次平方和可得），把谱范数压进收敛域是正确性前提', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 410, '谱轴为线性刻度（相近奇异值彼此重叠，精确值见正文数值表）；归一化用 Frobenius 范数（一次平方和可得），把谱范数压进收敛域是正确性前提', { size: 9, color: 'var(--ink-faint)' }));
   return scene(720, 424, body, { label: 'Newton-Schulz 五步迭代回路，左下归一化后散落奇异值，右下压进 [0.47,1.20] 邻域，底部开销与归一化前提' }).svg();
 }
 
@@ -1030,7 +1036,7 @@ function muonClip() {
   body.push(arrowHead(256, 92, 1, 0));
   body.push(edge([416, 92], [456, 92], { pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'b' }));
   body.push(arrowHead(456, 92, 1, 0));
-  body.push(cap(236, 84, '是', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(436, 84, '是', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   // γ 徽章
   body.push(gradCard(UID, 'ok', 200, 146, 320, 44, '#a9bfa9', 8));

@@ -16,7 +16,7 @@ $$
 
 式 (1) 的界是紧的：取 $x$ 为 $\Delta$ 最大奇异值对应的右奇异向量即取等。代一组整数看：扰动只有两列，分别为 (3, 0) 与 (0, 1)；谱范数是 3，任意单位输入下输出最多被移动 3 个单位，输入取第一列方向时恰好取等。所以 $\lVert \Delta \rVert_2$ 精确等于「单位输入下该层功能的最坏扰动」。对照之下，Frobenius 范数 $\lVert \Delta \rVert_F = \sqrt{\sum_{ij} \Delta_{ij}^2}$ 只量逐元素能量，与功能扰动之间隔着条件数。隐藏层的激活空间（局部）近似欧氏——这一观察由 Moonlight 论文 §2.1 归于 Cesista 的讨论（[Liu et al., 2025](../references.md)，arXiv:2502.16982，[A]）。于是「控制每层功能每步的最坏变化」翻译成数学就是：**对矩阵参数的更新步加谱范数约束**。向量参数没有算子结构，谱框架对它们无定义。embedding 与 lm_head 虽是 2D 张量，但一个是查表、一个是读出，实证上也必须排除在 Muon 之外（§5）。本章的谱方法只覆盖隐藏层矩阵参数这一类对象。
 
-本章的取值约定：谱方法的适用对象统一为隐藏层矩阵参数，embedding 与输出头除外（理由在分工一节给出）；效率数字例统一取论文与官方实现给出的规模档，换档处在句内声明。
+本章谱方法只作用于隐藏层矩阵参数，embedding 与输出头除外（理由见 §5 分工）；效率数字例取论文与官方实现给出的规模档，取值随文给出。
 
 ## 2. 谱范数约束下的最速下降 = msign（完整推导）
 
@@ -73,11 +73,11 @@ $$
 
 第二行就是 Muon 的全部动机：谱约束把更新的每个奇异方向拉到同一幅度， $G$ 里幅度悬殊的方向（大奇异值主导、小奇异值近零）被等权对待。Muon 博客的实证观察是：SGD-momentum 与 Adam 产生的更新矩阵条件数很高，更新被少数主方向垄断；正交化「放大了那些幅度小但对学习重要的稀有方向」（原文自标注为 speculation，[Jordan, 2024](../references.md)，教学参照）。Moonlight 的 SVD 熵分析给了旁证：1.2T token checkpoint 上，超过 90% 的权重矩阵在 Muon 下的奇异值分布熵高于 AdamW（[Liu et al., 2025](../references.md)，[A]，附录 F）。
 
-> **说明**：把优化器统一看作「某种范数约束下的最速下降」的框架由 Bernstein & Newhouse 提出；Muon 博客与 Moonlight §2.1 均以此定位 Muon（Adam 对应逐坐标自适应的范数族，Muon 精确计算时对应谱范数）。该框架文献未收录进本书 references，此处仅作谱系注记。
+> **说明**：把优化器统一看作「某种范数约束下的最速下降」的框架由 Bernstein & Newhouse 提出；Muon 博客与 Moonlight §2.1 均以此定位 Muon（Adam 对应逐坐标自适应的范数族，Muon 精确计算时对应谱范数）。该框架文献未收录进本书参考文献，此处仅作出处注记。
 
 ## 3. Newton-Schulz 迭代：不算 SVD 的 msign
 
-式 (6) 给出两条计算路径：显式 SVD（对每步每个矩阵太贵），或矩阵逆平方根。Newton-Schulz（NS）迭代是数值线性代数求逆平方根与正交化的经典不动点迭代（谱系 Kovarik 1970、Björck & Bowie 1971、Higham 教材，经 [Jordan, 2024](../references.md) 转述）。Muon 用的是它的五次多项式形式。输入 $G$，先归一化、再迭代：
+式 (6) 给出两条计算路径：显式 SVD（对每步每个矩阵太贵），或矩阵逆平方根。Newton-Schulz（NS）迭代是数值线性代数求逆平方根与正交化的经典不动点迭代（源流：Kovarik 1970、Björck & Bowie 1971、Higham 教材，经 [Jordan, 2024](../references.md) 转述）。Muon 用的是它的五次多项式形式。输入 $G$，先归一化、再迭代：
 
 $$
 X_0 = \frac{G}{\lVert G \rVert_F}, \qquad X_{k+1} = a \thinspace X_k + b \left( X_k X_k^{\top} \right) X_k + c \left( X_k X_k^{\top} \right)^2 X_k \qquad (7)
@@ -112,7 +112,7 @@ Moonlight 沿用同一组系数并注明出处（[Liu et al., 2025](../reference
 | 1.000 | 0.7010 | 0.7207 | 0.6964 | 1.0000 |
 
 - $f(1) = 0.701 \neq 1$：**1 不是这组系数的不动点**；继续迭代也不收敛到点，而是落入有界 4-环 $\lbrace 0.68, 1.13, 0.75, 1.05 \rbrace$（近似值）。这与官方实现的 docstring 一致：「产出不是 $U V^{\top}$ 而是 $U S' V^{\top}$， $`S'_{ii} \sim \mathrm{Uniform}(0.5, 1.5)`$」——近似是刻意的，用精确性换小奇异值的抬升速度。
-- 5 步把 $\gtrsim 10^{-3}$ 的输入压进约 $[0.47, 1.20]$（细网格复算： $[10^{-3}, 1]$ 的像为 $[0.473, 1.202]$，最大值 1.202 出现在 $\sigma_0 \approx 0.004$ 附近）；但小端的放大倍率是有限的： $f$ 在 0 附近斜率为 $a$，5 步约 $a^5 \approx 485$ 倍，即归一化后小于约 $10^{-3}$ 的奇异方向 5 步内抬不进 $[0.5, 1.5]$ 邻域。NS₅ 正交化的有效带宽是「归一化奇异值 $\gtrsim 10^{-3}$」的方向族，更深的近零方向保留其小幅度——这不是缺陷而是事实边界（§9 还会回来）。
+- 5 步把 $\gtrsim 10^{-3}$ 的输入压进约 $[0.47, 1.20]$（细网格复算： $[10^{-3}, 1]$ 的像为 $[0.473, 1.202]$，最大值 1.202 出现在 $\sigma_0 \approx 0.004$ 附近）；但小端的放大倍率是有限的： $f$ 在 0 附近斜率为 $a$，5 步约 $a^5 \approx 485$ 倍，即归一化后小于约 $10^{-3}$ 的奇异方向 5 步内抬不进 $[0.5, 1.5]$ 邻域。NS₅ 正交化的有效带宽是「归一化奇异值 $\gtrsim 10^{-3}$」的方向族，更深的近零方向保留其小幅度——这不是缺陷而是事实边界（§9 再讨论）。
 
 > **坑**：NS 迭代对输入有发散区——输入谱范数超过约 1.264 即发散（ $\sigma_0 = 1.25$ 仍有界， $1.27$ 起发散；本书数值复核），输出爆炸。规避：式 (7) 首行的归一化不是精度技巧而是**正确性前提**，谱范数必须先压进收敛域。
 
@@ -222,7 +222,7 @@ Moonlight 摘要的核心 claim：「Muon achieves $\sim 2\times$ computational 
 
 规模化证据。Moonlight 本体是 deepseek-v3-small 架构的 MoE： $2.24 \times 10^{9}$ 激活 / $15.29 \times 10^{9}$ 总参数（含 embedding 计 3B/16B），5.7T token 全程以 Muon 训练（式 (12)），在同等 token 量下超过同架构公开模型，推进了性能-FLOPs 的 Pareto 前沿（论文表 4/5、图 1b）。Kimi K2 把同一优化器（加 MuonClip，§7）推到 $1.04 \times 10^{12}$ 总参数 / $32 \times 10^{9}$ 激活、15.5T token（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]）。两个数量级的跨度上都有公开 checkpoint 背书。
 
-成本侧有两笔。其一，NS 迭代本身：§3 已算， $\le T m / B$，两个尺度均低于 1% FLOPs。其二，分布式。Muon 需要**完整**梯度矩阵做正交化，与 ZeRO-1 的逐元素分片语义冲突。Moonlight §2.3 的 Distributed Muon 沿用 ZeRO-1 的 DP 分片优化器态，新增两项操作：一次 DP gather 集合通信（把分片梯度聚成完整梯度矩阵），加一次全矩阵 NS 计算（算出完整更新后只保留本地分片对应块）。实现内存最优且数学性质不变。通信开销的展开见并行框架部分（ZeRO 与集合通信），这里只给结论：分布式化不改变式 (10)-(12) 的数学。
+成本侧有两项。其一，NS 迭代本身：§3 已算， $\le T m / B$，两个尺度均低于 1% FLOPs。其二，分布式。Muon 需要**完整**梯度矩阵做正交化，与 ZeRO-1 的逐元素分片语义冲突。Moonlight §2.3 的 Distributed Muon 沿用 ZeRO-1 的 DP 分片优化器态，新增两项操作：一次 DP gather 集合通信（把分片梯度聚成完整梯度矩阵），加一次全矩阵 NS 计算（算出完整更新后只保留本地分片对应块）。实现内存最优且数学性质不变。通信开销的展开见并行框架部分（ZeRO 与集合通信），这里只给结论：分布式化不改变式 (10)-(12) 的数学。
 
 ## 7. MuonClip：Kimi K2 的权重端稳定原语
 
@@ -259,11 +259,11 @@ Moonlight 的主张（§4 末）——加 wd、逐形状 RMS 匹配之后 Muon �
 - **µP 路线**：从理论上推出初始化方差与 LR 随宽度的缩放律，使最优超参对宽度不变——小代理模型上扫参、按缩放律直迁大模型（µTransfer）。完整缩放结论表与迁移计算见 7.2。
 - **RMS 匹配路线**（Moonlight）：不改参数化，把每个参数的**更新幅度**固定到一个与形状无关的绝对工作点（RMS = 0.2，对齐 AdamW 经验区间），于是「AdamW 上调好的 lr/wd」直接可搬。
 
-一个容易写错的地方：Moonlight 全文不含 transfer / µP 内容，它的主张是 RMS 匹配后的复用，不应把它写成 µTransfer 的实践案例。两条路线的实证对照（各自在不同规模上的迁移精度）仍是开放问题，留待 7.2 汇总配方时并陈。
+一个容易误读的地方：Moonlight 全文不含 transfer / µP 内容，它的主张是 RMS 匹配后的复用，不是 µTransfer 的实践案例。两条路线的实证对照（各自在不同规模上的迁移精度）仍是开放问题，留待 7.2 汇总配方时并陈。
 
 ## 9. 失效模式与开放问题
 
-Moonlight 官方示例实现（MoonshotAI/Moonlight `examples/toy_train.py` 的 `Muon` 类 docstring）自带两条醒目的警告：「unlikely to work well for training with small batch size」「may not work well for finetuning pretrained models, but we haven't tested this」（[Liu et al., 2025](../references.md)，[A] 配套代码）——规模化实践者自己标注的适用范围，是失效边界讨论的诚实起点。逐条列出，注明证据等级：
+Moonlight 官方示例实现（MoonshotAI/Moonlight `examples/toy_train.py` 的 `Muon` 类 docstring）自带两条醒目的警告：「unlikely to work well for training with small batch size」「may not work well for finetuning pretrained models, but we haven't tested this」（[Liu et al., 2025](../references.md)，[A] 配套代码）——规模化实践者自己标注的适用范围，是失效边界讨论的起点。
 
 1. **非矩阵参数不适用**：谱框架的前提（§1）不满足——embedding / lm_head / norm / scalar 一律 AdamW（§5，实证结论）。
 
@@ -277,7 +277,7 @@ Moonlight 官方示例实现（MoonshotAI/Moonlight `examples/toy_train.py` 的 
 
 6. **后训练与 RL 阶段**：K2 明言 post-training 全程用 Muon——「We employ the Muon optimizer in our post-training and recommend its use for fine-tuning with K2」（[Kimi Team, 2025](../references.md)，[A]，§3.1），RL 目标同样以 Muon 优化（「As in SFT, we employ the Muon optimizer to minimize this objective」，§3.2.3）；Moonlight 侧另有「Muon 预训练 checkpoint 配 Muon 微调性能最好」的结论（K2 §3.1 转引）。即预训练之外已有 1T 级公开实证；仍开放的问题收窄为：这些是单一配方的工作记录，缺与 AdamW 的对照消融和独立复现。
 
-开放问题的谱系位置：Muon 博客原文的三个 open questions（更大规模、分布式 NS、预训练之外的泛化）中，前两个已被 Moonlight（16B / 5.7T token / Distributed Muon）与 K2（1T / 15.5T token）回答；第三个由 K2 的 post-training 实践部分回答（SFT 与 RL 均在 1T 级跑通，见第 6 条），但证据形态是单方工作记录而非对照实验，强度低于预训练侧的 scaling law 证据。
+开放问题的定位：Muon 博客原文的三个 open questions（更大规模、分布式 NS、预训练之外的泛化）中，前两个已被 Moonlight（16B / 5.7T token / Distributed Muon）与 K2（1T / 15.5T token）回答；第三个由 K2 的 post-training 实践部分回答（SFT 与 RL 均在 1T 级跑通，见第 6 条），但证据形态是单方工作记录而非对照实验，强度低于预训练侧的 scaling law 证据。
 
 想深入的方向，按下表跳转：
 
@@ -327,4 +327,4 @@ Moonlight 官方示例实现（MoonshotAI/Moonlight `examples/toy_train.py` 的 
 - [Jordan, KellerJordan/Muon repo](../references.md)：教学参照+官方实现（key: muon-repo）——`muon.py`：`zeropower_via_newtonschulz5`（式 (7)(9) 的实现）、`muon_update`（EMA/Nesterov 与 $\sqrt{\max(1, A/B)}$ 缩放）、`Muon` 类 docstring（隐藏层限定与分工约定）
 - [Liu et al., 2025](../references.md)：Muon is Scalable for LLM Training（Moonlight），arXiv:2502.16982，[A]（key: moonlight）——式 (10)(12)、引理 1 与附录 A 证明、RMS 扫描、wd 动机、 $N=5$ 与 $\mu=0.95$、约 2× 效率说法、Distributed Muon、附录 D 的 max attention logit 记录；官方实现 MoonshotAI/Moonlight `examples/toy_train.py`（`adjust_lr_for_muon` 的逐形状 lr 实现、`Muon` 类 docstring 的小 batch 与微调警告）
 - [Kimi Team, 2025](../references.md)：Kimi K2: Open Agentic Intelligence，arXiv:2507.20534，[A]（key: kimi-k2）——MuonClip（Algorithm 1）、QK-Clip 式 (13)(14) 与 MLA 分量规则、 $\tau = 100$、15.5T token 零 spike
-- [Grattafiori et al., 2024](../references.md)：The Llama 3 Herd of Models，arXiv:2407.21783，[A]（key: llama3）——Moonlight  scaling law 实验的架构出处
+- [Grattafiori et al., 2024](../references.md)：The Llama 3 Herd of Models，arXiv:2407.21783，[A]（key: llama3）——Moonlight scaling law 实验的架构出处

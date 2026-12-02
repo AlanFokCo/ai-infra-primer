@@ -12,7 +12,7 @@ $$
 
 **符号**： $\theta \in \mathbb{R}^{N}$ ：参数； $\eta$ ：步长（learning rate）； $t$ ：step 下标； $\mathcal{L}$ 按期望定义，有限数据集时替换为经验平均，本章结论不变。
 
-本章的算例取值先统一：动量系数全章用同一组三档值，二次碗的数值例共用同一对条件数（首次出现时标明）；PyTorch 与 Goyal 的配方、Sutskever 的 schedule 取值是引用值，随出处给出。
+本章动量系数的数值例统一取 0.9 / 0.95 / 0.99 三档，二次碗步数例共用一对条件数；PyTorch 与 Goyal 的配方、Sutskever 的 schedule 取值是引用值，随出处给出。
 
 真梯度算不起：一次 $g$ 要扫完全部数据。mini-batch SGD 用 $B$ 个 iid 样本的均值代替：
 
@@ -60,7 +60,7 @@ $$
 
 **符号**： $`\eta^{\ast}(B)`$ ：该 batch 下最大化单步期望进展的步长。式 (7) 把整个 batch-步长关系压缩成一条曲线，两个工作区直接读出：
 
-- **小 batch 区**（ $`B \ll \mathcal{B}_{\mathrm{simple}}`$ ）： $`\eta^{\ast} \approx \dfrac{B}{L \thinspace \mathcal{B}_{\mathrm{simple}}}`$ ——最优步长**正比于** batch。[Goyal et al., 2017](../references.md)（arXiv:1706.02677，[B]）的 linear scaling rule「batch 乘 $k$ 、步长乘 $k$ 、其余超参不动」，正是这个 regime 的经验形式；该文用它在 ImageNet 上把 batch 推到 8192 且精度不掉。式 (7) 给出这条经验的适用区与比例系数：它是噪声主导区的近似，不是普适规律。
+- **小 batch 区**（ $`B \ll \mathcal{B}_{\mathrm{simple}}`$ ）： $`\eta^{\ast} \approx \dfrac{B}{L \thinspace \mathcal{B}_{\mathrm{simple}}}`$ ——最优步长**正比于** batch。[Goyal et al., 2017](../references.md)（arXiv:1706.02677，[B]）的 linear scaling rule「batch 乘 $k$ 、步长乘 $k$ 、其余超参不动」，正是这个工作区的经验形式；该文用它在 ImageNet 上把 batch 推到 8192 且精度不掉。式 (7) 给出这条经验的适用区与比例系数：它是噪声主导区的近似，不是普适规律。
 - **大 batch 区**（ $`B \gg \mathcal{B}_{\mathrm{simple}}`$ ）： $`\eta^{\ast} \to 1/L`$ 饱和。代回式 (6)，最大单步期望进展 $\to \lVert g \rVert^{2} / (2L)$ 同样饱和：batch 再大也换不来更多每步进展，拐点量级就是 $`\mathcal{B}_{\mathrm{simple}}`$ 。这是 critical batch size 的一阶定义；精确定义（对训练全程积分、随训练漂移）见 2.3。
 
 这条曲线同时解释了为什么「batch 大一倍、step 数减半」只在噪声区近似成立：饱和区里加 batch 几乎不减少所需步数，只是白烧数据与算力。

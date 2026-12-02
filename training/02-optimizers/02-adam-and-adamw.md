@@ -4,7 +4,7 @@
 
 ## 1. 动机：为什么每个坐标要独立步长
 
-一个 batch 里，embedding 命中行的梯度可以很大，未命中行的梯度精确为零——坐标之间的梯度尺度差这么多，SGD（2.1）的单一全局学习率（learning rate, lr；本章正文一律记 lr） $\eta$ 怎么办？它必须按梯度最大的坐标来定，否则那个坐标先发散；其余坐标的步长则被同比例压小。2.1 的二次碗分析里，条件数 $\kappa$ 压低收敛速率；放到逐坐标视角看，说的是同一件事。
+一个 batch 里，embedding 命中行的梯度可以很大，未命中行的梯度精确为零——坐标之间的梯度尺度差这么多，SGD（2.1）的单一全局学习率（learning rate, lr；下文统一写 lr） $\eta$ 怎么办？它必须按梯度最大的坐标来定，否则那个坐标先发散；其余坐标的步长则被同比例压小。2.1 的二次碗分析里，条件数 $\kappa$ 压低收敛速率；放到逐坐标视角看，说的是同一件事。
 
 为什么梯度在各个坐标上差这么多？三个来源。第一，embedding 的行命中是稀疏的：一个 batch 只碰到词表的一小部分，命中的行梯度大、其余为零。第二，深度本身就在改变梯度尺度——Pre-LN 结构里浅层信号被恒等通路放大（推导见 models 2.7 §5）。第三，输出头的 logit 尺度随训练持续漂移。逐坐标自适应（per-coordinate adaptivity）的回答很直接：给每个坐标维护一个梯度尺度的在线估计 $v_i$，让步长除以这个尺度：
 
@@ -16,7 +16,7 @@ $$
 
 **命题**（逐坐标缩放不变性）：式 (1) 还有一个关键性质——把某坐标的梯度放大 $c$ 倍，步长不变。**验证**（一行）： $v_i$ 同步涨 $c^{2}$ 倍，开方后与分子的倍数恰好相约。「各坐标梯度尺度不同」由此不再是优化的障碍。剩下三个问题： $v$ 怎么估（EMA 系数）、分子用什么（momentum）、估计偏差怎么修（bias correction）。这就是 Adam 的全部结构。
 
-本章的取值约定：参数占比统一用 8B 档模型（数值与章首 metadata 的逐项计算同源）；动力学数字例只用原文默认与 LLM 惯例两组超参，换组处在句内声明；源码走读用 torch 当前稳定版（版本号见源码走读节）。
+本章参数占比统一用 8B 档模型（Llama-3.1-8B，逐项计算见 models 1.2）；动力学数字例只用原文默认与 LLM 惯例两组超参，取值随文给出；源码走读以 torch 2.8 为准（§9）。
 
 ## 2. Adam 的完整形式
 
@@ -88,7 +88,7 @@ $$
 
 两个观察。第一，校正在最初几步承担了一部分隐式 warmup 的功能（ $\beta_2 = 0.999$ 时它把首步压低 3.16 倍），但它只修**均值**、不修方差；早期 $\hat{v}$ 的方差问题才是显式 warmup 的对象（2.3 §2）。第二，「每步位移被 $\eta$ 封顶」这个说法只在平稳态渐近成立。梯度平稳时 $\hat{m} \to \mu$、 $\hat{v} \to \mu^{2} + \sigma^{2}$，Jensen 不等式给出 $\hat{m}^{2} \le \hat{v}$（就是 §2 的 SNR 关系）。非平稳的瞬时步可以超过 $\eta$： $\hat{m}$ 与 $\hat{v}$ 用的是两组不同权重（ $\beta_1 \neq \beta_2$ ），Cauchy–Schwarz 不适用。一个算例： $\beta_1 = 0.9$、 $\beta_2 = 0.999$，前 90 步梯度为 0、第 91–100 步为 1，第 100 步得 $\hat{m} \approx 0.65$、 $\hat{v} \approx 0.10$，位移 $\approx 2.0\eta$。原文（§2.1）自己的说法就是近似有界：最稀疏情形（ $(1-\beta_1) \gt \sqrt{1-\beta_2}$ 时）上界为 $\eta(1-\beta_1)/\sqrt{1-\beta_2}$，默认 $\beta_1$=0.9、 $\beta_2$=0.999 下恰为上文算过的 3.16 $\eta$；非稀疏情形约 $\eta$ 量级。所以 $\eta$ 的语义是「典型步长量级」，不是严格上界。
 
-## 4. $\epsilon$：位置与两个 regime
+## 4. $\epsilon$：位置与两种工作区
 
 OLMo 2 把 AdamW 的 $\epsilon$ 从 $10^{-5}$ 降到 $10^{-8}$，观察到早期更新变大、梯度范数更快收敛到更低水平且此后一直更低，论文把它列为训练稳定性干预之一（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3.4.1）。一个纯数值常数为什么能改变训练动力学？答案在它的位置： $\epsilon$ 在式 (2) 里加在 $\sqrt{\hat{v}}$ 之后、除法之前（原论文与 PyTorch 实现一致）。这个位置把每个坐标的步长夹在两种工作区（regime）之间：
 
@@ -139,7 +139,7 @@ $$
 \theta_t = \theta_{t-1} - \alpha \thinspace \left( \nabla f_t + \lambda^{\prime} \thinspace \theta_{t-1} \right) = (1 - \alpha \lambda^{\prime}) \thinspace \theta_{t-1} - \alpha \thinspace \nabla f_t \qquad (7)
 $$
 
-**符号**： $\alpha$：lr； $\lambda^{\prime}$：L2 系数。**验证**（展开即得）：右端正是「weight decay 率 $\lambda = \alpha \lambda^{\prime}$ 的解耦衰减」 $\theta_t = (1-\lambda)\theta_{t-1} - \alpha \nabla f_t$，两种写法在 SGD 下逐步相同，换算关系是 $\lambda^{\prime} = \lambda / \alpha$。这是「L2 就是 weight decay」这句话的唯一合法语境，也是深度学习库里长期混用的根源。全数字代入的量级算例在本节下文（「代入数字看第 1 层的量级」一段）。
+**符号**： $\alpha$：lr； $\lambda^{\prime}$：L2 系数。**验证**（展开即得）：右端正是「weight decay 率 $\lambda = \alpha \lambda^{\prime}$ 的解耦衰减」 $\theta_t = (1-\lambda)\theta_{t-1} - \alpha \nabla f_t$，两种写法在 SGD 下逐步相同，换算关系是 $\lambda^{\prime} = \lambda / \alpha$。这是「L2 就是 weight decay」这句话的唯一合法语境，也是深度学习库里长期混用的根源。
 
 **Adam 情形：等价不成立（原文 Prop 2 的内容）**。把 L2 加进 Adam：梯度变成 $`\tilde{g}_t = \nabla f_t + \lambda^{\prime} \theta_{t-1}`$，两个矩都建立在 $\tilde{g}$ 上：
 

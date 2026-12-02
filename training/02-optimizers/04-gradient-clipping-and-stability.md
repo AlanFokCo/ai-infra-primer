@@ -54,7 +54,7 @@ assert all(torch.allclose(a.grad, b.grad, atol=1e-6)
 
 > **坑**：gradient accumulation 下逐 micro-batch 裁剪—— $m$ 个 micro-batch 各自的小梯度都可能低于阈值，累加后未必；逐 micro-batch 裁剪会改变累加结果的统计含义（顺序语义与 1.5 衔接）。规避：clip 必须作用于**累加完成后的全 batch 梯度**；分布式下同理，clip 在梯度 all-reduce 之后、optimizer step 之前（4.1 的 DDP 时序）。
 
-本章的取值约定：几何反例统一用同一个二维梯度向量；spike 计算统一用一组固定的幅度倍数与 EMA 系数；稳定性案例统一用 GLM-130B 的训练记录，逐家出处只在阈值一节出现。
+本章算例统一取值：几何反例用同一个二维梯度向量；spike 计算用一组固定的幅度倍数与 EMA 系数；稳定性案例用 GLM-130B 的训练记录，阈值 1.0 的逐家出处见 §3。
 
 ## 2. 关键推导：范数裁剪保持方向，逐值裁剪不保持
 
@@ -84,7 +84,7 @@ $$
 
 ## 3. 阈值选择：1.0 惯例的出处链与分位数监控
 
-$\tau = 1.0$ 是 LLM 训练的通行默认值。本书 references.md 收录的文献里，能逐句查证的出处有四家：
+$\tau = 1.0$ 是 LLM 训练的通行默认值。本书收录的文献里，能逐句查证的出处有四家：
 
 | 模型 | 原文表述 | 出处 |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ GLM-130B 的训练笔记里有两条关键观察（[Zeng et al., 2022](../refere
 
 ## 4. clip 与 Adam 的交互：一致裁剪假设与两种 regime
 
-clip 改的是梯度，Adam 改的是逐坐标步长——两个机制叠在一起，会不会互相拆台？答案取决于 clip 的触发频率。先写下 AdamW 的更新（2.2 式推导的结论形式）： $\Delta\theta = -\eta \thinspace \hat{m} / (\sqrt{\hat{v}} + \epsilon) - \eta \lambda \theta$（[Loshchilov & Hutter, 2017](../references.md)，arXiv:1711.05101，[A]）。clip 作用在 optimizer 之前，把 Adam 看到的梯度序列从 $g_t$ 换成 $`g'_t = c_t \thinspace g_t`$。分析这个交互，只需要盯住 $c_t$ 的时间结构。
+clip 改的是梯度，Adam 改的是逐坐标步长——两个机制叠在一起，会不会互相拆台？答案取决于 clip 的触发频率。先写下 AdamW 的更新（2.2 推导的结论形式）： $\Delta\theta = -\eta \thinspace \hat{m} / (\sqrt{\hat{v}} + \epsilon) - \eta \lambda \theta$（[Loshchilov & Hutter, 2017](../references.md)，arXiv:1711.05101，[A]）。clip 作用在 optimizer 之前，把 Adam 看到的梯度序列从 $g_t$ 换成 $`g'_t = c_t \thinspace g_t`$。分析这个交互，只需要盯住 $c_t$ 的时间结构。
 
 **常数缩放免疫**。若 $c_t \equiv c$（假想情形：每步同倍缩放），则 $m_t \to c \thinspace m_t$、 $v_t \to c^2 \thinspace v_t$，逐坐标比值 $\hat{m} / \sqrt{\hat{v}}$ 精确不变。Adam 对梯度的全局常数缩放免疫。这就是「Adam 自带尺度不变性」的精确版本，也是「clip 只是偶发缩放时几乎不伤 Adam」的底层原因。
 
@@ -111,10 +111,10 @@ clip 改的是梯度，Adam 改的是逐坐标步长——两个机制叠在一�
 
 按触发频率分两种 regime：
 
-- **罕见触发（保险丝 regime）**。clip 只拦离群 spike。此时它保护的对象主要是 $v$。设典型梯度元素量级下 $\hat{v}$ 稳定在 $v_0$，一个元素幅度为典型值 $k$ 倍的 spike，会把该坐标 $v$ 瞬间抬高约 $(1-\beta_2) \thinspace k^2 v_0$。代入 LLM 惯例 $\beta_2 = 0.95$（出处见 2.2 的超参表）与 $k = 100$： $v$ 跳升约 $0.05 \times 10^{4} = 500$ 倍， $\sqrt{\hat{v}}$ 跳升约 22 倍，随后以时间常数 $1/(1-\beta_2) = 20$ 步指数回落。也就是说，spike 之后约 20 步里更新幅度被持续压缩（「宿醉」），同时 spike 方向在 $m$ 里驻留约 $1/(1-\beta_1) = 10$ 步。clip 在源头把 spike 截到 $\tau$，这两笔代价都不发生。
+- **罕见触发（保险丝 regime）**。clip 只拦离群 spike。此时它保护的对象主要是 $v$。设典型梯度元素量级下 $\hat{v}$ 稳定在 $v_0$，一个元素幅度为典型值 $k$ 倍的 spike，会把该坐标 $v$ 瞬间抬高约 $(1-\beta_2) \thinspace k^2 v_0$。代入 LLM 惯例 $\beta_2 = 0.95$（出处见 2.2 的超参表）与 $k = 100$： $v$ 跳升约 $0.05 \times 10^{4} = 500$ 倍， $\sqrt{\hat{v}}$ 跳升约 22 倍，随后以时间常数 $1/(1-\beta_2) = 20$ 步指数回落。也就是说，spike 之后约 20 步里更新幅度被持续压缩（「宿醉」），同时 spike 方向在 $m$ 里驻留约 $1/(1-\beta_1) = 10$ 步。clip 在源头把 spike 截到 $\tau$，这两项代价都不发生。
 - **一致触发（归一化 regime）**。每步都裁时，Adam 的统计量相对「裁剪后梯度」自洽。分析 clip+Adam 组合时常见的**一致裁剪假设**（consistent clipping）即指此： $c_t = \tau / \lVert g_t \rVert$ 恒成立，组合行为接近对方向归一后的自适应方法。此 regime 下 clip 不再是保险丝而是算法本体的一部分，阈值 $\tau$ 与 LR 共同决定有效更新幅度，调参语义改变。
 
-诚实的边界：以上是机制分析而非收敛定理。两种 regime 之间的中间态（触发率几十个百分点）没有干净的等价刻画，工程上用 §3 的触发率监控避开它。再记一个结构性事实：clip 的缩放系数 $c_t$ 是全参数共享的标量，不改变步内的逐坐标相对结构。它与 Adam 的逐坐标自适应是正交的两种「尺度处理」：一个管步间，一个管坐标间。
+边界说明：以上是机制分析而非收敛定理。两种 regime 之间的中间态（触发率几十个百分点）没有干净的等价刻画，工程上用 §3 的触发率监控避开它。再记一个结构性事实：clip 的缩放系数 $c_t$ 是全参数共享的标量，不改变步内的逐坐标相对结构。它与 Adam 的逐坐标自适应是正交的两种「尺度处理」：一个管步间，一个管坐标间。
 
 ## 5. Loss spike：机制分类学预告与 GLM-130B 案例
 
@@ -155,7 +155,7 @@ warmup、z-loss、QK-norm、grad clip、MuonClip——本书的稳定原语各�
 监控总线：grad norm（本章 §3，clip 返回值白送）· update ratio · logit max · attention entropy（指标体系归 7.3）
 ```
 
-读法：每一列是数据流的一个截面，列内的原语只作用于该截面。QK-norm / soft-capping 改的是模型前向的数学形式（模型侧公式走读归 models 2.7，training 侧不重复）。z-loss 改的是 loss 对 logit 的惩罚项（归 3.1；router 侧谱系链 models 4.5 式 (12)、输出侧链 models 8.5 式 (7)，出处 [Zoph et al., 2022](../references.md)，arXiv:2202.08906，[B]）。grad clip 与 EGS 改的是进入 optimizer 之前的梯度。MuonClip 的 QK-clip 改的是 optimizer 更新之后的权重（2.5 §7）。warmup 与 schedule 改的是 LR 这个标量序列（2.3）。
+读法：每一列是数据流的一个截面，列内的原语只作用于该截面。QK-norm / soft-capping 改的是模型前向的数学形式（模型侧公式走读归 models 2.7）。z-loss 改的是 loss 对 logit 的惩罚项（归 3.1；router 侧出处链 models 4.5 式 (12)、输出侧链 models 8.5 式 (7)，出处 [Zoph et al., 2022](../references.md)，arXiv:2202.08906，[B]）。grad clip 与 EGS 改的是进入 optimizer 之前的梯度。MuonClip 的 QK-clip 改的是 optimizer 更新之后的权重（2.5 §7）。warmup 与 schedule 改的是 LR 这个标量序列（2.3）。
 
 设计原则写在图上：每个问题在它的原生截面处理，串扰最少。跨截面的「代偿」（如用 clip 去压 logit 爆炸）能工作，但代价是 §4 分析的统计扭曲。这张图还可以反着用：遇到一类新的不稳定现象，先定位它发生在哪个截面，再检查该截面有没有对应的原语；没有，就说明需要新机制。7.3 的干预手册正是按这个索引组织的。
 
@@ -203,4 +203,4 @@ warmup、z-loss、QK-norm、grad clip、MuonClip——本书的稳定原语各�
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——梯度裁剪范数 1.0
 - [Team OLMo et al., 2025](../references.md)：2 OLMo 2 Furious，arXiv:2501.00656，[A]（key: olmo2）——超参表 Gradient Clipping 1.0
 - [Loshchilov & Hutter, 2017](../references.md)：Decoupled Weight Decay Regularization，arXiv:1711.05101，[A]（key: adamw）——§4 的 AdamW 更新形式
-- [Zoph et al., 2022](../references.md)：ST-MoE: Designing Stable and Transferable Sparse Expert Models，arXiv:2202.08906，[B]（key: st-moe）——z-loss 谱系出处，placement 图的 3.1 指针
+- [Zoph et al., 2022](../references.md)：ST-MoE: Designing Stable and Transferable Sparse Expert Models，arXiv:2202.08906，[B]（key: st-moe）——z-loss 出处，placement 图的 3.1 指针
