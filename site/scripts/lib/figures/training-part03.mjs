@@ -16,12 +16,12 @@ const easePulse = (d, delay, dur = 1.8) =>
   `<circle class="dia-pulse" r="4" fill="url(#${PULSE_GRAD_ID})">` +
   `<animateMotion dur="${dur}s" begin="${delay}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" path="${d}"/></circle>`;
 
-// 显式箭头三角（kit 的 marker-end 被 CSS 关闭）。
-const arrowHead = (x, y, dx, dy) => {
+// 显式箭头三角（kit 的 marker-end 被 CSS 关闭）。fill 可传入朱砂色，与灰色轴箭头区分。
+const arrowHead = (x, y, dx, dy, fill = 'rgb(24 27 32 / 0.45)') => {
   const len = Math.hypot(dx, dy) || 1;
   const ux = dx / len, uy = dy / len, px = -uy, py = ux;
   const bx = x - 7 * ux, by = y - 7 * uy;
-  return `<path d="M${x} ${y} L${(bx + 3.5 * px).toFixed(1)} ${(by + 3.5 * py).toFixed(1)} L${(bx - 3.5 * px).toFixed(1)} ${(by - 3.5 * py).toFixed(1)} Z" fill="rgb(24 27 32 / 0.45)"/>`;
+  return `<path d="M${x} ${y} L${(bx + 3.5 * px).toFixed(1)} ${(by + 3.5 * py).toFixed(1)} L${(bx - 3.5 * px).toFixed(1)} ${(by - 3.5 * py).toFixed(1)} Z" fill="${fill}"/>`;
 };
 
 // 渐变 defs + 软阴影。
@@ -151,10 +151,11 @@ function logsumexpStable() {
   body.push(cap(560, 100, '减 m', { size: 9, anchor: 'middle' }));
   body.push(`<path class="dia-edge strong" d="M 548 110 H 572"/>`);
   body.push(arrowHead(572, 110, 1, 0));
-  [12, 6, 3, 2, 1].forEach((nh, i) => {
+  // 右条与左条真比例（同乘 e^{−m}，最大项 = 1）：[34,22,14,8,4] × 12/34。
+  [12, 7.8, 4.9, 2.8, 1.4].forEach((nh, i) => {
     body.push(`<rect x="${580 + i * 20}" y="${118 - nh}" width="14" height="${nh}" rx="2" fill="url(#${UID}-cool)" stroke="#aebcd2" stroke-width="0.7"/>`);
   });
-  body.push(cap(384, 150, '最大值恰为 0，被加项 ∈ (0, 1]，和式夹在 [1, V]', { size: 8.5 }));
+  body.push(cap(384, 150, '最大值恰为 0，和夹在 [1, V]；右条与左条同比例（最大项 = 1）', { size: 8.5 }));
   body.push(cap(384, 164, '取 log ∈ [0, log V]；下溢为 0 的项本就趋零，无害', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(cap(384, 190, 'logsumexp = m + log Σ e^(z−m)，永不溢出', { mono: true, size: 9, weight: '650' }));
 
@@ -255,14 +256,14 @@ function labelSmoothing() {
   body.push(cap(52, 74, '目标分布：one-hot → 混合均匀', { size: 10.5, weight: '650' }));
   // one-hot spike
   body.push(`<rect x="60" y="92" width="26" height="60" rx="3" fill="url(#${UID}-seal)"/>`);
-  for (let i = 1; i < 8; i++) body.push(`<rect x="${60 + i * 30}" y="150" width="22" height="2" rx="1" fill="#c9c4b8"/>`);
+  for (let i = 1; i < 8; i++) body.push(`<rect x="${60 + i * 30}" y="151" width="22" height="1" rx="0.5" fill="#c9c4b8"/>`);
   body.push(cap(73, 166, '目标=1', { mono: true, size: 8, anchor: 'middle' }));
   body.push(cap(200, 110, '→', { size: 14, anchor: 'middle' }));
   // smoothed
   body.push(`<rect x="232" y="98" width="26" height="54" rx="3" fill="url(#${UID}-warm)" stroke="#cbb98d"/>`);
-  for (let i = 1; i < 5; i++) body.push(`<rect x="${232 + i * 22}" y="149" width="16" height="3" rx="1" fill="#cbb98d"/>`);
+  for (let i = 1; i < 5; i++) body.push(`<rect x="${232 + i * 22}" y="151" width="16" height="1" rx="0.5" fill="#cbb98d"/>`);
   body.push(cap(245, 166, '0.9', { mono: true, size: 8, anchor: 'middle' }));
-  body.push(cap(52, 176, '其余 128255 位各分到 ε/V < 百万分之一，分布仍尖锐', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 176, '其余 128255 位各分到 ε/V < 百万分之一；短条是基线刻痕，非真比例', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 右：梯度变号点（数轴 p_y 0..1）
   body.push(gradCard(UID, 'ok', 368, 52, 316, 130, '#a9bfa9'));
@@ -310,13 +311,14 @@ function zlossDirections() {
   body.push(`<line class="dia-edge" x1="120" y1="150" x2="120" y2="96"/>`);
   body.push(arrowHead(120, 96, 0, -1));
   body.push(cap(128, 100, '相对方向（V−1 个）', { size: 8.5 }));
-  // CE 梯度在相对平面（⊥ 平移）
-  body.push(`<path class="dia-edge strong" d="M 120 150 L 120 108" stroke="var(--seal)"/>`);
+  // CE 梯度在相对平面（⊥ 平移）。inline style 提权：CSS .dia-edge.strong 会覆盖 stroke 属性。
+  body.push(`<path class="dia-edge strong" d="M 120 150 L 120 108" style="stroke:var(--seal);stroke-width:2.2"/>`);
+  body.push(arrowHead(120, 108, 0, -1, 'var(--seal)'));
   body.push(cap(150, 120, 'CE 梯度 p−e_y', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(150, 132, '⟨g_CE, 1⟩ = 0（完全盲）', { mono: true, size: 8, color: 'var(--ink-faint)' }));
-  // z-loss 梯度沿平移
-  body.push(`<path class="dia-edge strong" d="M 180 150 L 280 150" stroke="var(--seal)"/>`);
-  body.push(arrowHead(280, 150, 1, 0));
+  // z-loss 梯度沿平移（朱砂向量 + 朱砂箭头，与灰色轴及其箭头区分）
+  body.push(`<path class="dia-edge strong" d="M 180 150 L 280 150" style="stroke:var(--seal);stroke-width:2.2"/>`);
+  body.push(arrowHead(280, 150, 1, 0, 'var(--seal)'));
   body.push(cap(230, 144, 'z-loss 2 log Z·p', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(52, 186, 'CE 管 V−1 个相对方向，z-loss 管剩下的平移方向', { size: 8.5, color: 'var(--ink-faint)' }));
 
@@ -325,7 +327,7 @@ function zlossDirections() {
   body.push(cap(384, 74, 'log Z 指数回归 0（式 8）', { size: 10.5, weight: '650' }));
   const ox = 400, oy = 146, sw = 250, sh = 44;
   body.push(`<line class="dia-edge" x1="${ox}" y1="${oy}" x2="${ox + sw}" y2="${oy}"/>`);
-  body.push(cap(ox + sw + 4, oy + 4, 't', { mono: true, size: 8.5 }));
+  body.push(cap(ox + sw + 10, oy + 4, 't', { mono: true, size: 8.5 }));
   body.push(cap(ox - 6, oy - sh + 4, 'log Z', { mono: true, size: 8, anchor: 'end' }));
   body.push(cap(ox - 6, oy + 4, '0', { mono: true, size: 8, anchor: 'end' }));
   const curve = (sign) => {
@@ -337,8 +339,8 @@ function zlossDirections() {
     }
     return d;
   };
-  body.push(`<path class="dia-edge strong" d="${curve(1)}" stroke="var(--seal)"/>`);
-  body.push(`<path class="dia-edge strong" d="${curve(-1)}" stroke="#aebcd2"/>`);
+  body.push(`<path class="dia-edge strong" d="${curve(1)}" style="stroke:var(--seal);stroke-width:2"/>`);
+  body.push(`<path class="dia-edge strong" d="${curve(-1)}" style="stroke:#aebcd2;stroke-width:2"/>`);
   body.push(easePulse(curve(1), 0.3, 2.0));
   body.push(`<circle cx="${ox + sw}" cy="${oy}" r="4" fill="var(--seal)"/>`);
   body.push(cap(ox + sw - 4, oy - 10, '不动点 log Z=0（Z=1）', { size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
@@ -567,30 +569,33 @@ function bradleyTerry() {
     const dd = -4 + (i / 60) * 8, p = 1 / (1 + Math.exp(-dd));
     d += (i === 0 ? 'M' : 'L') + X(dd).toFixed(1) + ' ' + Y(p).toFixed(1) + ' ';
   }
-  body.push(`<path class="dia-edge strong" d="${d}" stroke="var(--seal)"/>`);
-  [[0.693, 2 / 3, 'Δ=0.693 → 2/3'], [2.2, 0.9, 'Δ=2.2 → ≈0.9'], [0, 0.5, 'Δ=0 → 0.5']].forEach(([dd, p, lab], i) => {
+  body.push(`<path class="dia-edge strong" d="${d}" style="stroke:var(--seal);stroke-width:2"/>`);
+  // 点标签放点的右下方：曲线单调上升，右上方的标签会被曲线穿过。
+  [[0.693, 2 / 3, 'Δ=0.693 → 2/3'], [2.2, 0.9, 'Δ=2.2 → ≈0.9'], [0, 0.5, 'Δ=0 → 0.5']].forEach(([dd, p, lab]) => {
     body.push(`<circle cx="${X(dd)}" cy="${Y(p)}" r="4" fill="var(--seal)"/>`);
-    body.push(cap(X(dd) + 6, Y(p) - 6 - i * 0, lab, { size: 8, color: 'var(--seal-deep)' }));
+    body.push(cap(X(dd) + 6, Y(p) + 16, lab, { size: 8, color: 'var(--seal-deep)' }));
   });
-  body.push(cap(52, 268, 'reward 单位是 log-odds：差 1 nat = odds ×e', { size: 8.5, color: 'var(--ink-faint)' }));
+  // 底注下移出卡外，避开 x 轴刻度 '0'（235,264）。
+  body.push(cap(52, 286, 'reward 单位是 log-odds：差 1 nat = odds ×e', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 右：RM 梯度力（判反概率）
   body.push(gradCard(UID, 'ok', 452, 116, 232, 160, '#a9bfa9'));
   body.push(cap(468, 138, 'RM 梯度力 = 判反概率', { size: 10.5, weight: '650' }));
   body.push(cap(468, 158, '∂L/∂r_w = σ(Δ) − 1', { mono: true, size: 9 }));
   const U = 150, gx = 560;
-  [['Δ=0（判反）', 0.5], ['Δ=2（判对）', 0.125]].forEach(([lab, v], i) => {
+  // Δ=0 是平局（P=0.5），不是判反；σ(2)−1 ≈ −0.119，标注用约值。
+  [['Δ=0（未判对）', 0.5, '−0.5'], ['Δ=2（判对）', 0.119, '≈−0.12']].forEach(([lab, v, disp], i) => {
     const y = 176 + i * 30;
     body.push(cap(556, y + 11, lab, { size: 8.5, anchor: 'end' }));
     body.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(2)}" x="${gx}" y="${y}" width="${v * U}" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
-    body.push(cap(gx + v * U + 6, y + 11, `−${v}`, { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
+    body.push(cap(gx + v * U + 6, y + 11, disp, { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
   });
   body.push(cap(468, 250, '判得越错拉力越大（2→0 放大 4×）', { size: 8.5 }));
   body.push(cap(468, 264, '难样本加权内生，无需 focal 手工调制', { size: 8.5, color: 'var(--ink-faint)' }));
 
-  body.push(cap(36, 300, 'Luce 选择公理路径（outline）：两候选比值与集合其余成员无关，取 w=e^r 退化回同式——生成机制与公理化刻画在同一 sigmoid 会合', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 300, 'Luce 选择公理路径：两候选比值与集合其余成员无关，取 w=e^r 退化回同式——生成机制与公理化刻画在同一 sigmoid 会合', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 318, body, { label: 'Bradley-Terry 三步：效用模型 U=r+Gumbel 噪声→Gumbel 差卷积得 logistic→pairwise 特例 P=σ(r_w−r_l)；sigmoid 真比例曲线标 Δ=0.693→2/3、2.2→0.9、0→0.5，reward 单位 log-odds；RM 梯度力=判反概率 Δ=0 时 1/2、Δ=2 时 1/8，难样本加权内生' }).svg();
+  return scene(720, 318, body, { label: 'Bradley-Terry 三步：效用模型 U=r+Gumbel 噪声→Gumbel 差卷积得 logistic→pairwise 特例 P=σ(r_w−r_l)；sigmoid 真比例曲线标 Δ=0.693→2/3、2.2→0.9、0→0.5，reward 单位 log-odds；RM 梯度力=判反概率 Δ=0 时 1/2、Δ=2 时 ≈1/8，难样本加权内生' }).svg();
 }
 
 /* ============================================================
@@ -626,7 +631,7 @@ function shiftGauge() {
   body.push(sealCallout(36, 218, 648, 40, ['逐 prompt 内偏好概率逐位相同（差都是 1）；但跨 prompt 断言被整个翻转：r 下 x₂ 普遍更好，r\' 下 x₁ 普遍更好', '任何规模的 pairwise 数据都分不清 r 与 r\'——数据里没有的东西，再多数据也学不出来']));
 
   body.push(cap(36, 282, 'pairwise 数据只识别到等价类 [r] = {r + c(x)}：逐 prompt 加性常数是自由规范（gauge）；两面板条高同尺度 ∝ reward', { size: 9.5 }));
-  body.push(cap(36, 300, 'gauge 恰好是 DPO 闭式解里的 log Z(x)：代入式 (3) 逐字消去 → reward 可重参数化为策略对数比（9.3）', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 300, 'gauge 恰好是 DPO 闭式解里的 log Z(x)：代入式 (3) 逐项消去 → reward 可重参数化为策略对数比（9.3）', { size: 9.5, color: 'var(--ink-faint)' }));
   body.push(sealCallout(36, 314, 648, 26, ['RM 分值不能跨 prompt 比：「只留 r>3」假设了数据中本没有的可比性；合法用法只有同 prompt 内排序']));
 
   return scene(720, 354, body, { label: 'reward 平移不可识别：真实 r（x₁:a2,b1;x₂:c5,d4）与 r\'=r+c(x)（c(x₁)=10,c(x₂)=−3 → x₁:12,11;x₂:2,1）逐 prompt 内差都是 1、σ(1)≈0.731 相同，但跨 prompt 排序翻转；只识别到等价类 [r]={r+c(x)}，gauge 即 DPO 的 log Z(x)；RM 分值不可跨 prompt 比' }).svg();
@@ -684,7 +689,7 @@ function onlineOffline() {
   const body = [];
   body.push(gradDefs(UID, [['warm', '#f7edde', '#f0e1c8'], ['cool', '#eef1f4', '#e2e7ec'], ['ok', '#ecf2ec', '#dfe9df'], ['seal', '#c4503f', '#a83228']]));
 
-  body.push(cap(36, 28, '在线/离线分界：只看目标期望号下的采样分布是谁（判据一条）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '在线/离线分界：只看目标期望下的采样分布是谁（判据一条）', { size: 12, color: 'var(--ink-soft)' }));
 
   // 判定卡
   body.push(gradCard(UID, 'warm', 250, 52, 220, 44, '#cbb98d'));
@@ -693,7 +698,7 @@ function onlineOffline() {
   // 左支：on-policy
   body.push(`<path class="dia-edge strong" d="M 300 96 C 250 116, 200 116, 160 136"/>`);
   body.push(arrowHead(160, 136, 0, 1)); body.push(easePulse('M 300 96 C 250 116, 200 116, 160 136', 0.2, 1.4));
-  body.push(cap(160, 122, '当前策略 π_θ / π_old', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(160, 106, '当前策略 π_θ / π_old', { size: 8.5, anchor: 'middle' }));
   body.push(gradCard(UID, 'seal', 36, 136, 250, 60, '#a83228'));
   body.push(cap(161, 158, 'on-policy（在线）', { size: 11, anchor: 'middle', weight: '650', color: 'var(--paper-raised)' }));
   body.push(cap(161, 176, '参数一更新旧样本失效，必须重采', { size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
@@ -703,7 +708,7 @@ function onlineOffline() {
   // 右支：offline
   body.push(`<path class="dia-edge strong" d="M 420 96 C 470 116, 520 116, 560 136"/>`);
   body.push(arrowHead(560, 136, 0, 1)); body.push(easePulse('M 420 96 C 470 116, 520 116, 560 136', 0.4, 1.4));
-  body.push(cap(560, 122, '静态数据集 D', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(560, 106, '静态数据集 D', { size: 8.5, anchor: 'middle' }));
   body.push(gradCard(UID, 'ok', 434, 136, 250, 60, '#a9bfa9'));
   body.push(cap(559, 158, 'offline（离线）', { size: 11, anchor: 'middle', weight: '650' }));
   body.push(cap(559, 176, 'π_θ 只被求值，不从它采样', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
@@ -711,7 +716,7 @@ function onlineOffline() {
   body.push(cap(434, 214, 'DPO 每步算 log π_θ(y_w|x)，但不生成新样本', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 实例 chips
-  body.push(cap(36, 244, '三个正例 + 一个边界', { size: 10, weight: '650' }));
+  body.push(cap(36, 244, '四个正例 + 一个边界', { size: 10, weight: '650' }));
   const ex = [['SFT', 'offline', 'ok'], ['DPO', 'offline', 'ok'], ['PPO', 'on-policy', 'seal'], ['GRPO', 'on-policy', 'seal'], ['RFT', '单轮 offline', 'warm']];
   ex.forEach(([name, tag, g], i) => {
     const x = 36 + i * 132;

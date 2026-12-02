@@ -82,7 +82,7 @@ $$
 
 FLOPs 一侧。LM 头投影前向一次， $2BTdV$；反向两处结构相同的 matmul（ $dH$ 与 $dW$ ），再 $4BTdV$。FLCE 不省任何 matmul：默认路径把反向折进前向的分块循环（官方 docstring 的解释：CE 是末端算子、上游梯度恒为 1，梯度可在 forward 里算完）；backward 重算路径多付一次投影，反向/前向从 ≈2 变 ≈3（1.2 §11 总表）。省的是显存与访存，不是 FLOPs。
 
-Liger 论文报告的平均收益：对照 HuggingFace 实现，吞吐 +20%、显存 −60%（[Hsu et al., 2024](../references.md)，arXiv:2410.10989，[A]）。还有一条结构性事实：logits 是损失的直接输入，不是某层的中间值，gradient checkpointing 的重算逻辑对它不适用（1.2 §10）。fused CE 是这类显存问题的解法本身——这是它值得单独拿出来讲的根据。
+Liger 论文报告的平均收益：对照 HuggingFace 实现，吞吐 +20%、显存 −60%（[Hsu et al., 2024](../references.md)，arXiv:2410.10989，[A]）。还有一条结构性事实：logits 是损失的直接输入，不是某层的中间值，gradient checkpointing 的重算逻辑对它不适用（1.2 §10）。fused CE 是这类显存问题的解法本身——显存问题只能在损失接口上解，所以它值得单独一节。
 
 生产接口三处（路径均 2026-11-17 核实）：
 
@@ -144,7 +144,7 @@ $$
 
 把 CE 与 z-loss 的梯度分别在平移方向上做内积，两者的分工立刻显形。记全 1 向量 $\mathbf{1}$ 为 logit 平移方向。CE 梯度 $g_{\mathrm{CE}} = p - e_y$ 满足 $\langle g_{\mathrm{CE}}, \mathbf{1} \rangle = \sum_j p_j - 1 = 0$：CE 对平移方向完全盲，这正是 softmax 平移不变性的微分形式。z-loss 梯度 $g_z = 2 \log Z \cdot p$ 沿平移方向的分量是 $\langle g_z, \mathbf{1} \rangle = 2 \log Z$。结论：词表 softmax 的 $V$ 个自由度里，CE 管 $V - 1$ 个相对方向，z-loss 管剩下的平移方向，各管一段。
 
-CE 对 $\log Z$ 还有一股力，梯度下降下可以算出来： $\mathrm{d} \log Z / \mathrm{d} t = p^{\top} (-\eta \thinspace g_{\mathrm{CE}}) = \eta \thinspace (p_y - \lVert p \rVert^{2})$。等号是逐字代数；力的符号有条件。目标位为 argmax 时 $\sum_j p_j^{2} \le p_y \sum_j p_j = p_y$，力非负（支撑非退化时严格为正）。训练中后期，模型在多数位置上已把正确类放上 argmax，CE 持续把 $\log Z$ 往上抬，z-loss 正是这个上抬通道的配重。训练早期正确类未必是 argmax，该力可以反向——算例： $p = (0.4, 0.6)$、目标为前者， $0.4 - 0.52 \lt 0$。这不动摇 z-loss 的职责：它的不动点 $\log Z = 0$ 与 CE 的方向无关，平移自由度始终由它负责。
+CE 对 $\log Z$ 还有一股力，梯度下降下可以算出来： $\mathrm{d} \log Z / \mathrm{d} t = p^{\top} (-\eta \thinspace g_{\mathrm{CE}}) = \eta \thinspace (p_y - \lVert p \rVert^{2})$。等号是严格代数；力的符号有条件。目标位为 argmax 时 $\sum_j p_j^{2} \le p_y \sum_j p_j = p_y$，力非负（支撑非退化时严格为正）。训练中后期，模型在多数位置上已把正确类放上 argmax，CE 持续把 $\log Z$ 往上抬，z-loss 正是这个上抬通道的配重。训练早期正确类未必是 argmax，该力可以反向——算例： $p = (0.4, 0.6)$、目标为前者， $0.4 - 0.52 \lt 0$。这不动摇 z-loss 的职责：它的不动点 $\log Z = 0$ 与 CE 的方向无关，平移自由度始终由它负责。
 
 z-loss 单独作用时，动力学有闭式解。设梯度流 $\dot z = -2 \lambda_z \log Z \cdot p$，则
 
@@ -154,13 +154,13 @@ $$
 
 **符号**： $\lambda_z$：z-loss 系数。由该式直接读出一个命题。**命题**（z-loss 自稳定）： $\log Z$ 以速率 $2 \lambda_z \lVert p \rVert^{2}$ 指数回归 0，不动点只有 $\log Z = 0$（即 $Z$ = 1），且 $\log Z$ 变号时力的方向随之反转，两侧都指向不动点。**证明**留作练习 3(a)。速率因子 $\lVert p \rVert^{2} \in [1/V, 1]$：分布越尖锐，水平回归越快。垂直于平移方向的残余分量 $2 \log Z \cdot (p - \mathbf{1} / V)$ 把高概率 logit 压得比低概率的更狠，会轻微压平分布——这是固定平移自由度的附带代价。
 
-实测看 ST-MoE 的消融：质量无损。baseline 6 次跑 4 次稳定；update clipping 3/3 稳定但质量受损（验证集负对数困惑度 -4.206 vs baseline 的 -1.755）；router z-loss 3/3 稳定且质量无损（-1.741，其 Table 4，[B]）。同一论文还记录了对 attention logits 加 z-loss 同样改善稳定性（其 footnote 的说法）。
+实测看 ST-MoE 的消融：质量无损。baseline 6 次跑 4 次稳定；update clipping 3/3 稳定但质量受损（验证集负对数困惑度 -4.206 vs baseline 的 -1.755，该指标越高越好）；router z-loss 3/3 稳定且质量无损（-1.741，其 Table 4，[B]）。同一论文还记录了对 attention logits 加 z-loss 同样改善稳定性（其 footnote 的说法）。
 
 量级计算能解释系数为什么都那么小。初始化附近 logits 在零上下， $\log Z \approx \log V$： $V$ = 128256 时约 11.8。式 (7) 的逐坐标幅度可达 $2 \times 11.8 \approx 23.5$（ $p_j \approx 1$ 的行），比 CE 梯度（逐坐标 $\le 1$）大一个量级有余。要让 z-loss 只当「平移方向的弱弹簧」而不喧宾夺主，系数就得压在 $10^{-3}$ 到 $10^{-5}$。两个真实取值：ST-MoE 取 $c_z$ = 0.001（超参扫描定；原文 Appendix B 的扫描显示 $\ge 10^{-2}$ 会把 z-loss 项本身压到近零）；Chameleon 输出侧取 $\mu$ = $10^{-5}$（models 8.5 式 (7) 的设定）。
 
 另有一条精度协同：ST-MoE 的机制动机是 bf16 舍入误差随数值幅度增长，z-loss 压低 logit 幅度，也就压住了指数函数的输入误差；论文同时明确所有被取指数的张量转 fp32（[B]，其 §3.4 aside 的说法）。惩罚加在 loss 上，收益落在数值精度上。
 
-所谓注入点（injection point），是指该手段介入计算图的位置：loss 端还是前向内部。三个同类手段按此对照如下（模型侧公式全部纯文字指引，不重复推导）：
+所谓注入点（injection point），是指该手段介入计算图的位置：loss 端还是前向内部。三个同类手段按此对照如下（模型侧公式只给章节指针，这里不重推）：
 
 | 手段 | 作用点 | 约束形式 | 有界性 | 梯度行为 | 采用记录 |
 | --- | --- | --- | --- | --- | --- |
@@ -178,7 +178,7 @@ $$
 L_{\mathrm{tot}} = L_{\mathrm{CE}} + \sum_k \lambda_k \thinspace L_k \qquad (9)
 $$
 
-**符号**： $L_k$：各辅助项（MoE 负载均衡、z-loss、MTP 等）； $\lambda_k$：权重系数。ST-MoE 的实例即 $L_{\mathrm{tot}} = L_{\mathrm{CE}} + c_B L_B + c_z L_Z$（[Zoph et al., 2022](../references.md)，[B]，其式 (6)）。各辅助项的模型侧定义不在本章：MoE aux loss 链 models 4.5 式 (5)(6)，MTP 目标链 models 4.5 对应节。autograd 层面，式 (9) 的梯度就是各项梯度之和（1.1 的线性性）。所以「加权」真正调的是**梯度量级配比**，不是 loss 数值配比。
+**符号**： $L_k$：各辅助项（MoE 负载均衡、z-loss、MTP 等）； $\lambda_k$：权重系数。ST-MoE 的实例即 $L_{\mathrm{tot}} = L_{\mathrm{CE}} + c_B L_B + c_z L_Z$（[Zoph et al., 2022](../references.md)，[B]，其式 (6)）。各辅助项的模型侧定义不在本章：MoE aux loss 链 models 4.5 式 (5)(6)，MTP 目标链 models 4.5 §6。autograd 层面，式 (9) 的梯度就是各项梯度之和（1.1 的线性性）。所以「加权」真正调的是**梯度量级配比**，不是 loss 数值配比。
 
 一个量级参照：z-loss 原始梯度幅度比 CE 大约 20 倍（§5 的量级计算）， $c_z$ = 0.001 的实际含义是把它的梯度压到 CE 的约 2% 水平。调 $\lambda$ 的正确顺序：先看两项的梯度范数量级，再谈 loss 值配比。
 

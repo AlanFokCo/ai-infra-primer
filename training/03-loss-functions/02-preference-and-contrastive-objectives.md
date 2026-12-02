@@ -48,7 +48,7 @@ $$
 
 > **说明**：「reward 以 log-odds 为单位」这把尺后面会反复用到：RM 输出的「分差」、DPO 里 $\beta$ 的语义（把策略对数比折算回 reward 的汇率），都在同一杆秤上。
 
-**第三条路（outline）**：同一个式子可以从公理而非噪声模型推出。Luce 选择公理要求：任意候选集 $S$ 上的选择概率满足「两候选的比值与集合里其余成员无关」—— $P_S(y) / P_S(y') = w(y) / w(y')$， $w$ 为正值函数。归一化给出 $P_S(y) = w(y) / \sum_{y' \in S} w(y')$；取 $w = e^{r}$、 $S = \lbrace y_w, y_l \rbrace$，即退化回式 (3)。两条路的分工不同：Gumbel 路径给出生成机制（标注员是带噪效用最大化者），Luce 路径给出公理化刻画（选择一致性），它们在同一个 sigmoid 上会合。这条 outline 的用途在后训练各章：当偏好数据违反 Luce 公理时（位置偏置、标注噪声异质、候选集构成本身改变两两比值），式 (3) 的适配度就有明确的公理边界可查——RM 目标失配时，先回这里查假设。
+**另一条路（公理化视角）**：同一个式子可以从公理而非噪声模型推出。Luce 选择公理要求：任意候选集 $S$ 上的选择概率满足「两候选的比值与集合里其余成员无关」—— $P_S(y) / P_S(y') = w(y) / w(y')$， $w$ 为正值函数。归一化给出 $P_S(y) = w(y) / \sum_{y' \in S} w(y')$；取 $w = e^{r}$、 $S = \lbrace y_w, y_l \rbrace$，即退化回式 (3)。两条路的分工不同：Gumbel 路径给出生成机制（标注员是带噪效用最大化者），Luce 路径给出公理化刻画（选择一致性），它们在同一个 sigmoid 上会合。这条公理化刻画的用途在后训练各章：当偏好数据违反 Luce 公理时（位置偏置、标注噪声异质、候选集构成本身改变两两比值），式 (3) 的适配度就有明确的公理边界可查——RM 目标失配时，先回这里查假设。
 
 RM 训练用的正是逐对形式。reward model $r_\theta$ 在偏好数据集 $D$ 上最小化负对数似然：
 
@@ -84,7 +84,7 @@ $$
 
 其一，**RM 分值无跨 prompt 语义**。 $r(x_1, y_1) \gt r(x_2, y_2)$ 这类跨 prompt 比较的真假，不被任何 pairwise 数据约束。用 RM 分值的绝对值做阈值过滤（例如「只留 r > 3 的样本」），假设了数据中本没有的可比性；合法用法只有同 prompt 内的排序（9.2 的 reward hacking 分析从这里入口）。
 
-其二，**gauge 恰好是 DPO 闭式解里的 $\log Z(x)$**。KL 约束目标的最优策略满足 $\pi^{\ast}(y \mid x) \propto \pi_{\mathrm{ref}}(y \mid x) \exp(r / \beta)$，反解出 $r = \beta \log(\pi^{\ast} / \pi_{\mathrm{ref}}) + \beta \log Z(x)$，其中 $\log Z(x)$ 正是逐 prompt 平移项。代入式 (3) 后它逐字消去——reward 由此可重参数化为策略对数比，而不需要物化配分函数（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]；完整推导链见 9.3）。这里先留下伏笔：DPO 能成立，数学上就是式 (6) 的不可识别性。
+其二，**gauge 恰好是 DPO 闭式解里的 $\log Z(x)$**。KL 约束目标的最优策略满足 $\pi^{\ast}(y \mid x) \propto \pi_{\mathrm{ref}}(y \mid x) \exp(r / \beta)$，反解出 $r = \beta \log(\pi^{\ast} / \pi_{\mathrm{ref}}) + \beta \log Z(x)$，其中 $\log Z(x)$ 正是逐 prompt 平移项。代入式 (3) 后它逐项消去——reward 由此可重参数化为策略对数比，而不需要物化配分函数（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]；完整推导链见 9.3）。这里先留下伏笔：DPO 能成立，数学上就是式 (6) 的不可识别性。
 
 其三，**工程语义**。想给 RM 分值加绝对含义（校准曲线、跨 prompt 阈值），必须引入 pairwise 之外的信息源。数据形态决定什么可识别，先查形态再设计指标。
 
@@ -102,17 +102,17 @@ $$
 
 ## 5. 在线 / 离线：目标对采样分布的依赖
 
-判定一个目标是 on-policy 还是 offline，判据只有一条：看目标期望号下的采样分布是谁。
+判定一个目标是 on-policy 还是 offline，判据只有一条：看目标期望下的采样分布是谁。
 
 - **on-policy（在线）**：目标的期望取自当前策略 $\pi_\theta$（或与参数同步更新的 rollout 策略 $\pi_{\theta_{\mathrm{old}}}$）。参数每更新一次，旧样本的分布假设就失效，必须重采。
 
-- **off-policy**：数据来自旧策略或他策略，期望号下是 $\pi_{\theta_{\mathrm{old}}}$ 而非 $\pi_\theta$——需要重要性比校正或接受偏差（8.3 展开）。
+- **off-policy**：数据来自旧策略或他策略，期望下是 $\pi_{\theta_{\mathrm{old}}}$ 而非 $\pi_\theta$——需要重要性比校正或接受偏差（8.3 展开）。
 
 - **offline（离线）**：目标只依赖静态数据集 $D$； $\pi_\theta$ 可以出现在被求值的函数内部（如 $\log \pi_\theta(y \mid x)$ 对固定的 $y$ 求值），但没有任何一步从 $\pi_\theta$ 采样。
 
 注意，判据落在「采样」而非「求值」上。offline 目标照样把 $\pi_\theta$ 当作函数反复查询——DPO 每步都要算 $\log \pi_\theta(y_w \mid x)$——它免除的只是「从 $\pi_\theta$ 生成新样本」这一个动作。这一个动作的存废决定系统形态：on-policy 目标必须配 rollout 基础设施（推理引擎、权重同步、staleness 管理，计算见 8.5），offline 目标一台纯训练栈就够。
 
-三个实例把定义坐实，可当作三个正例。SFT： $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只在被求值位置——offline。DPO：期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的走读）——offline。它不需要 rollout 引擎，这是它对 PPO 的工程折价所在。PPO：surrogate 的期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理——落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
+三个实例把定义坐实。SFT： $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只在被求值位置——offline。DPO：期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的走读）——offline。它不需要 rollout 引擎，这是它相对 PPO 省下的工程开销。PPO：surrogate 的期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理——落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
 
 一个边界情形值得留意：拒绝采样微调（RFT）每轮先用当前模型采样、筛分、再 SFT。单轮内部是 offline——数据采完即冻结，训练不再采样；跨轮看，数据分布随策略漂移，又带 on-policy 的味。按本章判据它落 offline：每一轮的目标函数里，没有以 $\pi_\theta$ 为采样分布的期望。
 
@@ -132,7 +132,7 @@ $$
 | KTO | $(x, y, \pm)$ 单边标签 | 静态 | offline | 9.3 |
 | SimPO | $(x, y_w, y_l)$，无 ref | 静态偏好对 | offline | 9.3 |
 
-这张表怎么读。离线一列的四个目标共享 §2 的偏好接口或其退化形态（KTO 退化为单边）；在线两格共享 §5 的 rollout 判据。 $\pi_{\mathrm{ref}}$ 的出现（DPO 行）不改变 offline 判定：它是被求值的固定函数，不是采样源。
+这张表怎么读。离线列共五个目标：SFT-CE 走示范接口（3.1），其余四个（RM / DPO / KTO / SimPO）共享 §2 的偏好接口或其退化形态（KTO 退化为单边）；在线两格共享 §5 的 rollout 判据。 $\pi_{\mathrm{ref}}$ 的出现（DPO 行）不改变 offline 判定：它是被求值的固定函数，不是采样源。
 
 表的用法：拿到一个新目标，先归格——数据形态落进三种接口的哪一种、采样分布是谁。两个答案定了，它的实现需求（要不要 rollout 引擎、要不要 ref 模型、batch 结构怎么拼）就跟着定了。第 8、9 章的每一章都是这张表一行的展开：RL 侧（8.3 / 8.4）把「采样」行的数学补齐（策略梯度、clip、组基线），后训练侧（9.1-9.5）把「静态数据」行的工程补齐（数据配比、失效模式、配方）。
 
@@ -170,7 +170,7 @@ $$
 
 其二，序列级 logp 是对 completion 段**求和**而非求平均（源码 `sum(dim=1)`）。长回答的总 logp 天然更低，DPO 目标因此对长度有隐式偏置；把求和换成平均正是 SimPO 的平均 logp 隐式 reward 的出发点之一（见 9.3 的家族对照）。接口层的归约选择（sum vs mean）在这里又一次改变目标语义，与 3.1 §1 的 mean 归约注记同源。
 
-显存与吞吐的接口代价记一句：pairwise 接口让每个样本吃两次前向（chosen + rejected），ref 再计两次（或预计算摊掉）。batch 里 $B$ 个偏好对对应 $2B$ 条序列的前向，这是偏好目标相对 SFT 的固有折价（同等偏好对数下，前向序列数的倍数）；RL 目标（PPO / GRPO）的四模型驻留代价更大，见 8.5，两项代价独立。
+显存与吞吐的接口代价记一句：pairwise 接口让每个样本吃两次前向（chosen + rejected），ref 再计两次（或预计算摊掉）。batch 里 $B$ 个偏好对对应 $2B$ 条序列的前向，这是偏好目标相对 SFT 的固有代价（同等偏好对数下，前向序列数加倍）；RL 目标（PPO / GRPO）的四模型驻留代价更大，见 8.5，两项代价独立。
 
 本章各主题的深入去处：
 
@@ -187,11 +187,11 @@ $$
 
 | 主题 | 公式 | 要点 |
 | --- | --- | --- |
-| Bradley-Terry | 式 (1)-(3) | Gumbel 差 = logistic ⇒ $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$；Luce 公理 outline 与噪声模型同式会合 [B] |
+| Bradley-Terry | 式 (1)-(3) | Gumbel 差 = logistic ⇒ $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$；Luce 公理化刻画与噪声模型同式会合 [B] |
 | RM 目标 | 式 (4)(5) | 逐样本梯度力 = 模型当前判反概率（难样本加权内生）；Christiano et al. 出处 [B] |
 | 平移不可识别 | 式 (6) | 等价类 $[r] = \lbrace r + c(x) \rbrace$； $\log Z(x)$ 即 gauge，DPO 重参数化的数学支点（9.3）[A] |
 | InfoNCE 接口 | 式 (7) | （anchor, positive, batch 内负样本）；类别数 = batch 大小；推导归 models 6.2 |
-| on / off 分界 | 期望号下的采样分布 | on-policy = 期望取自 $\pi_\theta$；offline = $\pi_\theta$ 只在被求值函数里；判据表见 9.4 |
+| on / off 分界 | 期望下的采样分布 | on-policy = 期望取自 $\pi_\theta$；offline = $\pi_\theta$ 只在被求值函数里；判据表见 9.4 |
 | TRL DPO 接口 | 三键 + 对半拼批 | `prompt`/`chosen`/`rejected`；loss = $-\log \sigma(\beta \cdot \Delta\mathrm{logratio})$；fused LM head 与 3.1 FLCE 结构相同（练习 4） |
 
 ## 练习
