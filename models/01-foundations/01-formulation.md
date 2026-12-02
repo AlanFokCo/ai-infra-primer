@@ -6,7 +6,9 @@
 
 Qwen3-8B 的 config.json 写着 vocab_size = 151936（[Qwen3-8B config](../references.md)，[A]）。这个整数是本章全部数学的基本单元数：模型处理的「文字」不是字符，而是这个集合里的下标。
 
-**词表（vocabulary）** 是有限集合 $V = \lbrace0, 1, ..., V-1\rbrace$ ，其大小也记为 $V$ （集合与基数复用同一符号，按上下文区分）。**token** 是词表中的一个元素，工程上就是一个整数 id。**分词器（tokenizer）** 负责把原始字符串切成 token 序列：数学上它是一个确定映射 $`\mathrm{tok}: \Sigma^{*} \to V^{T}`$ ，其中 $\Sigma$ 是字节或字符集，$`\Sigma^{*}`$ 是其上全部有限字符串，输出长度 $T$ 随输入文本变化。「确定」的意思是同一个字符串永远切成同一个序列——这是后面一切概率定义的底座。
+**词表（vocabulary）** 是有限集合 $V = \lbrace0, 1, ..., V-1\rbrace$ ，其大小也记为 $V$ （集合与基数复用同一符号，按上下文区分）。**token** 是词表中的一个元素，工程上就是一个整数 id。
+
+**分词器（tokenizer）** 把原始字符串切成 token 序列：数学上它是一个确定映射 $`\mathrm{tok}: \Sigma^{*} \to V^{T}`$ ，其中 $\Sigma$ 是字节或字符集，$`\Sigma^{*}`$ 是其上全部有限字符串，输出长度 $T$ 随输入文本变化。「确定」的意思是同一个字符串永远切成同一个序列——后面一切概率定义都建立在这个确定性上。
 
 Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从字节出发，反复合并最高频的相邻对来构造词表。它的 vocab.json 含 151643 个 merge 后的基础 token，added_tokens_decoder 再加 26 个特殊 token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>`），config 中的 151936 = 151643 + 26 再向上 padding 对齐（[Qwen3-8B config](../references.md)，[A]）。tokenizer 的算法细节（BPE / Unigram / WordPiece）在 2.2 展开，本章只需要 $\mathrm{tok}$ 存在且确定。
 
@@ -20,9 +22,9 @@ Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从�
 
 **符号**： $T_{\max}$ ：模型的上下文窗口（context window），即单次可处理的最大序列长度。
 
-本章口径：词表与窗口的代入一律用上表三个模型的 config 值，全章不换。后文 softmax 瓶颈一节代入 Qwen3-8B，只是因为它的词表最大、瓶颈最显眼。
+本章设定：词表与窗口的代入一律用上表三个模型的 config 值，全章固定。后文 softmax 瓶颈一节代入 Qwen3-8B，只是因为它的词表最大、瓶颈最显眼。
 
-两个边界 token 需要显式登记，后面的公式要用：GPT-2 用同一个 id 50256（`<|endoftext|>`）充当序列开始与结束符；Qwen3-8B 的 bos_token_id = 151643（`<|endoftext|>`）、eos_token_id = 151645（`<|im_end|>`）。全书统一约定 $x_0$ = bos token：它是人为添加的第 0 个 token，作用是给「第一个 token 的分布」一个条件对象。 $x_0$ 只在 $t$ = 1 的边界条件里出现，不计入序列本身—— $x_{\lt t}$ 的定义（式 (3)）从 $x_1$ 起算。
+两个边界 token 要先写明，后面的公式要用：GPT-2 用同一个 id 50256（`<|endoftext|>`）充当序列开始与结束符；Qwen3-8B 的 bos_token_id = 151643（`<|endoftext|>`）、eos_token_id = 151645（`<|im_end|>`）。全书统一约定 $x_0$ = bos token：它是人为添加的第 0 个 token，作用是给「第一个 token 的分布」一个条件对象。 $x_0$ 只在 $t$ = 1 的边界条件里出现，不计入序列本身—— $x_{\lt t}$ 的定义（式 (3)）从 $x_1$ 起算。
 
 **样本空间** $X$ 是所有长度 $T$ 满足 $1 \le T \le T_{\max}$ 的 token 序列的并集： $X$ 的每个元素是某个 $V^{T}$ 里的序列。一个语言模型就是 $X$ 上的一个概率分布 $P$ 。
 
@@ -30,11 +32,11 @@ Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从�
 
 序列进入模型前还有一步：token id 本身只是下标，不含任何几何结构；模型第一层把它查表换成 $\mathbb{R}^{d}$ 里的 embedding 向量（embedding 矩阵与第 2 节输出头 $W$ 的关系、查表的梯度性质见 2.2）。本章在 id 层面建概率论，不涉及向量语义。
 
-上下文窗口有两个字段容易混淆：Qwen3-8B 的 config.json 里 max_position_embeddings = 40960（原生训练窗口），而 tokenizer_config.json 里 model_max_length = 131072（YaRN 扩展后的服务上限）。两个数来自不同字段、含义不同，引用时别混（扩展机制见 4.6）。
+> **注意**：上下文窗口有两个字段容易混淆。Qwen3-8B 的 config.json 里 max_position_embeddings = 40960（原生训练窗口），而 tokenizer_config.json 里 model_max_length = 131072（YaRN 扩展后的服务上限）。两个数来自不同字段、含义不同，引用时别混（扩展机制见 4.6）。
 
-## 2. 模型定义：从上下文到概率单纯形
+## 2. 模型定义：上下文进，概率分布出
 
-模型读进一段上文，吐出来的到底是什么？答案是一个概率分布。形式化地说，一个 decoder-only 语言模型是一个带参函数
+模型读进一段上文，输出的是一个概率分布：词表里每个 token 各有多大机会接在后面。形式化地说，一个 decoder-only 语言模型是一个带参函数
 
 $$
 f_\theta: V^{t-1} \to \Delta^{V-1}, \qquad \Delta^{V-1} = \lbrace q \in \mathbb{R}^{V} : q_i \ge 0, \sum_{i=1}^{V} q_i = 1 \rbrace \qquad (1)
@@ -42,7 +44,7 @@ $$
 
 **符号**： $\theta$ ：全部可学习参数； $t$ ：当前位置； $\Delta^{V-1}$ ： $V$ 个类别上的概率单纯形（probability simplex），即所有分量非负、和为 1 的 $V$ 维向量的集合； $q$ ：单纯形中一点，即词表上的一个分布。
 
-一个正例、一个反例把单纯形的边界钉清楚：词表上的均匀分布在它里面；分量全取 1 的向量不在——分量虽然非负，和却是 V 而不是 1，所以不是分布。
+一正一反两个例子能看清单纯形的边界：词表上的均匀分布在它里面；分量全取 1 的向量不在——分量虽然非负，和却是 V 而不是 1，所以不是分布。可以把单纯形想象成「把 1 单位的概率分给 V 个选项」的所有分法。
 
 式 (1) 的信息量全在值域上：无论前面见过什么上下文，模型的输出永远是「下一个 token 取词表中每个值的概率」。工程实现分两步：主干网络把上下文压成一个向量，输出头（output head，也叫 unembedding）把它映射成分布：
 
@@ -52,17 +54,23 @@ $$
 
 **符号**： $h$ ：上下文末尾位置的隐状态（hidden state），批量后 shape 为 $[B, T, d]$ ； $d$ ：隐藏维（config 的 hidden_size）； $z$ ：logits，未归一化的打分，shape $[B, T, V]$ ； $W \in \mathbb{R}^{V \times d}$ 、 $b \in \mathbb{R}^{V}$ ：输出头权重与偏置； $q_\theta(\cdot | x_{\lt t})$ ：给定上下文时下一 token 的条件分布。
 
-锚点数值：Llama-3.1-8B 与 Qwen3-8B 都是 $d$ = 4096，且 tie_word_embeddings = false，即 $W$ 与输入 embedding 矩阵是相互独立的两份参数（[Llama-3.1-8B config](../references.md)、[Qwen3-8B config](../references.md)，均 [A]）。单算输出头：Llama-3.1-8B 的 $W$ 有 $128256 \times 4096 = 525336576$ 个参数（约 5.3 亿），Qwen3-8B 为 $151936 \times 4096 = 622329856$（约 6.2 亿）——输出头自己就是一个 0.5B 量级的矩阵，这就是第 9 节 rank 瓶颈的舞台。weight tying 的取舍见 2.2。
+锚点数值：Llama-3.1-8B 与 Qwen3-8B 都是 $d$ = 4096，且 tie_word_embeddings = false，即 $W$ 与输入 embedding 矩阵是相互独立的两份参数（[Llama-3.1-8B config](../references.md)、[Qwen3-8B config](../references.md)，均 [A]）。
+
+单算输出头：Llama-3.1-8B 的 $W$ 有 $128256 \times 4096 = 525336576$ 个参数（约 5.3 亿），Qwen3-8B 为 $151936 \times 4096 = 622329856$（约 6.2 亿）——输出头自己就是一个 0.5B 量级的矩阵，第 9 节的 rank 瓶颈就出在这里。weight tying 的取舍见 2.2。
 
 softmax 的一个性质后面会用到： $\exp(z_i) > 0$ 对任何有限 logits 成立，所以 $q_\theta$ 给词表每个 token 的概率都严格大于 0——模型的支持集（support）恒为整个 $V$ 。代价是数值上必须防溢出：
 
 > **坑**：softmax 里的 exp 遇大 logits 直接溢出，前向产出 NaN——实现里先减 $\max_i z_i$ 再取 $\exp$ ，数学上等价（等价性留作思考，2.3 与官方实现对照时再落实）。
 
-收益则是 $q_\theta(v) = 0$ 导致的 $\log 0$ 在训练里不会出现。
+严格正性还带来一个训练侧的好处： $q_\theta(v) = 0$ 导致的 $\log 0$ 在训练里不会出现。
 
 ## 3. 链式法则到自回归分解（完整推导）
 
-式 (1) 只定义了「单步条件分布」——完整序列的概率怎么算？ $X$ 上的完整分布 $P(x_{1:T})$ 还没着落：直接列表参数化需要 $V^{T} - 1$ 个自由参数——GPT-2 的规模下是 $50257^{1024}$ ，连写都写不下。概率论的链式法则（chain rule）给出精确分解。**命题**（自回归分解）：任何序列的联合分布，都等于它逐位置条件分布的连乘。**证明**（对序列长度做归纳，一步不跳）：
+式 (1) 只定义了单步条件分布， $X$ 上的完整分布 $P(x_{1:T})$ 还没有着落。直接列表参数化需要 $V^{T} - 1$ 个自由参数——GPT-2 的规模下是 $50257^{1024}$ ，连写都写不下。概率论的链式法则（chain rule）给出精确分解。
+
+**命题**（自回归分解）：任何序列的联合分布，都等于它逐位置条件分布的连乘。
+
+**证明**（对序列长度做归纳，一步不跳）：
 
 条件概率的定义式为
 
@@ -102,7 +110,9 @@ $$
 P(x_{1:k+1}) = P(x_{k+1} | x_{1:k}) \cdot P(x_{1:k}) = P(x_{k+1} | x_{1:k}) \cdot \prod_{t=1}^{k} P(x_t | x_{\lt t}) = \prod_{t=1}^{k+1} P(x_t | x_{\lt t})
 $$
 
-**注**：上面几行中间推导无新符号—— $A, B$ 沿用定义式注记， $k$ 为归纳变量（序列长度）， $x_{1:k}$ 表示前 $k$ 个 token 的联合。第一步是条件概率定义式（取 $A = \lbrace x_{k+1}\rbrace$ 、 $B = \lbrace x_{1:k}\rbrace$ ），第二步代入归纳假设，第三步把因子并入连乘。归纳成立，命题证毕——所得即**自回归分解（autoregressive factorization）**。严格性注记：定义式 $P(A, B) = P(A | B) P(B)$ 在 $P(B) = 0$ 时条件概率无定义；对语言数据这不是问题——实际语料里每个出现的前缀都有正概率，而模型侧由 softmax 的严格正性（第 2 节）保证 $q_\theta$ 处处有定义，归纳链条每一步都合法：
+**注**：上面几行中间推导无新符号—— $A, B$ 与定义式注记相同， $k$ 为归纳变量（序列长度）， $x_{1:k}$ 表示前 $k$ 个 token 的联合。第一步是条件概率定义式（取 $A = \lbrace x_{k+1}\rbrace$ 、 $B = \lbrace x_{1:k}\rbrace$ ），第二步代入归纳假设，第三步把因子并入连乘。归纳成立，命题证毕——所得即**自回归分解（autoregressive factorization）**。
+
+严格性注记：定义式 $P(A, B) = P(A | B) P(B)$ 在 $P(B) = 0$ 时条件概率无定义；对语言数据这不是问题——实际语料里每个出现的前缀都有正概率，而模型侧由 softmax 的严格正性（第 2 节）保证 $q_\theta$ 处处有定义，归纳链条每一步都合法：
 
 $$
 P(x_{1:T}) = \prod_{t=1}^{T} P(x_t | x_{\lt t}), \qquad x_{\lt t} = (x_1, ..., x_{t-1}) \qquad (3)
@@ -118,7 +128,7 @@ $$
 
 ## 4. 训练目标：NLL 与 cross-entropy 的同一性
 
-用什么目标训练这个分布？训练数据 $D$ 是来自未知真实分布 $p_{\mathrm{data}}$ 的样本，极大似然估计（MLE）等价于最小化负对数似然（negative log-likelihood, NLL）。把式 (3) 代入并除以 token 数，得到 per-token 训练目标：
+训练这个分布用极大似然估计（MLE）：训练数据 $D$ 是来自未知真实分布 $p_{\mathrm{data}}$ 的样本，MLE 等价于最小化负对数似然（negative log-likelihood, NLL）。把式 (3) 代入并除以 token 数，得到 per-token 训练目标：
 
 $$
 \mathrm{NLL}(\theta) = - \frac{1}{T} \sum_{t=1}^{T} \log q_\theta(x_t | x_{\lt t}) \qquad (4)
@@ -140,7 +150,9 @@ $$
 \mathrm{CE}(\delta_{x_t}, q_\theta) = - \sum_{v=1}^{V} \delta_{x_t}(v) \log q_\theta(v | x_{\lt t}) = - \log q_\theta(x_t | x_{\lt t})
 $$
 
-求和里只有 $v = x_t$ 一项非零，对 $t$ 取平均即式 (4)，命题成立。所以「训 NLL」「训 cross-entropy」「训 MLE」在 LM 语境下是同一句话。代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，式 (4) 对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」，逐位置的分类误差信号直接落在 logits 上。
+求和里只有 $v = x_t$ 一项非零，对 $t$ 取平均即式 (4)，命题成立。所以「训 NLL」「训 cross-entropy」「训 MLE」在 LM 语境下是同一句话。
+
+代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，式 (4) 对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」，逐位置的分类误差信号直接落在 logits 上。
 
 计算层面靠 **教师强制（teacher forcing）**：训练时喂给模型的条件 $x_{\lt t}$ 一律是数据里的真实 token，不是模型自己采样的结果。这样 $T$ 个位置的条件分布可以在一次前向里并行算出，loss 再求平均：
 
@@ -155,7 +167,7 @@ $$
 逐位置 loss: -log q1(w1)  ...        -log q5(<eos>)   →  取平均得式 (4)
 ```
 
-代价是训练与生成的分布不一致：生成时条件来自模型自己的输出，错了会滚雪球。这个落差叫 **暴露偏差（exposure bias）**，缓解方法属于 training 维度，本章只登记定义。
+代价是训练与生成的分布不一致：生成时条件来自模型自己的输出，错了会滚雪球。这个落差叫 **暴露偏差（exposure bias）**，缓解方法属于 training 维度，本章只给出定义。
 
 teacher forcing 的另一面是数据效率：一条长 $T$ 的序列经右移对齐后给出 $T$ 个分类问题（每个位置一个，类别数 $V$ ），一次前向全部打分。对照生成阶段：每产出一个 token 需要一次前向，长 $T$ 的输出要串行 $T$ 次。训练并行、生成串行的不对称，是 KV cache（2.4）与整个 inference 维度存在的根本原因。
 
@@ -173,7 +185,7 @@ def nll_per_token(logits, targets):
 
 ## 5. 信息论视角：CE = H(p) + KL(p‖q)
 
-训练到底在优化什么？把 CE 按 KL 散度展开，一行就能看清。先定义 KL 散度并展开：
+把 CE 按 KL 散度展开，一行就能看清训练在优化什么。先定义 KL 散度并展开：
 
 $$
 \mathrm{KL}(p \Vert q_\theta) = \sum_{v=1}^{V} p(v) \log \frac{p(v)}{q_\theta(v)} = \sum_{v=1}^{V} p(v) \log p(v) - \sum_{v=1}^{V} p(v) \log q_\theta(v) = - H(p) + \mathrm{CE}(p, q_\theta)
@@ -193,13 +205,15 @@ $$
 2. **loss 有数据决定的地板**。 $\mathrm{CE} \ge H(p)$ ，等号仅在 $q_\theta = p$ 时成立。loss 降不到 0，残差是语言本身的不可压缩性。
 3. **超出部分就是浪费的码长**。 $\mathrm{CE} - H(p) = \mathrm{KL}$ 是用 $q_\theta$ 给来自 $p$ 的数据编码时、每 token 比最优码多花的比特数——LM 训练等价于学一个算术编码器，这是「LM 即压缩」的精确版本。
 
-KL 散度不对称，方向不是细节。MLE 优化的是 $\mathrm{KL}(p_{\mathrm{data}} \Vert q_\theta)$ ，期望在 $p_{\mathrm{data}}$ 下取。这个方向要求 $q_\theta$ 给数据出现的每个 mode 都分配足够概率——否则 $\log q_\theta \to -\infty$ 的惩罚极大，所以它的行为是「全覆盖」（mean-seeking）。反方向 $\mathrm{KL}(q_\theta \Vert p_{\mathrm{data}})$ 的期望在模型分布下取，允许 $q_\theta$ 收缩到 $p_{\mathrm{data}}$ 的少数 mode 上（mode-seeking），那是部分蒸馏与生成后训练场景的对象。本章式 (6) 固定用前一个方向，因为训练 loss 的期望就是对数据分布取的。
+KL 散度不对称，方向不是细节。MLE 优化的是 $\mathrm{KL}(p_{\mathrm{data}} \Vert q_\theta)$ ，期望在 $p_{\mathrm{data}}$ 下取。这个方向要求 $q_\theta$ 给数据出现的每个 mode 都分配足够概率——否则 $\log q_\theta \to -\infty$ 的惩罚极大，所以它的行为是「全覆盖」（mean-seeking）。
+
+反方向 $\mathrm{KL}(q_\theta \Vert p_{\mathrm{data}})$ 的期望在模型分布下取，允许 $q_\theta$ 收缩到 $p_{\mathrm{data}}$ 的少数 mode 上（mode-seeking），那是部分蒸馏与生成后训练场景的对象。本章式 (6) 固定用前一个方向，因为训练 loss 的期望就是对数据分布取的。
 
 单位换算：CE 以 nats 计时，**bits/token** = $\mathrm{CE} / \ln 2$ 。两个模型在同一测试集上差 0.1 nats/token，就是每 token 差约 0.144 bits。
 
 ## 6. Perplexity 与两个陷阱
 
-怎么把 CE 换成一个直觉可读的数？困惑度（perplexity）只是 CE 的指数化：
+困惑度（perplexity）把 CE 换成一个直觉可读的数：它只是 CE 的指数化。
 
 $$
 \mathrm{PPL} = \exp(\mathrm{CE}_{\mathrm{nats}}) = 2^{\mathrm{CE}_{\mathrm{bits}}} \qquad (7)
@@ -211,19 +225,21 @@ $$
 
 **陷阱一：PPL 依赖词表大小。** PPL 的量纲是「词表里的选项数」， $V$ 一变，基线和数值刻度一起变。跨模型比较 PPL，前提必须是同 tokenizer、同 $V$ 、同测试集。
 
-**陷阱二：跨 tokenizer 不可比，即使 $V$ 相同。** 同一字符串经不同 tokenizer 得到的 token 数不同，per-token CE 是对不同数量的项取平均。构造算例（数字为演示而设）：字符串 $s$ ，tokenizer A 切成 10 个 token，tokenizer B 切成 20 个；两个模型对 $s$ 的总 NLL 都是 20 nats。则 A 的 per-token CE = 2.0、PPL = $\exp(2.0)$ ，约 7.39；B 的 per-token CE = 1.0、PPL = $\exp(1.0)$ ，约 2.72。两个模型对字符串的建模完全一样好，per-token PPL 却差 2.7 倍——B 只是摊到了更多 token 上。正确做法是换总量纲：bits per byte（总 NLL 折 bits 后除以原文字节数），tokenizer 从中消掉：
+**陷阱二：跨 tokenizer 不可比，即使 $V$ 相同。** 同一字符串经不同 tokenizer 得到的 token 数不同，per-token CE 是对不同数量的项取平均。构造算例（数字为演示而设）：字符串 $s$ ，tokenizer A 切成 10 个 token，tokenizer B 切成 20 个；两个模型对 $s$ 的总 NLL 都是 20 nats。
+
+则 A 的 per-token CE = 2.0、PPL = $\exp(2.0)$ ，约 7.39；B 的 per-token CE = 1.0、PPL = $\exp(1.0)$ ，约 2.72。两个模型对字符串的建模完全一样好，per-token PPL 却差 2.7 倍——B 只是摊到了更多 token 上。正确做法是换总量纲：bits per byte（总 NLL 折 bits 后除以原文字节数），tokenizer 从中消掉：
 
 $$
 \text{bits per byte} = \frac{1}{n_{\mathrm{byte}}} \sum_{t=1}^{T} \frac{- \log q_\theta(x_t | x_{\lt t})}{\ln 2}
 $$
 
-**符号**： $n_{\mathrm{byte}}$ ：原文的字节数；分子是该序列的总 NLL（nats），除以 $\ln 2$ 折成 bits。这个量只依赖字符串与模型，与 tokenizer 无关，是跨模型比较的可用口径。
+**符号**： $n_{\mathrm{byte}}$ ：原文的字节数；分子是该序列的总 NLL（nats），除以 $\ln 2$ 折成 bits。这个量只依赖字符串与模型，与 tokenizer 无关，是跨模型比较的可用基准。
 
-这也是为什么 scaling law 论文把 CE（而不是 PPL）画在纵轴上、并且全程固定 tokenizer 与测试集：[Kaplan et al., 2020](../references.md)（arXiv:2001.08361，[B]）与 [Brown et al., 2020](../references.md)（arXiv:2005.14165，[B]）的曲线只在该固定口径内有绝对意义，跨论文对数字前先核对口径（1.3 展开）。
+这也是为什么 scaling law 论文把 CE（而不是 PPL）画在纵轴上、并且全程固定 tokenizer 与测试集：[Kaplan et al., 2020](../references.md)（arXiv:2001.08361，[B]）与 [Brown et al., 2020](../references.md)（arXiv:2005.14165，[B]）的曲线只在该固定设定内有绝对意义，跨论文对数字前先核对设定（1.3 展开）。
 
 ## 7. CLM / MLM / prefix-LM：attention mask + loss mask 的统一形式
 
-CLM、MLM、prefix-LM 三类训练目标，需要三套定义吗？不需要——统一成三个对象就够：**attention mask** $M \in \lbrace0, -\infty\rbrace^{T \times T}$ 决定位置 $i$ 能看见谁（进入 attention 的 softmax，细节在 2.3），**loss mask** $\ell \in \lbrace0, 1\rbrace^{T}$ 决定哪些位置计入损失，**输入序列** $x'$ 是实际送入模型的 token 序列（可能被腐蚀）：
+CLM、MLM、prefix-LM 三类训练目标不需要三套定义——统一成三个对象就够：**attention mask** $M \in \lbrace0, -\infty\rbrace^{T \times T}$ 决定位置 $i$ 能看见谁（进入 attention 的 softmax，细节在 2.3），**loss mask** $\ell \in \lbrace0, 1\rbrace^{T}$ 决定哪些位置计入损失，**输入序列** $x'$ 是实际送入模型的 token 序列（可能被腐蚀）：
 
 $$
 \alpha_{ij} = \frac{\exp(s_{ij} + M_{ij})}{\sum_{l=1}^{T} \exp(s_{il} + M_{il})}, \qquad L(\theta) = - \sum_{t=1}^{T} \ell_t \log q_\theta(x_t | x'; M) \qquad (8)
@@ -249,7 +265,7 @@ $$
 
 ## 8. 采样生成：temperature 与 top-p
 
-训好的 $f_\theta$ 怎么写出文本？把式 (3) 反过来用：从 $x_0$ = bos 出发，逐位置从 $q_\theta(\cdot | x_{\lt t})$ 中采样 $x_t$ ，拼回上下文继续，直到采出 eos 或达到 $T_{\max}$ 。由链式法则，这样得到的序列恰好是模型分布的精确样本——这叫祖先采样（ancestral sampling）。直接照原分布采样常常不够用，两个最常用的分布整形手段：
+训好的 $f_\theta$ 写文本，就是把式 (3) 反过来用：从 $x_0$ = bos 出发，逐位置从 $q_\theta(\cdot | x_{\lt t})$ 中采样 $x_t$ ，拼回上下文继续，直到采出 eos 或达到 $T_{\max}$ 。由链式法则，这样得到的序列恰好是模型分布的精确样本——这叫祖先采样（ancestral sampling）。直接照原分布采样常常不够用，两个最常用的分布整形手段：
 
 **温度（temperature）**：对 logits 做缩放再 softmax，
 
@@ -267,11 +283,13 @@ $$
 
 **符号**： $p \in (0, 1]$ ：累积质量阈值； $Z$ ：保留集合的概率总质量。温度与 top-p 可叠加：先按式 (9) 整形，再按式 (10) 截断。
 
-两个极端各自的失效模式说明为什么需要整形。argmax（ $\tau \to 0$ 的极限）逐步取 mode：逐位置 mode 的串联不保证整句高概率，局部最优的贪心链在实际中退化成重复循环。 $\tau = 1$ 的纯采样保留了分布尾部，长尾里低质量 token 积少成多。top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)（KV cache 见 2.1、批处理见 4.1、投机采样见 4.4，采样策略工程见 1.4），本章只保证采样侧的分布语义清楚。
+两个极端各自的失效模式说明为什么需要整形。argmax（ $\tau \to 0$ 的极限）逐步取 mode：逐位置 mode 的串联不保证整句高概率，局部最优的贪心链在实际中退化成重复循环。 $\tau = 1$ 的纯采样保留了分布尾部，长尾里低质量 token 积少成多。
+
+top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)（KV cache 见 2.1、批处理见 4.1、投机采样见 4.4，采样策略工程见 1.4），本章只保证采样侧的分布语义清楚。
 
 ## 9. Softmax 瓶颈（softmax bottleneck）：输出头的 rank 上限
 
-输出头能表达任意复杂的条件分布吗？不能——式 (2) 藏着一个与数据无关的表示上限。把 $N$ 个不同上下文的隐状态堆成 $H \in \mathbb{R}^{N \times d}$ ，对应的 logits 矩阵为
+输出头不能表达任意复杂的条件分布：式 (2) 藏着一个与数据无关的表示上限。把 $N$ 个不同上下文的隐状态堆成 $H \in \mathbb{R}^{N \times d}$ ，对应的 logits 矩阵为
 
 $$
 Z = H W^{\top} + e_N b^{\top} \in \mathbb{R}^{N \times V}
@@ -287,9 +305,26 @@ $$
 
 **符号**： $\log P \in \mathbb{R}^{N \times V}$ ：模型在 $N$ 个上下文上的对数概率矩阵； $u \in \mathbb{R}^{N}$ ：逐行归一化常数； $1_V \in \mathbb{R}^{V}$ ：词表维的全 1 列向量， $u 1_V^{\top} \in \mathbb{R}^{N \times V}$ 是 rank 1（第 $c$ 行是常向量 $u_c \cdot 1_V^{\top}$ ）。不含 bias 时上界收紧为 $d + 1$ 。
 
-**命题**（rank 上界）：无论 softmax 怎么训练，模型能表达的对数概率矩阵 rank 以 $d$ 加 2 为上界，与 $V$ 无关——证明即上文的矩阵分解加两行 rank 估计（乘积 rank 封顶、两次 rank-1 修正）。真实语言的条件分布矩阵没有理由落在这个低秩子空间里。同一上下文后面接哪些 token，由语义、语法、语用多组近似独立的因素决定；互斥但各自合理的续写集合很大，对应的 $\log P$ 矩阵行与行之间的线性关系接近满秩。只要真实矩阵的 rank 超过 $d + 2$ ，就存在模型永远拟合不了的残差。增加数据、加深主干都无效，因为瓶颈在输出头的线性结构上——这就是 **softmax 瓶颈（softmax bottleneck）**（[Yang et al., 2018](../references.md)，arXiv:1711.03953，[A]）。代入锚点： $d$ = 4096、 $V$ = 151936（Qwen3-8B），rank 上限 4098 对满秩 151936，不到词表大小的 3%。原论文的解法是 Mixture of Softmaxes（MoS）：用多个低秩头的凸组合把 rank 抬上去，公式拆解连同它与 weight tying 的关系放在 2.2。
+**命题**（rank 上界）：无论 softmax 怎么训练，模型能表达的对数概率矩阵 rank 以 $d$ 加 2 为上界，与 $V$ 无关——证明即上文的矩阵分解加两行 rank 估计（乘积 rank 封顶、两次 rank-1 修正）。
+
+真实语言的条件分布矩阵没有理由落在这个低秩子空间里。同一上下文后面接哪些 token，由语义、语法、语用多组近似独立的因素决定；互斥但各自合理的续写集合很大，对应的 $\log P$ 矩阵行与行之间的线性关系接近满秩。只要真实矩阵的 rank 超过 $d + 2$ ，就存在模型永远拟合不了的残差。增加数据、加深主干都无效，因为瓶颈在输出头的线性结构上——这就是 **softmax 瓶颈（softmax bottleneck）**（[Yang et al., 2018](../references.md)，arXiv:1711.03953，[A]）。
+
+代入锚点： $d$ = 4096、 $V$ = 151936（Qwen3-8B），rank 上限 4098 对满秩 151936，不到词表大小的 3%。原论文的解法是 Mixture of Softmaxes（MoS）：用多个低秩头的凸组合把 rank 抬上去，公式拆解连同它与 weight tying 的关系放在 2.2。
+
+本章只建概率论与表示边界，后续展开见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| tokenizer 算法与 embedding 矩阵 | 2.2 |
+| attention 打分与 mask 细节 | 2.3 |
+| 因果性与 KV cache | 2.4 |
+| 更多训练目标（span corruption、UL2） | 3.1 |
+| encoder 架构与自回归生成的矛盾 | 3.2 |
+| 采样策略工程 | inference 1.4 |
 
 ## 总结
+
+本章的心智模型：语言模型是 token 序列空间上的一个概率分布。链式法则把联合分布精确拆成逐位置条件分布的连乘，同一个网络供给所有位置；训练目标 NLL、cross-entropy、MLE 是同一句话，loss 的地板是数据熵，超出部分是浪费的码长；PPL 只是指数化的 CE，跨词表、跨 tokenizer 不可比；输出头的 rank 上限 d+2 是与数据无关的表示边界。下表汇总本章论断与公式，供查阅。
 
 | 概念 | 记号 / 公式 | 要点 |
 | --- | --- | --- |
@@ -305,10 +340,21 @@ $$
 
 ## 练习
 
-1.（推导 · [20]）证明式 (3) 的顺序任意性：对位置集合 $\lbrace1, ..., T\rbrace$ 的任意排列 $\pi$ ，用条件概率定义式归纳证明 $P(x_{1:T}) = \prod_{t=1}^{T} P(x_{\pi(t)} | x_{\pi(1)}, ..., x_{\pi(t-1)})$ 。再从生成过程的因果性出发，说明为什么实际系统只取恒等排列。
-2.（计算 · [20]）某模型在固定测试集上 per-token CE = 3.2 nats。(a) 求 PPL；(b) 折成 bits/token；(c) 设 $V$ = 50257，uniform 基线的 CE 与 PPL 各是多少，该模型相对基线每 token 省多少 bits；(d) 换一个 tokenizer 后同一测试集 token 数翻倍、总 NLL 不变，新的 per-token PPL 是多少？这个数字变化说明了什么？先写下你对 (d) 方向的预测（PPL 升还是降、约多少倍），再计算。校验：(c) 的基线 PPL 恰好等于词表大小本身；(d) 的新 PPL 应为 (a) 的平方根。
+1.（推导 · [20]）证明式 (3) 的顺序任意性：对位置集合 $\lbrace1, ..., T\rbrace$ 的任意排列 $\pi$ ，用条件概率定义式归纳证明 $P(x_{1:T}) = \prod_{t=1}^{T} P(x_{\pi(t)} | x_{\pi(1)}, ..., x_{\pi(t-1)})$ 。
+
+   再从生成过程的因果性出发，说明为什么实际系统只取恒等排列。
+
+2.（计算 · [20]）某模型在固定测试集上 per-token CE = 3.2 nats。(a) 求 PPL；(b) 折成 bits/token。
+
+   (c) 设 $V$ = 50257，uniform 基线的 CE 与 PPL 各是多少，该模型相对基线每 token 省多少 bits；(d) 换一个 tokenizer 后同一测试集 token 数翻倍、总 NLL 不变，新的 per-token PPL 是多少？这个数字变化说明了什么？先写下你对 (d) 方向的预测（PPL 升还是降、约多少倍），再计算。
+
+   校验：(c) 的基线 PPL 恰好等于词表大小本身；(d) 的新 PPL 应为 (a) 的平方根。
+
 3.（推导 · [20]）完成式 (11) 的细节：设 $H \in \mathbb{R}^{N \times d}$ 、 $W \in \mathbb{R}^{V \times d}$ 、 $b \in \mathbb{R}^{V}$ ，写出 $u$ 的逐分量定义，并证明 $\mathrm{rank}(\log P) \le d + 2$ ；说明无 bias 时为何收紧为 $d + 1$ 。代入 Qwen3-8B 的 $d$ = 4096、 $V$ = 151936，计算上界占满秩的比例。
-4.（代码 · [30]）教学练习，不使用 torch.nn.functional.cross_entropy：(a) 给定 logits（ $[B, T, V]$ ）与 targets（ $[B, T]$ ），手写 per-token NLL，与官方函数对拍验证；(b) 写单步 nucleus 采样：排序、累积求和、按阈值 $p$ 截断、重归一、multinomial 采样，打印各中间张量 shape。动手前先写预测：(a) 的逐位置 NLL 张量形状，(b) 截断集合大小随阈值变化的方向。校验：(a) 与官方函数在 fp32 下 allclose，容差 1e-6；(b) 重归一后概率和为 1，截断集外概率全为 0。
+
+4.（代码 · [30]）教学练习，不使用 torch.nn.functional.cross_entropy：(a) 给定 logits（ $[B, T, V]$ ）与 targets（ $[B, T]$ ），手写 per-token NLL，与官方函数对拍验证；(b) 写单步 nucleus 采样：排序、累积求和、按阈值 $p$ 截断、重归一、multinomial 采样，打印各中间张量 shape。
+
+   动手前先写预测：(a) 的逐位置 NLL 张量形状，(b) 截断集合大小随阈值变化的方向。校验：(a) 与官方函数在 fp32 下 allclose，容差 1e-6；(b) 重归一后概率和为 1，截断集外概率全为 0。
 
 ## 参考
 

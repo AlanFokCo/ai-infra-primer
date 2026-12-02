@@ -1,5 +1,5 @@
-// Part 1 + Part 2 签名动图：文本主干基础（形式化 / 账 / scaling law / residual stream / BPE / norm 摆放）
-// 规范见 STYLE.md；机制动画只表现数据流、窗口渐长、账的累加、梯度通路。
+// Part 1 + Part 2 签名动图：文本主干基础（形式化 / 计算 / scaling law / residual stream / BPE / norm 摆放）
+// 规范见 STYLE.md；机制动画只表现数据流、窗口渐长、计算的累加、梯度通路。
 
 const MONO = "font-family='IBM Plex Mono, ui-monospace, monospace' font-size='12'";
 const MONO_S = "font-family='IBM Plex Mono, ui-monospace, monospace' font-size='10.5'";
@@ -25,16 +25,17 @@ function arrowHead(x, y, dir, fill = 'var(--ink-soft)', opacity = 1) {
 function arFactorization() {
   const w = 720, h = 330;
   const p = [svgOpen(w, h, '链式法则把联合分布拆成逐位置条件分布的乘积，条件窗口随 t 渐长')];
+  p.push(`<defs><linearGradient id="af-data" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3f1ea"/><stop offset="1" stop-color="#e8e4d8"/></linearGradient><linearGradient id="af-warm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7edde"/><stop offset="1" stop-color="#f0e1c8"/></linearGradient><linearGradient id="af-seal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f9eeea"/><stop offset="1" stop-color="#f1d8cf"/></linearGradient><filter id="af-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`);
   p.push(`<text ${CJK_S} x='32' y='24' fill='var(--ink-faint)'>链式法则逐步剥离最右变量：每套一次定义式，联合长度减 1，直到 P(x₁ | x₀)（T = 4 实例）</text>`);
 
   // 顶行：联合 = 四个条件因子的乘积
-  p.push(`<rect x='32' y='42' width='96' height='30' rx='3' fill='#f1efe8' stroke='#c6c0af' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#af-sh)' x='32' y='42' width='96' height='30' rx='6' fill='url(#af-data)' stroke='#c6c0af' stroke-width='1.1'/>`);
   p.push(`<text ${MONO} x='80' y='62' fill='var(--ink)' text-anchor='middle'>P(x₁:₄)</text>`);
   p.push(`<text ${MONO} x='140' y='62' fill='var(--ink-soft)'>=</text>`);
   const chips = ['P(x₁ | x₀)', 'P(x₂ | x₁)', 'P(x₃ | x₁:₂)', 'P(x₄ | x₁:₃)'];
   const chipX = [158, 262, 366, 470];
   chips.forEach((c, i) => {
-    p.push(`<rect x='${chipX[i]}' y='42' width='86' height='30' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/>`);
+    p.push(`<rect filter='url(#af-sh)' x='${chipX[i]}' y='42' width='86' height='30' rx='6' fill='url(#af-seal)' stroke='var(--seal)' stroke-width='1.1'/>`);
     p.push(`<text ${MONO_S} x='${chipX[i] + 43}' y='61' fill='var(--seal-deep)' text-anchor='middle'>${c}</text>`);
     if (i < 3) p.push(`<text ${MONO} x='${chipX[i] + 95}' y='62' fill='var(--ink-soft)'>×</text>`);
   });
@@ -43,11 +44,11 @@ function arFactorization() {
 
   // token 行：x₀=bos + x₁..x₄，与上方因子对齐
   const tokC = [201, 305, 409, 513];
-  p.push(`<rect x='82' y='110' width='34' height='30' rx='3' fill='#f3ecdc' stroke='#cbb98d' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#af-sh)' x='82' y='110' width='34' height='30' rx='6' fill='url(#af-warm)' stroke='#cbb98d' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='99' y='129' fill='var(--ink)' text-anchor='middle'>x₀</text>`);
   p.push(`<text ${MONO_S} x='99' y='154' fill='var(--ink-faint)' text-anchor='middle'>bos</text>`);
   tokC.forEach((cx, i) => {
-    p.push(`<rect x='${cx - 17}' y='110' width='34' height='30' rx='3' fill='#f1efe8' stroke='#c6c0af' stroke-width='1.1'/>`);
+    p.push(`<rect filter='url(#af-sh)' x='${cx - 17}' y='110' width='34' height='30' rx='6' fill='url(#af-data)' stroke='#c6c0af' stroke-width='1.1'/>`);
     p.push(`<text ${MONO} x='${cx}' y='130' fill='var(--ink)' text-anchor='middle'>x${['₁','₂','₃','₄'][i]}</text>`);
   });
 
@@ -71,7 +72,7 @@ function arFactorization() {
     p.push(`<path d='${d}' fill='none' stroke='var(--rule)' stroke-width='1.1'/>`);
     p.push(
       `<circle class='sig-flow' r='2.4' fill='var(--seal)'>` +
-      `<animateMotion dur='2s' begin='${(0.5 + i * 0.4).toFixed(1)}s' repeatCount='indefinite' path='M ${barEnd[i]} ${barMid[i]} H ${px} V 72'/>` +
+      `<animateMotion dur='2s' begin='${(0.5 + i * 0.4).toFixed(1)}s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M ${barEnd[i]} ${barMid[i]} H ${px} V 72'/>` +
       `</circle>`
     );
   });
@@ -83,7 +84,7 @@ function arFactorization() {
   p.push(`<text ${MONO_S} x='44' y='292' fill='var(--ink-faint)'>GPT-2：50257^1024，连写都写不下</text>`);
   p.push(`<line x1='336' y1='278' x2='382' y2='278' stroke='#a9a498' stroke-width='1.2'/>`);
   p.push(arrowHead(384, 278, 'right'));
-  p.push(`<rect x='392' y='252' width='296' height='52' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.2'/>`);
+  p.push(`<rect filter='url(#af-sh)' x='392' y='252' width='296' height='52' rx='8' fill='url(#af-seal)' stroke='var(--seal)' stroke-width='1.2'/>`);
   p.push(`<text ${MONO_S} x='404' y='272' fill='var(--seal-deep)'>T 个条件分布，同一 f_θ 参数共享</text>`);
   p.push(`<text ${CJK_S} x='404' y='292' fill='var(--ink-soft)'>指数爆炸被参数共享压掉（式 3）</text>`);
   p.push('</svg>');
@@ -94,20 +95,21 @@ function arFactorization() {
 function compute6ND() {
   const w = 720, h = 320;
   const p = [svgOpen(w, h, '前向 1 次 FMA、反向对输入与权重各一份梯度：每参数每 token 6 FLOPs，乘 N 乘 D 得 C = 6ND')];
+  p.push(`<defs><linearGradient id="c6-data" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3f1ea"/><stop offset="1" stop-color="#e8e4d8"/></linearGradient><linearGradient id="c6-cool" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9edf3"/><stop offset="1" stop-color="#dfe6ef"/></linearGradient><linearGradient id="c6-mid" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0f0f4"/><stop offset="1" stop-color="#e4e4ec"/></linearGradient><linearGradient id="c6-seal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f9eeea"/><stop offset="1" stop-color="#f1d8cf"/></linearGradient><linearGradient id="c6-warm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f7edde"/><stop offset="1" stop-color="#f0e1c8"/></linearGradient><filter id="c6-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`);
   // 左：单个 matmul 元素的机制
-  p.push(`<text ${CJK_S} x='28' y='26' fill='var(--ink-soft)'>一处 matmul 元素的账（y = xW，每 token）</text>`);
-  p.push(`<rect x='36' y='92' width='56' height='30' rx='3' fill='#f1efe8' stroke='#c6c0af' stroke-width='1.1'/>`);
+  p.push(`<text ${CJK_S} x='28' y='26' fill='var(--ink-soft)'>一处 matmul 元素的计算量（y = xW，每 token）</text>`);
+  p.push(`<rect filter='url(#c6-sh)' x='36' y='92' width='56' height='30' rx='6' fill='url(#c6-data)' stroke='#c6c0af' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='64' y='111' fill='var(--ink)' text-anchor='middle'>x_is</text>`);
-  p.push(`<rect class='sig-diag' style='--i:0' x='140' y='92' width='56' height='30' rx='3' fill='#e9edf3' stroke='#aebcd2' stroke-width='1.2'/>`);
+  p.push(`<rect class='sig-diag' style='--i:0' x='140' y='92' width='56' height='30' rx='6' fill='url(#c6-cool)' stroke='#aebcd2' stroke-width='1.2'/>`);
   p.push(`<text ${MONO_S} x='168' y='111' fill='var(--ink)' text-anchor='middle'>W_sj</text>`);
-  p.push(`<rect x='244' y='92' width='56' height='30' rx='3' fill='#eeeef2' stroke='#b6b6c4' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#c6-sh)' x='244' y='92' width='56' height='30' rx='6' fill='url(#c6-mid)' stroke='#b6b6c4' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='272' y='111' fill='var(--ink)' text-anchor='middle'>y_ij</text>`);
   p.push(`<line x1='92' y1='107' x2='134' y2='107' stroke='#a9a498' stroke-width='1.2'/>` + arrowHead(138, 107, 'right'));
   p.push(`<line x1='196' y1='107' x2='238' y2='107' stroke='#a9a498' stroke-width='1.2'/>` + arrowHead(242, 107, 'right'));
   p.push(`<text ${MONO_S} x='168' y='82' fill='var(--ink-soft)' text-anchor='middle'>前向：1 FMA = 2 FLOPs</text>`);
   // 上游梯度与两条反向路径
   p.push(`<text ${MONO_S} x='272' y='238' fill='var(--ink-faint)' text-anchor='middle'>上游梯度 G = ∂L/∂y</text>`);
-  p.push(`<rect x='244' y='190' width='56' height='30' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#c6-sh)' x='244' y='190' width='56' height='30' rx='6' fill='url(#c6-seal)' stroke='var(--seal)' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='272' y='209' fill='var(--seal-deep)' text-anchor='middle'>G_ij</text>`);
   p.push(`<path class='sig-dashflow' d='M 244 205 H 64 V 126' fill='none' stroke='var(--seal)' stroke-width='1.4'/>`);
   p.push(arrowHead(64, 124, 'up', 'var(--seal)'));
@@ -116,31 +118,31 @@ function compute6ND() {
   p.push(arrowHead(168, 124, 'up', 'var(--seal)'));
   p.push(`<text ${MONO_S} x='220' y='144' fill='var(--seal)' text-anchor='middle'>∂L/∂W += x^T·G（+2）</text>`);
   p.push(`<text ${CJK_S} x='28' y='252' fill='var(--ink-soft)'>反向两份梯度：输入侧、权重侧各与前向同阶（式 3）</text>`);
-  p.push(`<text ${CJK_S} x='28' y='272' fill='var(--ink-faint)'>∂L/∂W 需要前向的 x —— 激活账（§8 账二）的来源</text>`);
+  p.push(`<text ${CJK_S} x='28' y='272' fill='var(--ink-faint)'>∂L/∂W 需要前向的 x —— 激活预算（第 8 节第二项）的来源</text>`);
   p.push(`<line x1='330' y1='36' x2='330' y2='290' stroke='var(--rule-soft)' stroke-width='1'/>`);
   // 右：构成条 2N+2N+2N = 6N，× D → C
   p.push(`<text ${CJK_S} x='360' y='26' fill='var(--ink-soft)'>逐层求和（式 2 + 式 4）× D 个 token</text>`);
   const segs = [
-    { x: 380, fill: '#e9edf3', stroke: '#aebcd2', label: '前向 xW' },
-    { x: 470, fill: 'var(--seal-wash)', stroke: 'var(--seal)', label: '反向·输入侧' },
-    { x: 560, fill: 'var(--seal-wash)', stroke: 'var(--seal)', label: '反向·权重侧' },
+    { x: 380, fill: 'url(#c6-cool)', stroke: '#aebcd2', label: '前向 xW' },
+    { x: 470, fill: 'url(#c6-seal)', stroke: 'var(--seal)', label: '反向·输入侧' },
+    { x: 560, fill: 'url(#c6-seal)', stroke: 'var(--seal)', label: '反向·权重侧' },
   ];
   segs.forEach((s, i) => {
-    p.push(`<rect class='sig-bar' style='--i:${i}' x='${s.x}' y='48' width='90' height='22' fill='${s.fill}' stroke='${s.stroke}' stroke-width='1.1'/>`);
+    p.push(`<rect class='sig-bar' style='--i:${i}' x='${s.x}' y='48' width='90' height='22' rx='4' fill='${s.fill}' stroke='${s.stroke}' stroke-width='1.1'/>`);
     p.push(`<text ${MONO_S} x='${s.x + 45}' y='63' fill='var(--ink)' text-anchor='middle'>2N</text>`);
     p.push(`<text ${MONO_S} x='${s.x + 45}' y='84' fill='var(--ink-faint)' text-anchor='middle'>${s.label}</text>`);
   });
   p.push(`<text ${MONO} x='515' y='108' fill='var(--ink)' text-anchor='middle'>每 token：2N + 2N + 2N = 6N</text>`);
   p.push(`<text ${MONO} x='360' y='136' fill='var(--ink)'>× D（训练 token 总数）</text>`);
   p.push(`<line x1='520' y1='130' x2='552' y2='130' stroke='#a9a498' stroke-width='1.2'/>` + arrowHead(556, 130, 'right'));
-  p.push(`<rect class='sig-diag' style='--i:2' x='562' y='114' width='128' height='32' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.4'/>`);
+  p.push(`<rect class='sig-diag' style='--i:2' x='562' y='114' width='128' height='32' rx='6' fill='url(#c6-seal)' stroke='var(--seal)' stroke-width='1.4'/>`);
   p.push(`<text ${MONO} x='626' y='135' fill='var(--seal-deep)' text-anchor='middle'>C = 6ND（式 5）</text>`);
-  // 锚点对账
-  p.push(`<rect x='360' y='162' width='330' height='60' rx='3' fill='#f3ecdc' stroke='#cbb98d' stroke-width='1.1'/>`);
+  // 锚点核对
+  p.push(`<rect filter='url(#c6-sh)' x='360' y='162' width='330' height='60' rx='8' fill='url(#c6-warm)' stroke='#cbb98d' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='372' y='184' fill='var(--ink)'>DeepSeek-V3（式 9）：6 × 37×10^9 × 14.8×10^12</text>`);
   p.push(`<text ${MONO} x='372' y='208' fill='var(--ink)'>= 3.29 × 10^24 FLOPs</text>`);
   p.push(`<text ${MONO_S} x='360' y='246' fill='var(--ink-faint)'>Llama-3.1-8B：6N + 6Vd ≈ 4.50×10^10 FLOPs / token（§9）</text>`);
-  p.push(`<text ${CJK_S} x='360' y='268' fill='var(--ink-faint)'>适用：dense 前向、无重算、T ≪ N/(Ld)（§5 五条）</text>`);
+  p.push(`<text ${CJK_S} x='360' y='268' fill='var(--ink-faint)'>适用：dense 前向、无重算、T ≪ N/(Ld)（第 5 节五条）</text>`);
   p.push('</svg>');
   return p.join('');
 }
@@ -149,6 +151,7 @@ function compute6ND() {
 function scalingFrontier() {
   const w = 720, h = 340;
   const p = [svgOpen(w, h, 'log-log 坐标下 compute-optimal frontier 是幂律直线；Gopher 与 Chinchilla 预算相近，分配不同，落点不同')];
+  p.push(`<defs><linearGradient id="sf-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#181b20" stop-opacity="0.07"/><stop offset="1" stop-color="#181b20" stop-opacity="0"/></linearGradient><filter id="sf-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`);
   const px = (logC) => 96 + ((logC - 21.5) / 4) * 592;
   const py = (L) => 272 - ((Math.log10(L) - 0.215) / 0.153) * 224;
 
@@ -175,10 +178,11 @@ function scalingFrontier() {
   const samples = [21.5, 22, 22.5, 23, 23.5, 24, 24.5, 25, 25.5];
   const frontier = (logC) => 1.69 + 813.7 * Math.pow(Math.pow(10, logC) / 6, -0.154);
   const path = samples.map((s, i) => `${i === 0 ? 'M' : 'L'} ${px(s).toFixed(1)} ${py(frontier(s)).toFixed(1)}`).join(' ');
+  p.push(`<path d='${path} L 688 272 L 96 272 Z' fill='url(#sf-area)' stroke='none'/>`);
   p.push(`<path d='${path}' fill='none' stroke='var(--ink)' stroke-width='1.6'/>`);
   p.push(
     `<circle class='sig-flow' r='2.8' fill='var(--seal)'>` +
-    `<animateMotion dur='4s' begin='0.4s' repeatCount='indefinite' path='${path}'/>` +
+    `<animateMotion dur='4s' begin='0.4s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${path}'/>` +
     `</circle>`
   );
   p.push(`<text ${MONO_S} x='540' y='230' fill='var(--ink-soft)'>斜率 −0.154（log-log）</text>`);
@@ -189,10 +193,10 @@ function scalingFrontier() {
   const chinchilla = { logC: Math.log10(5.88e23), L: 1.937 };
   p.push(`<line x1='${px(gopher.logC).toFixed(1)}' y1='${(py(gopher.L) + 5).toFixed(1)}' x2='${px(gopher.logC).toFixed(1)}' y2='${(py(chinchilla.L) - 2).toFixed(1)}' stroke='var(--ink-faint)' stroke-width='1' stroke-dasharray='3 3'/>`);
   p.push(`<text ${MONO_S} x='446' y='160' fill='var(--ink-faint)'>ΔL ≈ 0.06</text>`);
-  p.push(`<circle cx='${px(gopher.logC).toFixed(1)}' cy='${py(gopher.L).toFixed(1)}' r='4.5' fill='var(--paper)' stroke='var(--ink-soft)' stroke-width='1.4'/>`);
+  p.push(`<circle filter='url(#sf-sh)' cx='${px(gopher.logC).toFixed(1)}' cy='${py(gopher.L).toFixed(1)}' r='4.5' fill='var(--paper)' stroke='var(--ink-soft)' stroke-width='1.4'/>`);
   p.push(`<text ${MONO_S} x='${(px(gopher.logC) + 12).toFixed(1)}' y='${(py(gopher.L) - 4).toFixed(1)}' fill='var(--ink)'>Gopher：280B × 0.3T，L ≈ 1.99</text>`);
   p.push(`<circle class='sig-diag' style='--i:1' cx='${px(chinchilla.logC).toFixed(1)}' cy='${py(chinchilla.L).toFixed(1)}' r='9' fill='none' stroke='var(--seal)' stroke-width='1.2'/>`);
-  p.push(`<circle cx='${px(chinchilla.logC).toFixed(1)}' cy='${py(chinchilla.L).toFixed(1)}' r='4.5' fill='var(--seal)'/>`);
+  p.push(`<circle filter='url(#sf-sh)' cx='${px(chinchilla.logC).toFixed(1)}' cy='${py(chinchilla.L).toFixed(1)}' r='4.5' fill='var(--seal)'/>`);
   p.push(`<text ${MONO_S} x='${(px(chinchilla.logC) - 12).toFixed(1)}' y='${(py(chinchilla.L) + 20).toFixed(1)}' fill='var(--seal-deep)' text-anchor='end'>Chinchilla：70B × 1.4T，L ≈ 1.94</text>`);
 
   p.push(`<text ${CJK_S} x='96' y='332' fill='var(--ink-faint)'>同一 C ≈ 5×10^23 FLOPs：Gopher 把预算给参数，Chinchilla 给数据——后者落在 frontier 上</text>`);
