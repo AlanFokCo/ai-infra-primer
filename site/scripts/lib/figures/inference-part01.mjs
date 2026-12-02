@@ -158,7 +158,7 @@ function latencyMetrics() {
 
   // 时间轴面板
   body.push(gradCard(UID, 'panel', 36, 44, 648, 122, '#cbb98d'));
-  body.push(cap(52, 64, '一条请求的时间轴（流式输出）', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 64, '一条请求的时间轴（流式输出；条长为示意，非按数值比例）', { size: 9.5, color: 'var(--ink-faint)' }));
   body.push(`<line class="dia-edge strong" x1="60" y1="116" x2="660" y2="116"/>`);
   [[80, 't_arrival'], [200, 't₁'], [280, 't₂'], [360, 't₃'], [480, '⋯'], [600, 't_last']].forEach(([x, t]) => {
     body.push(`<line class="dia-edge" x1="${x}" y1="111" x2="${x}" y2="121"/>`);
@@ -306,7 +306,10 @@ function benchmarkTraps() {
   body.push(cap(36, 26, 'benchmark 五陷阱：测的是什么，先说清楚', { size: 12, color: 'var(--ink-soft)' }));
 
   body.push(gradCard(UID, 'panel', 36, 44, 648, 122, '#cbb98d'));
-  body.push(cap(52, 66, 'concurrency ≠ batch：Little 定律 C = λ·E[E2E] = 2 rps × 8 s = 16 条在途', { size: 10.5, weight: '650' }));
+  // 陷阱 1 = concurrency ≠ batch（正文 §5 五陷阱之首），头panel 挂编号徽标
+  body.push(gradCard(UID, 'seal', 52, 50, 24, 24, '#a83228', 6));
+  body.push(cap(64, 66, '1', { mono: true, size: 11, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
+  body.push(cap(86, 66, 'concurrency ≠ batch：Little 定律 C = λ·E[E2E] = 2 rps × 8 s = 16 条在途', { size: 10.5, weight: '650' }));
   body.push(gradCard(UID, 'cool', 52, 80, 300, 48, '#aebcd2', 8));
   body.push(cap(202, 100, 'decode batch：8 条（命题 1 的 B）', { size: 9.5, anchor: 'middle' }));
   for (let i = 0; i < 8; i++) body.push(`<rect x="${68 + i * 34}" y="108" width="24" height="12" rx="3" fill="#aebcd2"/>`);
@@ -318,24 +321,26 @@ function benchmarkTraps() {
   for (let i = 0; i < 4; i++) body.push(`<rect x="${548 + i * 28}" y="108" width="22" height="12" rx="3" fill="#c6c0af"/>`);
   body.push(cap(52, 152, '「concurrency 16」≠「batch 16」：报告须写明压测形态与实测 batch 分布', { size: 9.5, color: 'var(--seal-deep)' }));
 
+  // 编号 2–5 接续头panel 的陷阱 1，顺序与正文 §5 五陷阱逐一对应
   const traps = [
     ['token 计数方式', 'tokens/s 须声明输出还是输入+输出合计；requests/s 换算依赖平均输出长度'],
     ['warmup', 'CUDA Graph / JIT / KV pool 预热摊进稳态；丢弃前若干样本并声明丢弃量'],
     ['prefix cache 命中污染', '重复 prompt 第二次起 TTFT 骤降、吞吐虚高；测冷启动须禁用或声明命中率'],
     ['离线 ≠ 在线', '离线测产能上界；在线受排队与达标率约束（80% 披露），容量规划须打折'],
-    ['工具路径漂移', 'sglang.bench_serving 已迁到 sglang.benchmark.serving；genai-perf 后继 aiperf'],
   ];
   traps.forEach(([name, desc], i) => {
     const y = 182 + i * 38;
     body.push(gradCard(UID, 'seal', 36, y, 24, 24, '#a83228', 6));
-    body.push(cap(48, y + 16, String(i + 1), { mono: true, size: 11, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
+    body.push(cap(48, y + 16, String(i + 2), { mono: true, size: 11, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
     body.push(cap(70, y + 11, name, { size: 10.5, weight: '650' }));
     body.push(cap(70, y + 27, desc, { size: 9, color: 'var(--ink-faint)' }));
   });
 
+  // 工具路径漂移在正文是「坑」callout、不在五陷阱之列 → 无编号脚注
+  body.push(sealCallout(336, ['工具路径漂移是另一个坑：sglang.bench_serving 已迁到 sglang.benchmark.serving；genai-perf 后继 aiperf']));
   body.push(sunkStrip(380, ['可复现最低声明集：引擎版本/commit · 硬件 SKU · 数据集版本 · 到达过程 · warmup 丢弃量 · prefix caching 开关'], 26));
 
-  return scene(720, 420, body, { label: '16 条在途请求分为 decode batch 8 条、排队 4 条、prefill 4 条；五个 benchmark 陷阱编号行' }).svg();
+  return scene(720, 420, body, { label: '16 条在途请求分为 decode batch 8 条、排队 4 条、prefill 4 条；五陷阱编号 1–5：concurrency ≠ batch、token 计数、warmup、prefix 命中、离线≠在线；工具路径漂移另作无编号坑注' }).svg();
 }
 
 /* ============================================================
@@ -471,7 +476,7 @@ function prefillFlops() {
     const total = 440, qw = Math.max(2, total * frac);
     body.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(1)}" x="150" y="${y}" width="${total - qw}" height="22" rx="3" fill="#c9c4b8"/>`);
     body.push(`<rect class="sig-bar" style="--i:${(0.1 + i * 0.2).toFixed(1)}" x="${150 + total - qw + 3}" y="${y}" width="${qw}" height="22" rx="3" fill="var(--seal)"/>`);
-    body.push(cap(606, y + 16, `${Math.round(frac * 100)}%`, { mono: true, size: 9.5, color: 'var(--seal-deep)', weight: '650' }));
+    body.push(cap(606, y + 16, `${Number((frac * 100).toFixed(1))}%`, { mono: true, size: 9.5, color: 'var(--seal-deep)', weight: '650' }));
   });
   body.push(cap(150, 228, '灰 = 参数项 2N·T（随 T 线性）', { size: 9 }));
   body.push(cap(400, 228, '朱砂 = attention 二次项（随 T² 涨）', { size: 9, color: 'var(--seal-deep)' }));
@@ -558,8 +563,9 @@ function moeExpertBatch() {
   body.push(easePulse('M 60 132 L 180 86 L 400 86', 0.2, 2.2));
   body.push(`<line x1="180" y1="86" x2="180" y2="132" stroke="var(--rule)" stroke-width="1" stroke-dasharray="3 3"/>`);
   body.push(cap(250, 80, '全量 expert 权重 654 GB（fp8）封顶', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(180, 146, 'B = 32（Bk = E）', { mono: true, size: 8.5, anchor: 'middle' }));
-  body.push(cap(66, 112, 'Bk < E：流量随 B 线性涨', { size: 8.5 }));
+  // 两枚标签都放轴下（y=146），避开升线带（y 86–132）；B=32 标签紧贴虚线右侧
+  body.push(cap(60, 146, 'Bk < E：流量随 B 线性涨', { size: 8.5 }));
+  body.push(cap(186, 146, 'B = 32（Bk = E）', { mono: true, size: 8.5, anchor: 'start' }));
   body.push(cap(250, 104, 'Bk ≥ E：流量封顶，涨的是 FLOPs', { size: 8.5, anchor: 'middle' }));
   body.push(cap(440, 88, 'V3：B=8 → 至多 64 expert 激活', { size: 9 }));
   body.push(cap(440, 104, 'routed 流量 ≈163 GB（全量的 1/4）', { size: 9 }));

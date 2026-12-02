@@ -26,11 +26,11 @@ prefill 侧同理： $T_p$ 个 token 一次前向，强度 $\approx T_p$ （mode
 
 8B 设定有两个参数量，与 models 1.2 §9 的声明一致： $N = 7.50 \times 10^{9}$ 数 matmul（层参数 + 输出头，FLOPs 用）， $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 数存储（含输入 embedding，权重字节用），两者差约 7%——embedding 查表不计 FLOPs 但计存储。
 
-跨章一致性注：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项——前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）；权重字节 $W$ 两章同取 $1.61 \times 10^{10}$ B。
+两章数字为什么一致：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项——前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）；权重字节 $W$ 两章同取 $1.61 \times 10^{10}$ B。
 
 硬件只取本章需要的两个 H100 数（完整逐卡参数表归 1.3，微架构来源归 gpu 2.1 / 2.4）。符号区分： $B$ = batch 内序列数（MoE 节起 = 全局 batch，DP 组合计，§5 声明）； $T$ = 当前序列长（prompt + 已生成）； $\kappa$ = 每 token 每层 KV 字节数； $R$ = ridge point = 峰值算力 ÷ 带宽。
 
-本章回答三件事，全部是 serving 侧精确化而非重推：其一，临界 batch $B^{\ast}$ 的闭式与**存在条件**（§4）——饱和上界低于 ridge 时根本不存在 compute-bound 临界；其二，MoE 每 expert batch $Bk/E$ 与 EP 度无关的论证及强度稀释（§5）；其三，Wide-EP 每卡权重流量 $\propto 1/e$ 的计算（§6）。V4.1-Flash 的模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构）归 models 维度（V4.1 待补），本章只引 config 字段做 serving 计算。
+本章回答三件事，全部是 serving 侧精确化而非重推：其一，临界 batch $B^{\ast}$ 的闭式与**存在条件**（§4）——饱和上界低于 ridge 时根本不存在 compute-bound 临界；其二，MoE 每 expert batch $Bk/E$ 与 EP 度无关的论证及强度稀释（§5）；其三，Wide-EP 每卡权重流量 $\propto 1/e$ 的计算（§6）。V4.1-Flash 的模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构）归 models 维度，本章只引 config 字段做 serving 计算。
 
 ## 2. prefill FLOPs：参数项 + 二次项
 
@@ -99,7 +99,7 @@ $$
 I_{\mathrm{decode}}(B, T) = \frac{B f(T)}{W + B \kappa L T} \qquad (4)
 $$
 
-**符号**： $W$ ：每步权重读字节（dense 为 $N_{\mathrm{full}} \cdot \mathrm{bytes}$ ；MoE 随 batch 激活的 expert 数变，§5 式 (10)）；其余同前。式 (4) 是引用忠实性核对的落点： $B$ 小、权重项主导分母时 $I \approx B f / W \approx B$ （bf16 dense），即 models 的「强度 $\propto B$ 」； $B$ 大、KV 项主导时饱和。
+**符号**： $W$ ：每步权重读字节（dense 为 $N_{\mathrm{full}} \cdot \mathrm{bytes}$ ；MoE 随 batch 激活的 expert 数变，§5 式 (10)）；其余同前。式 (4) 与 models 结论一致： $B$ 小、权重项主导分母时 $I \approx B f / W \approx B$ （bf16 dense），即 models 的「强度 $\propto B$ 」； $B$ 大、KV 项主导时饱和。
 
 最小实例： $B$ = 1、 $T$ = 4096 时 $I = 1.71 \times 10^{10}/(1.61 \times 10^{10} + 5.37 \times 10^{8}) \approx 1.03$ FLOP/byte——单序列 decode 强度贴地，与 models 1.2 §10 的「 $\approx 1$」读数一致。每步访存的结构如下图（8B dense， $B$ 条序列各长 $T$ ）：
 
@@ -292,7 +292,7 @@ $$
 
 > **提点**：强度与流量是两件事，别混。强度（FLOPs ÷ 字节）决定 compute-bound 还是 memory-bound；每卡流量决定步时墙钟。Wide-EP 在固定全局 batch 下不改强度、只缩步时（命题 3）；耦合扩 DP 才改强度（§5 对照注）。读 doc 的「raises TPS」时先问它动的是哪个量。
 
-代价面与边界，各一句伏笔。通信侧：dispatch/combine 两次 all-to-all 的延迟随 $e$ 与跨节点比例上升，decode 小消息延迟敏感（训练侧计算见 training 5.4，serving 侧展开归 8.1）。
+代价与边界各一句。通信侧：dispatch/combine 两次 all-to-all 的延迟随 $e$ 与跨节点比例上升，decode 小消息延迟敏感（训练侧计算见 training 5.4，serving 侧展开归 8.1）。
 
 $e$ = 64–128 必然跨出单机 NVLink 域——scale-up domain（NVLink 域 / 超节点）的概念与逐卡互联参数归 1.3，RDMA 硬件层归 gpu 9.1 / 9.2，本章只记「通信代价随域直径上升」这一条； $e$ 继续增大时通信与同步开销逐渐主导、Wide-EP 边际收益递减（DeepInfer 官方 doc L295 说法，正式计算归 3.3 / 7.4）。
 

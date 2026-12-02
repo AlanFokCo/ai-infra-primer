@@ -8,7 +8,7 @@
 
 serving 侧的问题是另一组：这个 categorical 分布要不要截断、logits 要先过哪些 processor、浮点怎么算才不溢出、同样的输入为什么换个 batch 就吐出不同的字、字节流怎么增量地还原成文本。这些是本章要回答的问题。
 
-**本章设定**：词表大小记 $V$ ，token $i$ 的 logit 记 $z_i$ 、概率记 $p_i$ ；温度记 $\tau$（**非序列长 $T$**，亦与 1.3 TPOT SLO 上限 $\tau$ 不同章不同义）； $B$ = batch 内序列数。截断参数：top-k 数记 $k_{\mathrm{top}}$（**与 MoE top-k 的 $k$ 区分**，本书符号约定 §4.3： $k$ 专归 MoE）、top-p 阈值记 $p_{\mathrm{th}}$ 、min-p 基准比例记 $\eta$ 。penalty 系数：repetition 记 $r$（ $r > 1$）、frequency / presence 记 $\alpha_{\mathrm{freq}}$ / $\alpha_{\mathrm{pres}}$（**与投机解码接受率 $\alpha$（4.4）无关**，下标区分）、token $i$ 已出现次数记 $c_i$ 。beam 宽度记 $w$ 。全章数值例用一个 5-token 玩具分布 $p = [0.4, 0.25, 0.15, 0.12, 0.08]$（和为 1）与 logits $z = [2, 1, 0]$，换设定处一句说明。
+**本章设定**：词表大小记 $V$ ，token $i$ 的 logit 记 $z_i$ 、概率记 $p_i$ ；温度记 $\tau$（**非序列长 $T$**，亦与 1.3 TPOT SLO 上限 $\tau$ 不同章不同义）； $B$ = batch 内序列数。截断参数：top-k 数记 $k_{\mathrm{top}}$（**与 MoE top-k 的 $k$ 区分**，本书符号约定 §4.3： $k$ 留给 MoE top-k）、top-p 阈值记 $p_{\mathrm{th}}$ 、min-p 基准比例记 $\eta$ 。penalty 系数：repetition 记 $r$（ $r > 1$）、frequency / presence 记 $\alpha_{\mathrm{freq}}$ / $\alpha_{\mathrm{pres}}$（**与投机解码接受率 $\alpha$（4.4）无关**，下标区分）、token $i$ 已出现次数记 $c_i$ 。beam 宽度记 $w$ 。全章数值例用一个 5-token 玩具分布 $p = [0.4, 0.25, 0.15, 0.12, 0.08]$（和为 1）与 logits $z = [2, 1, 0]$，换设定处一句说明。
 
 最朴素的解码是 greedy：每步取 logit 最大的 token（等价于 $\tau \to 0$ 的采样极限）。greedy 给定 logits 是确定的，但「确定」不等于「可复现」——logits 本身随 batch 组成漂移（§6）。带温度的采样把 logits 缩放后做 softmax：
 

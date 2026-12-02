@@ -10,7 +10,7 @@ decode 凑 batch 提吞吐，天花板在哪里？models 2.4 §6 给出了答案
 
 **本章设定**：模型主锚为 8B dense（Llama-3.1-8B 几何： $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、 $N = N_{\mathrm{full}} \approx 8.03 \times 10^{9}$ ），权重 bf16（每参数字节数 2），上下文 $T = 4096$ 、输入 $T_{\mathrm{in}} = 4096$ 、输出 $T_{\mathrm{out}} = 512$ ；主硬件 H100 SXM，H200 / B200 作 datasheet 对照（换卡是本章参数表的目的，模型设定不变）。
 
-**$N$ 的取法**：本章 $N = N_{\mathrm{full}} = 8.03 \times 10^{9}$ 为总参数量 / 存储计数（含输入 embedding，权重字节用），与 1.2 FLOPs 用的 matmul 计数 $N = 7.50 \times 10^{9}$（层参数 + 输出头）区分——两者差约 7%，跨章 prefill 近似的一致性见 §4 式 (5) 一致性注。 $B$ = decode batch 内并发序列数（每序列每步产 1 token，故 batch token 数亦为 $B$）。
+**$N$ 的取法**：本章 $N = N_{\mathrm{full}} = 8.03 \times 10^{9}$ 为总参数量 / 存储计数（含输入 embedding，权重字节用），与 1.2 FLOPs 用的 matmul 计数 $N = 7.50 \times 10^{9}$（层参数 + 输出头）区分——两者差约 7%；为什么跨章 prefill 近似仍然一致，见 §4 式 (5) 下的注。 $B$ = decode batch 内并发序列数（每序列每步产 1 token，故 batch token 数亦为 $B$）。
 
 **本章 $\lambda$ = 请求到达率（req/s），不是 training GAE 的 $\lambda$ 参数**； $\mu$ = 服务率， $\rho = \lambda/\mu$ = 利用率。TTFT / TPOT 用文字记法 $\mathrm{TTFT}$ / $\mathrm{TPOT}$ ，goodput 记 $\mathcal{G}$ 。TPOT SLO 上限记 $\tau$（§4；**与 1.4 采样温度 $\tau$ 不同章不同义**）。bytes 不占数学字母，一律文字「字节」或 $\mathrm{bytes}$ 。
 
@@ -97,7 +97,7 @@ hiascend 官方产品页（950PR tab）另有一句「支持多种精度格式�
 
 正因算力定义未知，**本章不给 Ascend 的 ridge 数值**：式 (1) 的分子 $F_{\mathrm{peak}}$ 定义不明，算出的任何 ridge 都是推定。带宽侧 950PR 1.6 TB/s、950DT 4 TB/s 是官方明确的，可作 decode 带宽计算的输入；算力侧待官方补全 dense/sparse 定义后再算。
 
-另须区分**芯片级与卡级**：Atlas 350 是基于 950PR 的加速卡（2026-03 上市），媒体广泛报道的卡级数（1.56 PF FP4 / 112 GB / 1.4 TB/s / 600 W）与芯片级数不同，且本轮未取得华为官方卡级 datasheet——按本书对闭源与生产披露的处理约定，**媒体数一律不作事实来源**，本章只用芯片级官方数。
+另须区分**芯片级与卡级**：Atlas 350 是基于 950PR 的加速卡（2026-03 上市），媒体广泛报道的卡级数（1.56 PF FP4 / 112 GB / 1.4 TB/s / 600 W）与芯片级数不同，且截至核实日期未取得华为官方卡级 datasheet——按本书对闭源与生产披露的处理约定，**媒体数一律不作事实来源**，本章只用芯片级官方数。
 
 **scale-up domain**（定义：一组经高带宽紧耦合互联、可近似视为单一超大加速器的 GPU/NPU 集合，与跨机 scale-out 网络相对）。域内任意两卡间走 NVLink / 灵衢这类高带宽低延迟互联，域外走 RDMA 网络（带宽通常低一个量级）。
 
@@ -137,7 +137,7 @@ $$
 
 **符号**： $T_{\mathrm{in}}$ / $T_{\mathrm{out}}$ = 输入 / 输出 token 数； $F_{\mathrm{peak}}$ = dense 峰值算力； $a = T_{\mathrm{out}} W/\beta$ 为 $B$ 无关项， $b = 2NT_{\mathrm{in}}/F_{\mathrm{peak}} + T_{\mathrm{out}} K/\beta$ 为每请求边际周期。
 
-**一致性注（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项——较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）；权重字节 $W$ 两章同取 $1.606 \times 10^{10}$ 字节。
+**两章数字为什么一致（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项——较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）；权重字节 $W$ 两章同取 $1.606 \times 10^{10}$ 字节。
 
 均匀到达假设下，新请求平均等待当前批结束约 $C(B)/2$ ，此即 TTFT 的排队分量。代入 8B / H100（ $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、 $F_{\mathrm{peak}} = 989.5$ TFLOPS）：每请求 prefill $2NT_{\mathrm{in}}/F_{\mathrm{peak}} \approx 66.5$ ms， $a \approx 2.455$ s， $b \approx 0.1486$ s。
 
