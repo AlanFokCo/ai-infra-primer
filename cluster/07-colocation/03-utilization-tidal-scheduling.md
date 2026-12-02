@@ -14,9 +14,9 @@
 
 **本章设定**：fleet 取 $n_{\mathrm{GPU}} = 4096$ 、 $n_{\mathrm{node}} = 512$ （每节点 8 卡，H100 SXM5），在线推理池 1024 卡 + 离线训练池 3072 卡。GPU 时价 $u_P = u_D = 2$ USD/GPU-hour（**教学假设**，与 inference 9.1 同一取值，非市场报价）。平台版本：K8S v1.37 / Koordinator v1.8.0 / Katalyst v0.5.52 / dcgm-exporter 4.9.0，2026-11-29 核实。**教学假设显式标注**：昼夜利用率曲线、切换各环节时延、ROI 的工程成本均为教学取值；凡一手数字（MLaaS SM 中位 0.042、ASI 分配率 68%→93%、ByteDance 23%→60% 等）一律引出处并标明测什么，不与教学算例混算。
 
-符号区分（本书符号约定 §4.3）： $u_{\mathrm{GPU}}$ = GPU 利用率（写全下标、不裸写 $u$ ；本章默认 SM activity，换量处显式声明）； $\bar{u}$ = 本章时间平均利用率（ $u_{\mathrm{GPU}}$ 对窗口取平均，§3 式 (1)，带横线区别于裸 $u$ ）； $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数，fleet 规模一律写 $n$ 加下标）； $G$ = goodput 有效时间占比（**区别于 inference $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU**，本章只点边界 → 8.2，不展开聚合）； $\rho$ = 排队利用率（见 inference 1.3/9.1，本章只给排队语义，不重推 M/M/1/Kingman）； $u_{\mathrm{quota}}$ = quota 利用率（翻译注：inference 8.5 的 $u$ （quota 利用率，8.5 原文 $u = n_{\mathrm{demand}} / n_{\mathrm{online}}$ ）本章译 $u_{\mathrm{quota}}$ 避免混淆；8.5 无 $\bar{u}$ ， $\bar{u}$ 是本章时间平均符号）； $u_P / u_D$ = GPU 时价 USD/GPU-hour（见 inference 9.1，保留原记号）； $C_{\mathrm{cap}}$ = 在线 request 容量（见 7.1，**不是 inference 9.1 的并发 $C$** ；跨章重名提醒：2.2/8.2/8.3/10.2 的 $C_{\mathrm{cap}}$ 指集群总容量，与本章义不同，不能互相代入）； $\delta$ = 单次存档 GPU 停顿、 $T^{\ast}$ = 最优存档间隔（见 training 7.4，不重推）。本章局部： $H$ = 潮汐空闲窗口（小时）、 $D$ = 有效算力需求（GPU·h/天）、 $n_{\mathrm{tide}}$ = 潮汐切换卡数、 $K$ = 利用率提升实施成本（USD/天）。
+符号区分（本书符号约定 §4.3）： $u_{\mathrm{GPU}}$ = GPU 利用率（下标标明资源，与全书其他章的 $u$ 系列区分；本章默认 SM activity，换量处显式声明）； $\bar{u}$ = 本章时间平均利用率（ $u_{\mathrm{GPU}}$ 对窗口取平均，§3 式 (1)；带横线表示时间平均，不带横线的 $u$ 指瞬时值）； $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数，所以 fleet 规模写 $n$ 加下标）； $G$ = goodput 有效时间占比（**区别于 inference $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU**，fleet 聚合展开见 8.2）； $\rho$ = 排队利用率（见 inference 1.3/9.1，本章只给排队语义，不重推 M/M/1/Kingman）； $u_{\mathrm{quota}}$ = quota 利用率（inference 8.5 的 $u$ 指 quota 利用率，8.5 原文 $u = n_{\mathrm{demand}} / n_{\mathrm{online}}$ ；本书写 $u_{\mathrm{quota}}$ 与资源利用率区分；8.5 没有时间平均符号 $\bar{u}$ ， $\bar{u}$ 是本章的时间平均）； $u_P / u_D$ = GPU 时价 USD/GPU-hour（见 inference 9.1，保留原记号）； $C_{\mathrm{cap}}$ = 在线 request 容量（见 7.1，**不是 inference 9.1 的并发 $C$** ；2.2/8.2/8.3/10.2 的 $C_{\mathrm{cap}}$ 指集群总容量，与本章含义不同，不能互相代入）； $\delta$ = 单次存档 GPU 停顿、 $T^{\ast}$ = 最优存档间隔（见 training 7.4，不重推）。本章局部： $H$ = 潮汐空闲窗口（小时）、 $D$ = 有效算力需求（GPU·h/天）、 $n_{\mathrm{tide}}$ = 潮汐切换卡数、 $K$ = 利用率提升实施成本（USD/天）。
 
-> **说明**：DCGM 指标语义与采样纪律（gpu 11.2 §9）、训推共调度的 serving 侧视角与冗余 quota（inference 8.5 §5/§7）、排队余量三上界与 USD/M 成本模型（inference 9.1 §2/§7）、checkpoint 停顿 $\delta$ 与续训（training 7.4）、reclaim 的计算（7.1）前面都已讲清，本章直接引用，不重推。本章讲的是：指标判别 + fleet 两层加权聚合 + 潮汐迁移成本 + 利用率 ROI + headroom 边界。数值全部来自官方披露或显式标注的教学假设，每个数值都经独立 Python 重算；教学配置与算例一律标「教学用」。
+> **说明**：DCGM 指标语义与采样纪律（gpu 11.2 §9）、训推共调度的 serving 侧视角与冗余 quota（inference 8.5 §5/§7）、排队余量三上界与 USD/M 成本模型（inference 9.1 §2/§7）、checkpoint 停顿 $\delta$ 与续训（training 7.4）、reclaim 的计算（7.1）前面都已讲清，本章直接引用，不重推。本章讲的是：指标判别 + fleet 两层加权聚合 + 潮汐迁移成本 + 利用率 ROI + headroom 边界。数值全部来自官方披露或显式标注的教学假设；教学配置与算例都标「教学用」。
 
 ## 2. GPU 利用率指标族：三个量三个读数
 
@@ -155,7 +155,7 @@ $$
 
 ## 6. 资源回收与再分配
 
-reclaim 出来的资源给谁？7.1 已经讲过：Koordinator reclaim = request − usage，短期空闲超卖成 batch-cpu/batch-memory、长期预测空闲成 mid-cpu/mid-memory（[Koordinator, koordinator-docs](../references.md)，[C]）；N-sigma 峰值预测 Peak = mean + z·stdev（ $z$ = N-sigma 倍数，官方记 $N$ ，与 7.1 一样避开参数量符号 $N$ 改写 $z$ ）决定超卖安全水位；简化式与实现式的关系（乘性折扣 vs 峰值预留）见 7.1 §4。本节讲的是再分配的优先级决策——回收的资源该喂哪类 workload。
+reclaim 出来的资源给谁？7.1 已经讲过：Koordinator reclaim = request − usage，短期空闲超卖成 batch-cpu/batch-memory、长期预测空闲成 mid-cpu/mid-memory（[Koordinator, koordinator-docs](../references.md)，[C]）；N-sigma 峰值预测 Peak = mean + z·stdev（ $z$ = N-sigma 倍数，官方文档记 $N$ ； $N$ 在全书表示参数量，所以这里写 $z$ ）决定超卖安全水位；简化式与实现式的关系（乘性折扣 vs 峰值预留）见 7.1 §4。本节讲的是再分配的优先级决策——回收的资源该喂哪类 workload。
 
 判据是**抢占成本**。reclaim 资源随时可能被在线收回（在线优先），所以跑在上面的离线作业必须能低成本被抢占。抢占成本 = 上次存档以来的丢失工作 + 重启，于是：
 
@@ -262,8 +262,11 @@ inference 9.1 §2 讲过（不重推）：排队利用率 $\rho$ 有三个上界
 ## 练习
 
 1.（计算 · [10]）指标判别（§2）：某卡读数 FB_USED = 72 GiB、FB_CAPACITY = 80 GiB、SM activity = 0.35、MEMORY_UTIL_RATIO = 0.2、板级功率 350 W（TDP 700 W）。(a) 算容量占用与功耗占比；(b) 指出哪个读数回答「还能装多少权重」、哪个回答「算力是否用满」；(c) 判断该卡是否 reclaim 候选并说明理由。校验：(a) 容量占用 = 字节比无量纲（0.9），功耗占比 0.5；(b) 容量占用答空间、SM activity 答时间，两者不可互换。
+
 2.（计算 · [20]）fleet 聚合与偏差（式 (3)）：节点 A 8 卡 $\bar{u} = 0.9$ 、节点 B 4 卡 $\bar{u} = 0.1$ 。(a) 算节点等权均值与卡等权均值；(b) 求偏差并判断节点等权高估还是低估；(c) 若两节点卡数相同（各 6 卡），偏差是否消失。先预测 (c) 再算。校验：(a) 卡等权 = 总 busy GPU·时间 / 总 GPU·时间（式 (3)）；(c) 卡数相同时节点等权 = 卡等权（偏差零）。
+
 3.（推导 · [30]）证明命题 2（潮汐 break-even）：(a) 写出收益式 (4) 与往返成本（GPU·h）；(b) 令收益 > 成本解出 $H$ 的下界；(c) 代入 $\delta_{\mathrm{ckpt}} = 60$ s、 $t_{\mathrm{drain}} = 60$ s、 $t_{\mathrm{reload}} = 240$ s、 $u_{\mathrm{train}} = 0.85$ 求 break-even 分钟数；(d) 说明为何计划切换丢失工作约零、而意外故障要另计（提示：training 7.4 的 $\delta$ 与丢失工作项）。校验：(b) 量纲为小时；(c) 约 14 min 量级，与 §5 一致；(d) 计划可先存档。
+
 4.（代码 · [30]）潮汐 ROI 重算（教学用，非优化实现）：用 Python 复算本章潮汐数字。(a) 按式 (3) 算无潮汐与潮汐后的 fleet 日利用率（推理 1024 昼 0.5 夜 0.1、训练 3072 全天 0.85，夜间释放 768 卡、推理集中到 256 卡），并算新增训练 busy $\Delta B$ ；(b) 按式 (7) 边际算法算日节省 $\Delta B \cdot u_P/u_{\mathrm{train}}$ 与净 ROI（ $K_{\mathrm{switch}} = 307.2$ 、 $K_{\mathrm{other}} = 2000$ ），再对比误按 fleet 平均 $`\bar{u}_2`$ 除的 $`\Delta B \cdot u_P/\bar{u}_2`$ 高估多少；(c) 验证推理 busy 守恒（集中前后夜间推理 busy 总量不变）。先写出你对 (a) 潮汐后利用率的预测再跑。校验：(a) 无潮汐 0.7125、潮汐后 0.7921875、 $\Delta B = 7833.6$ GPU·h；(c) 集中前后均 1228.8 GPU·h（守恒）；(b) 边际省 18432、净 ROI 16124.8 USD/天（384 卡），fleet 平均高估 1345.1（7.30%）。
 
 ## 参考
