@@ -1,18 +1,18 @@
 # 2.4 公平共享与多租户隔离（Fair Sharing and Multi-Tenancy Isolation）
 
-> 两个租户共享 9 CPU + 18 GB 内存：租户 A 的任务是内存密集（每任务 1 CPU + 4 GB），租户 B 是 CPU 密集（每任务 3 CPU + 1 GB）。按「资源总量平分」给各 4.5 CPU + 9 GB，公平吗？A 拿 9 GB 只能跑 2.25 个任务、B 拿 4.5 CPU 只能跑 1.5 个——两边都没吃饱，却都觉得自己亏了。多资源公平不能平分总量，要平分「主导份额」。本章回答三个问题：主导份额（dominant share）怎么定义、DRF 算法怎么算（§2-3，9 CPU/18 GB 例算到底）；DRF 凭什么同时满足 sharing incentive / 主导份额均衡 / envy-free / Pareto efficient / strategy-proof 五性质（§4 逐性质命题-证明骨架，重推）；离散整数 GPU 怎么桥接、DRF 为什么不满足 resource monotonicity、理论怎么落到 Kueue Fair Sharing 与 namespace 隔离（§5-6） | 前置：2.2（队列配额抢占）、2.1（gang）；下游 6.3（多租户公平队列 recap 本章）、7.x（混部 QoS） | 锚点：DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011，Ghodsi/Zaharia/Hindman/Konwinski/Shenker/Stoica 六作者，无 arXiv，标 USENIX 原始出处）、Kueue Fair Sharing docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威，DRS + 无抢占环证明）、K8S ResourceQuota docs（[Kubernetes, resource-quotas](../references.md)，[C]）、Volcano docs（[Volcano, docs](../references.md)，[C]，drf/fairshare plugin）——论文定理编号与 docs 证明 2026-11-29 一手核实
+> 两个租户共享 9 CPU + 18 GB 内存：租户 A 的任务是内存密集（每任务 1 CPU + 4 GB），租户 B 是 CPU 密集（每任务 3 CPU + 1 GB）。按「资源总量平分」给各 4.5 CPU + 9 GB，公平吗？A 拿 9 GB 只能跑 2.25 个任务、B 拿 4.5 CPU 只能跑 1.5 个——两边都没吃饱，却都觉得自己亏了。多资源公平不能平分总量，要平分「主导份额」。本章回答三个问题：主导份额（dominant share）怎么定义、DRF 算法怎么算（§2-3，9 CPU/18 GB 例算到底）；DRF 凭什么同时满足 sharing incentive / 主导份额均衡 / envy-free / Pareto efficient / strategy-proof 五性质（§4 逐性质命题-证明骨架，重推）；离散整数 GPU 怎么桥接、DRF 为什么不满足 resource monotonicity、理论怎么落到 Kueue Fair Sharing 与 namespace 隔离（§5-6） | 前置：2.2（队列配额抢占）、2.1（gang）；下游 6.3（多租户公平队列取本章结论）、7.x（混部 QoS） | 锚点：DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011，Ghodsi/Zaharia/Hindman/Konwinski/Shenker/Stoica 六作者，无 arXiv，标 USENIX 原始出处）、Kueue Fair Sharing docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威，DRS + 无抢占环证明）、K8S ResourceQuota docs（[Kubernetes, resource-quotas](../references.md)，[C]）、Volcano docs（[Volcano, docs](../references.md)，[C]，drf/fairshare plugin）——论文定理编号与 docs 证明 2026-11-29 一手核实
 
-## 1. 三个问题与本章口径
+## 1. 三个问题与本章设定
 
-先回答一个更基本的问题：单资源公平已经会了（max-min fairness：最大化最小份额），为什么多资源不能直接套用？因为「份额」在多资源下没有唯一定义——A 的 CPU 份额和内存份额不一样，该按哪个算公平？DRF 的答案是：按每个用户**最大的那个资源份额**（主导份额）算，然后对主导份额做 max-min。本章把这套理论完整重推（兄弟维未交付，是 cluster 的增量），再落到平台实现与租户隔离。
+先回答一个更基本的问题：单资源公平已经会了（max-min fairness：最大化最小份额），为什么多资源不能直接套用？因为「份额」在多资源下没有唯一定义——A 的 CPU 份额和内存份额不一样，该按哪个算公平？DRF 的答案是：按每个用户**最大的那个资源份额**（主导份额）算，然后对主导份额做 max-min。本章把这套理论完整重推（兄弟维没有展开，是 cluster 维度补充的内容），再落到平台实现与租户隔离。
 
-**本章口径**（R2-2 章脊锁定）：贯穿数值例取论文 §4.1 的 **9 CPU + 18 GB RAM、两租户**（A 任务 ⟨1 CPU, 4 GB⟩、B 任务 ⟨3 CPU, 1 GB⟩）；离散 GPU 桥例取 8 GPU + 12 GB（§5）。平台版本 K8S v1.37.2 / Kueue v0.20.8 / Volcano v1.16.1，2026-11-29 核实。DRF 论文锚 NSDI 2011（无 arXiv，[B]），定理编号按论文 Appendix A（Thm 9-14）与 §6（Thm 6/7）逐字核实。
+**本章设定**。贯穿数值例取论文 §4.1 的 **9 CPU + 18 GB RAM、两租户**（A 任务 ⟨1 CPU, 4 GB⟩、B 任务 ⟨3 CPU, 1 GB⟩）；离散 GPU 桥例取 8 GPU + 12 GB（§5）。平台版本 K8S v1.37.2 / Kueue v0.20.8 / Volcano v1.16.1，2026-11-29 核实。DRF 论文锚 NSDI 2011（无 arXiv，[B]），定理编号按论文 Appendix A（Thm 9-14）与 §6（Thm 6/7）逐字核实。
 
-符号约定（cluster spec §4.3，本章局部声明）： $i, j$ = 租户/用户下标； $r$ = 资源类型下标（CPU/GPU/memory）； $a_{ir}$ = 用户 $i$ 已分到的资源 $r$ 量； $c_r$ = 资源 $r$ 的总容量； $D_i$ = 用户 $i$ 的单任务需求向量； $s_i$ = 用户 $i$ 的主导份额（dominant share，**章首局部声明**，定义见式 (1)）； $n_{\mathrm{user}}$ = 用户数（**本章局部，区别于 rank 数 $n$**， $n$ 专归 rank）； $n_{\mathrm{res}}$ = 资源类型数； $q_{\mathrm{quota}}$ = 配额（**禁裸 $q$**—— $q$ 归 inference TTFT 预算）； $u_{\mathrm{GPU}}$ = GPU 利用率。资源向量用文字（CPU/GPU/memory），不占字母。**边界声明**：DRF 是公平分配理论，本章重推其性质（cluster 增量）；平台侧只讲 drf/fairshare plugin 与 Kueue DRS 的机制接线 + namespace 隔离，不展开 K8S 基本原理（读者已会）。
+符号声明（本书符号约定 §4.3，本章局部声明）： $i, j$ = 租户/用户下标； $r$ = 资源类型下标（CPU/GPU/memory）； $a_{ir}$ = 用户 $i$ 已分到的资源 $r$ 量； $c_r$ = 资源 $r$ 的总容量； $D_i$ = 用户 $i$ 的单任务需求向量； $s_i$ = 用户 $i$ 的主导份额（dominant share，章首局部声明，定义见式 (1)）； $n_{\mathrm{user}}$ = 用户数（本章局部，区别于 rank 数 $n$； $n$ 专指 rank）； $n_{\mathrm{res}}$ = 资源类型数； $q_{\mathrm{quota}}$ = 配额（带下标以区别于裸字母 $q$： $q$ 在 inference 指 TTFT 预算）； $u_{\mathrm{GPU}}$ = GPU 利用率。资源向量用文字（CPU/GPU/memory），不占字母。**边界**：DRF 是公平分配理论，本章重推其性质（cluster 维度补充的内容）；平台侧只讲 drf/fairshare plugin 与 Kueue DRS 的机制接线 + namespace 隔离，不展开 K8S 基本原理（读者已会）。
 
 ## 2. 多资源公平的缺口与主导份额定义
 
-**单资源 max-min 一句 recap**：单资源下，max-min fairness 最大化最小用户份额，等价于 progressive filling（逐步填满）——给最穷的用户加资源直到有人饱和。多资源的困难是「份额」不唯一。
+**单资源 max-min 一句话**：单资源下，max-min fairness 最大化最小用户份额，等价于 progressive filling（逐步填满）——给最穷的用户加资源直到有人饱和。多资源的困难是「份额」不唯一。
 
 **为什么不能平分总量**（asset fairness 反例，论文 §5.1）。所谓资产公平（asset fairness），是指把不同资源按价值折算成单一资产、再平分总资产。设 1 CPU 值 2 GB（9 CPU + 18 GB 总价 36 GB 当量），A 任务 ⟨1,4⟩ 值 6、B 任务 ⟨3,1⟩ 值 7。asset fairness 解 $\max(x,y)$ s.t. $x+3y \le 9$、 $4x+y \le 18$、 $6x=7y$，得 $x \approx 2.52$、 $y \approx 2.16$。问题：B 只拿到约 2.16 个任务，其 CPU 份额 $3 \times 2.16/9 \approx 0.72$、内存份额 $2.16/18 = 0.12$——但按「平分」直觉 B 该拿一半资源。论文 §5.1 指出 asset fairness 可让某用户拿到少于 $1/n_{\mathrm{user}}$ 的总资源，**违反 sharing incentive**（用户还不如独占 $1/n_{\mathrm{user}}$ 集群）。所以平分总量/总资产都不对。
 
@@ -92,7 +92,7 @@ $$
 
 第三个约束是「均衡主导份额」（A 主导内存 $4x/18 = 2x/9$，B 主导 CPU $3y/9 = y/3$）。由 $2x/9 = y/3$ 得 $y = 2x/3$；代入 CPU 约束 $x + 3(2x/3) = 3x \le 9$ 得 $x \le 3$；代入内存约束 $4x + 2x/3 = 14x/3 \le 18$ 得 $x \le 27/7 \approx 3.86$。CPU 约束先绑定， $x = 3$、 $y = 2$，与逐步法逐数闭合。Python 重算（Fractions 精确算术）确认 $s_A = s_B = 2/3$、CPU 9/9、内存 14/18。
 
-**加权 DRF**（论文 §4.3，平台按租户权重配额的理论基础）。平等分配往往不是目标——付费多的租户该多拿。加权 DRF 给每用户一个权重向量 $w_{ij}$（用户 $i$ 在资源 $j$ 的权重），把主导份额改用**份额**（share，不是分配量）加权。记 $u_{ij} = a_{ij}/c_j$ 为用户 $i$ 占资源 $j$ 的份额，加权主导份额定义为 $`\tilde{s}_i = \max_j (u_{ij}/w_{ij})`$（论文 §4.3 原文 $s_i = \max_j \lbrace u_{i,j}/w_{i,j} \rbrace$， $u_{i,j}$ 即份额）；DRF 均衡的是 $`\tilde{s}_i`$。当用户 $i$ 各资源权重相等（ $w_{ij} = w_i$）时，$`\tilde{s}_i = s_i/w_i`$（ $s_i = \max_j u_{ij}$ 为未加权主导份额），均衡 $`\tilde{s}_i = \tilde{s}_j`$ 即 $s_i/w_i = s_j/w_j$，故**未加权主导份额之比等于权重之比** $s_i/s_j = w_i/w_j$。数值例：章脊 9 CPU/18 GB，取 $w_A = 1$、 $w_B = 2$（B 权重双倍）。A 未加权主导内存 $2x/9$、B 未加权主导 CPU $y/3$，均衡 $(2x/9)/1 = (y/3)/2$ 得 $y = 4x/3$；CPU 约束 $x + 3y = 5x \le 9$ 绑定， $x = 1.8$、 $y = 2.4$。未加权主导份额 $s_A = 0.4$、 $s_B = 0.8$，比值 $0.5 = w_A/w_B$；加权份额 $`\tilde{s}_A = \tilde{s}_B = 0.4`$（均衡）。Python 重算确认（share 口径；若误用分配量 $a_{ij}/w_{ij}$ 会得 $x=1$/ $y=8/3$，与均衡矛盾）。Kueue 的 `fairSharing.weight`、Volcano queue 的 weight 正是这套加权主导份额的平台旋钮（§6）。
+**加权 DRF**（论文 §4.3，平台按租户权重配额的理论基础）。平等分配往往不是目标——付费多的租户该多拿。加权 DRF 给每用户一个权重向量 $w_{ij}$（用户 $i$ 在资源 $j$ 的权重），把主导份额改用**份额**（share，不是分配量）加权。记 $u_{ij} = a_{ij}/c_j$ 为用户 $i$ 占资源 $j$ 的份额，加权主导份额定义为 $`\tilde{s}_i = \max_j (u_{ij}/w_{ij})`$（论文 §4.3 原文 $s_i = \max_j \lbrace u_{i,j}/w_{i,j} \rbrace$， $u_{i,j}$ 即份额）；DRF 均衡的是 $`\tilde{s}_i`$。当用户 $i$ 各资源权重相等（ $w_{ij} = w_i$）时，$`\tilde{s}_i = s_i/w_i`$（ $s_i = \max_j u_{ij}$ 为未加权主导份额），均衡 $`\tilde{s}_i = \tilde{s}_j`$ 即 $s_i/w_i = s_j/w_j$，故**未加权主导份额之比等于权重之比** $s_i/s_j = w_i/w_j$。数值例：本章算例 9 CPU/18 GB，取 $w_A = 1$、 $w_B = 2$（B 权重双倍）。A 未加权主导内存 $2x/9$、B 未加权主导 CPU $y/3$，均衡 $(2x/9)/1 = (y/3)/2$ 得 $y = 4x/3$；CPU 约束 $x + 3y = 5x \le 9$ 绑定， $x = 1.8$、 $y = 2.4$。未加权主导份额 $s_A = 0.4$、 $s_B = 0.8$，比值 $0.5 = w_A/w_B$；加权份额 $`\tilde{s}_A = \tilde{s}_B = 0.4`$（均衡）。Python 重算确认（按份额加权；若误用分配量 $a_{ij}/w_{ij}$ 会得 $x=1$/ $y=8/3$，与均衡矛盾）。Kueue 的 `fairSharing.weight`、Volcano queue 的 weight 正是这套加权主导份额的平台旋钮（§6）。
 
 ## 4. 五性质重推：命题-证明骨架
 
@@ -110,7 +110,7 @@ DRF 凭什么让租户如实申报需求、又觉得公平、还不浪费资源�
 
 **证明**（路线：同速率增长 + 首饱和即全停，两步）。其一，progressive filling 让所有用户主导份额同速率增长，直到某资源 $k$ 饱和。其二，strictly positive demands 下每用户都正需求 $k$， $k$ 饱和后没有任何用户能再分到 $k$，故全体同时冻结。同速率、同时起步、同时停 → 终态份额全相等。证毕。
 
-> **口径注**（条件不可省）：「strictly positive demands」是 Thm 13 的硬前提。触发条件：某用户对饱和资源需求为 0；现象：该用户不受该资源饱和约束、可继续涨份额，均衡破坏。反例（**三用户**，9 CPU/18 GB，Python Fractions 重算）：A⟨1 CPU, 4 GB⟩、B⟨3 CPU, 0 GB⟩、C⟨0 CPU, 1 GB⟩。progressive filling 下**内存先饱和**：三用户主导份额同涨到 1/2 时内存用尽 18/18（A 用 9 GB、C 用 9 GB），CPU 仅用 27/4。B 对内存需求为 0，不受内存饱和约束，继续独占剩余 9/4 CPU，主导份额（CPU）从 1/2 涨到 (27/4)/9 = 3/4；A、C 冻结在 1/2。于是 $s_B = 3/4 > s_A = s_C = 1/2$，均衡破坏。**为什么必须三用户**：两用户 A⟨1,4⟩/B⟨3,0⟩ 时 CPU 先饱和（s_A=s_B=2/3、内存仅 12/18），B 正需求 CPU 故同样冻结，均衡仍成立；须引入零 CPU 需求的 C 先把内存耗尽，才暴露零需求用户续涨。所以均衡只在严格正需求下成立；论文 Thm 14（population monotonicity）同样要这个条件。
+> **注意**（条件不可省）：「strictly positive demands」是 Thm 13 的硬前提。触发条件：某用户对饱和资源需求为 0；现象：该用户不受该资源饱和约束、可继续涨份额，均衡破坏。反例（**三用户**，9 CPU/18 GB，Python Fractions 重算）：A⟨1 CPU, 4 GB⟩、B⟨3 CPU, 0 GB⟩、C⟨0 CPU, 1 GB⟩。progressive filling 下**内存先饱和**：三用户主导份额同涨到 1/2 时内存用尽 18/18（A 用 9 GB、C 用 9 GB），CPU 仅用 27/4。B 对内存需求为 0，不受内存饱和约束，继续独占剩余 9/4 CPU，主导份额（CPU）从 1/2 涨到 (27/4)/9 = 3/4；A、C 冻结在 1/2。于是 $s_B = 3/4 > s_A = s_C = 1/2$，均衡破坏。**为什么必须三用户**：两用户 A⟨1,4⟩/B⟨3,0⟩ 时 CPU 先饱和（s_A=s_B=2/3、内存仅 12/18），B 正需求 CPU 故同样冻结，均衡仍成立；须引入零 CPU 需求的 C 先把内存耗尽，才暴露零需求用户续涨。所以均衡只在严格正需求下成立；论文 Thm 14（population monotonicity）同样要这个条件。
 
 **命题 3**（envy-free，论文 Thm 11）：DRF 下没有用户偏好别人的分配—— $i$ 不嫉妒 $j$。
 
@@ -126,7 +126,9 @@ DRF 凭什么让租户如实申报需求、又觉得公平、还不浪费资源�
 
 五性质合起来：sharing incentive 保证「共享不吃亏」、strategy-proof 保证「谎报无益」、envy-free 保证「不羡慕别人」、Pareto 保证「不浪费」、均衡保证「主导份额拉平」。论文 Table 2 对照：asset fairness 缺 sharing incentive/bottleneck/resource monotonicity，CEEI（竞争性均衡）缺 strategy-proof/population monotonicity，**只有 DRF 满足全部四必需性质**。
 
-这四性质不是数学装饰，每条对应一个多租户平台的真实故障模式。**sharing incentive 是性能隔离的下界**：它保证租户共享集群至少不差于独占 $1/n_{\mathrm{user}}$ 分区，否则租户会要求物理分池——论文 §1 引的生产观察是，缺乏 sharing incentive 的调度器让用户拿到的份额低于独占分区，用户宁可圈一块专属机器，集群利用率反而下降。**strategy-proof 堵的是需求谎报**：调度器按用户申报的需求向量分配，若谎报能多拿，用户就会虚报（例如把内存需求报大以挤占内存主导份额），真实负载反而被饿死；DRF 让谎报无益，用户的最优策略是如实申报。**envy-free 是租户间的横向公平感**：没有租户觉得「别人的分配比我的好」，减少配额申诉。**Pareto 保证不浪费**：在满足前三条的前提下把资源用到不能再帕累托改进。四者合起来，DRF 用「主导份额」这一个标量同时回答了「分多少公平」「谎报有没有用」「会不会浪费」三个平台问题。
+这四性质不是数学装饰，每条对应一个多租户平台的真实故障模式。**sharing incentive 是性能隔离的下界**：它保证租户共享集群至少不差于独占 $1/n_{\mathrm{user}}$ 分区，否则租户会要求物理分池——论文 §1 引的生产观察是，缺乏 sharing incentive 的调度器让用户拿到的份额低于独占分区，用户宁可圈一块专属机器，集群利用率反而下降。**strategy-proof 堵的是需求谎报**：调度器按用户申报的需求向量分配，若谎报能多拿，用户就会虚报（例如把内存需求报大以挤占内存主导份额），真实负载反而被饿死；DRF 让谎报无益，用户的最优策略是如实申报。
+
+**envy-free 是租户间的横向公平感**：没有租户觉得「别人的分配比我的好」，减少配额申诉。**Pareto 保证不浪费**：在满足前三条的前提下把资源用到不能再帕累托改进。四者合起来，DRF 用「主导份额」这一个标量同时回答了「分多少公平」「谎报有没有用」「会不会浪费」三个平台问题。
 
 ## 5. 条件注与边界：离散 GPU 桥与 resource monotonicity
 
@@ -134,7 +136,7 @@ DRF 凭什么让租户如实申报需求、又觉得公平、还不浪费资源�
 
 **命题 6**（离散桥，论文 Thm 7）：离散场景下存在一种分配，使任意用户的分配与连续 DRF 理想分配之差不超过一个 max-task。
 
-**证明**（路线：逐机器 progressive filling + 余量不足 max-task 即换机，要点）。按机器逐台填：只要当前机器余量 $\ge$ max-task，就给主导份额最小的用户分任务；余量不足 max-task 时换下一台。终态下任何用户与连续理想的偏差被「最后一台机器的余量」界住，而余量 $<$ max-task，故偏差 $\le$ 一个 max-task（主导资源口径）。证毕。
+**证明**（路线：逐机器 progressive filling + 余量不足 max-task 即换机，要点）。按机器逐台填：只要当前机器余量 $\ge$ max-task，就给主导份额最小的用户分任务；余量不足 max-task 时换下一台。终态下任何用户与连续理想的偏差被「最后一台机器的余量」界住，而余量 $<$ max-task，故偏差 $\le$ 一个 max-task（按主导资源算）。证毕。
 
 **GPU 桥数值例**（8 GPU + 12 GB，A 任务 ⟨1 GPU, 4 GB⟩、B 任务 ⟨1 GPU, 1 GB⟩，max-task 的 GPU 分量 = 1）。连续 DRF：A 每任务主导份额 $\max(1/8, 4/12) = 1/3$（内存主导）、B $\max(1/8, 1/12) = 1/8$（GPU 主导）；同速率填充得 A 1.8 任务、B 4.8 任务（各主导份额 0.6，内存绑定）。离散 DRF（逐步，B 先）：B,A,B,B,A,B → A 2 任务（2 GPU）、B 4 任务（4 GPU）。GPU 偏差：A $|2 - 1.8| = 0.2$、B $|4 - 4.8| = 0.8$，**都 $\le 1$ 个 max-task（= 1 GPU）**。这就是「整数 GPU 的公平损失有界」：每租户离散分配与理想差不超过一个最大任务，GPU 维度即 $\le 1$ GPU（当每任务 $\le 1$ GPU）。Python 重算确认。
 
@@ -144,7 +146,7 @@ DRF 凭什么让租户如实申报需求、又觉得公平、还不浪费资源�
 
 **证明**（路线：构造对称需求反例，论文 §6.1.3）。两用户 A、B 需求 ⟨2,1⟩ 与 ⟨1,2⟩，两资源等量。sharing incentive 要求 A 拿资源 1 至少一半、B 拿资源 2 至少一半；Pareto 要求至少一人多拿。不失一般性设 A 多拿资源 1（ $>1/2$）。现把资源 2 总量翻 4 倍：B 不再保证拿到资源 2 的一半，唯一满足 sharing incentive 的可行分配是两人各拿资源 1 的一半——这要减少 A 的资源 1 份额，违反 resource monotonicity。证毕。
 
-DRF 满足 sharing incentive + Pareto（命题 1/4），故由命题 7 必不满足 resource monotonicity。**连续反例算到底**（章脊例改内存）：9 CPU + 18 GB 时 DRF 给 A 3 任务、B 2 任务；把内存翻倍到 36 GB（CPU 仍 9），连续 DRF 重算：A 每任务主导份额 $\max(1/9, 4/36) = 1/9$、B $1/3$，均衡 $x/9 = y/3$ 即 $x = 3y$，CPU 约束 $x + 3y = 6y \le 9$ 得 $y = 1.5$、 $x = 4.5$。**B 从 2 任务降到 1.5 任务**——内存增加了，B 反而少拿。这不是 bug，是 sharing incentive 与 Pareto 的必然代价（命题 7）。论文据此把 resource monotonicity 列为「nice-to-have」而非必需，DRF 主动放弃它。
+DRF 满足 sharing incentive + Pareto（命题 1/4），故由命题 7 必不满足 resource monotonicity。**连续反例算到底**（本章算例改内存）：9 CPU + 18 GB 时 DRF 给 A 3 任务、B 2 任务；把内存翻倍到 36 GB（CPU 仍 9），连续 DRF 重算：A 每任务主导份额 $\max(1/9, 4/36) = 1/9$、B $1/3$，均衡 $x/9 = y/3$ 即 $x = 3y$，CPU 约束 $x + 3y = 6y \le 9$ 得 $y = 1.5$、 $x = 4.5$。**B 从 2 任务降到 1.5 任务**——内存增加了，B 反而少拿。这不是 bug，是 sharing incentive 与 Pareto 的必然代价（命题 7）。论文据此把 resource monotonicity 列为「nice-to-have」而非必需，DRF 主动放弃它。
 
 > **坑**（把 DRF 当「加资源人人受益」）：触发条件：扩容某资源后指望所有租户份额单调涨；现象：CPU 密集租户在内存扩容后主导份额反降（上例 B 2→1.5）。规避：扩容决策别用 resource monotonicity 做承诺；DRF 保证的是 sharing incentive/strategy-proof/envy-free/Pareto，不含资源单调。population monotonicity（用户离开时其余人不减，Thm 14）则在严格正需求下成立，与 resource monotonicity 是两条不同性质，勿混。
 
@@ -194,9 +196,20 @@ ResourceQuota 的 `requests.nvidia.com/gpu` 把 extended resource（1.1）纳入
 
 **Kueue Admission Fair Sharing**（[Kueue, docs](../references.md)，[C]，beta v0.15）补另一维：Preemption based Fair Sharing 按「当前」DRS 排序，Admission Fair Sharing 按 LocalQueue 的「历史」资源用量排序——历史用得少的队列优先 admission。这与 Volcano fairshare 的历史衰减同思路（§6 上文），都是把 DRF 的瞬时公平扩展成时间积分公平，防止「先到先占、长期霸占」。
 
-**租户隔离边界**（机制层，沙箱展开归 P9）。配额隔离只管「资源量」，不管「干扰」与「安全」。完整租户边界还要：NetworkPolicy 限租户间网络流量（默认 deny + 白名单）；节点亲和/反亲和 + taint/toleration 把租户绑到专属节点池（硬隔离，防 noisy-neighbor）；运行时隔离（gVisor/Kata/Firecracker 沙箱）防容器逃逸——这些归 P9（9.1 隔离机制 / 9.2 编排）。本章只点出边界：**DRF 公平分配 ≠ 租户隔离**；公平解决「分多少」，隔离解决「互相看不见、干扰不到、逃不出」。
+**租户隔离边界**（机制层，沙箱展开归 9.1）。配额隔离只管「资源量」，不管「干扰」与「安全」。完整租户边界还要：NetworkPolicy 限租户间网络流量（默认 deny + 白名单）；节点亲和/反亲和 + taint/toleration 把租户绑到专属节点池（硬隔离，防 noisy-neighbor）；运行时隔离（gVisor/Kata/Firecracker 沙箱）防容器逃逸——这些归 9.1（隔离机制）/ 9.2（编排）。本章只点出边界：**DRF 公平分配 ≠ 租户隔离**；公平解决「分多少」，隔离解决「互相看不见、干扰不到、逃不出」。
 
-逐层拆开看：NetworkPolicy 是 namespace 级的网络微分段，默认 deny-all 再按 label selector 开白名单，使租户 A 的 Pod 默认连不到租户 B 的 Pod——这是「互相看不见」的网络侧。节点亲和（nodeAffinity）+ taint/toleration 把租户绑到专属节点池：给节点打 `tenant=a` label 与 taint，租户 A 的 Pod 带对应 toleration 与 nodeAffinity，调度器只把它放专属节点——这是「干扰不到」的物理侧（代价是碎片与利用率下降，与 2.3 拓扑紧凑同理）。运行时沙箱（gVisor 拦截 syscall / Kata·Firecracker 起 microVM）缩容器逃逸面——这是「逃不出」的安全侧，机制与开销账归 9.1。三层各管一段，DRF 都不覆盖：一个 DRF 份额公平的集群，若没有 NetworkPolicy，租户间仍可互访；若没有节点隔离，仍可互相干扰。混部场景的干扰隔离（QoS/LLC/MBW）归 7.2。
+逐层拆开看：NetworkPolicy 是 namespace 级的网络微分段，默认 deny-all 再按 label selector 开白名单，使租户 A 的 Pod 默认连不到租户 B 的 Pod——这是「互相看不见」的网络侧。节点亲和（nodeAffinity）+ taint/toleration 把租户绑到专属节点池：给节点打 `tenant=a` label 与 taint，租户 A 的 Pod 带对应 toleration 与 nodeAffinity，调度器只把它放专属节点——这是「干扰不到」的物理侧（代价是碎片与利用率下降，与 2.3 拓扑紧凑同理）。运行时沙箱（gVisor 拦截 syscall / Kata·Firecracker 起 microVM）缩容器逃逸面——这是「逃不出」的安全侧，机制与开销计算归 9.1。三层各管一段，DRF 都不覆盖：一个 DRF 份额公平的集群，若没有 NetworkPolicy，租户间仍可互访；若没有节点隔离，仍可互相干扰。混部场景的干扰隔离（QoS/LLC/MBW）归 7.2。
+
+想深入的方向见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| 队列配额与 cohort 借用 | 2.2 |
+| gang 原子准入 | 2.1 |
+| 多租户公平队列治理 | 6.3 |
+| 混部干扰隔离 QoS/LLC/MBW | 7.2 |
+| 沙箱隔离机制与编排 | 9.1 / 9.2 |
+| 拓扑紧凑与碎片 | 2.3 |
 
 ## 总结
 
@@ -210,7 +223,7 @@ ResourceQuota 的 `requests.nvidia.com/gpu` 把 extended resource（1.1）纳入
 | 离散 GPU 桥：偏差 $\le 1$ max-task；8 GPU/12 GB 例离散 2/4 vs 连续 1.8/4.8，dev 0.2/0.8 $\le 1$ | 命题 6（Thm 7） | §5、练习 3 |
 | DRF 不满足 resource monotonicity（Thm 6 不可能性）；内存 18→36 使 B 2→1.5 任务 | 命题 7（Thm 6） | §5、练习 3 |
 | Volcano drf（瞬时）+ fairshare（历史衰减 240 min）；Kueue DRS 无抢占环（引理 1/2 矛盾） | §6 | §6 |
-| 配额层级 namespace ResourceQuota → ClusterQueue → DRF；公平 ≠ 隔离（NetworkPolicy/节点亲和/沙箱→P9） | §6 | §6、2.2 |
+| 配额层级 namespace ResourceQuota → ClusterQueue → DRF；公平 ≠ 隔离（NetworkPolicy/节点亲和/沙箱→9.1） | §6 | §6、2.2 |
 
 ## 练习
 
@@ -225,4 +238,4 @@ ResourceQuota 的 `requests.nvidia.com/gpu` 把 extended resource（1.1）纳入
 - [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——Fair Sharing DRS（fairSharing.weight/weightedShare）、Preemption based Fair Sharing stable v0.7、「两 workload 不互相抢占」证明（引理 1/2 + 链推论 + 层级局限）（§6）
 - [Kubernetes, resource-quotas](../references.md)：K8S ResourceQuota docs（key: k8s-resource-quotas），[C] 官方规格披露·一手权威，2026-11-29 核实——namespace 级配额、PriorityClass scope 限高优 Pod、LimitRange 默认/上限、配额层级（§6）
 - [Volcano, docs](../references.md)：Volcano 官方 docs（key: volcano-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——drf plugin 主导份额排序、fairshare plugin 历史用量衰减（半衰期 240 min、不抢占运行中）（§6）
-- 2.2 / 2.1 / 6.3 / 7.2 / 9.1（纯文字指引，不挂链接）：队列配额 cohort 借用（2.2）、gang 原子准入（2.1）、多租户公平队列 recap DRF（6.3）、混部干扰隔离 QoS/LLC/MBW（7.2）、沙箱隔离机制（9.1）——本章只点边界不展开
+- 2.2 / 2.1 / 6.3 / 7.2 / 9.1（纯文字指引，不挂链接）：队列配额 cohort 借用（2.2）、gang 原子准入（2.1）、多租户公平队列取 DRF 结论（6.3）、混部干扰隔离 QoS/LLC/MBW（7.2）、沙箱隔离机制（9.1）——本章只点边界不展开
