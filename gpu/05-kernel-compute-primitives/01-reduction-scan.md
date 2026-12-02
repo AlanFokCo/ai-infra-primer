@@ -1,8 +1,8 @@
 # 5.1 Reduction 与 Scan（Reduction and Scan）
 
-> 1677 万个 fp32 数求和，HBM 只读一遍的下界是 20.02 μs——reduction tree 每元素恰读一次，达到 $\Omega(n_{\mathrm{el}})$ 下界；warp shuffle 把块内 shared 流量从 4084 B 压到 64 B（63.8 倍），bank conflict 随之归零；Blelloch scan 用 2 倍 work 换 $O(\log n_{\mathrm{el}})$ depth，up-sweep/down-sweep 各 $n_{\mathrm{el}}-1$ 次加法。本章交付 reduction 带宽最优性下界（命题 1）与 work/depth 计算（命题 2）、warp shuffle 免 shared 的流量与冲突计算（命题 3）、block/grid 归约三方案与确定性、Blelloch scan work $O(n_{\mathrm{el}})$/depth $O(\log n_{\mathrm{el}})$ 证明（命题 4）与正确性不变式（命题 5）、scan 应用（compaction/radix sort/varlen 前缀）与片上搬运量 | 前置：3.1（thread/warp/block/grid 层级、cooperative groups 共驻留、Volta 独立 PC 坑）、3.2（fence/atomic/last-block 模式、atomic 非确定性命题 2、fp32 非结合）、4.1（coalescing）、4.2（bank conflict 判定）、2.4（带宽库存与 roofline 入口）、2.2（延迟表）；下游 5.3（softmax/norm 的 reduction 映射）、6.3（FA warp 内 quad 归约）、6.4（split-KV combine）、8.1/8.2（多 GPU 归约消息量，另一类计算） | 锚点：Blelloch 1990（[Blelloch, 1990](../references.md)，CMU-CS-90-190，[B] 老经典无 arXiv）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples reduction/shfl_scan/scan/threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、CUB/cccl（[NVIDIA, CUB](../references.md)，教学参照 + 官方实现）、Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 1677 万个 fp32 数求和，HBM 只读一遍的下界是 20.02 μs——reduction tree 每元素恰读一次，达到 $\Omega(n_{\mathrm{el}})$ 下界；warp shuffle 把块内 shared 流量从 4084 B 压到 64 B（63.8 倍），bank conflict 随之归零；Blelloch scan 用 2 倍 work 换 $O(\log n_{\mathrm{el}})$ depth，up-sweep/down-sweep 各 $n_{\mathrm{el}}-1$ 次加法。本章给出 reduction 带宽最优性下界（命题 1）与 work/depth 计算（命题 2）、warp shuffle 免 shared 的流量与冲突计算（命题 3）、block/grid 归约三方案与确定性、Blelloch scan work $O(n_{\mathrm{el}})$/depth $O(\log n_{\mathrm{el}})$ 证明（命题 4）与正确性不变式（命题 5）、scan 应用（compaction/radix sort/varlen 前缀）与片上搬运量 | 前置：3.1（thread/warp/block/grid 层级、cooperative groups 共驻留、Volta 独立 PC 坑）、3.2（fence/atomic/last-block 模式、atomic 非确定性命题 2、fp32 非结合）、4.1（coalescing）、4.2（bank conflict 判定）、2.4（带宽库存与 roofline 入口）、2.2（延迟表）；下游 5.3（softmax/norm 的 reduction 映射）、6.3（FA warp 内 quad 归约）、6.4（split-KV combine）、8.1/8.2（多 GPU 归约消息量，另一类计算） | 锚点：Blelloch 1990（[Blelloch, 1990](../references.md)，CMU-CS-90-190，[B] 老经典无 arXiv）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples reduction/shfl_scan/scan/threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、CUB/cccl（[NVIDIA, CUB](../references.md)，教学参照 + 官方实现）、Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
-## 1. 20.02 μs 的下界：三个问题与本章基准
+## 1. 20.02 μs 的下界：本章用什么平台与规模
 
 1677 万个 fp32 数求和，最快能多快？答案不由加法器数量决定，而由搬运决定：每个数至少要从 HBM 读一次， $16777216 \times 4 = 67.11$ MB，除以 3352 GB/s 得 20.02 μs——任何算法都绕不过这个数。就像清点一仓库货物，瓶颈不在数数的速度，而在把每件货搬到清点台的速度。本章讲三件事：
 
@@ -10,9 +10,9 @@
 2. warp 内归约怎么做到完全不碰 shared，块级和 grid 级又各走哪条路（§3–§4）。
 3. scan 比 reduction 难在哪，Blelloch 怎么用两趟 sweep 同时拿 $O(n_{\mathrm{el}})$ work 与 $O(\log n_{\mathrm{el}})$ depth（§5）。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0，fp32 元素**（ $\mathrm{bytes} = 4$）；running example 为 $n_{\mathrm{el}} = 2^{24} = 16777216$ 个元素的求和与扫描（规模按 3.1 的 1677 万元素向量，该章记 $n_{\mathrm{vec}}$，本章归约/扫描记 $n_{\mathrm{el}}$）， $\mathrm{BW} = 3352$ GB/s（2.4 已介绍，datasheet 值）。block 配置 256 threads（ $w_b = 8$ warps），grid-stride 每线程 64 元素， $n_{\mathrm{blk}} = 1024$ blocks；§5 的 8 元素走读是教学最小例，换规模的原因：展示 up/down-sweep 的逐层数组状态。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.4 同约定）。
+**本章基准**：平台取 **H100 SXM，Compute Capability 9.0，fp32 元素**（ $\mathrm{bytes} = 4$）；贯穿例子是 $n_{\mathrm{el}} = 2^{24} = 16777216$ 个元素的求和与扫描（规模按 3.1 的 1677 万元素向量，该章记 $n_{\mathrm{vec}}$，本章归约/扫描记 $n_{\mathrm{el}}$）， $\mathrm{BW} = 3352$ GB/s（2.4 已介绍，datasheet 值）。block 配置 256 threads（ $w_b = 8$ warps），grid-stride 每线程 64 元素， $n_{\mathrm{blk}} = 1024$ blocks；§5 的 8 元素走读是教学最小例，换规模的原因：展示 up/down-sweep 的逐层数组状态。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.4 同约定）。
 
-符号声明（本书符号约定 §4.3）：**本章 $n_{\mathrm{el}}$ = 归约/扫描元素数**（ $n$ 专归集合通信 rank 数，不被元素数占用，8.x 章首声明）； $n_{\mathrm{blk}}$ = grid 的 block 数； $w_b$ = warps/block（1.2 已介绍）； $W$ = work（运算次数）、 $D$ = depth（最长依赖链步数）——本章局部符号； $\mathrm{bytes}$ = 每元素字节（fp32 取 4，bytes 不占字母， $B$ 专归 batch）； $\ell$ = warp 内 lane 编号（0..31）； $x_i$ = 输入元素、 $y_i$ = exclusive scan 输出、 $p_i$ = compaction 谓词； $d$ = sweep 层号（§5 局部）； $u_{\mathrm{fp32}} = 2^{-24}$ = fp32 单位舍入（§4 局部，别于 2.4 利用率 $u$）； $K$ = GEMM 归约维、 $MN$ = GEMM 输出元素数（仅 §1 关系段局部借用，GEMM 问题维符号见 5.2 章首声明）。B/KB/MB 是单位符号豁免。
+符号声明（本书符号约定 §4.3）：**本章 $n_{\mathrm{el}}$ = 归约/扫描元素数**（ $n$ 专归集合通信 rank 数，不被元素数占用，8.x 章首声明）； $n_{\mathrm{blk}}$ = grid 的 block 数； $w_b$ = warps/block（1.2 已介绍）； $W$ = work（运算次数）、 $D$ = depth（最长依赖链步数）——本章局部符号； $\mathrm{bytes}$ = 每元素字节（fp32 取 4；用单词 bytes 记，字母 $B$ 专归 batch）； $\ell$ = warp 内 lane 编号（0..31）； $x_i$ = 输入元素、 $y_i$ = exclusive scan 输出、 $p_i$ = compaction 谓词； $d$ = sweep 层号（§5 局部）； $u_{\mathrm{fp32}} = 2^{-24}$ = fp32 单位舍入（§4 局部，别于 2.4 利用率 $u$）； $K$ = GEMM 归约维、 $MN$ = GEMM 输出元素数（仅 §1 关系段局部借用，GEMM 问题维符号见 5.2 章首声明）。B/KB/MB 是单位符号，不参与上面的字母分配。
 
 与 GEMM 的关系先说一句：GEMM 的 $K$ 维本质是归约——每个输出元素是一条长 $K$ 的内积，wgmma 在 k 方向上的累加就是硬件实现的归约（1.3 已介绍）；差别在 GEMM 的归约是「每输出元素私有」的（ $MN$ 条独立内积，并行性来自输出维），本章归约是「全局共享」的（并行性来自树结构）。5.2 的 CUTLASS 走读会回到前者，本章的 work/depth 与片上流量计算是它的原语侧基础。
 
@@ -119,7 +119,7 @@ __device__ float block_reduce_sum(float v) {
 
 ## 4. block 与 grid 归约：层级、确定性与三方案
 
-block 的和要汇成 grid 的和，但 block 之间没有 shared、没有 block 级 barrier（3.1 已介绍：block 驻留单 SM，跨 SM 两者都失去物理载体），所以 grid 归约必须走 global 内存 + 显式同步。三条路：atomic 单趟、two-pass 双 kernel、cooperative groups 单 kernel grid sync；另有 3.2 已交付的 last-block 变体。所有方案共有的一条前提：**确定性**。fp32 加法非结合（3.2 §5 已介绍： $10^{8}$ 量级 ulp 为 8，加数 1 可被整个吞掉；顺序累加 1 到 $2^{24} = 16777216$ 后停滞——本章 $n_{\mathrm{el}}$ 恰在这个临界规模），求和顺序不同则舍入不同、比特级结果不同。
+block 的和要汇成 grid 的和，但 block 之间没有 shared、没有 block 级 barrier（3.1 已介绍：block 驻留单 SM，跨 SM 两者都失去物理载体），所以 grid 归约必须走 global 内存 + 显式同步。三条路：atomic 单趟、two-pass 双 kernel、cooperative groups 单 kernel grid sync；另有 3.2 介绍过的 last-block 变体。所有方案共有的一条前提：**确定性**。fp32 加法非结合（3.2 §5 已介绍： $10^{8}$ 量级 ulp 为 8，加数 1 可被整个吞掉；顺序累加 1 到 $2^{24} = 16777216$ 后停滞——本章 $n_{\mathrm{el}}$ 恰在这个临界规模），求和顺序不同则舍入不同、比特级结果不同。
 
 **atomic 单趟**：每 block 把 partial `atomicAdd` 到同一 global 地址。 $n_{\mathrm{blk}} = 1024$ 次同址 RMW 在 L2 串行化（3.2 同址 atomic 已介绍），且完成顺序官方未定义——**结果比特级不可复现**（3.2 命题 2，不重证）。流量侧 partial 不经 HBM 数组（L2 内 RMW），但串行化把 1024 次更新排成一条队。适用：只要数值容差、不要比特复现的场景（梯度累加类）；要确定性则排除。
 
@@ -127,7 +127,7 @@ block 的和要汇成 grid 的和，但 block 之间没有 shared、没有 block
 
 **cooperative groups 单 kernel**：`this_grid().sync()` 把两阶段并进一个 kernel（3.1 §6 已介绍），前提是 grid 共驻留——本章配置核验：1024 blocks 对 $132 \times 32 = 4224$ block slots、8192 warps 对 $132 \times 64 = 8448$ warp slots，每 SM 约 8 blocks × 8 warps = 64 warps 恰满 warp slots，register/shared 宽松，`cudaLaunchCooperativeKernel` 可发射。grid sync 后由 block 0 归约 partial（或各 block 冗余归约换取广播）。确定、单 kernel，代价是共驻留约束限制 grid 规模。
 
-**last-block 变体**（3.2 §3 已交付，不重推）：每 block 写 partial 后 `__threadfence()` + `atomicInc` 取票，末票 block 归约全部 partial——单 kernel、无共驻留要求；计数虽经 atomic，末 block 按固定索引序读 partial，结果仍确定。官方教学例 cuda-samples `cpp/2_Concepts_and_Techniques/threadFenceReduction`（[NVIDIA, cuda-samples](../references.md)，教学参照）。fence 只管 ordering、可见性须配对的原语边界见 3.2 命题 1。
+**last-block 变体**（3.2 §3 已给出，不重推）：每 block 写 partial 后 `__threadfence()` + `atomicInc` 取票，末票 block 归约全部 partial——单 kernel、无共驻留要求；计数虽经 atomic，末 block 按固定索引序读 partial，结果仍确定。官方教学例 cuda-samples `cpp/2_Concepts_and_Techniques/threadFenceReduction`（[NVIDIA, cuda-samples](../references.md)，教学参照）。fence 只管 ordering、可见性须配对的原语边界见 3.2 命题 1。
 
 | 方案 | kernel 数 | 额外 HBM 流量 | 确定性 | 约束 |
 | --- | --- | --- | --- | --- |
@@ -236,9 +236,15 @@ scan 的前缀地址语义撑起了三类结构。
 
 ## 7. 边界：本章不做什么
 
-下界与两原语交付完，剩下的各有专章。本章交付读下界与达界（命题 1 + §2）、work/depth（命题 2）、shuffle 流量与冲突计算（命题 3 + §3）、grid 三方案与确定性/精度计算（§4）、Blelloch work/depth 与正确性（命题 4/5 + §5）、应用与片上搬运量（§6）。softmax/norm 的 reduction 映射与 two-pass/online 访存计算归 5.3；FA 的 warp 内 quad 归约（FA2 softmax 行归约）与 split-KV combine 的 reduction kernel 走读归 6.3/6.4；算子融合的带宽节省计算归 5.4；多 GPU 归约消息量与下界证明归 8.1/8.2；CUB/CCCL 模块走读不作（教学参照指针）；实测 drill-down 归 11.2。代码 scope：机制片段级（§3/§5 教学 kernel），不做模块走读。
+下界与两原语讲完，剩下的各有专章。本章给出读下界与达界（命题 1 + §2）、work/depth（命题 2）、shuffle 流量与冲突计算（命题 3 + §3）、grid 三方案与确定性/精度计算（§4）、Blelloch work/depth 与正确性（命题 4/5 + §5）、应用与片上搬运量（§6）。CUB/CCCL 模块走读不作（教学参照指针）；代码 scope：机制片段级（§3/§5 教学 kernel），不做模块走读。其余内容的去处见下表：
 
-本章交付清单（下游回顾接口）：命题 1/2（§2）、命题 3 + warp/block 教学 kernel（§3）、grid 三方案表与确定性设定（§4）、命题 4/5 + scan 教学 kernel（§5）、片上搬运量表（§6）。5.3 回顾命题 3 与 §3 kernel 作 softmax/norm 的 warp/block 归约原型；6.4 回顾 §4 grid 归约结构作 split-KV combine 的机制侧；8.2 回顾命题 1 的下界方法作 rank 侧带宽最优性证明的原型。
+| 想深入的方向 | 章节 |
+| --- | --- |
+| softmax/norm 的 reduction 映射与访存计算（用本章命题 3 与 §3 kernel 作归约原型） | 5.3 |
+| FA warp 内 quad 归约（FA2 softmax 行归约）、split-KV combine（用本章 §4 grid 归约结构） | 6.3/6.4 |
+| 算子融合的带宽节省计算 | 5.4 |
+| 多 GPU 归约消息量与带宽最优性下界证明（用本章命题 1 的下界方法） | 8.1/8.2 |
+| 实测 drill-down | 11.2 |
 
 ## 总结
 
@@ -267,8 +273,8 @@ scan 的前缀地址语义撑起了三类结构。
 ## 参考
 
 - [Blelloch, 1990](../references.md)：Prefix Sums and Their Applications（key: blelloch-scan），CMU-CS-90-190，[B] 老经典无 arXiv，2026-11-25——up-sweep/down-sweep 两趟结构、work $O(n_{\mathrm{el}})$/depth $O(\log n_{\mathrm{el}})$（命题 4/5 的公式源头；报告页 cs.cmu.edu/~scandal/papers/CMU-CS-90-190.html + Ble93.pdf）
-- [NVIDIA, CUDA Programming Guide](../references.md)：CUDA C++ Programming Guide 13.5（key: cuda-programming-guide），[C] 官方规格披露·一手权威，2026-11-25——Warp Shuffle Functions 节（05-appendices/cpp-language-extensions.html）：「Warp shuffle functions exchange a value between non-exited threads within a warp without the use of shared memory.」逐字 + __shfl_down_sync 源 lane 加 delta、「will not wrap around the value of width and so the upper delta lanes will effectively remain unchanged」逐字 + __shfl_xor_sync「butterfly addressing pattern, which is used in tree reduction and broadcast」逐字 + 「If the target thread is inactive, the retrieved value is undefined」逐字 + 「These intrinsics do not imply a memory barrier.」逐字；cooperative groups grid.sync 共驻留（3.1 回顾源）；atomic relaxed 序与同址串行（3.2 回顾源）
-- [NVIDIA, PTX ISA](../references.md)：NVIDIA PTX ISA 9.5（key: ptx-isa），[C] 官方规格披露·一手权威，2026-11-25——shfl.sync（warp shuffle 指令 backing）；redux.sync（PTX 7.0 sm_80+，「performs a reduction operation .op of the 32 bit source register src across all non-exited threads in the membermask」逐字 + .add/.min/.max 仅 .u32/.s32 + .f32 仅 min/max（PTX 8.6））；atom 语义（3.2 回顾源）
+- [NVIDIA, CUDA Programming Guide](../references.md)：CUDA C++ Programming Guide 13.5（key: cuda-programming-guide），[C] 官方规格披露·一手权威，2026-11-25——Warp Shuffle Functions 节（05-appendices/cpp-language-extensions.html）：「Warp shuffle functions exchange a value between non-exited threads within a warp without the use of shared memory.」逐字 + __shfl_down_sync 源 lane 加 delta、「will not wrap around the value of width and so the upper delta lanes will effectively remain unchanged」逐字 + __shfl_xor_sync「butterfly addressing pattern, which is used in tree reduction and broadcast」逐字 + 「If the target thread is inactive, the retrieved value is undefined」逐字 + 「These intrinsics do not imply a memory barrier.」逐字；cooperative groups grid.sync 共驻留（3.1 已介绍）；atomic relaxed 序与同址串行（3.2 已介绍）
+- [NVIDIA, PTX ISA](../references.md)：NVIDIA PTX ISA 9.5（key: ptx-isa），[C] 官方规格披露·一手权威，2026-11-25——shfl.sync（warp shuffle 指令 backing）；redux.sync（PTX 7.0 sm_80+，「performs a reduction operation .op of the 32 bit source register src across all non-exited threads in the membermask」逐字 + .add/.min/.max 仅 .u32/.s32 + .f32 仅 min/max（PTX 8.6））；atom 语义（3.2 已介绍）
 - [NVIDIA, cuda-samples](../references.md)：NVIDIA/cuda-samples repo（key: cuda-samples），教学参照 + 官方实现，2026-11-25——cpp/2_Concepts_and_Techniques/reduction（reduce0–reduce7 + cg_reduce/multi_warp_cg_reduce；reduce6 注释「(Brent's Theorem optimization)」逐字 + reduce2「no divergence or bank conflicts」逐字；README「using shared memory, __shfl_down_sync, __reduce_add_sync and cooperative_groups reduce」逐字）、shfl_scan（README「demonstrates how to use the shuffle intrinsic __shfl_up_sync to perform a scan operation across a thread block」逐字）、scan、threadFenceReduction（last-block 官方教学例）、reductionMultiBlockCG
 - [NVIDIA, CUB](../references.md)：CUB cooperative primitives（key: cub），教学参照 + 官方实现，2026-11-24——NVIDIA/cub 已 archived 并入 NVIDIA/cccl；BlockReduce/BlockScan（raking 免冲突布局指针）/DeviceRadixSort（histogram + scan + scatter 结构指针），本章不作模块走读
 - [NVIDIA, Best Practices](../references.md)：CUDA C++ Best Practices Guide 13.5（key: cuda-best-practices），[C] 官方规格披露·一手权威，2026-11-25——Table 5 CC 9.0 shfl 32 results/cycle/SM（§3 shuffle 吞吐数字）

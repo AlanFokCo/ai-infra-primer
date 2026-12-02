@@ -92,7 +92,7 @@ function reductionTree() {
     body.push(`<path class="dia-edge" d="${d}"/>`);
     body.push(easePulse(d, 1.1 + i * 0.2, 1.3));
   });
-  body.push(cap(196, 230, '层0→1→2：4 / 2 / 1 次并行加法 ← 结果', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(196, 230, '层0→1→2：4 / 2 / 1 次并行加法，结果汇到树顶', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   // 右：四级归约
   body.push(zone({ x: 392, y: 44, w: 292, h: 252, label: '同一个 kernel 的四级归约（256 线程/block）' }));
@@ -110,9 +110,9 @@ function reductionTree() {
     if (i < 3) {
       body.push(arrowHead(538, y + 56, 0, 1));
       body.push(`<path class="dia-edge" d="M 538 ${y + 48} V ${y + 56}"/>`);
+      body.push(easePulse(`M 538 ${y + 48} V ${y + 56}`, 0.4 + i * 0.3, 1.2));
     }
   });
-  body.push(easePulse('M 676 70 V 286', 0.6, 2.4));
 
   body.push(cap(36, 318, '主例 2^24 = 16777216 个 fp32：读 67.11 MB ÷ 3352 GB/s = 20.02 μs；部分和只写 4 KB（占 0.0061%）', { size: 10 }));
   body.push(cap(36, 338, 'work 一样、depth 差 70 万倍：串行要 16777215 步，平衡树只要 24 步；本 kernel 层级拼接约 81 步', { size: 10 }));
@@ -152,16 +152,19 @@ function warpShuffle() {
       body.push(cap(cx[ci], y, t, { mono: true, size: 8.5, anchor: 'middle', color: faint[ci] === 1 ? 'var(--ink-faint)' : hot ? 'var(--seal-deep)' : 'var(--ink)' }));
     });
   });
-  body.push(cap(36, 198, '越界不环绕（PG「will not wrap around」）：高位 lane 拿回自己的旧值，只有 lane0 的累加轨迹干净，结果只取 lane0', { size: 9.5 }));
+  body.push(cap(36, 198, '图例：·＝该 lane 值不再跟踪，结果只取 lane0。越界不环绕（PG「will not wrap around」）：高位 lane 拿回自己的旧值，只有 lane0 轨迹干净', { size: 9.5 }));
 
   // butterfly 对照
-  body.push(zone({ x: 36, y: 210, w: 648, h: 74, label: '__shfl_xor_sync：butterfly（每个 lane 都要结果的全归约）' }));
+  body.push(zone({ x: 36, y: 210, w: 648, h: 80, label: '__shfl_xor_sync：butterfly（每个 lane 都要结果的全归约）' }));
   cx.forEach((x, i) => {
-    body.push(`<rect x="${x - 30}" y="242" width="60" height="20" rx="4" fill="url(#${UID}-bfly)" stroke="var(--seal)" stroke-width="1"/>`);
-    body.push(cap(x, 256, 'Σ', { mono: true, size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
-    if (i < 7) body.push(`<path class="dia-edge" d="M${x + 30} 252 H${cx[i + 1] - 30}"/>`);
+    body.push(`<rect x="${x - 30}" y="250" width="60" height="20" rx="4" fill="url(#${UID}-bfly)" stroke="var(--seal)" stroke-width="1"/>`);
+    body.push(cap(x, 264, 'Σ', { mono: true, size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
   });
-  body.push(cap(360, 276, '第 d 步 lane ℓ 与 ℓ⊕2^d 交换相加，5 步后每个 lane 都覆盖全 32 lane（FA2 quad 行归约即 4 lane 子组 butterfly）', { size: 9, anchor: 'middle' }));
+  // butterfly 第 0 步（⊕1）：相邻 lane 两两交换，用弧线表达配对而非链式直线
+  for (let i = 0; i < 7; i += 2) {
+    body.push(`<path class="dia-edge" d="M${cx[i]} 250 Q${(cx[i] + cx[i + 1]) / 2} 238 ${cx[i + 1]} 250"/>`);
+  }
+  body.push(cap(360, 282, 'butterfly：第 d 步 lane ℓ 与 ℓ⊕2^d 交换相加（图示 ⊕1 相邻对），5 步后每个 lane 都持全和（FA2 quad 行归约即 4 lane 子组）', { size: 9, anchor: 'middle' }));
 
   // shared 流量对比（生长条）
   body.push(cap(36, 306, 'block 级 shared 流量（命题 3，8 warp）：shuffle 方案只要 64 B，朴素 shared tree 要 4084 B', { size: 10.5 }));
@@ -406,16 +409,19 @@ function l2Wavefront() {
 
   body.push(cap(36, 26, 'L2 波前复用：单个 block 强度 64 低于 ridge 295，√132≈11.5 倍复用把 GEMM 推进平台区（补上 4.61 倍缺口）', { size: 12, color: 'var(--ink-soft)' }));
 
-  // 波前网格
-  body.push(zone({ x: 36, y: 44, w: 300, h: 232, label: '波前 b=132 block（1 block/SM）' }));
-  body.push(cap(52, 84, 'A 行 panel ×r', { mono: true, size: 9 }));
-  body.push(cap(200, 84, 'B 列 panel ×c', { mono: true, size: 9 }));
-  for (let i = 0; i < 6; i++) for (let j = 0; j < 6; j++) {
-    const hot = i === j;
-    body.push(`<rect class="${hot ? 'dia-mx-hot' : 'dia-mx-on'}" x="${60 + j * 36}" y="${94 + i * 24}" width="32" height="20" rx="3" opacity="${hot ? 1 : 0.5}"/>`);
+  // 波前网格：实心 r×c 方阵（132 block 全并发），行内共享 A、列内共享 B（命题 1）
+  body.push(zone({ x: 36, y: 44, w: 300, h: 246, label: '波前 b=132 block（1 block/SM，实心方阵）' }));
+  body.push(cap(186, 82, '实心方阵波前 r≈c≈√132≈11.49', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(186, 96, '示意 11 行 × 12 列 = 132 个 block', { size: 8.5, anchor: 'middle' }));
+  const gx = 78, gy = 104, cw = 17, ch = 12, px = 19, py = 14, rows = 11, cols = 12;
+  for (let i = 0; i < rows; i++) for (let j = 0; j < cols; j++) {
+    body.push(`<rect class="dia-mx-hot" x="${gx + j * px}" y="${gy + i * py}" width="${cw}" height="${ch}" rx="2"/>`);
   }
-  body.push(cap(186, 254, '方阵波前 r=c=√132≈11.49', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(52, 270, 'A tile 行内共享 · B tile 列内共享', { size: 8.5 }));
+  // 第 0 行实线框 = 1 份 A tile 喂整行 c 个 block；第 0 列虚线框 = 1 份 B tile 喂整列 r 个 block
+  body.push(`<rect x="${gx}" y="${gy}" width="${cols * px - (px - cw)}" height="${ch}" rx="2" fill="none" stroke="var(--seal-deep)" stroke-width="1.6"/>`);
+  body.push(`<rect x="${gx}" y="${gy}" width="${cw}" height="${rows * py - (py - ch)}" rx="2" fill="none" stroke="var(--seal)" stroke-width="1.6" stroke-dasharray="3 2"/>`);
+  body.push(cap(52, 272, '实线框：1 份 A tile 喂整行 c 个 block（行内共享）', { size: 8.5 }));
+  body.push(cap(52, 286, '虚线框：1 份 B tile 喂整列 r 个 block（列内共享）', { size: 8.5 }));
 
   // 右：因子对比
   body.push(gradCard(UID, 'f1', 360, 56, 324, 52, '#c6c0af'));
@@ -439,7 +445,7 @@ function l2Wavefront() {
   body.push(cap(36, 322, '工作集核验：波前 panel ≈ 24.1 MB < L2 50 MB（容量侧成立）；raster/swizzle（sm90_tile_scheduler.hpp）是波前形状旋钮', { size: 10 }));
   body.push(sealCallout(36, 334, 648, '坑：拿 per-block 强度 64 断言 memory-bound——式 (2)(3) 是「无 L2 复用」上界设定，整 kernel bound 须用波前修正或实测', { h: 28, size: 9.5 }));
 
-  return scene(720, 372, body, { label: 'L2 波前复用：132 block 方阵波前共享 A 行 B 列 panel，缩减因子根号 132 约 11.49，有效强度 64 抬到 735 越过 ridge 295，bound 从 memory 翻到 compute' }).svg();
+  return scene(720, 372, body, { label: 'L2 波前复用：132 block 实心方阵波前，每行 c 个 block 共享一份 A tile、每列 r 个 block 共享一份 B tile，缩减因子根号 132 约 11.49，有效强度 64 抬到 735 越过 ridge 295，bound 从 memory 翻到 compute' }).svg();
 }
 
 /* ============================================================
@@ -521,8 +527,8 @@ function softmaxVariants() {
   // online 增量更新
   body.push(zone({ x: 36, y: 260, w: 648, h: 64, label: 'online 增量更新（式 2）：换基准因子 ≤1 是恒等变换，精确等价不引入近似' }));
   const m = node({ id: 'm', x: 52, y: 284, w: 180, h: 34, role: 'proj', title: 'm = max(m_old, 块 max)', mono: true, titleSize: 9.5 });
-  const l = node({ id: 'l', x: 252, y: 284, w: 200, h: 34, role: 'attn', title: 'ℓ = e^{m_old−m}·ℓ_old + Σe^{x−m}', mono: true, titleSize: 8.5 });
-  const o = node({ id: 'o', x: 472, y: 284, w: 196, h: 34, role: 'norm', title: 'O = e^{m_old−m}·O_old + Σe^{x−m}·v', mono: true, titleSize: 8.5 });
+  const l = node({ id: 'l', x: 252, y: 284, w: 200, h: 34, role: 'attn', title: 'ℓ = e^(m_old−m)·ℓ_old + Σe^(x−m)', mono: true, titleSize: 8.5 });
+  const o = node({ id: 'o', x: 472, y: 284, w: 196, h: 34, role: 'norm', title: 'O = e^(m_old−m)·O_old + Σe^(x−m)·v', mono: true, titleSize: 8.5 });
   body.push(m.svg, l.svg, o.svg);
   body.push(edge(m, l, { nodes: [m, l, o], pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'ml', arrow: false }));
   body.push(edge(l, o, { nodes: [m, l, o], pulse: true, dur: 1.2, delay: 0.8, uid: UID, eid: 'lo', arrow: false }));
@@ -615,7 +621,7 @@ function normKernel() {
   body.push(cap(36, 214, '带宽下界（bf16，n=2^24）：读 33.55 + 写 33.55', { size: 9.5 }));
   body.push(`<rect class="sig-bar" style="--i:0" x="36" y="224" width="${67.11 * 4}" height="15" rx="3" fill="var(--seal)"/>`);
   body.push(cap(36, 254, '= 67.11 MB ÷ 3352 GB/s = 20.02 μs', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 272, '每行 8 KB 行驻留轻松；LN≈1.5、RMS≈0.75 ≪ ridge 295', { size: 8.5 }));
+  body.push(cap(36, 272, '每行 8 KB 行驻留轻松；强度 LN≈1.5、RMS≈0.75 FLOP/byte ≪ ridge 295', { size: 8.5 }));
   body.push(sealCallout(36, 306, 648, '优化杠杆与 softmax 同：少读几遍（行驻留）+ 融合下游算子（norm+residual+quant，5.4），不在算力', { h: 28, size: 9.5 }));
 
   return scene(720, 344, body, { label: 'norm kernel：LayerNorm 要 mean 加 var 两个统计量 RMSNorm 只要 mean-square，右侧 TE 行驻留五段 load 转 fp32 Welford rsqrt normalize store，bf16 读加写 67.11 MB 得 20.02 微秒下界 memory-bound' }).svg();
@@ -652,7 +658,7 @@ function fusionStrategies() {
     body.push(arrowHead(x + 102, 124, 0, 1));
   });
 
-  body.push(sealCallout(36, 274, 648, 'FlashAttention 是最大融合先例：S,P 从生到死在 SRAM，HBM 只读写 Q/K/V/O —— IO 从 Θ(T²) 降到 O(T²d²_head/M_SRAM)（6.3）', { h: 28, size: 9.5 }));
+  body.push(sealCallout(36, 274, 648, 'FlashAttention 是最大融合先例：S,P 从生到死在 SRAM，HBM 只读写 Q/K/V/O —— IO 从 Θ(T²) 降到 O(T²d²/M)，d=head 维、M=SRAM 元素容量（6.3）', { h: 28, size: 9.5 }));
   body.push(cap(36, 320, 'dequant 融合进 GEMM mainloop（Marlin W4A16）是更激进的一类（6.2）；三类都受 register/shared 预算约束（命题 2）', { size: 10 }));
 
   return scene(720, 334, body, { label: '三类融合策略：逐元素链中间值在 register，reduction 加逐元素整行驻留，GEMM epilogue 累加器在 register，各配代表实体' }).svg();
@@ -678,7 +684,7 @@ function fusionSaving() {
     if (i < 3) {
       const d = `M ${x + 96} 85 H ${x + 156}`;
       body.push(`<path class="dia-edge" d="${d}"/>`);
-      body.push(easePulse(d, i * 0.3, 1.2));
+      body.push(easePulse(`M ${x + 96} 85 H ${x + 148}`, i * 0.3, 1.2));
       body.push(arrowHead(x + 156, 85, 1, 0));
       body.push(cap(x + 126, 78, '↓写↑读', { mono: true, size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
       body.push(cap(x + 126, 116, 'HBM 往返', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
