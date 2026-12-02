@@ -1,10 +1,10 @@
 # 7.2 DDPM 完整推导（Denoising Diffusion Probabilistic Models: The Complete Derivation）
 
-> 本章把 DDPM 从一条高斯加噪链推到底。推导主线：前向闭式解（高斯卷积递推）、后验 $q(x_{t-1} \mid x_t, x_0)$ 的 Bayes 配方、ELBO 三项分解，最后落到 $\varepsilon$-参数化。另有两笔对照账：noise schedule 的 linear/cosine 对比与频谱读法，以及 $L_{simple}$ 与严格 ELBO 的 SNR weighting 差异。 $\varepsilon$/$`x_0`$/$`v`$ 三种预测参数化的换算、 $\sigma_t$ 的两个选择在章末定案 | 前置：1.1（KL 散度与 CE 分解式 (6)）、6.3（ELBO 双路径推导式 (3)(4)、reparameterization、Gaussian KL 闭式式 (6)(7)）、7.1（生成模型家族定位） | 锚点：DDPM [A]、iDDPM [A]、progressive distillation [A]（v-prediction 原始出处）；hojonathanho/diffusion [A]、lucidrains/denoising-diffusion-pytorch（教学参照）
+> 本章把 DDPM 从一条高斯加噪链推到底。推导主线：前向闭式解（高斯卷积递推）、后验 $q(x_{t-1} \mid x_t, x_0)$ 的 Bayes 配方、ELBO 三项分解，最后落到 $\varepsilon$-参数化。另有两组对照：noise schedule 的 linear/cosine 对比与频谱读法，以及 $L_{simple}$ 与严格 ELBO 的 SNR weighting 差异。 $\varepsilon$/$`x_0`$/$`v`$ 三种预测参数化的换算、 $\sigma_t$ 的两个选择在章末定案 | 前置：1.1（KL 散度与 CE 分解式 (6)）、6.3（ELBO 双路径推导式 (3)(4)、reparameterization、Gaussian KL 闭式式 (6)(7)）、7.1（生成模型家族定位） | 锚点：DDPM [A]、iDDPM [A]、progressive distillation [A]（v-prediction 原始出处）；hojonathanho/diffusion [A]、lucidrains/denoising-diffusion-pytorch（教学参照）
 
 ## 1. 问题设定：一条固定的加噪链 + 一个学习的逆过程
 
-DDPM（[Ho et al., 2020](../references.md)，arXiv:2006.11239，[A]）把图像生成建模为一个潜变量模型。数据 $x_0 \sim p_{\mathrm{data}}$ 是 $d$ 维向量（论文主实验 CIFAR-10 为 $32 \times 32 \times 3$、 $d = 3072$，像素从 $\lbrace0, ..., 255\rbrace$ 线性缩放到 $[-1, 1]$；另有 LSUN $256 \times 256$ 实验）。潜变量是与 $x_0$ 同维的一串噪声图 $x_1, ..., x_T$， $T = 1000$。全书扩散约定（W4 约定页）：**$x_0$ = 数据端、 $t = T$ = 纯噪声端**；本章沿用 DDPM 原文的离散下标 $t \in \lbrace1, ..., T\rbrace$，与 7.3 起的连续记号 $t \in [0, 1]$ 的对应是 $t_{\mathrm{cont}} = t/T$（ $t=1$ 连续记号 = 噪声端），方向词统一：前向 = 加噪（ $t$ 增）、反向 = 去噪生成（ $t$ 减）。
+DDPM（[Ho et al., 2020](../references.md)，arXiv:2006.11239，[A]）把图像生成建模为一个潜变量模型。数据 $x_0 \sim p_{\mathrm{data}}$ 是 $d$ 维向量（论文主实验 CIFAR-10 为 $32 \times 32 \times 3$、 $d = 3072$，像素从 $\lbrace0, ..., 255\rbrace$ 线性缩放到 $[-1, 1]$；另有 LSUN $256 \times 256$ 实验）。潜变量是与 $x_0$ 同维的一串噪声图 $x_1, ..., x_T$， $T = 1000$。全书扩散约定（7.1 §1 的全书约定）：**$x_0$ = 数据端、 $t = T$ = 纯噪声端**；本章沿用 DDPM 原文的离散下标 $t \in \lbrace1, ..., T\rbrace$，与 7.3 起的连续记号 $t \in [0, 1]$ 的对应是 $t_{\mathrm{cont}} = t/T$（ $t=1$ 连续记号 = 噪声端），方向词统一：前向 = 加噪（ $t$ 增）、反向 = 去噪生成（ $t$ 减）。
 
 模型分布定义为
 
@@ -36,7 +36,7 @@ $$
 
 **符号**： $\alpha_t, \beta_t, \bar\alpha_t$ 在 §2.1 定义； $\mu_\theta, \sigma_t$ 在 §3 定义。
 
-训练侧一次前向就能拿到任意 $t$ 的监督信号（类似 1.1 teacher forcing 的并行性）；生成侧则必须串行走完 $T$ 步，每步一次网络评估。这个「训练并行、采样串行」的不对称，正是 7.4 整章（采样器与蒸馏）存在的根本原因。先记账：DDPM 原生采样 = 1000 次 NFE。所谓 NFE（network function evaluations），是指采样全程的网络前向总次数，本书自此作为扩散采样成本的统一计账单位。
+训练侧一次前向就能拿到任意 $t$ 的监督信号（类似 1.1 teacher forcing 的并行性）；生成侧则必须串行走完 $T$ 步，每步一次网络评估。这个「训练并行、采样串行」的不对称，正是 7.4 整章（采样器与蒸馏）存在的根本原因。先记下：DDPM 原生采样 = 1000 次 NFE。所谓 NFE（network function evaluations），是指采样全程的网络前向总次数，本书自此作为扩散采样成本的统一计量单位。
 
 把 DDPM 与 6.3 的 VAE 逐项摆在一起，后面的推导每一步行了什么棋都有对应物：
 
@@ -50,7 +50,7 @@ $$
 
 固定后验不是偷工减料：它换来两条解析性质——任意 $t$ 的边缘闭式（§2.2）与以 $x_0$ 为条件的反向闭式（§3.2），前者让训练可并行，后者给反向均值提供了精确的回归靶。学习的全部自由度被集中到 $\mu_\theta$ 一个函数上，这是 DDPM 数学干净的根源。
 
-本章口径：数值例一律取 DDPM 原文配置——CIFAR-10（32 × 32 × 3，d = 3072）、T = 1000，schedule 以 linear 为主、cosine 为对照，正文不再另换口径。
+本章约定：数值例一律取 DDPM 原文配置——CIFAR-10（32 × 32 × 3，d = 3072）、T = 1000，schedule 以 linear 为主、cosine 为对照，正文不再另换设定。
 
 ## 2. 前向过程与闭式解
 
@@ -72,7 +72,7 @@ $$
 
 **符号**： $\alpha_t$：单步信号保留率； $\bar\alpha_t$：从 $x_0$ 到 $x_t$ 的累计信号保留率，单调递减。
 
-式 (1) 的均值系数为什么取 $\sqrt{1 - \beta_t}$ 而不是更直觉的 $1$（即 $x_t = x_{t-1} + \sqrt{\beta_t}\thinspace \varepsilon$）？算一笔方差账。设 $x_{t-1}$ 的逐维方差为 $v$，则式 (1) 给出
+式 (1) 的均值系数为什么取 $\sqrt{1 - \beta_t}$ 而不是更直觉的 $1$（即 $x_t = x_{t-1} + \sqrt{\beta_t}\thinspace \varepsilon$）？算一下方差。设 $x_{t-1}$ 的逐维方差为 $v$，则式 (1) 给出
 
 $$
 \mathrm{Var}(x_t) = (1 - \beta_t)\thinspace v + \beta_t
@@ -80,7 +80,7 @@ $$
 
 **符号**： $\mathrm{Var}$：逐维方差（各维对称，只看一维）。
 
-$v = 1$ 是不动点： $\mathrm{Var}(x_t) = 1 - \beta_t + \beta_t = 1$。数据归一化到近似单位方差后，整条链上 $x_t$ 的边际方差恒为 1——这就是 variance preserving（VP）设计。若均值系数取 1，方差每步加 $\beta_t$、 $T$ 步后膨胀到 $1 + \sum \beta_t$，激活尺度随 $t$ 漂移，网络要在 1000 个不同输入尺度间分摊容量；VP 把尺度问题从链上消掉，让「 $t$ 的信息」只通过信噪比一个通道流动（§2.3 的 SNR 由此成为唯一需要追踪的量）。
+$v = 1$ 是不动点： $\mathrm{Var}(x_t) = 1 - \beta_t + \beta_t = 1$。数据归一化到近似单位方差后，整条链上 $x_t$ 的边际方差恒为 1——这就是 variance preserving（VP）设计。好比每次先倒掉一点水、再补回等量清水，水位始终不变，变的只是水的成分（信号与噪声的比例）。若均值系数取 1，方差每步加 $\beta_t$、 $T$ 步后膨胀到 $1 + \sum \beta_t$，激活尺度随 $t$ 漂移，网络要在 1000 个不同输入尺度间分摊容量；VP 把尺度问题从链上消掉，让「 $t$ 的信息」只通过信噪比一个通道流动（§2.3 的 SNR 由此成为唯一需要追踪的量）。
 
 ### 2.2 闭式解：高斯卷积递推（逐步展开）
 
@@ -150,9 +150,9 @@ $$
 x_t = \sqrt{\bar\alpha_t}\thinspace x_0 + \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, I) \qquad (6)
 $$
 
-**符号**： $\varepsilon$：注入 $x_t$ 的全部累计噪声的单一代表样本。式 (5) 是密度口径，式 (6) 是采样口径，二者等价。
+**符号**： $\varepsilon$：注入 $x_t$ 的全部累计噪声的单一代表样本。式 (5) 是密度写法，式 (6) 是采样式写法，二者等价。
 
-同一递推在密度层面的读法： $q(x_t \mid x_0) = \int q(x_t \mid x_{t-1})\thinspace q(x_{t-1} \mid x_0)\thinspace dx_{t-1}$ 是两个高斯密度的卷积，引理式 (4) 正是「高斯卷积仍是高斯、方差相加」这条密度事实的采样口径。递推每走一步，信号系数乘一个 $\sqrt{\alpha}$，噪声方差按「1 减累计保留率」归位。采样路径展开与密度卷积是同一枚硬币的两面。本书推导一律走采样口径（写起来没有积分号）；需要密度语义时回引本段。
+同一递推在密度层面的读法： $q(x_t \mid x_0) = \int q(x_t \mid x_{t-1})\thinspace q(x_{t-1} \mid x_0)\thinspace dx_{t-1}$ 是两个高斯密度的卷积，引理式 (4) 正是「高斯卷积仍是高斯、方差相加」这条密度事实的采样式写法。递推每走一步，信号系数乘一个 $\sqrt{\alpha}$，噪声方差按「1 减累计保留率」归位。采样路径展开与密度卷积是同一枚硬币的两面。本书推导一律走采样式写法（写起来没有积分号）；需要密度语义时回引本段。
 
 式 (6) 是 DDPM 训练可行的支点：给定 $x_0$，任意 $t$ 的 $x_t$ 一次采样直达，不需要真的滚动 $t$ 步链。训练时对每个样本独立随机抽 $t$（§4.4），1000 层的层级模型被摊平成「一次采样 + 一次回归」。同时式 (6) 也给出了噪声的精确语义： $\varepsilon$ 是 $x_t$ 中全部随机性的充分统计量——后面 $\varepsilon$-参数化（§3.3）让网络回归的正是它。
 
@@ -174,7 +174,7 @@ $$
 
 **符号**： $s = 0.008$：小偏移量，防止 $t = 0$ 附近 $\beta_t$ 过小导致的数值问题； $\min$ 截断： $f(T) = \cos^2(\pi/2) = 0$ 使 $\bar\alpha_T \to 0$，末端 $\beta_t \to 1$，截断在 $0.999$ 防奇异。
 
-比较两条 schedule 的正确口径是**信噪比**：由式 (6)， $x_t$ 中信号功率 $\propto \bar\alpha_t$、噪声功率 $= 1 - \bar\alpha_t$，定义
+比较两条 schedule 的正确比较量是**信噪比**：由式 (6)， $x_t$ 中信号功率 $\propto \bar\alpha_t$、噪声功率 $= 1 - \bar\alpha_t$，定义
 
 $$
 \mathrm{SNR}_t = \frac{\bar\alpha_t}{1 - \bar\alpha_t} \qquad (9)
@@ -205,7 +205,7 @@ $$
 
 **频谱读法**。式 (6) 在傅里叶域逐频率成立（傅里叶变换是正交线性变换，保持各向同性高斯的独立性，噪声谱不混合）： $\hat x_t(f) = \sqrt{\bar\alpha_t}\thinspace \hat x_0(f) + \sqrt{1 - \bar\alpha_t}\thinspace \hat\varepsilon(f)$，其中 $\hat\varepsilon(f)$ 各频率等功率（白噪声 = 平谱）。自然图像的功率谱随频率快速衰减，能量集中在低频（经验事实）。于是对每个 $t$ 存在一个交叉频率 $f_c(t)$： $\bar\alpha_t \cdot P_{\mathrm{img}}(f_c) = (1 - \bar\alpha_t) \cdot P_{\varepsilon}$。 $f > f_c$ 的频段信噪比小于 1，信息已被淹没。 $t$ 增大 $\Rightarrow$ $f_c$ 单调下移。换句话说，**加噪是从高频到低频的逐层淹没；去噪反过来：先恢复低频构图与色块，后恢复高频纹理**。这也解释了生成中途图像「先成形、后出细节」的普遍观察。
 
-schedule 的好坏由此可以量化。linear 的 log-SNR 两端陡、中段缓， $t = 500$（半程）时 SNR 已掉到 −10.7 dB。尾部的问题更直接：它在 $\bar\alpha_T = 4.04 \times 10^{-5} > 0$ 处收场，末端 $\sqrt{\bar\alpha_T} = 0.0064$，已低于 8-bit 图像在 $[-1, 1]$ 标度下的一个量化台阶 $1/127.5 \approx 0.0078$。从 $t = 979$ 起到 $T$ 的 22 步，残余信号都低于量化台阶——**对 32×32 图像几乎没有可恢复信息，链的长度被浪费**。cosine 把信息破坏摊匀：半程时 SNR 仍在 0 dB 附近，且 $\bar\alpha_t$ 恰在 $t = T$ 归零（低于量化台阶的只有从 $t = 995$ 起的 6 步），1000 步步步有活干。iDDPM 的动机正是此，且作用的分辨率区间与本节算例精确对齐：论文实测 linear schedule 在高分辨率图像上表现良好，但在 64×64 与 32×32 上 sub-optimal——小分辨率下 linear 的末端过于嘈杂，最后约四分之一的 latent 已几乎是纯噪声（原文 Figure 3 口径），与上面的 32×32 量化账互为印证。cosine 的设计意图（原文）： $\bar\alpha_t$ 在中段近似线性下降，在 $t = 0$ 与 $t = T$ 两端变化平缓，防止噪声水平在端点附近突变。其论文实验中 cosine schedule 改善 log-likelihood（[Nichol & Dhariwal, 2021](../references.md)，[A]），随后成为标准选项之一。
+schedule 的好坏由此可以量化。linear 的 log-SNR 两端陡、中段缓， $t = 500$（半程）时 SNR 已掉到 −10.7 dB。尾部的问题更直接：它在 $\bar\alpha_T = 4.04 \times 10^{-5} > 0$ 处收场，末端 $\sqrt{\bar\alpha_T} = 0.0064$，已低于 8-bit 图像在 $[-1, 1]$ 标度下的一个量化台阶 $1/127.5 \approx 0.0078$。从 $t = 979$ 起到 $T$ 的 22 步，残余信号都低于量化台阶——**对 32×32 图像几乎没有可恢复信息，链的长度被浪费**。cosine 把信息破坏摊匀：半程时 SNR 仍在 0 dB 附近，且 $\bar\alpha_t$ 恰在 $t = T$ 归零（低于量化台阶的只有从 $t = 995$ 起的 6 步），1000 步步步有活干。iDDPM 的动机正是此，且作用的分辨率区间与本节算例精确对齐：论文实测 linear schedule 在高分辨率图像上表现良好，但在 64×64 与 32×32 上 sub-optimal——小分辨率下 linear 的末端过于嘈杂，最后约四分之一的 latent 已几乎是纯噪声（原文 Figure 3 设定），与上面的 32×32 量化计算互为印证。cosine 的设计意图（原文）： $\bar\alpha_t$ 在中段近似线性下降，在 $t = 0$ 与 $t = T$ 两端变化平缓，防止噪声水平在端点附近突变。其论文实验中 cosine schedule 改善 log-likelihood（[Nichol & Dhariwal, 2021](../references.md)，[A]），随后成为标准选项之一。
 
 另外记一个后面要用的数字：linear schedule 下 $\bar\alpha_T = 4.04 \times 10^{-5}$，即 $q(x_T \mid x_0) \approx \mathcal{N}(0, I)$ 到很高精度——这给了模型端点 $p(x_T) = \mathcal{N}(0, I)$ 的合法性，§4.1 的 $L_T$ 项将因此近似为零。
 
@@ -380,7 +380,7 @@ $$
 
 三项的角色与可算性各不相同：
 
-- **$L_T$：常数，扔掉**。 $q$ 与 $p(x_T)$ 都不含 $\theta$。且由 §2.3 的账， $\bar\alpha_T = 4.04 \times 10^{-5}$，直接代入高斯 KL（式 (22)）得 $L_T \approx \frac{\bar\alpha_T}{2} \Vert x_0\Vert^2$；对单位方差归一化数据 $\mathbb{E}\Vert x_0\Vert^2 = d$，CIFAR 规模下 $L_T \approx 3072 \times 4.04 \times 10^{-5} / 2 \approx 0.06$ nats/图——端点失配在数值上就是零。
+- **$L_T$：常数，扔掉**。 $q$ 与 $p(x_T)$ 都不含 $\theta$。且由 §2.3 的计算， $\bar\alpha_T = 4.04 \times 10^{-5}$，直接代入高斯 KL（式 (22)）得 $L_T \approx \frac{\bar\alpha_T}{2} \Vert x_0\Vert^2$；对单位方差归一化数据 $\mathbb{E}\Vert x_0\Vert^2 = d$，CIFAR 规模下 $L_T \approx 3072 \times 4.04 \times 10^{-5} / 2 \approx 0.06$ nats/图——端点失配在数值上就是零。
 - **$L_{t-1}$：主战场**。两个高斯之间的 KL，闭式（§4.2）。
 - **$L_0$：离散化高斯似然**。图像像素本质是 $\lbrace0, ..., 255\rbrace$ 的离散值，DDPM 的做法：把像素映到 $[-1, 1]$（即 $(\text{pixel} - 127.5)/127.5$），定义
 
@@ -400,7 +400,7 @@ $$
 
 **符号**： $d$：维度；右端第一项只含方差，第二项是加权均方误差。
 
-代入 $L_{t-1}$： $q$ 侧是 $(\tilde\mu_t, \tilde\beta_t I)$， $p_\theta$ 侧是 $(\mu_\theta(x_t, t), \sigma_t^2 I)$。方差 $\sigma_t^2$ 固定（DDPM 口径，§5.2）时，式 (22) 第一项不含 $\theta$，只剩
+代入 $L_{t-1}$： $q$ 侧是 $(\tilde\mu_t, \tilde\beta_t I)$， $p_\theta$ 侧是 $(\mu_\theta(x_t, t), \sigma_t^2 I)$。方差 $\sigma_t^2$ 固定（DDPM 的取法，§5.2）时，式 (22) 第一项不含 $\theta$，只剩
 
 $$
 L_{t-1} = \frac{1}{2\sigma_t^2}\thinspace \mathbb{E}_{q(x_t \mid x_0)} \left\Vert \tilde\mu_t - \mu_\theta(x_t, t) \right\Vert^2 + C \qquad (23)
@@ -444,7 +444,7 @@ $$
 
 **符号**： $t$ 均匀采样使式 (24) 的求和变成期望；每个样本一次回归。
 
-差异的机制读法：相对严格 ELBO， $L_{simple}$ 把小 $t$（低噪声、接近重建）的项**相对**降权，把大 $t$（高噪声、语义重建）的项相对升权。容量从「像素级微调」挪到「从半噪声里恢复结构」——这正是扩散模型生成质量的主战场。DDPM 论文的消融中， $L_{simple}$ 的样本质量（FID）优于带权版本（[Ho et al., 2020](../references.md)，[A]）。两个边界说明，防误读：(i) $L_{simple}$ 不是把小 $t$ 项删掉—— $t$ 均匀采样下它们照样进 batch，只是不再乘 49 倍的权重；(ii) 丢掉 $w_t$ 的代价是目标不再是似然下界，要算 NLL 得回到式 (21) 全量评估。「训练目标」与「评价指标」从此分家，7.3 的精确似然路线会把指标侧补回来。iDDPM 折中：均值仍用 $L_{simple}$ 训，另加小权重的 $L_{\mathrm{vlb}}$ 项供方差分支学习（hybrid objective，§5.2）。weighting 作为设计空间的系统梳理（ $\sigma$-参数化与损失权重的解耦）属 EDM 口径，放 7.3。
+差异的机制读法：相对严格 ELBO， $L_{simple}$ 把小 $t$（低噪声、接近重建）的项**相对**降权，把大 $t$（高噪声、语义重建）的项相对升权。容量从「像素级微调」挪到「从半噪声里恢复结构」——这正是扩散模型生成质量的主战场。DDPM 论文的消融中， $L_{simple}$ 的样本质量（FID）优于带权版本（[Ho et al., 2020](../references.md)，[A]）。两个边界说明，防误读：(i) $L_{simple}$ 不是把小 $t$ 项删掉—— $t$ 均匀采样下它们照样进 batch，只是不再乘 49 倍的权重；(ii) 丢掉 $w_t$ 的代价是目标不再是似然下界，要算 NLL 得回到式 (21) 全量评估。「训练目标」与「评价指标」从此分家，7.3 的精确似然路线会把指标侧补回来。iDDPM 折中：均值仍用 $L_{simple}$ 训，另加小权重的 $L_{\mathrm{vlb}}$ 项供方差分支学习（hybrid objective，§5.2）。weighting 作为设计空间的系统梳理（ $\sigma$-参数化与损失权重的解耦）属 EDM 的框架，放 7.3。
 
 ### 4.4 训练与采样算法
 
@@ -477,13 +477,13 @@ def training_loss(eps_net, x0, abar, T=1000):
     return torch.nn.functional.mse_loss(eps, eps_net(x_t, t))  # L_simple，式 (26)
 ```
 
-三行核心（抽 $t$、采样式合成 $x_t$、MSE 回归 $\varepsilon$）就是式 (26) 的直译——DDPM 的训练循环简单到不像是 1000 层模型的目标函数，全部复杂度都已被 §2.2 的闭式解和 §4 的分解吸收。采样侧每步一次网络评估， $T = 1000$ 次 NFE 的账记在 §1，7.4 的全部采样器与蒸馏工作都在砍这笔账。
+三行核心（抽 $t$、采样式合成 $x_t$、MSE 回归 $\varepsilon$）就是式 (26) 的直译——DDPM 的训练循环简单到不像是 1000 层模型的目标函数，全部复杂度都已被 §2.2 的闭式解和 §4 的分解吸收。采样侧每步一次网络评估， $T = 1000$ 次 NFE 的成本记在 §1，7.4 的全部采样器与蒸馏工作都在砍这项成本。
 
 ## 5. 预测参数化换算与 $\sigma_t$ 选择
 
 ### 5.1 $\varepsilon$ / $x_0$ / $v$ 三种预测参数化的等价换算
 
-网络到底该预测噪声、预测数据，还是别的什么？式 (6) 里 $(x_0, \varepsilon)$ 线性互表，回归哪个都行；第三个选择是两者的旋转组合。**三种参数化**（约定页口径）：
+网络到底该预测噪声、预测数据，还是别的什么？式 (6) 里 $(x_0, \varepsilon)$ 线性互表，回归哪个都行；第三个选择是两者的旋转组合。**三种参数化**（全书约定）：
 
 - **$x_0$-prediction**：网络 $\hat x_{0,\theta}(x_t, t)$ 直接回归数据。与 $\varepsilon$-prediction 经式 (16) 互转： $\hat x_0 = (x_t - \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon_\theta) / \sqrt{\bar\alpha_t}$。
 - **$\varepsilon$-prediction**：本书默认，式 (18)(26)。
@@ -517,7 +517,7 @@ $$
 | $\varepsilon$（ $L_{simple}$） | $\lVert e \rVert^2$ | 两端均匀 |
 | $v$ | $`\lVert e \rVert^2 / \bar\alpha_t = \lVert e \rVert^2 (1 + 1/\mathrm{SNR}_t)`$ | $t \to 0$ 端 $\approx \varepsilon$-loss； $t \to T$ 端 $\approx x_0$-loss——各取两者在该端较平的一侧 |
 
-> **坑**：对照 iDDPM 与 v-prediction 两路文献时，把两个 v 当成一个东西——同名不同物：iDDPM 的 hybrid objective 里写作 $v$ 的量是**方差对数插值系数**（式 (30)），均值仍走 $\varepsilon$-参数化；式 (27) 的 v-prediction 是另一物。规避：约定页已锁此口径，v-prediction 归 Salimans & Ho。
+> **坑**：对照 iDDPM 与 v-prediction 两路文献时，把两个 v 当成一个东西——同名不同物：iDDPM 的 hybrid objective 里写作 $v$ 的量是**方差对数插值系数**（式 (30)），均值仍走 $\varepsilon$-参数化；式 (27) 的 v-prediction 是另一物。规避：全书已统一此约定，v-prediction 归 Salimans & Ho。
 
 ### 5.2 $\sigma_t$ 的选择： $\beta_t$ vs $\tilde\beta_t$ vs 学习
 
@@ -552,7 +552,7 @@ t:   [B] ──sinusoidal─┘
                            up:   4²→8²→16²→32²（encoder skip 拼接）
 ```
 
-两个设计要点先记账：(i) 同 shape 契约使 U-Net 的「下采样-上采样 + skip」结构成为自然选择——细节走 skip 直达，语义在 bottleneck 处理；(ii) 条件只有标量 $t$，注入用 scale-shift（7.6 的 adaLN 是它的推广）。文本等条件进入同一骨架的机制（cross-attention / concat / in-context）是 7.6 的主题。
+两个设计要点先记下：(i) 同 shape 契约使 U-Net 的「下采样-上采样 + skip」结构成为自然选择——细节走 skip 直达，语义在 bottleneck 处理；(ii) 条件只有标量 $t$，注入用 scale-shift（7.6 的 adaLN 是它的推广）。文本等条件进入同一骨架的机制（cross-attention / concat / in-context）是 7.6 的主题。
 
 ## 总结
 
@@ -560,7 +560,7 @@ t:   [B] ──sinusoidal─┘
 
 | 对象 | 公式 | 出处 |
 | --- | --- | --- |
-| 前向单步 | $q(x_t \mid x_{t-1}) = \mathcal{N}(\sqrt{\alpha_t} x_{t-1}, \beta_t I)$，式 (1) | 定义；VP 方差账 §2.1 |
+| 前向单步 | $q(x_t \mid x_{t-1}) = \mathcal{N}(\sqrt{\alpha_t} x_{t-1}, \beta_t I)$，式 (1) | 定义；VP 方差计算 §2.1 |
 | 前向闭式 | $q(x_t \mid x_0) = \mathcal{N}(\sqrt{\bar\alpha_t} x_0, (1{-}\bar\alpha_t) I)$，式 (5) | 高斯卷积递推 §2.2 |
 | 采样式 | $x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1{-}\bar\alpha_t}\thinspace \varepsilon$，式 (6) | 训练并行的支点 |
 | schedule | linear 式 (7)（ $\beta_1{=}10^{-4}, \beta_T{=}0.02$）；cosine 式 (8)（ $s{=}0.008$，clip 0.999） | DDPM / iDDPM |
@@ -577,8 +577,11 @@ t:   [B] ──sinusoidal─┘
 ## 练习
 
 1.（推导 · [20]）跳步边缘分布。用 §2.2 的引理式 (4) 与归纳法证明：对 $s < t$， $q(x_t \mid x_s) = \mathcal{N}(\sqrt{\bar\alpha_t / \bar\alpha_s}\thinspace x_s,\ (1 - \bar\alpha_t / \bar\alpha_s)\thinspace I)$。提示：把 $x_s$ 当作「新的 $x_0$」，注意累计保留率变成比值。这个结果在 7.4 的跳步采样（DDIM）里直接复用。
+
 2.（推导 · [30]）补全 §3.2 的 $d$ 维细节：(a) 写出式 (12) 的 $d$ 维版本并验证归一化常数确实给出式 (14) 的方差；(b) 验证 $\tilde\beta_t \le \beta_t$ 与 $\tilde\beta_t \le 1 - \bar\alpha_{t-1}$（后验方差不超过任何一个母方差）；(c) 证明 $\tilde\mu_t$ 的两系数满足：当 $x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon$ 代回， $\mathbb{E}[\tilde\mu_t \mid x_0] \to x_0$ 于 $t \to 1$。
+
 3.（计算 · [30]）linear schedule（式 (7)， $T = 1000$）下：(a) 计算 $\bar\alpha_{500}$ 与 $`\mathrm{SNR}_{500}`$（dB），对照 §2.3 表；(b) 计算 $w_{500}$（式 (25)）并与 $w_1, w_T$ 比较，说明严格 ELBO 的权重分布形状；(c) 同一 $t$，cosine schedule 的 $\bar\alpha_t$ 是多少？两条曲线在哪个 $t$ 附近 $\mathrm{SNR}$ 差距最大？校验：(a) 的两个数值与正文 schedule 表 t = 500 行一致。
+
 4.（代码 · [40]）教学用，非优化实现：二维 swiss-roll 数据上的迷你 DDPM。(a) 按式 (7) 预计算 $\lbrace\beta_t, \alpha_t, \bar\alpha_t\rbrace$ 三张表；(b) 用本节 `training_loss` 训练一个 4 层 MLP（ $t$ 经 sinusoidal embedding 拼接输入）；(c) 按 §4.4 采样算法生成 1000 点，与数据散点对比；(d) 对照实验： $\sigma_t^2 = \beta_t$ vs $\tilde\beta_t$（式 (29)），观察样本散布差异。先写出你对 (c) 采样点云形态的预测，再跑代码对照。校验：(b) 的损失曲线整体下行；(c) 的采样点云沿 swiss-roll 的螺旋带分布。
 
 ## 参考

@@ -16,7 +16,7 @@ $$
 
 score 还是采样的接口：给定任意可评估的向量场 $s(x)$，Langevin 动力学 $x \leftarrow x + \eta\thinspace s(x) + \sqrt{2\eta}\thinspace z$（ $z \sim \mathcal{N}(0, I)$， $\eta$ 为步长）在 $s = \nabla \log p$ 时以 $p$ 为平稳分布。也就是说，**只要拿到 score，采样问题就解了**——不需要会算 $p(x)$ 本身。本章的全部工作可以概括成一句话：7.2 训出来的 $\varepsilon_\theta$ 换一层皮就是 score（§3），而 score 喂给的动力学不止 Langevin 一种——SDE 框架给出完整菜单（§4-§7）。
 
-先登记一个后面反复用的记号口径：本章起时间连续化， $t \in [0, 1]$，**$t = 0$ 数据端、 $t = 1$ 噪声端**；前向（加噪） $t: 0 \to 1$，采样 $t: 1 \to 0$。7.2 离散下标 $t \in \lbrace1, ..., T\rbrace$ 与连续坐标的对应是 $t_{\mathrm{cont}} = t / T$； $\bar\alpha_t$（离散）的连续对应写作 $\bar\alpha(t)$。前向加噪的边缘分布记
+先约定一个后面反复用的记号：本章起时间连续化， $t \in [0, 1]$，**$t = 0$ 数据端、 $t = 1$ 噪声端**；前向（加噪） $t: 0 \to 1$，采样 $t: 1 \to 0$。7.2 离散下标 $t \in \lbrace1, ..., T\rbrace$ 与连续坐标的对应是 $t_{\mathrm{cont}} = t / T$； $\bar\alpha_t$（离散）的连续对应写作 $\bar\alpha(t)$。前向加噪的边缘分布记
 
 $$
 q_t(x_t) = \int q(x_t \mid x_0)\thinspace p_{\mathrm{data}}(x_0)\thinspace dx_0
@@ -24,7 +24,7 @@ $$
 
 **符号**： $q(x_t \mid x_0)$：人为给定的高斯加噪核（7.2 §2.2 的闭式解）； $q_t$：数据分布被加噪涂抹后的第 $t$ 时刻边缘密度——未知（依赖 $p_{\mathrm{data}}$），但样本可采（采 $x_0$ 再加噪）。
 
-本章口径：维度数字一律取 CIFAR-10 规格 d = 3072；时间一律用连续坐标，离散下标只在与上一章对账时出现。
+本章约定：维度数字一律取 CIFAR-10 规格 d = 3072；时间一律用连续坐标，离散下标只在与上一章对照时出现。
 
 ## 2. score matching：目标很直白，梯度拿不到
 
@@ -135,7 +135,7 @@ $$
 
 **符号**：第二步代入采样式 $x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon$（7.2 §2.2 的采样式）； $\varepsilon$：该样本实际注入的噪声。
 
-式 (8) 是 DSM 的关键福利：**回归靶是注入噪声的线性函数，训练时免费可得**（口径：回归靶随采样式当场给出，不增加网络评估与存储）。结合最优解条件 $s_\theta(x_t, t) = \mathbb{E}\left[ -\varepsilon / \sqrt{1 - \bar\alpha_t} \mid x_t \right]$ 与 7.2 的 $\varepsilon_\theta$（回归 $\mathbb{E}[\varepsilon \mid x_t]$ 的同一个条件期望），读出两种参数化的精确换算：
+式 (8) 是 DSM 的关键福利：**回归靶是注入噪声的线性函数，训练时免费可得**（回归靶随采样式当场给出，不增加网络评估与存储）。结合最优解条件 $s_\theta(x_t, t) = \mathbb{E}\left[ -\varepsilon / \sqrt{1 - \bar\alpha_t} \mid x_t \right]$ 与 7.2 的 $\varepsilon_\theta$（回归 $\mathbb{E}[\varepsilon \mid x_t]$ 的同一个条件期望），读出两种参数化的精确换算：
 
 $$
 s_\theta(x_t, t) = -\frac{\varepsilon_\theta(x_t, t)}{\sqrt{1 - \bar\alpha_t}} \qquad \Longleftrightarrow \qquad \varepsilon_\theta(x_t, t) = -\sqrt{1 - \bar\alpha_t}\hspace{5mu} s_\theta(x_t, t) \qquad (9)
@@ -153,7 +153,7 @@ $$
 
 即 7.2 的 $\hat x_0 = (x_t - \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon_\theta) / \sqrt{\bar\alpha_t}$ 不是工程 trick，而是后验均值的解析式：score 与 $x_t$ 的线性组合恰好抽出数据的条件期望。7.4 的全部确定性采样器都把式 (10) 当作每步的「lookahead 锚点」。
 
-最后记一笔权重账，衔接 7.2 §4.3。把式 (9) 代入式 (5)，回归靶换成 $\varepsilon$ 后：
+最后记一下权重，衔接 7.2 §4.3。把式 (9) 代入式 (5)，回归靶换成 $\varepsilon$ 后：
 
 $$
 J_{\mathrm{DSM},t}(\theta) = \frac{1}{2(1 - \bar\alpha_t)}\thinspace \mathbb{E}_{x_0, \varepsilon} \left\Vert \varepsilon - \varepsilon_\theta(x_t, t) \right\Vert^2 + C_t' \qquad (11)
@@ -221,7 +221,7 @@ $$
 
 **符号**： $\nabla \cdot (f p_t) = \sum_i \partial_i (f_i p_t)$：漂移对密度的散度——连续性方程项，密度被速度场 $f$ 搬运； $\Delta p_t = \nabla \cdot \nabla p_t$：拉普拉斯算子——扩散项，把密度从高处往低处抹平，速率 $\frac{1}{2} g^2$。
 
-本章不给 PDE 推导（结论级，按 spec 口径），只用它的读法：式 (16) 右端两项正好对应「确定性的输运」与「随机性的摊平」。这个二分是 §6 的关键——PF-ODE 的全部内容就是把第二项吸收进第一项，让一个**确定性**速度场复现同样的密度演化。
+本章不给 PDE 推导（结论级），只用它的读法：式 (16) 右端两项正好对应「确定性的输运」与「随机性的摊平」。这个二分是 §6 的关键——PF-ODE 的全部内容就是把第二项吸收进第一项，让一个**确定性**速度场复现同样的密度演化。
 
 ## 5. 逆时 SDE：Anderson 定理
 
@@ -275,11 +275,11 @@ $$
 \frac{dx}{dt} = f(x, t) - \frac{1}{2}\thinspace g(t)^2\thinspace \nabla_x \log p_t(x) \qquad (20)
 $$
 
-**符号**： $t$ 正向 $0 \to 1$ 时该 ODE 复现前向密度涂抹；采样沿 $t: 1 \to 0$ 积分。
+**符号**： $t$ 正向 $0 \to 1$ 时该 ODE 复现前向密度涂抹；采样按 $t: 1 \to 0$ 积分。
 
 推导的实质就一步：式 (19) 把「抹平密度」翻译成「沿 $-\nabla \log p$ 方向搬运密度」。扩散对密度的净效果，等价于一个指向低密度的漂移；把这个等效漂移从随机项里拿出来并入确定性速度场，随机项清零。两个注记防误读。(i) $v$ 不唯一：任何满足 $\nabla \cdot (w\thinspace p_t) = 0$ 的无散修正场都能加上去，式 (20) 是把扩散系数取零的最简选择。它也正是逆时 SDE 式 (17) 的「去噪极限」——比较两式，PF-ODE = 逆时 SDE 抽掉 $d\bar W$、并把 score 项减半。(ii) $v$ 依赖 $p_t$ 本身，这不是循环论证：score 已由 $s_\theta$ 提供，代入即得可积分的 ODE。
 
-对 VP-SDE 展开（ $f = -\frac{1}{2}\beta x$， $g^2 = \beta$），并用换算式 (9) 写成 $\varepsilon_\theta$ 口径：
+对 VP-SDE 展开（ $f = -\frac{1}{2}\beta x$， $g^2 = \beta$），并用换算式 (9) 写成 $\varepsilon_\theta$ 形式：
 
 $$
 \frac{dx}{dt} = -\frac{1}{2} \beta(t) \left[ x + s_\theta(x, t) \right] = -\frac{1}{2} \beta(t) \left[ x - \frac{\varepsilon_\theta(x, t)}{\sqrt{1 - \bar\alpha(t)}} \right] \qquad (21)
@@ -294,14 +294,14 @@ $$
 PF-ODE 没有噪声项， $x(1) \mapsto x(0)$ 是确定性双射（ $v$ 光滑时流可逆）。三个直接后果：
 
 1. **latent 语义**：每个噪声种子唯一对应一张图，种子空间即 latent 空间——球面插值、轨迹反演（把真实图片沿 $t: 0 \to 1$ 积分回噪声再编辑）都由双射性免费支持。
-2. **误差预算全在离散化**：随机采样器每步注噪、靠多步平均掉误差；ODE 采样器的误差只有数值积分的截断，阶数与步数是可计算的账——这是 7.4「采样器军备竞赛」发生在 PF-ODE 上的原因。
+2. **误差预算全在离散化**：随机采样器每步注噪、靠多步平均掉误差；ODE 采样器的误差只有数值积分的截断，阶数与步数是可计算的问题——这是 7.4「采样器军备竞赛」发生在 PF-ODE 上的原因。
 3. **似然可算**：确定性双射 + 连续 change of variables，见下节。
 
-还有一个定位注记：PF-ODE 使扩散模型在数学上成为一种连续归一化流（continuous normalizing flow）。7.1 对照表里 Flow 与 Diffusion 两行的「似然可解性」一列由此合并。两家剩下的差别在训练侧。离散 flow 直接以似然为目标，训练每步都要付 Jacobian 行列式的账（7.1 §5 的对数行列式项，架构必须专门设计使其可算）。扩散把似然从训练里整个移出：训练只做回归（便宜、架构自由），似然作为 PF-ODE 的事后副产品按需评估（贵，但只在需要密度时付一次）。
+还有一个定位注记：PF-ODE 使扩散模型在数学上成为一种连续归一化流（continuous normalizing flow）。7.1 对照表里 Flow 与 Diffusion 两行的「似然可解性」一列由此合并。两家剩下的差别在训练侧。离散 flow 直接以似然为目标，训练每步都要付 Jacobian 行列式的成本（7.1 §5 的对数行列式项，架构必须专门设计使其可算）。扩散把似然从训练里整个移出：训练只做回归（便宜、架构自由），似然作为 PF-ODE 的事后副产品按需评估（贵，但只在需要密度时付一次）。
 
 ### 6.3 精确似然：连续 change of variables
 
-沿 ODE 轨迹，对数密度的变化率由速度场的散度给出（instantaneous change of variables）：
+顺着 ODE 轨迹，对数密度的变化率由速度场的散度给出（instantaneous change of variables）：
 
 $$
 \frac{d \log p_t(x(t))}{dt} = -\nabla \cdot v(x(t), t) = -\mathrm{tr}\left( \frac{\partial v}{\partial x} \right) \qquad (22)
@@ -315,9 +315,9 @@ $$
 \log p_0(x(0)) = \log p_1(x(1)) + \int_0^1 \nabla \cdot v(x(t), t)\thinspace dt \qquad (23)
 $$
 
-**符号**： $p_1 \approx \mathcal{N}(0, I)$ 已知；积分沿采样轨迹反向重走一遍。
+**符号**： $p_1 \approx \mathcal{N}(0, I)$ 已知；积分顺着采样轨迹反向重走一遍。
 
-7.1 的对照表里 diffusion 的「似然不可解」至此被补上缺口：**PF-ODE 给出精确似然**。代价写在式 (22) 的 trace 里：精确求迹要对 $d$ 个输入维各做一次向量-Jacobian 积（每步 $d$ 次 backward 量级）。score-SDE 论文的实现用 Hutchinson 随机估计器 $`\mathrm{tr}(J) = \mathbb{E}_u[u^\top J u]`$（ $u$ 取 Rademacher 或高斯随机向量，一次 backward 出无偏估计）把每步压到一次额外 backward，再把整条轨迹的散度积分交给黑盒 ODE solver 的容差控制（[Song et al., 2021](../references.md)，[A]；走读锚点 [yang-song/score_sde_pytorch](../references.md)，[A]）。该论文以此在 CIFAR-10 上报告了与 flow 家族同口径的 bits/dim 似然。扩散模型从此同时握住 7.1 表里的两列：高质量采样与精确密度。训练侧的对应物是 §3 末尾的账：想让 DSM 目标与这个似然对齐，损失权重取 $\lambda(t) = g(t)^2$。
+7.1 的对照表里 diffusion 的「似然不可解」至此被补上缺口：**PF-ODE 给出精确似然**。代价写在式 (22) 的 trace 里：精确求迹要对 $d$ 个输入维各做一次向量-Jacobian 积（每步 $d$ 次 backward 量级）。score-SDE 论文的实现用 Hutchinson 随机估计器 $`\mathrm{tr}(J) = \mathbb{E}_u[u^\top J u]`$（ $u$ 取 Rademacher 或高斯随机向量，一次 backward 出无偏估计）把每步压到一次额外 backward，再把整条轨迹的散度积分交给黑盒 ODE solver 的容差控制（[Song et al., 2021](../references.md)，[A]；代码对照 [yang-song/score_sde_pytorch](../references.md)，[A]）。该论文以此在 CIFAR-10 上报告了与 flow 家族同一设定的 bits/dim 似然。扩散模型从此同时握住 7.1 表里的两列：高质量采样与精确密度。训练侧的对应物是 §3 末尾的计算：想让 DSM 目标与这个似然对齐，损失权重取 $\lambda(t) = g(t)^2$。
 
 ## 7. 统一视角：一个网络，一族采样器
 
@@ -354,7 +354,7 @@ $$
 
 **符号**：第二步用 $1/\sqrt{\alpha_i} = 1/\sqrt{1 - \beta_i} = 1 + \beta_i/2 + O(\beta_i^2)$，并把 $\beta_i^2 s_\theta$ 量级项收入余项。
 
-而 7.2 的 ancestral 更新（§3.1 与 §3.3 的两式合并、并经本章式 (9) 换写成 score 口径）恰为 $x_{i-1} = \frac{1}{\sqrt{\alpha_i}} (x_i + \beta_i s_\theta) + \sigma_i z$。取 $\sigma_i = \sqrt{\beta_i}$ 时，它与式 (25) 到一阶完全一致：**7.2 的采样算法是逆时 SDE 的一阶随机离散**。离散与连续的两个方差选择（ $\beta_i$ vs $\tilde\beta_i$，7.2 §5.2）之差也在 $O(\beta_i^2)$ 余项里。统一表：
+而 7.2 的 ancestral 更新（§3.1 与 §3.3 的两式合并、并经本章式 (9) 换写成 score 形式）恰为 $x_{i-1} = \frac{1}{\sqrt{\alpha_i}} (x_i + \beta_i s_\theta) + \sigma_i z$。取 $\sigma_i = \sqrt{\beta_i}$ 时，它与式 (25) 到一阶完全一致：**7.2 的采样算法是逆时 SDE 的一阶随机离散**。离散与连续的两个方差选择（ $\beta_i$ vs $\tilde\beta_i$，7.2 §5.2）之差也在 $O(\beta_i^2)$ 余项里。统一表：
 
 | 动力学 | 方程 | 离散化 → 采样器 | 随机性 | 精确似然 |
 | --- | --- | --- | --- | --- |
@@ -380,7 +380,7 @@ VE 情形下 $\sigma(t)$ 就是式 (15) 的 $\sigma(t)$ 本身，无需换算。
 
 1. **网络预处理（preconditioning）**：不让裸网络 $F_\theta$ 直接当去噪器，而是包一层代数外壳 $D_\theta(x; \sigma) = c_{\mathrm{skip}}(\sigma)\thinspace x + c_{\mathrm{out}}(\sigma)\thinspace F_\theta\negthinspace\left( c_{\mathrm{in}}(\sigma)\thinspace x;\ c_{\mathrm{noise}}(\sigma) \right)$。系数由「 $F_\theta$ 的输入与回归目标都保持单位方差」这一要求反解出来： $c_{\mathrm{skip}} = \sigma_d^2 / (\sigma^2 + \sigma_d^2)$、 $c_{\mathrm{out}} = \sigma \sigma_d / \sqrt{\sigma^2 + \sigma_d^2}$、 $c_{\mathrm{in}} = 1/\sqrt{\sigma^2 + \sigma_d^2}$、 $c_{\mathrm{noise}} = \ln(\sigma) / 4$（ $\sigma_d$：数据标准差，EDM 取 $0.5$；时间条件的嵌入改成噪声尺度的对数）。端点读法： $\sigma \to 0$ 时 $D_\theta \to x$，恒等旁路接管，网络不用学「复制输入」； $\sigma \to \infty$ 时 $D_\theta \to c_{\mathrm{out}} F_\theta$，网络全权。7.2 §5.1 的三种预测参数化是这个外壳的特例位置： $\varepsilon$/$`x_0`$/$`v`$ 之争在 EDM 坐标下变成「 $c_{\mathrm{skip}}$ 与 $c_{\mathrm{out}}$ 怎么随 $\sigma$ 分配」这一个连续问题。
 2. **损失权重 $\lambda(\sigma)$ 与 $\sigma$ 采样分布**：§3 式 (11) 已证明权重是自由度；EDM 选 $\lambda(\sigma) = 1/c_{\mathrm{out}}(\sigma)^2$ 使有效回归误差跨 $\sigma$ 均匀，并配 log-normal 形的 $\sigma$ 采样密度——「哪些噪声水平值得更多训练样本」成为显式旋钮（7.5 的 logit-normal $t$ 采样是同一思想在 FM 坐标的版本）。
-3. **采样器**：确定性 PF-ODE + Heun 二阶方法（预测-校正梯形步，每步 2 次 NFE、局部截断误差比 Euler 低一阶）作默认——同样的网络，求解器阶数是纯粹的质量/NFE 旋钮，留给 7.4 对账。
+3. **采样器**：确定性 PF-ODE + Heun 二阶方法（预测-校正梯形步，每步 2 次 NFE、局部截断误差比 Euler 低一阶）作默认——同样的网络，求解器阶数是纯粹的质量/NFE 旋钮，留给 7.4 对照。
 
 EDM 的结论是机制性的：schedule、参数化、权重、求解器在方程层面互相正交，调其中任何一个不需要重证其余——这是 SDE/ODE 统一框架付给工程的直接红利。
 
@@ -409,8 +409,11 @@ EDM 的结论是机制性的：schedule、参数化、权重、求解器在方�
 ## 练习
 
 1.（计算 · [20]）linear schedule（7.2 §2.3， $T = 1000$， $\beta_1 = 10^{-4}$、 $\beta_T = 0.02$）下，连续化 $\beta(t) = T \beta_{\lceil tT \rceil}$。(a) 用式 (14) 的积分近似计算 $\bar\alpha(0.5)$ 与 $\bar\alpha(1.0)$，与 7.2 §2.3 表的离散值（ $\bar\alpha_{500} = 0.0786$、 $\bar\alpha_{1000} = 4.04 \times 10^{-5}$）比较相对误差；(b) 由式 (26) 算 $t = 0.5$ 处的 EDM $\sigma$，并给出该 $\sigma$ 下 preconditioning 三个系数的数值（ $\sigma_d = 0.5$）。校验：(a) 的相对误差应在个位数百分比内，超限先查积分近似的步长；(b) 三个系数的数值都落在 0 与 1 之间。
+
 2.（推导 · [30]）补全 Vincent 定理的两处细节：(a) 严格写出式 (7) 推导中「梯度与积分交换」所需的条件，并验证高斯核满足；(b) 证明式 (6) 的常数 $C_t$ 对高斯核等于 $`\frac{1}{2}\mathbb{E}_{q_t}\Vert\nabla\log q_t\Vert^2 - \frac{d}{2(1-\bar\alpha_t)}`$，从而确认 $J_t \le J_{\mathrm{DSM},t}$ 恒成立（条件期望收缩 $L^2$ 模长： $\mathbb{E}\Vert\mathbb{E}[c \mid x_t]\Vert^2 \le \mathbb{E}\Vert c\Vert^2$）。
+
 3.（推导 · [30]）一维闭式全链。设 $p_{\mathrm{data}} = \mathcal{N}(0, 1)$，VE-SDE 取 $\sigma^2(t) = t$。(a) 写出 $q_t$、真 score $s(x, t)$ 与 PF-ODE $dx/dt$；(b) 从 $t = 1$ 到 $t = 0$ 解出 ODE 轨迹 $x(t)$，验证 $x(1) \sim q_1$ 时 $x(0) \sim p_{\mathrm{data}}$；(c) 用式 (23) 核算该轨迹上 $\log p_0$ 与 $\log q_1$ 的差，与散度积分逐项对上。
+
 4.（代码 · [40]）教学用，非优化实现：二维 two-moons 数据上的 DSM + 双采样器对照。(a) 用式 (5)(8) 训练 score MLP（ $t$ 经 sinusoidal embedding 注入，VP 核 $\beta(t)$ 线性）；(b) 同一网络分别跑逆时 SDE 的 Euler–Maruyama（式 (24)）与 PF-ODE 的 Euler（式 (21)），在 100 / 1000 NFE 两档下对比样本散布；(c) 选 5 个数据点沿 PF-ODE 正向积分回 $t = 1$，用式 (23)（二维可精确求迹）报告 $\log p_0$，并与直方图密度估计对照。先写出 (b) 中两种采样器在 100 NFE 档的散布对比预测，再跑实验对照。校验：(b) 同 NFE 下确定性采样器的协方差匹配误差应更小；(c) 的散度积分与直方图估计在网格加密时相互逼近。
 
 ## 参考
@@ -418,5 +421,5 @@ EDM 的结论是机制性的：schedule、参数化、权重、求解器在方�
 - [Song et al., 2021](../references.md)：Score-Based Generative Modeling through Stochastic Differential Equations，arXiv:2011.13456，[A]（key: score-sde）——式 (13)(15)(16)(17)(20)(22)(23)，VE/VP 分类、Anderson 逆时公式、 $\lambda(t) = g(t)^2$ 权重、Hutchinson 似然实现
 - [Karras et al., 2022](../references.md)：Elucidating the Design Space of Diffusion-Based Generative Models，arXiv:2206.00364，[A]（key: edm）——式 (26) 的 $\sigma$ 坐标、preconditioning 系数、损失权重与 Heun 采样器
 - [Vincent, 2011](../references.md)：A Connection Between Score Matching and Denoising Autoencoders，Neural Computation 23(7):1661–1674，DOI 10.1162/NECO_a_00142（无 arXiv），[A]（key: vincent-2011）——式 (6) 等价性定理原始出处
-- [yang-song/score_sde_pytorch](../references.md)：score-SDE 官方 PyTorch 实现，[A]（key: score-sde-repo）——VP/VE-SDE、PF-ODE 与似然评估的走读锚点
+- [yang-song/score_sde_pytorch](../references.md)：score-SDE 官方 PyTorch 实现，[A]（key: score-sde-repo）——VP/VE-SDE、PF-ODE 与似然评估的代码对照
 - [Ho et al., 2020](../references.md)：Denoising Diffusion Probabilistic Models，arXiv:2006.11239，[A]（key: ddpm）—— $\varepsilon$-参数化与 ancestral 采样（本章经 7.2 交叉引用，式 (9)(25) 的换算对象）

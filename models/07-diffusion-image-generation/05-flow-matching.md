@@ -1,6 +1,6 @@
 # 7.5 Flow Matching 与直线生成路径（Flow Matching and Rectified Flow）
 
-> 本章把生成建模从「逐步去噪的马尔可夫链」换成「沿速度场积分一条 ODE」的连续视角。先建立 CNF：pushforward 密度、连续性方程、精确似然的 trace 公式，并把它的成本账算清——这笔账正是 flow matching 要绕开的。然后给出 FM 目标 $L_{FM}$，完整推导 conditional FM 定理：回归条件速度场与回归边际速度场的梯度恒等，关键步是期望交换。接着落到闭式：Gaussian 条件路径的速度场、rectified flow 的线性路径与目标速度 $\varepsilon - x_0$，以及与 DDPM $\varepsilon$-prediction 的同族映射。最后是两个工程旋钮：logit-normal $t$ 采样与分辨率相关的 timestep shift（SD3），外加一张 diffusion↔FM 统一表 | 前置：7.1（家族坐标与约定）、7.2（DDPM 全链推导、 $L_{simple}$、 $\varepsilon$/$`x_0`$/$`v`$ 参数化）、7.3（score 与 probability-flow ODE） | 锚点：Flow Matching [A]（arXiv:2210.02747）、rectified flow [A]（arXiv:2209.03003）、SD3 [A]（arXiv:2403.03206）；facebookresearch/flow_matching [A]、Stability-AI/sd3.5 [A]
+> 本章把生成建模从「逐步去噪的马尔可夫链」换成「沿速度场积分一条 ODE」的连续视角。先建立 CNF：pushforward 密度、连续性方程、精确似然的 trace 公式，并把它的成本算清——这项成本正是 flow matching 要绕开的。然后给出 FM 目标 $L_{FM}$，完整推导 conditional FM 定理：回归条件速度场与回归边际速度场的梯度恒等，关键步是期望交换。接着落到闭式：Gaussian 条件路径的速度场、rectified flow 的线性路径与目标速度 $\varepsilon - x_0$，以及与 DDPM $\varepsilon$-prediction 的同族映射。最后是两个工程旋钮：logit-normal $t$ 采样与分辨率相关的 timestep shift（SD3），外加一张 diffusion↔FM 统一表 | 前置：7.1（家族坐标与约定）、7.2（DDPM 全链推导、 $L_{simple}$、 $\varepsilon$/$`x_0`$/$`v`$ 参数化）、7.3（score 与 probability-flow ODE） | 锚点：Flow Matching [A]（arXiv:2210.02747）、rectified flow [A]（arXiv:2209.03003）、SD3 [A]（arXiv:2403.03206）；facebookresearch/flow_matching [A]、Stability-AI/sd3.5 [A]
 
 ## 1. CNF：把生成分布写成一条 ODE 的 pushforward
 
@@ -12,7 +12,7 @@ $$
 
 **符号**： $\psi_t(x)$：从位置 $x$ 在时刻 $0$ 出发、沿速度场流动到时刻 $t$ 的位置，称为 flow map； $u_t(x)$：时刻 $t$、位置 $x$ 处的瞬时速度； $t \in [0, 1]$，本书约定 $t = 0$ 为数据端、 $t = 1$ 为噪声端（与 7.2 及 SD3 一致）。
 
-给定初值分布 $p_0$，flow map 把它的质量整体搬运到 $t$ 时刻——每个点的概率质量随轨迹走，这就是 pushforward（推前）：
+给定初值分布 $p_0$，flow map 把它的质量整体搬运到 $t$ 时刻——每个点的概率质量随轨迹走，像一条传送带把一堆沙整体搬走，沙堆形状连续变形、但每一粒沙的去向都确定。这就是 pushforward（推前）：
 
 $$
 p_t = [\psi_t]_{\ast }\thinspace p_0 \qquad (2)
@@ -32,9 +32,9 @@ p_0 = p_data                                  p_1 = N(0, I)
     ●──●──●                         边界条件只钉两端
 ```
 
-**命题**（轨迹互不相交）：过同一点 $(x, t)$ 只有一条轨迹。**证明**：该 ODE 初值问题的解唯一，这是常微分方程的常规结论，本书不证。于是整条流把噪声端与数据端之间的点一一配成对。生成因此是一个确定性映射：固定 $x_1$ 就固定了输出，插值、反演这类操作免费可得（口径：「免费」指不新增网络评估次数，只是同一速度场上换个积分方向；对照 7.4 的 DDIM $\sigma = 0$ 同款性质）。这也标出了 FM 与随机采样式扩散的边界：ancestral sampling 的随机性对应 SDE 的扩散项（7.3），FM/ODE 视角天然是确定性的那一侧。
+**命题**（轨迹互不相交）：过同一点 $(x, t)$ 只有一条轨迹。**证明**：该 ODE 初值问题的解唯一，这是常微分方程的常规结论，本书不证。于是整条流把噪声端与数据端之间的点一一配成对。生成因此是一个确定性映射：固定 $x_1$ 就固定了输出，插值、反演这类操作免费可得（「免费」指不新增网络评估次数，只是同一速度场上换个积分方向；对照 7.4 的 DDIM $\sigma = 0$ 同款性质）。这也标出了 FM 与随机采样式扩散的边界：ancestral sampling 的随机性对应 SDE 的扩散项（7.3），FM/ODE 视角天然是确定性的那一侧。
 
-与 7.1 §5 的离散 flow（Glow 式双射堆叠）对照一下。离散版把变量替换写成有限个可逆层的复合，每层要为 $\log|\det|$ 付出架构约束的代价。CNF 把它换成连续极限：层数趋于无穷、每层扰动趋于无穷小，变量替换公式相应地变成沿轨迹的一个积分（§2 的 trace 公式）。换来的架构自由度是实质性的： $u_t(x)$ 可以是任意神经网络（U-Net、DiT），不再需要可逆层设计。
+与 7.1 §5 的离散 flow（Glow 式双射堆叠）对照一下。离散版把变量替换写成有限个可逆层的复合，每层要为 $\log|\det|$ 付出架构约束的代价。CNF 把它换成连续极限：层数趋于无穷、每层扰动趋于无穷小，变量替换公式相应地变成顺着轨迹的一个积分（§2 的 trace 公式）。换来的架构自由度是实质性的： $u_t(x)$ 可以是任意神经网络（U-Net、DiT），不再需要可逆层设计。
 
 密度 $p_t$ 与速度场 $u_t$ 之间的桥梁是连续性方程（continuity equation，质量守恒的局部形式）：
 
@@ -44,11 +44,11 @@ $$
 
 **符号**： $\nabla \cdot$：散度， $\nabla \cdot F = \sum_{i=1}^{d} \partial F_i / \partial x_i$； $p_t u_t$：概率质量的通量。式 (3) 读法：某点密度的变化率 = 净流入量的负值——质量不生不灭，只随速度场搬运。式 (3) 是本章一切推导的基础设施：给定 $u_t$ 求 $p_t$ 是解这个偏微分方程，给定 $p_t$ 反推合法的 $u_t$（§3）也要过它。
 
-本章口径一句话：机制例子统一用低维玩具情形（两点数据集、二维散点），工程数字统一取 SD3 档（logit-normal 参数、shift 系数与分辨率随文标注）；两套之外不换口径。
+本章约定一句话：机制例子统一用低维玩具情形（两点数据集、二维散点），工程数字统一取 SD3 档（logit-normal 参数、shift 系数与分辨率随文标注）；两套之外不换设定。
 
-## 2. 精确似然：trace 公式与成本账
+## 2. 精确似然：trace 公式与成本
 
-CNF 的精确似然到底能不能算、要付多少？先给结论：能算，但贵。推导路线：先看离散版的对照物再取连续极限——先给 flow map 的 Jacobian 立一个线性 ODE，再用 Jacobi 恒等式把对数行列式的导数收成散度，最后沿轨迹积分出精确似然。关键一步是 Jacobi 恒等式。有限步变量替换（7.1 式 (4)）给出 $p_t(\psi_t(x)) = p_0(x) \thinspace |\det J_t(x)|^{-1}$，其中 $J_t = \partial \psi_t / \partial x$ 是 flow map 的 Jacobian。两侧取对数并对 $t$ 求导，需要 $J_t$ 的演化方程。对式 (1) 关于初值 $x$ 求导（交换 $\partial/\partial t$ 与 $\partial/\partial x$）：
+CNF 的精确似然到底能不能算、要付多少？先给结论：能算，但贵。推导路线：先看离散版的对照物再取连续极限——先给 flow map 的 Jacobian 立一个线性 ODE，再用 Jacobi 恒等式把对数行列式的导数收成散度，最后顺着轨迹积分出精确似然。关键一步是 Jacobi 恒等式。有限步变量替换（7.1 式 (4)）给出 $p_t(\psi_t(x)) = p_0(x) \thinspace |\det J_t(x)|^{-1}$，其中 $J_t = \partial \psi_t / \partial x$ 是 flow map 的 Jacobian。两侧取对数并对 $t$ 求导，需要 $J_t$ 的演化方程。对式 (1) 关于初值 $x$ 求导（交换 $\partial/\partial t$ 与 $\partial/\partial x$）：
 
 $$
 \frac{d}{dt} J_t(x) = \frac{\partial u_t}{\partial x}\bigg|_{\psi_t(x)} J_t(x) \qquad (4)
@@ -62,7 +62,7 @@ $$
 \frac{d}{dt} \log \left| \det J_t(x) \right| = \mathrm{tr}\left( \frac{\partial u_t}{\partial x}\bigg|_{\psi_t(x)} \right) = \nabla \cdot u_t\left( \psi_t(x) \right) \qquad (5)
 $$
 
-**符号**： $\mathrm{tr}$：矩阵的迹；末一等号用「Jacobian 的迹 = 散度」。式 (5) 称 instantaneous change of variables（瞬时变量替换）：对数体积元沿轨迹的变化率恰是速度场的散度——局部膨胀则密度稀释，收缩则浓缩。把它沿轨迹从 $0$ 积到 $1$（注意 $\log p_t(\psi_t(x)) = \log p_0(x) - \log|\det J_t(x)|$ 的符号），得精确似然：
+**符号**： $\mathrm{tr}$：矩阵的迹；末一等号用「Jacobian 的迹 = 散度」。式 (5) 称 instantaneous change of variables（瞬时变量替换）：对数体积元顺着轨迹的变化率恰是速度场的散度——局部膨胀则密度稀释，收缩则浓缩。把它顺着轨迹从 $0$ 积到 $1$（注意 $\log p_t(\psi_t(x)) = \log p_0(x) - \log|\det J_t(x)|$ 的符号），得精确似然：
 
 $$
 \log p_0(x) = \log p_1\left( \psi_1(x) \right) + \int_{0}^{1} \nabla \cdot u_t\left( \psi_t(x) \right) dt \qquad (6)
@@ -70,14 +70,14 @@ $$
 
 **符号**： $\psi_1(x)$：把数据点 $x$ 沿 ODE 推到噪声端的终点； $\log p_1$：标准高斯密度，闭式。
 
-式 (6) 为什么贵？两笔账，都是维度税：
+式 (6) 为什么贵？两项开销，都是维度税：
 
 - **散度本身**。 $\nabla \cdot u_t = \sum_{i=1}^{d} \partial u_{t,i} / \partial x_i$ 含 $d$ 个偏导，对每个 $(x, t)$ 求值需要 $d$ 次 Jacobian-向量积（每次约一次反向传播的开销）。图像 latent $d$ 在 $10^4$ 量级，精确散度即每点上万次反传。
-- **沿轨迹积分**。式 (6) 的积分要用 ODE solver 数值走完整条 $[0, 1]$ 轨迹，每个积分步都要重新算一次散度——总开销 = 积分步数 × 每步散度开销。
+- **顺着轨迹积分**。式 (6) 的积分要用 ODE solver 数值走完整条 $[0, 1]$ 轨迹，每个积分步都要重新算一次散度——总开销 = 积分步数 × 每步散度开销。
 
 工程上的标准近似是 Hutchinson 迹估计：对任意方阵 $A$， $`\mathrm{tr}(A) = \mathbb{E}_{z \sim \mathcal{N}(0, I)}\left[ z^{\top} A z \right]`$（由 $\mathbb{E}[z z^{\top}] = I$ 即得）。每个探针 $z$ 只要一次向量-Jacobian 积， $K$ 个探针把方差降到 $1/K$ 量级。代价是引入随机性：对数似然变成有噪声的估计，且每步仍要常数次额外反传。
 
-结论：CNF 的精确似然可算但贵。按最大似然直接训练 CNF 时，目标含式 (6)、每步优化都要付这笔账，这在大 $d$ 上不切实际。7.3 会把同一公式用在 diffusion 的 probability-flow ODE 上做离线 NLL 评估——评估一次可以忍，训练每步都付不能忍。§3 的 flow matching 正是「绕开式 (6)、不碰散度」的训练路线。
+结论：CNF 的精确似然可算但贵。按最大似然直接训练 CNF 时，目标含式 (6)、每步优化都要付这项开销，这在大 $d$ 上不切实际。7.3 会把同一公式用在 diffusion 的 probability-flow ODE 上做离线 NLL 评估——评估一次可以忍，训练每步都付不能忍。§3 的 flow matching 正是「绕开式 (6)、不碰散度」的训练路线。
 
 ## 3. FM 目标：回归一个「写出来、算不出」的速度场
 
@@ -103,7 +103,7 @@ $$
 
 $p_t$ 本身是无闭式的混合密度，而连续性方程式 (3) 里的 $u_t$ 又依赖 $p_t$ 的时空结构——想直接解出 $u_t$ 没有路径。直观地看， $x$ 处在 $t$ 时刻可能来自许多不同的 $x_0$，每个来源推着不同的条件速度，真实的 $u_t(x)$ 是这些来源的某种平均。
 
-一个能手算的最小例子把这层「平均」算清楚。取两点数据集 $p_{\mathrm{data}} = \frac{1}{2}\delta(x_0 - a) + \frac{1}{2}\delta(x_0 + a)$，线性路径（§6 预告） $x_t = (1-t) x_0 + t\varepsilon$。 $t$ 时刻的边际是两个高斯的等权混合 $\frac{1}{2}\mathcal{N}((1-t)a, t^2) + \frac{1}{2}\mathcal{N}(-(1-t)a, t^2)$。在 $x = 0$ 处，两个来源完全对称，后验各占一半，条件速度 $\varepsilon \mp a$ 平均后互相抵消，于是 $u_t(0) = \mathbb{E}[\varepsilon] = 0$——轨迹在此处必须减速让路。靠近 $x = (1-t)a$ 处，后验压倒性偏向 $+a$ 来源， $u_t(x) \approx \mathbb{E}[\varepsilon \mid x] - a$ 恢复单源速度。边际场处处是后验加权平均，而权重随 $x$ 连续变化——这正是「直线条件路径」叠加出「弯曲边际轨迹」的机制（§10 的曲率账由此而来），也是 $u_t$ 必须依赖 $p_{\mathrm{data}}$ 全部信息的直接证据：它含后验 $p(x_0 \mid x_t)$，后验含数据分布。
+一个能手算的最小例子把这层「平均」算清楚。取两点数据集 $p_{\mathrm{data}} = \frac{1}{2}\delta(x_0 - a) + \frac{1}{2}\delta(x_0 + a)$，线性路径（§6 预告） $x_t = (1-t) x_0 + t\varepsilon$。 $t$ 时刻的边际是两个高斯的等权混合 $\frac{1}{2}\mathcal{N}((1-t)a, t^2) + \frac{1}{2}\mathcal{N}(-(1-t)a, t^2)$。在 $x = 0$ 处，两个来源完全对称，后验各占一半，条件速度 $\varepsilon \mp a$ 平均后互相抵消，于是 $u_t(0) = \mathbb{E}[\varepsilon] = 0$——轨迹在此处必须减速让路。靠近 $x = (1-t)a$ 处，后验压倒性偏向 $+a$ 来源， $u_t(x) \approx \mathbb{E}[\varepsilon \mid x] - a$ 恢复单源速度。边际场处处是后验加权平均，而权重随 $x$ 连续变化——这正是「直线条件路径」叠加出「弯曲边际轨迹」的机制（§10 的曲率分析由此而来），也是 $u_t$ 必须依赖 $p_{\mathrm{data}}$ 全部信息的直接证据：它含后验 $p(x_0 \mid x_t)$，后验含数据分布。
 
 式 (7) 因此是一个「目标函数写得出来、逐点目标值算不出来」的回归——和 7.2 推导前 $L_{vlb}$ 的处境同构，解法也同构：找一个期望相同（梯度相同）但可采样的替代目标。这就是 conditional FM 定理。
 
@@ -277,9 +277,9 @@ def rf_sample(v_net, shape, K):
     return x
 ```
 
-代入步数看账：K 取 8 时，一次生成共 8 次网络评估；K 翻到 64，评估次数同步翻到 64——NFE 就是 K 本身，没有隐式开销。
+代入步数看成本：K 取 8 时，一次生成共 8 次网络评估；K 翻到 64，评估次数同步翻到 64——NFE 就是 K 本身，没有隐式开销。
 
-一句防误读：式 (21) 的「直线、恒速」是**条件轨迹**的性质（固定端点对 $(x_0, \varepsilon)$）。不同端点对的直线互相交叉，边际场 $u_t(x) = \mathbb{E}[\varepsilon - x_0 \mid x_t = x]$ 在交叉处取后验平均——学到的 ODE 轨迹仍然弯曲，只是比 VP 路径弯得少（§10 的账）。进一步拉直靠 reflow（用当前模型自产 $(x_0, \hat\varepsilon)$ 配对再训一轮），属 7.4 蒸馏语境。
+一句防误读：式 (21) 的「直线、恒速」是**条件轨迹**的性质（固定端点对 $(x_0, \varepsilon)$）。不同端点对的直线互相交叉，边际场 $u_t(x) = \mathbb{E}[\varepsilon - x_0 \mid x_t = x]$ 在交叉处取后验平均——学到的 ODE 轨迹仍然弯曲，只是比 VP 路径弯得少（§10 的分析）。进一步拉直靠 reflow（用当前模型自产 $(x_0, \hat\varepsilon)$ 配对再训一轮），属 7.4 蒸馏语境。
 
 ```
 条件轨迹（固定端点对：直线、恒速 ε−x₀）          边际 ODE 轨迹（后验平均：弯曲）
@@ -381,30 +381,30 @@ $$
 | 边际场结构 | 式 (19)： $\frac{\dot\alpha}{\alpha} x + \sigma(\frac{\dot\alpha\sigma}{\alpha} - \dot\sigma)\thinspace s_t(x)$（= PF-ODE，7.3） | 同式 (19)，linear 特例 $u_t = -\frac{1}{1-t}(x + t\thinspace s_t(x))$ |
 | 采样 |  ancestral（随机）或 DDIM/ODE solver（7.4） | 纯 ODE 积分 $t: 1 \to 0$，式 (23) |
 | 精确似然 | PF-ODE + trace 公式（7.3） | 同一 trace 公式，式 (6) |
-| $t$ 采样分布 | 均匀（ $L_{simple}$ 口径） | logit-normal $(0,1)$ + shift，式 (27)(30)（SD3） |
+| $t$ 采样分布 | 均匀（ $L_{simple}$ 设定） | logit-normal $(0,1)$ + shift，式 (27)(30)（SD3） |
 | 训练是否需积分 | 否（闭式 $x_t$ 直达） | 否（simulation-free，同左） |
 
 读表要点：「扩散 vs FM」之争在模型类层面是空的——统一在式 (15)；真实的差异集中在三处可操作的设计上：schedule 形状（VP vs 线性）、回归目标的坐标（ $\varepsilon$ vs 速度）、 $t$ 的加权（均匀 vs logit-normal + shift）。SD3 = 线性路径 + 速度回归 + logit-normal/shift + MMDiT 主干（7.6），正是把这张表右列取全的系统实现。
 
-统一表管不到的两件事也登记一下，防过度外推：(i) **逐 $t$ 的损失加权**是与参数化正交的又一个自由度——7.2 式 (24)(25) 的 SNR 权重、本章 §8 的 $t$ 采样密度、以及回归目标坐标三者共同决定有效权重，换坐标不改最优解但改各噪声水平的梯度量级分配；(ii) **guidance 不在此表**：CFG 作用在 score/$`\varepsilon`$ 层面（7.4 推导），经式 (19)(25) 的换算可原样搬进速度场坐标，SD3 系统侧的做法见 7.7。
+统一表管不到的两件事也说明一下，防过度外推：(i) **逐 $t$ 的损失加权**是与参数化正交的又一个自由度——7.2 式 (24)(25) 的 SNR 权重、本章 §8 的 $t$ 采样密度、以及回归目标坐标三者共同决定有效权重，换坐标不改最优解但改各噪声水平的梯度量级分配；(ii) **guidance 不在此表**：CFG 作用在 score/$`\varepsilon`$ 层面（7.4 推导），经式 (19)(25) 的换算可原样搬进速度场坐标，SD3 系统侧的做法见 7.7。
 
 ## 10. FM 的工程优势：直轨迹 → 少步求解 → 蒸馏友好
 
-直轨迹到底能省几步？把式 (23) 的 Euler 步与精确解比较，曲率账就出来了。ODE $\dot x = v(x, t)$ 的单步局部截断误差为
+直轨迹到底能省几步？把式 (23) 的 Euler 步与精确解比较，曲率分析就出来了。ODE $\dot x = v(x, t)$ 的单步局部截断误差为
 
 $$
 x(t - h) - \left( x(t) - h\thinspace v(x(t), t) \right) = \frac{h^2}{2}\thinspace \ddot x(\xi) = \frac{h^2}{2}\left( \partial_t v + (v \cdot \nabla)\thinspace v \right)(\xi) \qquad (32)
 $$
 
-**符号**： $\ddot x$：轨迹加速度的物质导数（沿轨迹对 $t$ 的全导数）； $\xi$：区间内某点。误差由轨迹弯曲程度控制——直线轨迹（ $\ddot x = 0$）上 Euler 精确，弯得越厉害同样 $h$ 误差越大。这是「少步 solver」的全部几何门槛：NFE 下界 ≈ 轨迹总长 / 单步可容弦长，而可容弦长随曲率收紧。
+**符号**： $\ddot x$：轨迹加速度的物质导数（顺着轨迹对 $t$ 的全导数）； $\xi$：区间内某点。误差由轨迹弯曲程度控制——直线轨迹（ $\ddot x = 0$）上 Euler 精确，弯得越厉害同样 $h$ 误差越大。这是「少步 solver」的全部几何门槛：NFE 下界 ≈ 轨迹总长 / 单步可容弦长，而可容弦长随曲率收紧。
 
-rectified flow 在这条账上的优势来自目标结构。条件目标 $\varepsilon - x_0$ 对每个端点对是常向量（式 (21)），网络学到的边际场是它们的后验平均。弯曲因此只来自端点对的交叉混合，而不像 VP 路径那样额外叠一层 schedule 自身的几何（VP 路径的轨迹在数据端附近明显收束弯曲；EDM 对这类 schedule 几何的系统梳理见 7.3）。rectified flow 原论文的实验结论是：同一匹配设置下，线性路径可用更少步数达到同等样本质量（[Liu et al., 2022](../references.md)，[A]）。每轮 reflow（用当前模型的 ODE 轨迹端点重新配对训练）还会进一步拉直轨迹——蒸馏语境归 7.4。
+rectified flow 在这项分析上的优势来自目标结构。条件目标 $\varepsilon - x_0$ 对每个端点对是常向量（式 (21)），网络学到的边际场是它们的后验平均。弯曲因此只来自端点对的交叉混合，而不像 VP 路径那样额外叠一层 schedule 自身的几何（VP 路径的轨迹在数据端附近明显收束弯曲；EDM 对这类 schedule 几何的系统梳理见 7.3）。rectified flow 原论文的实验结论是：同一匹配设置下，线性路径可用更少步数达到同等样本质量（[Liu et al., 2022](../references.md)，[A]）。每轮 reflow（用当前模型的 ODE 轨迹端点重新配对训练）还会进一步拉直轨迹——蒸馏语境归 7.4。
 
-蒸馏友好是直轨迹的直接推论。7.4 的 consistency / DMD 族要让学生网络匹配教师 ODE 的轨迹或端点，教师轨迹越接近直线，少步学生的逼近误差越小（式 (32) 的同一曲率账，学生不过是把 $h$ 取得更大的 solver）。加上确定性采样（给定 $x_1$ 输出唯一，无 ancestral 噪声项），训练-蒸馏-推理全链路共享一条 ODE，这是 FM 框架在系统工程上的完整闭环。
+蒸馏友好是直轨迹的直接推论。7.4 的 consistency / DMD 族要让学生网络匹配教师 ODE 的轨迹或端点，教师轨迹越接近直线，少步学生的逼近误差越小（式 (32) 的同一曲率分析，学生不过是把 $h$ 取得更大的 solver）。加上确定性采样（给定 $x_1$ 输出唯一，无 ancestral 噪声项），训练-蒸馏-推理全链路共享一条 ODE，这是 FM 框架在系统工程上的完整闭环。
 
 确定性还附带一条操作面收益：ODE 采样是一个可逆映射（沿同一速度场把 $t$ 从 $0$ 积回 $1$ 即反演），真实图像可以精确映回噪声端再编辑重采——这与 DDIM $\sigma = 0$ 的反演（7.4）是同一性质在两个参数化下的呈现；ancestral 采样没有这条性质（随机项使轨迹不可逆推）。
 
-最后把训练成本对齐记账：FM 训练是 simulation-free 的——每样本一次闭式合成 $x_t$（式 (20)）+ 一次前向，与 DDPM 的 $L_{simple}$ 逐项同价；§2 的 trace 公式只在需要精确似然评估时才出场。CNF 的表达能力（任意网络的 ODE 路径）留下，CNF 的训练账单（每步散度估计）扔掉——这是 FM 相对它自己数学前身的位置。
+最后把训练成本对齐算清：FM 训练是 simulation-free 的——每样本一次闭式合成 $x_t$（式 (20)）+ 一次前向，与 DDPM 的 $L_{simple}$ 逐项同价；§2 的 trace 公式只在需要精确似然评估时才出场。CNF 的表达能力（任意网络的 ODE 路径）留下，CNF 的训练成本（每步散度估计）扔掉——这是 FM 相对它自己数学前身的位置。
 
 ## 总结
 
@@ -424,20 +424,23 @@ rectified flow 在这条账上的优势来自目标结构。条件目标 $\varep
 | DDPM↔FM 映射 | $\bar\alpha = (1-t)^2/((1-t)^2 + t^2)$，式 (24)； $\hat x_0 = x_t - t v$、 $\hat\varepsilon = x_t + (1-t) v$，式 (25) | 同族两坐标；v-prediction = VP 路径 FM（式 (26)） |
 | logit-normal | $t = \mathrm{sigmoid}(u)$， $u \sim \mathcal{N}(0, 1)$，式 (27)(28) | = log-SNR 上的高斯，式 (29)；压中段 |
 | timestep shift | $t' = st / (1 + (s-1)t)$，式 (30) | 分辨率升 → 向噪声端移；SD3 $1024^2$ 取 $s = 3$ |
-| 少步的几何账 | 局部误差 $= \frac{h^2}{2}(\partial_t v + (v\cdot\nabla)v)$，式 (32) | 直轨迹 → 大步长 → 蒸馏友好 |
+| 少步的几何分析 | 局部误差 $= \frac{h^2}{2}(\partial_t v + (v\cdot\nabla)v)$，式 (32) | 直轨迹 → 大步长 → 蒸馏友好 |
 
 ## 练习
 
 1.（推导 · [20]）证明 CFM 与 FM 的损失差恰为条件速度的方差： $`L_{CFM}(\theta) - L_{FM}(\theta) = \mathbb{E}_{t, x \sim p_t}\left[ \mathbb{E}\left[ \Vert u_t(x \mid x_0) - u_t(x)\Vert^2 \mid x_t = x \right] \right]`$（提示：对 $\Vert v - u_c\Vert^2$ 在条件期望下用「均值 + 偏差」分解 $u_c = u_t(x) + (u_c - u_t(x))$，交叉项归零）。由此说明：(a) 差距与 $\theta$ 无关（定理的另一证法）；(b) 为什么 $L_{CFM}$ 的数值不能跨路径比较。
+
 2.（推导 · [30]）补全式 (5) 的矩阵引理：对可逆 $J(t)$，证明 $\frac{d}{dt} \log |\det J| = \mathrm{tr}(J^{-1} \frac{dJ}{dt})$（提示：对 $\det J = \exp(\mathrm{tr} \log J)$ 求导，或用 $\det(I + \delta M) = 1 + \delta\thinspace \mathrm{tr} M + O(\delta^2)$ 做一阶展开）；再由式 (4) 推出式 (5)，并说明为什么式 (6) 的积分符号是「加散度」而非「减散度」（注意 $\log p_t = \log p_0 - \log|\det J_t|$ 的符号链）。
-3.（计算 · [30]）logit-normal 与 shift 的网格账：(a) 由式 (28) 证明 $m = 0, s = 1$ 时 $\pi_{ln}(t)$ 关于 $t = 1/2$ 对称，并算 $\pi_{ln}(0.5)$、 $\pi_{ln}(0.1)$、 $\pi_{ln}(0.9)$ 的相对比例，与均匀分布对比中段权重；(b) 验证式 (29)：由 $\log \mathrm{SNR} = -2\thinspace\mathrm{logit}(t)$ 推出其分布参数；(c) 取 $s = 3$，计算 $t' = st/(1 + (s-1)t)$ 在 $t \in \lbrace0.1, 0.3, 0.5, 0.7, 0.9\rbrace$ 的值，画（或描述）平移前后 $t$ 网格的偏移方向。先写出你对 (c) 偏移方向的预判再代入数值。校验：(a) 的对称性意味着密度在中点两侧等距点上相等，与你的数值互验；(c) 令 shift 系数退到 1 时应得到恒等网格。
+
+3.（计算 · [30]）logit-normal 与 shift 的网格计算：(a) 由式 (28) 证明 $m = 0, s = 1$ 时 $\pi_{ln}(t)$ 关于 $t = 1/2$ 对称，并算 $\pi_{ln}(0.5)$、 $\pi_{ln}(0.1)$、 $\pi_{ln}(0.9)$ 的相对比例，与均匀分布对比中段权重；(b) 验证式 (29)：由 $\log \mathrm{SNR} = -2\thinspace\mathrm{logit}(t)$ 推出其分布参数；(c) 取 $s = 3$，计算 $t' = st/(1 + (s-1)t)$ 在 $t \in \lbrace0.1, 0.3, 0.5, 0.7, 0.9\rbrace$ 的值，画（或描述）平移前后 $t$ 网格的偏移方向。先写出你对 (c) 偏移方向的预判再代入数值。校验：(a) 的对称性意味着密度在中点两侧等距点上相等，与你的数值互验；(c) 令 shift 系数退到 1 时应得到恒等网格。
+
 4.（代码 · [40]）教学用，非优化实现：二维 two-moons 数据上的 rectified flow。(a) 用 §6 的 `rf_loss` 训练一个小型 MLP（ $t$ 经 sinusoidal embedding 拼接输入）， $t$ 均匀采样；(b) 用 `rf_sample` 分别取 $K \in \lbrace1, 2, 8, 64\rbrace$ 采样，与数据散点对比——观察 $K = 1$ 的样本落在何处（提示：直线外推的端点偏差 = 边际轨迹的弯曲量）；(c) 把 $t$ 采样换成 logit-normal $(0, 1)$（式 (27)），固定 $K = 8$ 比较样本质量；(d) 选做：实现一轮 reflow——用 (a) 的模型从 $\varepsilon$ 生成 $\hat x_0$，以 $(\hat x_0, \varepsilon)$ 为新端点对重训，再比较 $K = 1$。动手前先写出你对各档样本形态的预测，再跑采样对照。校验：(b) 最大档样本的类中心距应与数据散点同量级（视觉核对即可）；(d) 最小档的端点偏差应小于 (b) 的最小档。
 
 ## 参考
 
 - [Lipman et al., 2022](../references.md)：Flow Matching for Generative Modeling，arXiv:2210.02747，[A]（key: flow-matching）——式 (7)(9)(10)(11)(14)：FM 目标、conditional FM 定理与边际速度场构造
 - [Liu et al., 2022](../references.md)：Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow，arXiv:2209.03003，[A]（key: rectified-flow）——式 (20)(21)(22)：线性路径、目标速度 $\varepsilon - x_0$；reflow 与少步行为（蒸馏侧见 7.4）
-- [Esser et al., 2024](../references.md)：Scaling Rectified Flow Transformers for High-Resolution Image Synthesis，arXiv:2403.03206，[A]（key: sd3）——式 (27)(28)(30)：logit-normal $t$ 采样与分辨率相关 timestep shift；系统侧 recap 见 7.6/7.7
+- [Esser et al., 2024](../references.md)：Scaling Rectified Flow Transformers for High-Resolution Image Synthesis，arXiv:2403.03206，[A]（key: sd3）——式 (27)(28)(30)：logit-normal $t$ 采样与分辨率相关 timestep shift；系统侧见 7.6/7.7
 - [Ho et al., 2020](../references.md)：Denoising Diffusion Probabilistic Models，arXiv:2006.11239，[A]（key: ddpm）——同族映射的 $\varepsilon$-prediction 一侧（7.2 完整推导）
 - [Salimans & Ho, 2022](../references.md)：Progressive Distillation for Fast Sampling of Diffusion Models，arXiv:2202.00512，[A]（key: progressive-distillation）——v-prediction 原始出处（式 (26) 的桥）
 - [Song et al., 2021](../references.md)：Score-Based Generative Modeling through Stochastic Differential Equations，arXiv:2011.13456，[A]（key: score-sde）——probability-flow ODE 与精确似然（式 (19) 的对应物，7.3）

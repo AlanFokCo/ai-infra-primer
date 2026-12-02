@@ -3,17 +3,53 @@
 // part07.mjs 的 5 张插入式签名图（噪声日程/SDE-ODE 轨迹/CFG 几何/路径几何/MMDiT 矩阵）不动，
 // 本模块画各章 ASCII 原块的内容。数字、shape、机制措辞全部取自对应章节原文。
 
-import { scene, node, edge, zone, cap } from '../figure-kit.mjs';
+import { scene, edge, zone, cap as kitCap, PULSE_GRAD_ID } from '../figure-kit.mjs';
 
-// 与 scene() 内部 defs 相同的朱砂径向渐变，但 id 用本图前缀，供 edge(uid) 的脉冲解析
-const pulseDefs = (uid) =>
-  `<defs><radialGradient id="${uid}-pg" cx="35%" cy="35%" r="80%">` +
-  `<stop offset="0%" stop-color="#c4503f"/><stop offset="100%" stop-color="#a83228"/>` +
-  `</radialGradient></defs>`;
+// CSS .dia-cap 的 fill 会覆盖 cap() 的 fill 属性——显式传 color 时补 inline style 提权。
+const cap = (x, y, t, o = {}) => {
+  const s = kitCap(x, y, t, o);
+  return o.color ? s.replace(`fill="${o.color}"`, `style="fill:${o.color}" fill="${o.color}"`) : s;
+};
 
-// 手工路径上的脉冲（kit 只支持自动贝塞尔；L 形/弧线/循环通道用 path 直写）
-const pathPulse = (d, { dur = 2.4, delay = 0, uid, r = 4.2 } = {}) =>
-  `<circle class="dia-pulse" r="${r}" fill="url(#${uid}-pg)">` +
+// 渐变 defs + 软阴影（视觉语言基准 gpu-p02.mjs / part06.mjs）
+const gradDefs = (UID, grads, horizontal = false) => {
+  const [x2, y2] = horizontal ? [1, 0] : [0, 1];
+  const g = grads.map(([id, a, b]) => `<linearGradient id="${UID}-${id}" x1="0" y1="0" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`).join('');
+  return `<defs>${g}<filter id="${UID}-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`;
+};
+const gradCard = (UID, g, x, y, w, h, stroke, rx = 12) =>
+  `<g filter="url(#${UID}-sh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="url(#${UID}-${g})" stroke="${stroke}" stroke-width="1.1"/></g>`;
+
+// 角色 → 暖→冷 ramp 渐变与描边
+const ROLE_GRADS = [
+  ['data', '#f7edde', '#f0e1c8'], ['proj', '#ecf0f6', '#dfe6ef'],
+  ['attn', '#f6e9e5', '#efd9d2'], ['norm', '#ecf2ec', '#dfe9df'],
+  ['cache', '#eef1f4', '#e2e7ec'], ['op', '#f4f0e3', '#ece4d0'],
+  ['plain', '#fbf7ef', '#f4ecdd'],
+];
+const ROLE_STROKE = { data: '#cbb98d', proj: '#aebcd2', attn: '#cf9d92', norm: '#a9bfa9', cache: '#9fb0c6', op: '#cbb98d', plain: '#c6c0af' };
+
+// 渐变节点卡：与 kit node() 同端口/同文字布局，边连线照常工作
+const gnode = (UID, { id, x, y, w, h = 64, role = 'plain', title, sub, mono = false, titleSize = 14.5, subSize }) => {
+  const cx = x + w / 2;
+  const stroke = ROLE_STROKE[role] ?? '#c6c0af';
+  let svg = gradCard(UID, role, x, y, w, h, stroke);
+  if (title) svg += `<text class="dia-title${mono ? ' dia-mono' : ''}" x="${cx}" y="${sub ? y + h / 2 - 4 : y + h / 2 + 5}" text-anchor="middle" font-size="${titleSize}">${title}</text>`;
+  if (sub) svg += `<text class="dia-sub${mono ? ' dia-mono' : ''}" x="${cx}" y="${y + h / 2 + 16}" text-anchor="middle"${subSize ? ` font-size="${subSize}"` : ''}>${sub}</text>`;
+  return { id, x, y, w, h, right: [x + w, y + h / 2], left: [x, y + h / 2], top: [x + w / 2, y], bottom: [x + w / 2, y + h], svg };
+};
+
+// 朱砂 callout / 纸面汇总条（设计化注记取代密集 monospace dump）
+const sealCallout = (x, y, w, text, h = 26, size = 10) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>` +
+  cap(x + 12, y + h / 2 + 3.5, text, { size, color: 'var(--seal-deep)' });
+const sumBar = (x, y, w, text, h = 26, size = 10.5) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>` +
+  cap(x + 12, y + h / 2 + 3.5, text, { mono: true, size, weight: '650', color: 'var(--ink)' });
+
+// 缓动脉冲（spline 配速），引用页面级固定 PULSE_GRAD_ID；reduced-motion 由 CSS 隐藏 dia-pulse
+const pathPulse = (d, { dur = 2.4, delay = 0, r = 4.2 } = {}) =>
+  `<circle class="dia-pulse" r="${r}" fill="url(#${PULSE_GRAD_ID})">` +
   `<animateMotion dur="${dur}s" begin="${delay}s" repeatCount="indefinite" calcMode="spline" keyPoints="0;1" keyTimes="0;1" keySplines="0.42 0 0.58 1" path="${d}"/>` +
   `</circle>`;
 
@@ -34,25 +70,25 @@ const tri = (x, y, ux, uy, s = 7, fill = 'var(--ink-soft)') => {
  * ============================================================ */
 function chapterMap() {
   const UID = 'p7map';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
-  const m71 = add(node({ id: 'm71', x: 275, y: 16, w: 170, h: 42, role: 'attn', title: '7.1 家族地图（本章）', titleSize: 12.5 }));
+  const m71 = add(gnode(UID, { id: 'm71', x: 275, y: 16, w: 170, h: 42, role: 'attn', title: '7.1 家族地图（本章）', titleSize: 12.5 }));
 
   body.push(zone({ x: 24, y: 76, w: 240, h: 330, label: '推导链' }));
-  const m72 = add(node({ id: 'm72', x: 44, y: 104, w: 200, h: 58, role: 'proj', title: '7.2 DDPM 完整推导', sub: '前向闭式 · ELBO → L_simple', titleSize: 12.5, subSize: 10 }));
-  const m73 = add(node({ id: 'm73', x: 44, y: 212, w: 200, h: 58, role: 'proj', title: '7.3 Score 与 SDE/ODE', sub: 'DSM 等价 · PF-ODE · 精确似然', titleSize: 12.5, subSize: 10 }));
-  const m74 = add(node({ id: 'm74', x: 44, y: 320, w: 200, h: 58, role: 'proj', title: '7.4 采样器与 Guidance', sub: 'DDIM · CFG · solver · 蒸馏族', titleSize: 12.5, subSize: 10 }));
-  body.push(cap(40, 398, '离散（DDPM）→ 连续（SDE/ODE）→ 采样账', { size: 9.5 }));
+  const m72 = add(gnode(UID, { id: 'm72', x: 44, y: 104, w: 200, h: 58, role: 'proj', title: '7.2 DDPM 完整推导', sub: '前向闭式 · ELBO → L_simple', titleSize: 12.5, subSize: 10 }));
+  const m73 = add(gnode(UID, { id: 'm73', x: 44, y: 212, w: 200, h: 58, role: 'proj', title: '7.3 Score 与 SDE/ODE', sub: 'DSM 等价 · PF-ODE · 精确似然', titleSize: 12.5, subSize: 10 }));
+  const m74 = add(gnode(UID, { id: 'm74', x: 44, y: 320, w: 200, h: 58, role: 'proj', title: '7.4 采样器与 Guidance', sub: 'DDIM · CFG · solver · 蒸馏族', titleSize: 12.5, subSize: 10 }));
+  body.push(cap(40, 398, '离散（DDPM）→ 连续（SDE/ODE）→ 采样成本', { size: 9.5 }));
 
-  const m75 = add(node({ id: 'm75', x: 310, y: 104, w: 200, h: 58, role: 'proj', title: '7.5 Flow Matching', sub: 'conditional FM · 线性路径', titleSize: 12.5, subSize: 10 }));
+  const m75 = add(gnode(UID, { id: 'm75', x: 310, y: 104, w: 200, h: 58, role: 'proj', title: '7.5 Flow Matching', sub: 'conditional FM · 线性路径', titleSize: 12.5, subSize: 10 }));
 
   body.push(zone({ x: 500, y: 16, w: 212, h: 194, label: '工作空间与架构' }));
-  const m63 = add(node({ id: 'm63', x: 516, y: 48, w: 180, h: 32, role: 'cache', title: '6.3 latent / tokenizer（已备）', mono: true, titleSize: 10.5 }));
-  const m76 = add(node({ id: 'm76', x: 516, y: 104, w: 180, h: 58, role: 'proj', title: '7.6 LDM / DiT / MMDiT', sub: 'latent 空间 · 条件化 · 架构', titleSize: 12, subSize: 10 }));
+  const m63 = add(gnode(UID, { id: 'm63', x: 516, y: 48, w: 180, h: 32, role: 'cache', title: '6.3 latent / tokenizer（已备）', mono: true, titleSize: 10.5 }));
+  const m76 = add(gnode(UID, { id: 'm76', x: 516, y: 104, w: 180, h: 58, role: 'proj', title: '7.6 LDM / DiT / MMDiT', sub: 'latent 空间 · 条件化 · 架构', titleSize: 12, subSize: 10 }));
 
-  const m77 = add(node({ id: 'm77', x: 230, y: 424, w: 320, h: 52, role: 'data', title: '7.7 T2I 系统与 AR 生图（收口）', sub: 'SD3 / SDXL / Imagen · LlamaGen / VAR / MaskGIT', titleSize: 12.5, subSize: 10 }));
+  const m77 = add(gnode(UID, { id: 'm77', x: 230, y: 424, w: 320, h: 52, role: 'data', title: '7.7 T2I 系统与 AR 生图（收口）', sub: 'SD3 / SDXL / Imagen · LlamaGen / VAR / MaskGIT', titleSize: 12.5, subSize: 10 }));
 
   // 依赖流（脉冲方向 = 阅读序）
   body.push(edge(m71, m72, { nodes, portFrom: m71.bottom, portTo: m72.top, pulse: true, dur: 2.2, uid: UID, eid: 0 }));
@@ -76,19 +112,19 @@ function chapterMap() {
  * ============================================================ */
 function ddpmChain() {
   const UID = 'p7chain';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
   body.push(cap(36, 30, '前向 q（固定，无参数）：q(x_t | x_{t−1}) = N(√α_t · x_{t−1},  β_t · I)', { mono: true, size: 11 }));
 
   const Y = 104, H = 46;
-  const x0 = add(node({ id: 'x0', x: 36, y: Y, w: 84, h: H, role: 'data', title: 'x_0', mono: true }));
-  const x1 = add(node({ id: 'x1', x: 168, y: Y, w: 72, h: H, role: 'plain', title: 'x_1', mono: true }));
-  const x2 = add(node({ id: 'x2', x: 288, y: Y, w: 72, h: H, role: 'plain', title: 'x_2', mono: true }));
-  const xd = add(node({ id: 'xd', x: 396, y: Y, w: 56, h: H, role: 'plain', title: '···', mono: true }));
-  const xT1 = add(node({ id: 'xT1', x: 488, y: Y, w: 84, h: H, role: 'plain', title: 'x_{T−1}', mono: true, titleSize: 12 }));
-  const xT = add(node({ id: 'xT', x: 620, y: Y, w: 84, h: H, role: 'cache', title: 'x_T', sub: '≈ N(0, I)', mono: true, subSize: 10 }));
+  const x0 = add(gnode(UID, { id: 'x0', x: 36, y: Y, w: 84, h: H, role: 'data', title: 'x_0', mono: true }));
+  const x1 = add(gnode(UID, { id: 'x1', x: 168, y: Y, w: 72, h: H, role: 'plain', title: 'x_1', mono: true }));
+  const x2 = add(gnode(UID, { id: 'x2', x: 288, y: Y, w: 72, h: H, role: 'plain', title: 'x_2', mono: true }));
+  const xd = add(gnode(UID, { id: 'xd', x: 396, y: Y, w: 56, h: H, role: 'plain', title: '···', mono: true }));
+  const xT1 = add(gnode(UID, { id: 'xT1', x: 488, y: Y, w: 84, h: H, role: 'plain', title: 'x_{T−1}', mono: true, titleSize: 12 }));
+  const xT = add(gnode(UID, { id: 'xT', x: 620, y: Y, w: 84, h: H, role: 'cache', title: 'x_T', sub: '≈ N(0, I)', mono: true, subSize: 10 }));
 
   // 跳步直达（式 5）：x_0 → x_t 闭式，弧形虚线
   const jump = 'M 78 104 C 200 60, 420 60, 530 104';
@@ -120,7 +156,7 @@ function ddpmChain() {
   body.push(cap(78, 248, '数据端 t = 0', { size: 10.5, anchor: 'middle' }));
   body.push(cap(704, 248, '噪声端 t = T（连续记号 t = 1）', { size: 10.5, anchor: 'end' }));
 
-  // 不对称账：训练并行 vs 采样串行
+  // 不对称：训练并行 vs 采样串行
   body.push(zone({ x: 36, y: 264, w: 316, h: 62 }));
   body.push(cap(52, 288, '训练：x_0 与 t 一步合成 x_t（式 5）', { size: 11 }));
   body.push(cap(52, 307, '任意 t 并行采出 —— 类似 1.1 teacher forcing', { size: 10.5 }));
@@ -140,18 +176,18 @@ function ddpmChain() {
  * ============================================================ */
 function ddpmTrainSample() {
   const UID = 'p7ts';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
   /* ---- 左：训练（并行）---- */
   body.push(zone({ x: 20, y: 44, w: 336, h: 244, label: '训练（ε-参数化 + L_simple）— 并行' }));
-  const sx0 = add(node({ id: 'sx0', x: 36, y: 84, w: 88, h: 36, role: 'data', title: 'x_0 ~ p_data', mono: true, titleSize: 10 }));
-  const st = add(node({ id: 'st', x: 132, y: 84, w: 88, h: 36, role: 'plain', title: 't ~ U{1..T}', mono: true, titleSize: 10 }));
-  const seps = add(node({ id: 'seps', x: 228, y: 84, w: 88, h: 36, role: 'plain', title: 'ε ~ N(0, I)', mono: true, titleSize: 10 }));
-  const comp = add(node({ id: 'comp', x: 126, y: 148, w: 116, h: 44, role: 'op', title: '合成 x_t（式 6）', titleSize: 11 }));
-  const enet = add(node({ id: 'enet', x: 36, y: 216, w: 120, h: 46, role: 'attn', title: 'ε_θ(x_t, t)', sub: '一次前向', mono: true, titleSize: 11.5, subSize: 10 }));
-  const loss = add(node({ id: 'loss', x: 216, y: 216, w: 124, h: 46, role: 'attn', title: '‖ε − ε_θ‖²', sub: '一步梯度下降', mono: true, titleSize: 11.5, subSize: 10 }));
+  const sx0 = add(gnode(UID, { id: 'sx0', x: 36, y: 84, w: 88, h: 36, role: 'data', title: 'x_0 ~ p_data', mono: true, titleSize: 10 }));
+  const st = add(gnode(UID, { id: 'st', x: 132, y: 84, w: 88, h: 36, role: 'plain', title: 't ~ U{1..T}', mono: true, titleSize: 10 }));
+  const seps = add(gnode(UID, { id: 'seps', x: 228, y: 84, w: 88, h: 36, role: 'plain', title: 'ε ~ N(0, I)', mono: true, titleSize: 10 }));
+  const comp = add(gnode(UID, { id: 'comp', x: 126, y: 148, w: 116, h: 44, role: 'op', title: '合成 x_t（式 6）', titleSize: 11 }));
+  const enet = add(gnode(UID, { id: 'enet', x: 36, y: 216, w: 120, h: 46, role: 'attn', title: 'ε_θ(x_t, t)', sub: '一次前向', mono: true, titleSize: 11.5, subSize: 10 }));
+  const loss = add(gnode(UID, { id: 'loss', x: 216, y: 216, w: 124, h: 46, role: 'attn', title: '‖ε − ε_θ‖²', sub: '一步梯度下降', mono: true, titleSize: 11.5, subSize: 10 }));
 
   body.push(edge(sx0, [155, 148], { nodes, portFrom: sx0.bottom, pulse: true, dur: 1.6, uid: UID, eid: 't0' }));
   body.push(edge(st, [184, 148], { nodes, portFrom: st.bottom, pulse: true, dur: 1.6, delay: 0.15, uid: UID, eid: 't1' }));
@@ -167,11 +203,11 @@ function ddpmTrainSample() {
 
   /* ---- 右：采样（串行）---- */
   body.push(zone({ x: 364, y: 44, w: 336, h: 244, label: '采样（ancestral，T 步串行）' }));
-  const xT = add(node({ id: 'xT', x: 382, y: 84, w: 100, h: 40, role: 'cache', title: 'x_T ~ N(0, I)', mono: true, titleSize: 10 }));
-  const sen = add(node({ id: 'sen', x: 382, y: 158, w: 110, h: 48, role: 'attn', title: 'ε_θ(x_t, t)', sub: '1 次 NFE / 步', mono: true, titleSize: 11, subSize: 10 }));
-  const upd = add(node({ id: 'upd', x: 548, y: 158, w: 136, h: 48, role: 'op', title: 'x_{t−1} 更新', sub: '式 (10)(18)', mono: true, titleSize: 11.5, subSize: 10 }));
-  const zz = add(node({ id: 'zz', x: 548, y: 232, w: 136, h: 34, role: 'plain', title: 'z ~ N(0,I)（t=1 时 z=0）', mono: true, titleSize: 9.5 }));
-  const x0o = add(node({ id: 'x0o', x: 596, y: 84, w: 96, h: 40, role: 'data', title: 'return x_0', mono: true, titleSize: 10.5 }));
+  const xT = add(gnode(UID, { id: 'xT', x: 382, y: 84, w: 100, h: 40, role: 'cache', title: 'x_T ~ N(0, I)', mono: true, titleSize: 10 }));
+  const sen = add(gnode(UID, { id: 'sen', x: 382, y: 158, w: 110, h: 48, role: 'attn', title: 'ε_θ(x_t, t)', sub: '1 次 NFE / 步', mono: true, titleSize: 11, subSize: 10 }));
+  const upd = add(gnode(UID, { id: 'upd', x: 548, y: 158, w: 136, h: 48, role: 'op', title: 'x_{t−1} 更新', sub: '式 (10)(18)', mono: true, titleSize: 11.5, subSize: 10 }));
+  const zz = add(gnode(UID, { id: 'zz', x: 548, y: 232, w: 136, h: 34, role: 'plain', title: 'z ~ N(0,I)（t=1 时 z=0）', mono: true, titleSize: 9.5 }));
+  const x0o = add(gnode(UID, { id: 'x0o', x: 596, y: 84, w: 96, h: 40, role: 'data', title: 'return x_0', mono: true, titleSize: 10.5 }));
 
   body.push(edge(xT, sen, { nodes, portFrom: xT.bottom, portTo: sen.top, pulse: true, dur: 1.8, uid: UID, eid: 's0' }));
   body.push(edge(sen, upd, { nodes, pulse: true, dur: 1.8, delay: 0.25, uid: UID, eid: 's1' }));
@@ -186,7 +222,7 @@ function ddpmTrainSample() {
   body.push(cap(668, 146, 't=1 后', { size: 9, anchor: 'middle' }));
 
   body.push(cap(24, 316, '训练三行核心 = 抽 t、采样式合成 x_t、MSE 回归 ε —— 简单到不像 1000 层模型的目标函数', { size: 11 }));
-  body.push(cap(24, 334, '采样每步一次网络评估：T = 1000 次 NFE —— 7.4 的全部采样器与蒸馏工作都在砍这笔账', { size: 11 }));
+  body.push(cap(24, 334, '采样每步一次网络评估：T = 1000 次 NFE —— 7.4 的全部采样器与蒸馏工作都在砍这项成本', { size: 11 }));
 
   return scene(720, 350, body, { label: 'DDPM 训练循环（并行合成监督）与采样循环（T 步串行）对照' }).svg();
 }
@@ -198,23 +234,23 @@ function ddpmTrainSample() {
  * ============================================================ */
 function unetContract() {
   const UID = 'p7unet';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
-  const xt = add(node({ id: 'xt', x: 24, y: 56, w: 108, h: 46, role: 'data', title: 'x_t', sub: '[B,3,32,32]', mono: true, subSize: 10 }));
-  const tt = add(node({ id: 'tt', x: 24, y: 220, w: 108, h: 36, role: 'plain', title: 't  [B]', mono: true, titleSize: 12 }));
-  const emb = add(node({ id: 'emb', x: 24, y: 272, w: 108, h: 42, role: 'norm', title: 'sinusoidal', sub: 'embedding', mono: true, titleSize: 11, subSize: 10 }));
+  const xt = add(gnode(UID, { id: 'xt', x: 24, y: 56, w: 108, h: 46, role: 'data', title: 'x_t', sub: '[B,3,32,32]', mono: true, subSize: 10 }));
+  const tt = add(gnode(UID, { id: 'tt', x: 24, y: 220, w: 108, h: 36, role: 'plain', title: 't  [B]', mono: true, titleSize: 12 }));
+  const emb = add(gnode(UID, { id: 'emb', x: 24, y: 272, w: 108, h: 42, role: 'norm', title: 'sinusoidal', sub: 'embedding', mono: true, titleSize: 11, subSize: 10 }));
 
   body.push(zone({ x: 156, y: 16, w: 436, h: 300, label: 'U-Net（输入输出同 shape 契约）' }));
   // down 列（左）→ mid（底）→ up（右）
-  const d32 = add(node({ id: 'd32', x: 190, y: 56, w: 84, h: 34, role: 'proj', title: '32²', mono: true, titleSize: 12 }));
-  const d16 = add(node({ id: 'd16', x: 190, y: 120, w: 84, h: 34, role: 'proj', title: '16²', mono: true, titleSize: 12 }));
-  const d8 = add(node({ id: 'd8', x: 190, y: 184, w: 84, h: 34, role: 'proj', title: '8²', mono: true, titleSize: 12 }));
-  const mid = add(node({ id: 'mid', x: 330, y: 236, w: 140, h: 46, role: 'attn', title: 'mid：4²', sub: 'ResBlock + self-attn', mono: true, titleSize: 12, subSize: 9.5 }));
-  const u8 = add(node({ id: 'u8', x: 500, y: 184, w: 84, h: 34, role: 'proj', title: '8²', mono: true, titleSize: 12 }));
-  const u16 = add(node({ id: 'u16', x: 500, y: 120, w: 84, h: 34, role: 'proj', title: '16²', mono: true, titleSize: 12 }));
-  const u32 = add(node({ id: 'u32', x: 500, y: 56, w: 84, h: 34, role: 'proj', title: '32²', mono: true, titleSize: 12 }));
+  const d32 = add(gnode(UID, { id: 'd32', x: 190, y: 56, w: 84, h: 34, role: 'proj', title: '32²', mono: true, titleSize: 12 }));
+  const d16 = add(gnode(UID, { id: 'd16', x: 190, y: 120, w: 84, h: 34, role: 'proj', title: '16²', mono: true, titleSize: 12 }));
+  const d8 = add(gnode(UID, { id: 'd8', x: 190, y: 184, w: 84, h: 34, role: 'proj', title: '8²', mono: true, titleSize: 12 }));
+  const mid = add(gnode(UID, { id: 'mid', x: 330, y: 236, w: 140, h: 46, role: 'attn', title: 'mid：4²', sub: 'ResBlock + self-attn', mono: true, titleSize: 12, subSize: 9.5 }));
+  const u8 = add(gnode(UID, { id: 'u8', x: 500, y: 184, w: 84, h: 34, role: 'proj', title: '8²', mono: true, titleSize: 12 }));
+  const u16 = add(gnode(UID, { id: 'u16', x: 500, y: 120, w: 84, h: 34, role: 'proj', title: '16²', mono: true, titleSize: 12 }));
+  const u32 = add(gnode(UID, { id: 'u32', x: 500, y: 56, w: 84, h: 34, role: 'proj', title: '32²', mono: true, titleSize: 12 }));
 
   body.push(edge(xt, d32, { nodes, pulse: true, dur: 1.6, uid: UID, eid: 'i0' }));
   body.push(edge(d32, d16, { nodes, portFrom: d32.bottom, portTo: d16.top, pulse: true, dur: 1.4, delay: 0.2, uid: UID, eid: 'd1' }));
@@ -237,7 +273,7 @@ function unetContract() {
   body.push(cap(387, 166, 'skip 拼接：细节直达', { size: 9.5, anchor: 'middle' }));
   body.push(cap(232, 230, 'down：ResBlock × N', { size: 9.5, anchor: 'middle' }));
 
-  const eo = add(node({ id: 'eo', x: 600, y: 56, w: 108, h: 46, role: 'attn', title: 'ε_θ(x_t, t)', sub: '[B,3,32,32]', mono: true, titleSize: 11, subSize: 10 }));
+  const eo = add(gnode(UID, { id: 'eo', x: 600, y: 56, w: 108, h: 46, role: 'attn', title: 'ε_θ(x_t, t)', sub: '[B,3,32,32]', mono: true, titleSize: 11, subSize: 10 }));
   body.push(edge(u32, eo, { nodes, pulse: true, dur: 1.6, delay: 1.4, uid: UID, eid: 'o0' }));
 
   // t 注入：emb → 每个 ResBlock（汇一条虚线进 mid 区，文字说明）
@@ -260,12 +296,12 @@ function unetContract() {
  * ============================================================ */
 function sdeOdeMap() {
   const UID = 'p7sde';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
-  const x0 = add(node({ id: 'x0', x: 30, y: 148, w: 104, h: 52, role: 'data', title: 'x_0', sub: 'p_data', mono: true }));
-  const x1 = add(node({ id: 'x1', x: 586, y: 148, w: 104, h: 52, role: 'cache', title: 'x_1', sub: '≈ N(0, I)', mono: true }));
+  const x0 = add(gnode(UID, { id: 'x0', x: 30, y: 148, w: 104, h: 52, role: 'data', title: 'x_0', sub: 'p_data', mono: true }));
+  const x1 = add(gnode(UID, { id: 'x1', x: 586, y: 148, w: 104, h: 52, role: 'cache', title: 'x_1', sub: '≈ N(0, I)', mono: true }));
 
   // 前向 SDE：上方拱（t: 0 → 1 加噪）
   const fwd = 'M 82 148 C 82 108, 634 108, 634 148';
@@ -276,8 +312,8 @@ function sdeOdeMap() {
 
   // 反向动力学分区：两条方程竖排，x_1 右侧扇入、左出汇回 x_0（无交叉）
   body.push(zone({ x: 150, y: 196, w: 420, h: 148, tone: 'seal' }));
-  const sde = add(node({ id: 'sde', x: 330, y: 214, w: 224, h: 46, role: 'attn', title: '逆时 SDE（式 17）· 随机', sub: 'dx=[f−g²s_θ]dt+g dW̄', mono: true, titleSize: 10.5, subSize: 9.5 }));
-  const ode = add(node({ id: 'ode', x: 330, y: 282, w: 224, h: 46, role: 'attn', title: 'PF-ODE（式 20）· 确定', sub: 'dx/dt = f − ½g²s_θ', mono: true, titleSize: 10.5, subSize: 9.5 }));
+  const sde = add(gnode(UID, { id: 'sde', x: 330, y: 214, w: 224, h: 46, role: 'attn', title: '逆时 SDE（式 17）· 随机', sub: 'dx=[f−g²s_θ]dt+g dW̄', mono: true, titleSize: 10.5, subSize: 9.5 }));
+  const ode = add(gnode(UID, { id: 'ode', x: 330, y: 282, w: 224, h: 46, role: 'attn', title: 'PF-ODE（式 20）· 确定', sub: 'dx/dt = f − ½g²s_θ', mono: true, titleSize: 10.5, subSize: 9.5 }));
 
   body.push(edge(x1, sde, { nodes, portFrom: x1.bottom, portTo: sde.right, pulse: true, dur: 2.4, uid: UID, eid: 'r0' }));
   body.push(edge(x1, ode, { nodes, portFrom: [638, 200], portTo: ode.right, pulse: true, dur: 2.4, delay: 0.35, uid: UID, eid: 'r1' }));
@@ -304,18 +340,18 @@ function sdeOdeMap() {
  * ============================================================ */
 function ancestralLoop() {
   const UID = 'p7loop';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
-  const xT = add(node({ id: 'xT', x: 24, y: 120, w: 100, h: 46, role: 'cache', title: 'x_T ~ N(0, I)', mono: true, titleSize: 10 }));
+  const xT = add(gnode(UID, { id: 'xT', x: 24, y: 120, w: 100, h: 46, role: 'cache', title: 'x_T ~ N(0, I)', mono: true, titleSize: 10 }));
 
   body.push(zone({ x: 150, y: 36, w: 470, h: 226, label: 'ancestral 采样环（7.2 §4.4）· 每步 1 次 NFE' }));
-  const xt = add(node({ id: 'xt', x: 176, y: 120, w: 100, h: 48, role: 'data', title: 'x_t', sub: '当前噪声图', mono: true, subSize: 10 }));
-  const en = add(node({ id: 'en', x: 316, y: 66, w: 140, h: 48, role: 'attn', title: 'ε_θ(x_t, t)', sub: '网络前向 · 1 次 NFE', mono: true, titleSize: 11.5, subSize: 10 }));
-  const upd = add(node({ id: 'upd', x: 496, y: 118, w: 104, h: 48, role: 'op', title: 'x_{t−1} 更新', sub: '式 (10)(18)', mono: true, titleSize: 11, subSize: 10 }));
-  const zz = add(node({ id: 'zz', x: 490, y: 202, w: 104, h: 30, role: 'plain', title: 'z ~ N(0, I)', mono: true, titleSize: 10.5 }));
-  const tw = add(node({ id: 'tw', x: 160, y: 204, w: 196, h: 32, role: 'plain', title: 'x̂_0 = (x_t − √(1−ᾱ_t)·ε_θ) / √ᾱ_t', mono: true, titleSize: 9 }));
+  const xt = add(gnode(UID, { id: 'xt', x: 176, y: 120, w: 100, h: 48, role: 'data', title: 'x_t', sub: '当前噪声图', mono: true, subSize: 10 }));
+  const en = add(gnode(UID, { id: 'en', x: 316, y: 66, w: 140, h: 48, role: 'attn', title: 'ε_θ(x_t, t)', sub: '网络前向 · 1 次 NFE', mono: true, titleSize: 11.5, subSize: 10 }));
+  const upd = add(gnode(UID, { id: 'upd', x: 496, y: 118, w: 104, h: 48, role: 'op', title: 'x_{t−1} 更新', sub: '式 (10)(18)', mono: true, titleSize: 11, subSize: 10 }));
+  const zz = add(gnode(UID, { id: 'zz', x: 490, y: 202, w: 104, h: 30, role: 'plain', title: 'z ~ N(0, I)', mono: true, titleSize: 10.5 }));
+  const tw = add(gnode(UID, { id: 'tw', x: 160, y: 204, w: 196, h: 32, role: 'plain', title: 'x̂_0 = (x_t − √(1−ᾱ_t)·ε_θ) / √ᾱ_t', mono: true, titleSize: 9 }));
 
   // 环：x_t → ε_θ → 更新 → x_{t−1} 回到 x_t
   body.push(edge(xt, en, { nodes, portFrom: xt.top, portTo: en.left, pulse: true, dur: 1.8, uid: UID, eid: 'l0' }));
@@ -331,7 +367,7 @@ function ancestralLoop() {
   body.push(edge(en, tw, { nodes, portFrom: en.bottom, portTo: [258, 204], dash: true, uid: UID, eid: 'l3' }));
   body.push(cap(160, 252, 'Tweedie 读出（7.3 式 10）· 不进环', { size: 9 }));
 
-  const x0 = add(node({ id: 'x0', x: 624, y: 120, w: 84, h: 46, role: 'data', title: 'return x_0', mono: true, titleSize: 10 }));
+  const x0 = add(gnode(UID, { id: 'x0', x: 624, y: 120, w: 84, h: 46, role: 'data', title: 'return x_0', mono: true, titleSize: 10 }));
   body.push(edge(xT, xt, { nodes, portFrom: xT.right, portTo: xt.left, pulse: true, dur: 1.8, uid: UID, eid: 'l4' }));
   body.push(edge(upd, x0, { nodes, portFrom: upd.right, portTo: x0.left, pulse: true, dur: 1.8, delay: 1.0, uid: UID, eid: 'l5' }));
   body.push(cap(612, 108, 't=1 后出环', { size: 9, anchor: 'middle' }));
@@ -349,7 +385,7 @@ function ancestralLoop() {
  * ============================================================ */
 function nfeQuality() {
   const UID = 'p7nfe';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
 
   // 坐标轴：x = NFE（log10 0..3 → 92..690），y = 质量（上 = 好，36..232）
   body.push(`<line class="dia-edge" x1="92" y1="36" x2="92" y2="232"/>`);
@@ -420,7 +456,7 @@ function nfeQuality() {
  * ============================================================ */
 function flowMap() {
   const UID = 'p7flow';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
@@ -431,8 +467,8 @@ function flowMap() {
   body.push(cap(640, 32, 't: 1（噪声端）', { mono: true, size: 10, anchor: 'end' }));
   body.push(cap(360, 60, '前向 = 加噪 t: 0 → 1 · 采样方向相反：t: 1 → 0', { size: 10, anchor: 'middle' }));
 
-  const p0 = add(node({ id: 'p0', x: 28, y: 120, w: 110, h: 54, role: 'data', title: 'p_0 = p_data', sub: 'x_0', mono: true, titleSize: 11, subSize: 10 }));
-  const p1 = add(node({ id: 'p1', x: 582, y: 120, w: 110, h: 54, role: 'cache', title: 'p_1 = N(0, I)', sub: 'x_1 = ε', mono: true, titleSize: 11, subSize: 10 }));
+  const p0 = add(gnode(UID, { id: 'p0', x: 28, y: 120, w: 110, h: 54, role: 'data', title: 'p_0 = p_data', sub: 'x_0', mono: true, titleSize: 11, subSize: 10 }));
+  const p1 = add(gnode(UID, { id: 'p1', x: 582, y: 120, w: 110, h: 54, role: 'cache', title: 'p_1 = N(0, I)', sub: 'x_1 = ε', mono: true, titleSize: 11, subSize: 10 }));
 
   // 三条互不相交的轨迹（层流）
   const flows = [
@@ -481,7 +517,7 @@ function flowMap() {
  * ============================================================ */
 function condVsMarginal() {
   const UID = 'p7cv';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
 
   /* ---- 左：条件轨迹 ---- */
   body.push(zone({ x: 16, y: 44, w: 336, h: 196, label: '条件轨迹（固定端点对）：直线 · 恒速 ε−x₀（式 21）' }));
@@ -534,7 +570,7 @@ function condVsMarginal() {
   body.push(cap(540, 112, '绕开交叉区', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(400, 226, 't: 0 → 1（学到的 v_θ 生成的轨迹，采样反向 1 → 0）', { mono: true, size: 9.5 }));
 
-  body.push(cap(24, 268, '直线交叉 ⇒ 边际场在交叉处取后验平均 ⇒ 边际 ODE 轨迹仍弯，只是比 VP 路径弯得少（§10 的账）', { size: 11 }));
+  body.push(cap(24, 268, '直线交叉 ⇒ 边际场在交叉处取后验平均 ⇒ 边际 ODE 轨迹仍弯，只是比 VP 路径弯得少（§10 的分析）', { size: 11 }));
   body.push(cap(24, 288, '交叉越多（数据多峰、维度高）边际越弯；reflow：用当前模型自产 (x₀, ε̂) 端点对再训一轮，', { size: 11 }));
   body.push(cap(24, 306, '新端点对的连线天然贴近已有轨迹、交叉减少 —— 逐轮拉直（7.4 §5.4）', { size: 11 }));
 
@@ -548,19 +584,19 @@ function condVsMarginal() {
  * ============================================================ */
 function latentPipeline() {
   const UID = 'p7lat';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
   body.push(zone({ x: 16, y: 60, w: 144, h: 168, label: '像素空间' }));
-  const x = add(node({ id: 'x', x: 28, y: 100, w: 120, h: 44, role: 'data', title: 'x', sub: '[3, 512, 512]', mono: true, subSize: 10 }));
-  const xh = add(node({ id: 'xh', x: 28, y: 168, w: 120, h: 44, role: 'data', title: 'x̂', sub: '[3, 512, 512]', mono: true, subSize: 10 }));
+  const x = add(gnode(UID, { id: 'x', x: 28, y: 100, w: 120, h: 44, role: 'data', title: 'x', sub: '[3, 512, 512]', mono: true, subSize: 10 }));
+  const xh = add(gnode(UID, { id: 'xh', x: 28, y: 168, w: 120, h: 44, role: 'data', title: 'x̂', sub: '[3, 512, 512]', mono: true, subSize: 10 }));
 
   body.push(zone({ x: 244, y: 60, w: 392, h: 168, tone: 'seal', label: 'latent 空间（扩散的工作空间）' }));
-  const z0 = add(node({ id: 'z0', x: 258, y: 100, w: 110, h: 48, role: 'proj', title: 'z₀ = s·E(x)', sub: '[4, 64, 64]', mono: true, titleSize: 11, subSize: 10 }));
-  const zt = add(node({ id: 'zt', x: 402, y: 100, w: 104, h: 48, role: 'cache', title: 'z_t', sub: '加噪 · 任意 t', mono: true, subSize: 10 }));
-  const dn = add(node({ id: 'dn', x: 532, y: 100, w: 104, h: 48, role: 'attn', title: '去噪网络', sub: 'ε_θ / v_θ', mono: true, titleSize: 12, subSize: 10 }));
-  const zh0 = add(node({ id: 'zh0', x: 532, y: 168, w: 104, h: 44, role: 'proj', title: 'ẑ₀', sub: '去噪完成', mono: true, subSize: 10 }));
+  const z0 = add(gnode(UID, { id: 'z0', x: 258, y: 100, w: 110, h: 48, role: 'proj', title: 'z₀ = s·E(x)', sub: '[4, 64, 64]', mono: true, titleSize: 11, subSize: 10 }));
+  const zt = add(gnode(UID, { id: 'zt', x: 402, y: 100, w: 104, h: 48, role: 'cache', title: 'z_t', sub: '加噪 · 任意 t', mono: true, subSize: 10 }));
+  const dn = add(gnode(UID, { id: 'dn', x: 532, y: 100, w: 104, h: 48, role: 'attn', title: '去噪网络', sub: 'ε_θ / v_θ', mono: true, titleSize: 12, subSize: 10 }));
+  const zh0 = add(gnode(UID, { id: 'zh0', x: 532, y: 168, w: 104, h: 44, role: 'proj', title: 'ẑ₀', sub: '去噪完成', mono: true, subSize: 10 }));
 
   body.push(edge(x, z0, { nodes, pulse: true, dur: 2.0, uid: UID, eid: 'e' }));
   body.push(cap(203, 108, 'E（6.3）', { size: 9.5, anchor: 'middle' }));
@@ -589,28 +625,28 @@ function latentPipeline() {
 }
 
 /* ============================================================
- * 7.6 §7.1 — MMDiT 一个 block 的双流数据账（block 1）
+ * 7.6 §7.1 — MMDiT 一个 block 的双流数据流（block 1）
  * 原文：Z ∈ R[N,d]（图像 latent token）、Y ∈ R[M,d]（文本 token）各过 adaLN(c) 与各自 QKV 权重；
  *       序列维拼接 → S = QKᵀ/√d_h 联合 softmax → 拆回 O_z/O_y → 各自 W_out 残差 + MLP；
  *       c = pooled 文向 + emb(t)；出口只有 Z，Y 只被读、不出图。
  * ============================================================ */
 function mmditFlow() {
   const UID = 'p7mm';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
-  const c = add(node({ id: 'c', x: 270, y: 14, w: 180, h: 34, role: 'cache', title: 'c = pooled 文向 + emb(t)', mono: true, titleSize: 10 }));
-  const Z = add(node({ id: 'Z', x: 80, y: 64, w: 170, h: 44, role: 'data', title: 'Z ∈ R[N,d]', sub: '图像 latent token', mono: true, subSize: 10 }));
-  const Y = add(node({ id: 'Y', x: 470, y: 64, w: 170, h: 44, role: 'proj', title: 'Y ∈ R[M,d]', sub: '文本 token', mono: true, subSize: 10 }));
-  const az = add(node({ id: 'az', x: 80, y: 128, w: 170, h: 38, role: 'norm', title: 'adaLN_z(c)', mono: true, titleSize: 11.5 }));
-  const ay = add(node({ id: 'ay', x: 470, y: 128, w: 170, h: 38, role: 'norm', title: 'adaLN_y(c)', mono: true, titleSize: 11.5 }));
-  const qz = add(node({ id: 'qz', x: 80, y: 186, w: 170, h: 40, role: 'proj', title: 'QKV^z = Z·W^z', sub: '图像流自持权重', mono: true, titleSize: 11, subSize: 10 }));
-  const qy = add(node({ id: 'qy', x: 470, y: 186, w: 170, h: 40, role: 'proj', title: 'QKV^y = Y·W^y', sub: '文本流自持权重', mono: true, titleSize: 11, subSize: 10 }));
-  const cat = add(node({ id: 'cat', x: 300, y: 206, w: 120, h: 44, role: 'op', title: '拼接 [N+M]', sub: '序列维', mono: true, titleSize: 11, subSize: 10 }));
-  const joint = add(node({ id: 'joint', x: 280, y: 276, w: 160, h: 52, role: 'attn', title: 'S = QKᵀ/√d_h', sub: 'softmax 跨 N+M 个 key', mono: true, titleSize: 11.5, subSize: 9.5 }));
-  const zUpd = add(node({ id: 'zUpd', x: 70, y: 352, w: 190, h: 44, role: 'data', title: 'Z += α_z⊙O_z·W_O^z ；+ MLP_z', mono: true, titleSize: 9.5 }));
-  const yUpd = add(node({ id: 'yUpd', x: 460, y: 352, w: 190, h: 44, role: 'proj', title: 'Y += α_y⊙O_y·W_O^y ；+ MLP_y', mono: true, titleSize: 9.5 }));
+  const c = add(gnode(UID, { id: 'c', x: 270, y: 14, w: 180, h: 34, role: 'cache', title: 'c = pooled 文向 + emb(t)', mono: true, titleSize: 10 }));
+  const Z = add(gnode(UID, { id: 'Z', x: 80, y: 64, w: 170, h: 44, role: 'data', title: 'Z ∈ R[N,d]', sub: '图像 latent token', mono: true, subSize: 10 }));
+  const Y = add(gnode(UID, { id: 'Y', x: 470, y: 64, w: 170, h: 44, role: 'proj', title: 'Y ∈ R[M,d]', sub: '文本 token', mono: true, subSize: 10 }));
+  const az = add(gnode(UID, { id: 'az', x: 80, y: 128, w: 170, h: 38, role: 'norm', title: 'adaLN_z(c)', mono: true, titleSize: 11.5 }));
+  const ay = add(gnode(UID, { id: 'ay', x: 470, y: 128, w: 170, h: 38, role: 'norm', title: 'adaLN_y(c)', mono: true, titleSize: 11.5 }));
+  const qz = add(gnode(UID, { id: 'qz', x: 80, y: 186, w: 170, h: 40, role: 'proj', title: 'QKV^z = Z·W^z', sub: '图像流自持权重', mono: true, titleSize: 11, subSize: 10 }));
+  const qy = add(gnode(UID, { id: 'qy', x: 470, y: 186, w: 170, h: 40, role: 'proj', title: 'QKV^y = Y·W^y', sub: '文本流自持权重', mono: true, titleSize: 11, subSize: 10 }));
+  const cat = add(gnode(UID, { id: 'cat', x: 300, y: 206, w: 120, h: 44, role: 'op', title: '拼接 [N+M]', sub: '序列维', mono: true, titleSize: 11, subSize: 10 }));
+  const joint = add(gnode(UID, { id: 'joint', x: 280, y: 276, w: 160, h: 52, role: 'attn', title: 'S = QKᵀ/√d_h', sub: 'softmax 跨 N+M 个 key', mono: true, titleSize: 11.5, subSize: 9.5 }));
+  const zUpd = add(gnode(UID, { id: 'zUpd', x: 70, y: 352, w: 190, h: 44, role: 'data', title: 'Z += α_z⊙O_z·W_O^z ；+ MLP_z', mono: true, titleSize: 9.5 }));
+  const yUpd = add(gnode(UID, { id: 'yUpd', x: 460, y: 352, w: 190, h: 44, role: 'proj', title: 'Y += α_y⊙O_y·W_O^y ；+ MLP_y', mono: true, titleSize: 9.5 }));
 
   // 条件广播（虚线）
   body.push(`<path class="dia-edge dash" d="M 330 48 C 330 96, 240 88, 240 126"/>`);
@@ -646,7 +682,7 @@ function mmditFlow() {
   body.push(cap(24, 416, '双向：S_yz 是 cross-attn 没有的对称块（与 §3 (a) 的本质差异）· 出口只有 Z（末端 adaLN + 线性层 → v_θ），', { size: 11 }));
   body.push(cap(24, 434, 'Y 只被读、不出图 —— 文本流逐层被图像去噪状态修正，是手段不是产出；每个 block × L 层', { size: 11 }));
 
-  return scene(720, 448, body, { label: 'MMDiT 双流数据账：各自 QKV、拼接序列联合 attention、拆回各自更新' }).svg();
+  return scene(720, 448, body, { label: 'MMDiT 双流数据流：各自 QKV、拼接序列联合 attention、拆回各自更新' }).svg();
 }
 
 /* ============================================================
@@ -658,18 +694,18 @@ function mmditFlow() {
  * ============================================================ */
 function sd3Pipeline() {
   const UID = 'p7sd3';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
   const nodes = [];
   const add = (n) => { nodes.push(n); body.push(n.svg); return n; };
 
   /* ---- 左：文本条件（三 encoder）---- */
   body.push(zone({ x: 16, y: 16, w: 246, h: 352, label: '文本条件（三 encoder，7.6 §4）' }));
-  const prompt = add(node({ id: 'prompt', x: 32, y: 52, w: 90, h: 34, role: 'plain', title: 'prompt', mono: true, titleSize: 11 }));
-  const cl = add(node({ id: 'cl', x: 60, y: 116, w: 160, h: 34, role: 'proj', title: 'CLIP-L', sub: '123M', mono: true, titleSize: 11.5, subSize: 10 }));
-  const og = add(node({ id: 'og', x: 60, y: 158, w: 160, h: 34, role: 'proj', title: 'OpenCLIP-G', sub: '695M', mono: true, titleSize: 11.5, subSize: 10 }));
-  const t5 = add(node({ id: 't5', x: 60, y: 200, w: 160, h: 34, role: 'proj', title: 'T5-XXL', sub: '4.7B', mono: true, titleSize: 11.5, subSize: 10 }));
-  const Y = add(node({ id: 'Y', x: 36, y: 256, w: 196, h: 44, role: 'proj', title: '条件序列 Y（文本流）', sub: 'CLIP 特征维拼 + T5 序列维拼', titleSize: 11, subSize: 9.5 }));
-  const c = add(node({ id: 'c', x: 36, y: 312, w: 196, h: 34, role: 'cache', title: 'c = pooled ⊕ emb(t)', mono: true, titleSize: 9.5 }));
+  const prompt = add(gnode(UID, { id: 'prompt', x: 32, y: 52, w: 90, h: 34, role: 'plain', title: 'prompt', mono: true, titleSize: 11 }));
+  const cl = add(gnode(UID, { id: 'cl', x: 60, y: 116, w: 160, h: 34, role: 'proj', title: 'CLIP-L', sub: '123M', mono: true, titleSize: 11.5, subSize: 10 }));
+  const og = add(gnode(UID, { id: 'og', x: 60, y: 158, w: 160, h: 34, role: 'proj', title: 'OpenCLIP-G', sub: '695M', mono: true, titleSize: 11.5, subSize: 10 }));
+  const t5 = add(gnode(UID, { id: 't5', x: 60, y: 200, w: 160, h: 34, role: 'proj', title: 'T5-XXL', sub: '4.7B', mono: true, titleSize: 11.5, subSize: 10 }));
+  const Y = add(gnode(UID, { id: 'Y', x: 36, y: 256, w: 196, h: 44, role: 'proj', title: '条件序列 Y（文本流）', sub: 'CLIP 特征维拼 + T5 序列维拼', titleSize: 11, subSize: 9.5 }));
+  const c = add(gnode(UID, { id: 'c', x: 36, y: 312, w: 196, h: 34, role: 'cache', title: 'c = pooled ⊕ emb(t)', mono: true, titleSize: 9.5 }));
 
   // prompt 分发总线（右侧绕行，避免穿过 encoder 卡）
   body.push(`<path class="dia-edge" d="M 122 69 L 238 69"/>`);
@@ -700,12 +736,12 @@ function sd3Pipeline() {
 
   /* ---- 中：采样循环 ---- */
   body.push(zone({ x: 292, y: 16, w: 300, h: 352, tone: 'seal', label: '采样循环 ×K（t: 1 → 0）' }));
-  const z1 = add(node({ id: 'z1', x: 316, y: 56, w: 100, h: 40, role: 'cache', title: 'z_1 = ε', sub: '~ N(0, I)', mono: true, titleSize: 11, subSize: 10 }));
-  const pat = add(node({ id: 'pat', x: 316, y: 120, w: 100, h: 36, role: 'op', title: 'patchify', mono: true, titleSize: 11.5 }));
-  const Z = add(node({ id: 'Z', x: 316, y: 180, w: 100, h: 40, role: 'data', title: 'Z', sub: '图像流 token', mono: true, subSize: 9.5 }));
-  const mm = add(node({ id: 'mm', x: 316, y: 252, w: 140, h: 84, role: 'attn', title: 'MMDiT × L', sub: 'Y 被读也被更新', titleSize: 12.5, subSize: 10 }));
-  const v = add(node({ id: 'v', x: 480, y: 272, w: 100, h: 40, role: 'proj', title: 'v_θ(Z, t, c)', mono: true, titleSize: 10 }));
-  const upd = add(node({ id: 'upd', x: 480, y: 180, w: 100, h: 40, role: 'op', title: 'z ← z − h·ṽ', mono: true, titleSize: 10.5 }));
+  const z1 = add(gnode(UID, { id: 'z1', x: 316, y: 56, w: 100, h: 40, role: 'cache', title: 'z_1 = ε', sub: '~ N(0, I)', mono: true, titleSize: 11, subSize: 10 }));
+  const pat = add(gnode(UID, { id: 'pat', x: 316, y: 120, w: 100, h: 36, role: 'op', title: 'patchify', mono: true, titleSize: 11.5 }));
+  const Z = add(gnode(UID, { id: 'Z', x: 316, y: 180, w: 100, h: 40, role: 'data', title: 'Z', sub: '图像流 token', mono: true, subSize: 9.5 }));
+  const mm = add(gnode(UID, { id: 'mm', x: 316, y: 252, w: 140, h: 84, role: 'attn', title: 'MMDiT × L', sub: 'Y 被读也被更新', titleSize: 12.5, subSize: 10 }));
+  const v = add(gnode(UID, { id: 'v', x: 480, y: 272, w: 100, h: 40, role: 'proj', title: 'v_θ(Z, t, c)', mono: true, titleSize: 10 }));
+  const upd = add(gnode(UID, { id: 'upd', x: 480, y: 180, w: 100, h: 40, role: 'op', title: 'z ← z − h·ṽ', mono: true, titleSize: 10.5 }));
 
   body.push(edge(z1, pat, { nodes, portFrom: z1.bottom, portTo: pat.top, pulse: true, dur: 1.6, uid: UID, eid: 's0' }));
   body.push(edge(pat, Z, { nodes, portFrom: pat.bottom, portTo: Z.top, pulse: true, dur: 1.6, delay: 0.2, uid: UID, eid: 's1' }));
@@ -718,10 +754,10 @@ function sd3Pipeline() {
   body.push(edge(c, mm, { nodes, portFrom: c.right, portTo: [316, 318], pulse: true, dur: 2.2, delay: 0.65, uid: UID, eid: 'c1' }));
 
   /* ---- 右：解码列（循环收敛后走一次）---- */
-  const z0 = add(node({ id: 'z0', x: 616, y: 56, w: 96, h: 38, role: 'data', title: 'z_0', mono: true }));
-  const ds = add(node({ id: 'ds', x: 616, y: 120, w: 96, h: 36, role: 'op', title: '÷ s 还原', titleSize: 11 }));
-  const vae = add(node({ id: 'vae', x: 616, y: 180, w: 96, h: 40, role: 'norm', title: 'VAE decoder', mono: true, titleSize: 9.5 }));
-  const img = add(node({ id: 'img', x: 616, y: 244, w: 96, h: 40, role: 'data', title: '像素图 x̂', titleSize: 11.5 }));
+  const z0 = add(gnode(UID, { id: 'z0', x: 616, y: 56, w: 96, h: 38, role: 'data', title: 'z_0', mono: true }));
+  const ds = add(gnode(UID, { id: 'ds', x: 616, y: 120, w: 96, h: 36, role: 'op', title: '÷ s 还原', titleSize: 11 }));
+  const vae = add(gnode(UID, { id: 'vae', x: 616, y: 180, w: 96, h: 40, role: 'norm', title: 'VAE decoder', mono: true, titleSize: 9.5 }));
+  const img = add(gnode(UID, { id: 'img', x: 616, y: 244, w: 96, h: 40, role: 'data', title: '像素图 x̂', titleSize: 11.5 }));
 
   const exit = 'M 530 180 C 530 75, 560 75, 612 75';
   body.push(`<path class="dia-edge strong" d="${exit}"/>`);
@@ -746,7 +782,7 @@ function sd3Pipeline() {
  * ============================================================ */
 function varScales() {
   const UID = 'p7var';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
 
   body.push(cap(340, 38, 'p(r_k | r_{<k})：r_k 内 h_k·w_k 个位点一步并行（式 6）· 共享 codebook V = 4096', { mono: true, size: 9.5, anchor: 'middle' }));
 
@@ -813,7 +849,7 @@ function varScales() {
  * ============================================================ */
 function maskgitRounds() {
   const UID = 'p7mgit';
-  const body = [pulseDefs(UID)];
+  const body = [gradDefs(UID, ROLE_GRADS)];
 
   const CELL = 17, GAP = 4, COLS = 7, ROWS = 2;
   const GW = COLS * CELL + (COLS - 1) * GAP; // 143
@@ -864,6 +900,382 @@ function maskgitRounds() {
   return scene(720, 254, body, { label: 'MaskGIT 迭代并行解码：全 mask 出发，每轮并行预测并按置信度重掩码' }).svg();
 }
 
+// 左名 / 右指标双栏卡（扫读）
+const statCard = (UID, g, x, y, w, h, stroke, name, sub, metric, msub, hot = false) => {
+  let s = gradCard(UID, g, x, y, w, h, stroke);
+  s += `<text class="dia-title" x="${x + 16}" y="${y + 22}" font-size="13">${name}</text>`;
+  if (sub) s += `<text class="dia-sub dia-mono" x="${x + 16}" y="${y + 40}" font-size="9.5">${sub}</text>`;
+  if (metric) s += `<text class="dia-mono" x="${x + w - 16}" y="${y + 22}" text-anchor="end" font-size="12" fill="${hot ? 'var(--seal-deep)' : 'var(--ink-soft)'}"${hot ? ' font-weight="650"' : ''}>${metric}</text>`;
+  if (msub) s += `<text class="dia-sub" x="${x + w - 16}" y="${y + 40}" text-anchor="end" font-size="9">${msub}</text>`;
+  return s;
+};
+const figTitle = (t) => cap(36, 28, t, { size: 12.5, color: 'var(--ink-soft)' });
+
+/* ============================================================
+ * 7.1 §7（afterHeading）— 五家族的两轴定位
+ * ============================================================ */
+function familyMap() {
+  const UID = 'p7fam';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('五家族放进同一张坐标：似然可算性 × 采样步数（§7 总表的图形读法）'));
+  // 轴
+  body.push(`<line class="dia-edge" x1="70" y1="300" x2="690" y2="300"/>`);
+  body.push(tri(694, 300, 1, 0, 7));
+  body.push(`<line class="dia-edge" x1="70" y1="300" x2="70" y2="60"/>`);
+  body.push(tri(70, 56, 0, -1, 7));
+  body.push(cap(690, 318, '采样步数 →', { size: 10, anchor: 'end' }));
+  body.push(cap(62, 66, '似然', { size: 10, anchor: 'end' }));
+  // y 三档参考线
+  [[92, '精确'], [172, '下界'], [252, '无']].forEach(([y, s]) => {
+    body.push(`<line x1="70" y1="${y}" x2="690" y2="${y}" stroke="var(--rule)" stroke-dasharray="3 4"/>`);
+    body.push(cap(64, y + 4, s, { size: 9.5, anchor: 'end' }));
+  });
+  // x 两档
+  body.push(cap(210, 318, '1 步 / 一次逆映射', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(540, 318, '串行 / 迭代多步', { size: 9.5, anchor: 'middle' }));
+  const cards = [
+    ['proj', 120, 70, 200, 'Flow', '精确 MLE', '1 步逆映射', ''],
+    ['proj', 440, 70, 230, 'AR', '精确 MLE', 'T 步串行', ''],
+    ['norm', 120, 150, 200, 'VAE', 'ELBO 下界', '1 步', ''],
+    ['attn', 440, 150, 230, 'Diffusion / FM', 'ELBO；精确但贵', '迭代多步', '1000→个位数'],
+    ['cache', 120, 230, 200, 'GAN', '无似然', '1 步', ''],
+  ];
+  cards.forEach(([g, x, y, w, name, sub, m, ms]) => {
+    body.push(statCard(UID, g, x, y, w, 44, ROLE_STROKE[g], name, sub, m, ms));
+  });
+  body.push(sealCallout(36, 336, 648, 'Diffusion 付迭代成本，换回归目标的训练稳定与 mode 覆盖；GAN 的一次前向以稳定与覆盖为代价', 26, 9.5));
+  return scene(720, 376, body, { label: '五家族两轴定位：似然可算性纵轴、采样步数横轴，AR/Flow 精确、VAE/Diffusion 下界、GAN 无' }).svg();
+}
+
+/* ============================================================
+ * 7.2 §4.1（afterHeading）— ELBO 三项分解
+ * ============================================================ */
+function elboThree() {
+  const UID = 'p7elbo';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('ELBO 三项分解（式 21）：端点匹配 + 逐时去噪匹配 + 重建，各自可算性不同'));
+  const rows = [
+    ['cache', 60, 'L_T 端点匹配', 'KL(q(x_T|x_0) ‖ p(x_T))', '≈ 0.06 nats', '常数，扔掉', true],
+    ['attn', 130, 'L_{t−1} 逐时去噪', 'Σ KL(后验 ‖ 模型反向)', '主战场', '高斯 KL 闭式 → ε 回归', false],
+    ['norm', 200, 'L_0 重建', 'E[−log p_θ(x_0|x_1)]', '离散高斯', '像素落回量化 bin', false],
+  ];
+  rows.forEach(([g, y, name, sub, m, ms, hot]) => {
+    body.push(statCard(UID, g, 36, y, 648, 52, ROLE_STROKE[g], name, sub, m, ms, hot));
+  });
+  body.push(sumBar(36, 268, 648, 'L_vlb = L_T + Σ_{t=2..T} L_{t−1} + L_0；只有 L_{t−1} 含 θ，是训练的主项', 26, 10));
+  body.push(sealCallout(36, 302, 648, 'L_T 不含 θ 且数值≈0；L_0 不参与 ε 化简——复杂度全部集中到逐时去噪项', 26, 9.5));
+  return scene(720, 342, body, { label: 'ELBO 三项：L_T 端点常数约 0.06 nats、L_{t-1} 逐时去噪主战场、L_0 离散高斯重建' }).svg();
+}
+
+/* ============================================================
+ * 7.2 §4.3（afterHeading）— 严格 ELBO 权重 vs L_simple
+ * ============================================================ */
+function snrWeight() {
+  const UID = 'p7wt';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('严格 ELBO 的逐时权重 w_t（式 25）：近 50 倍压在小 t 端；L_simple 把权重整个扔掉'));
+  // 坐标：x=t(1..1000)→90..660, y=w(0..0.5)→230..70
+  const X = (t) => 90 + (t / 1000) * 570;
+  const Y = (w) => 230 - (w / 0.5) * 160;
+  body.push(`<line class="dia-edge" x1="90" y1="230" x2="670" y2="230"/>`);
+  body.push(tri(674, 230, 1, 0, 7));
+  body.push(`<line class="dia-edge" x1="90" y1="230" x2="90" y2="62"/>`);
+  body.push(tri(90, 58, 0, -1, 7));
+  body.push(cap(670, 248, 't →', { size: 10, anchor: 'end' }));
+  body.push(cap(96, 50, 'w_t', { size: 10, anchor: 'middle' }));
+  [[0.5, '0.500'], [0.0102, '0.0102']].forEach(([w, s]) => {
+    body.push(`<line x1="86" y1="${Y(w)}" x2="90" y2="${Y(w)}" stroke="var(--rule)"/>`);
+    body.push(cap(82, Y(w) + 4, s, { mono: true, size: 9, anchor: 'end' }));
+  });
+  // 严格 ELBO 衰减曲线（w_1=0.5 → w_T=0.0102）
+  const strict = `M ${X(1)} ${Y(0.5)} C ${X(200)} ${Y(0.18)}, ${X(500)} ${Y(0.05)}, ${X(1000)} ${Y(0.0102)}`;
+  body.push(`<path class="dia-edge strong" d="${strict}" style="stroke:var(--seal)"/>`);
+  body.push(pathPulse(strict, { dur: 4.0, r: 3.4 }));
+  // L_simple 平线（相对权重恒 1，示意归一）
+  body.push(`<line x1="${X(1)}" y1="${Y(0.25)}" x2="${X(1000)}" y2="${Y(0.25)}" stroke="#8b867a" stroke-width="1.6" stroke-dasharray="5 4"/>`);
+  body.push(cap(X(520), Y(0.25) - 8, 'L_simple：扔掉 w_t，各 t 等权（示意平线）', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(X(120), Y(0.42), '严格 ELBO：w_1≈0.500', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(X(700), Y(0.06), 'w_T≈0.0102', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(sealCallout(36, 268, 648, '首末相差约 49 倍：严格 ELBO 重压「像素微调回 bin」的小 t 步；L_simple 把容量挪去「半噪声里恢复结构」', 26, 9.5));
+  return scene(720, 308, body, { label: '严格 ELBO 权重 w_t 从 0.500 衰减到 0.0102（约 49 倍），L_simple 为平线恒 1' }).svg();
+}
+
+/* ============================================================
+ * 7.3 §3（afterHeading）— DSM：边缘 score = 条件 score 后验均值
+ * ============================================================ */
+function dsmAverage() {
+  const UID = 'p7dsm';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('Vincent 定理的直觉（式 7）：x_t 处的真坡度 = 各可能来源 x_0 的箭头按后验加权平均'));
+  const xt = gnode(UID, { id: 'xt', x: 300, y: 150, w: 120, h: 48, role: 'attn', title: 'x_t', sub: '加噪样本', mono: true, subSize: 10 });
+  body.push(xt.svg);
+  const src = [
+    ['x_0⁽¹⁾', 60, 64, 'proj'], ['x_0⁽²⁾', 60, 144, 'proj'], ['x_0⁽³⁾', 60, 224, 'proj'],
+  ];
+  src.forEach(([t, x, y, g], i) => {
+    const n = gnode(UID, { id: 's' + i, x, y, w: 110, h: 40, role: g, title: t, mono: true, titleSize: 12 });
+    body.push(n.svg);
+    const d = `M 170 ${y + 20} C 240 ${y + 20}, 240 174, 300 174`;
+    body.push(`<path class="dia-edge" d="${d}"/>`);
+    body.push(pathPulse(d, { dur: 2.2, delay: i * 0.3, r: 3.4 }));
+    body.push(tri(298, 174, 1, 0, 6));
+    body.push(cap(200, y + 12, '条件 score', { size: 9, anchor: 'middle' }));
+  });
+  const out = gnode(UID, { id: 'out', x: 500, y: 150, w: 180, h: 48, role: 'norm', title: '∇log q_t(x_t)', sub: '边缘 score = 后验均值', mono: true, titleSize: 11, subSize: 9.5 });
+  body.push(out.svg);
+  const dOut = 'M 420 174 L 500 174';
+  body.push(`<path class="dia-edge strong" d="${dOut}"/>`);
+  body.push(pathPulse(dOut, { dur: 1.8, delay: 0.9, r: 3.6 }));
+  body.push(tri(498, 174, 1, 0, 6));
+  body.push(cap(460, 162, '加权平均', { size: 9, anchor: 'middle' }));
+  body.push(sumBar(36, 276, 648, '高斯核下条件 score = −ε/√(1−ᾱ_t)（式 8）：回归靶随采样式当场给出，训练不另付网络评估', 26, 9.5));
+  body.push(sealCallout(36, 310, 648, '所以 DSM 不是近似目标：每个样本回归「给定 x_0 的确定箭头」，x_0 的随机性在期望里平均成真 score', 26, 9.5));
+  return scene(720, 350, body, { label: 'DSM：多个来源 x_0 的条件 score 箭头汇入 x_t，加权平均得边缘 score；高斯核下回归靶为注入噪声' }).svg();
+}
+
+/* ============================================================
+ * 7.3 §8（afterHeading）— EDM 三轴解耦
+ * ============================================================ */
+function edmAxes() {
+  const UID = 'p7edm';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('EDM 把设计空间拆成互不纠缠的三轴：调任何一个不必重证其余'));
+  const rows = [
+    ['proj', 60, '网络预处理', 'D = c_skip·x + c_out·F(c_in·x; c_noise)', '单位方差', '端点恒等旁路接管'],
+    ['norm', 130, '损失权重 + σ 采样', 'λ(σ) = 1/c_out²；log-normal 采 σ', '跨 σ 均匀', '哪些噪声水平多训'],
+    ['attn', 200, '采样器', 'PF-ODE + Heun 二阶', '2 NFE/步', '阶数是质量/NFE 旋钮'],
+  ];
+  rows.forEach(([g, y, name, sub, m, ms]) => {
+    body.push(statCard(UID, g, 36, y, 648, 52, ROLE_STROKE[g], name, sub, m, ms));
+  });
+  body.push(sumBar(36, 268, 648, 'σ 坐标：VP 时 σ(t) = SNR(t)^(−1/2)（式 26）；7.2 的三种参数化是预处理外壳的特例位置', 26, 9.5));
+  body.push(sealCallout(36, 302, 648, 'schedule、参数化、权重、求解器在方程层面互相正交——这是统一框架付给工程的直接红利', 26, 9.5));
+  return scene(720, 342, body, { label: 'EDM 三轴：网络预处理、损失权重与 σ 采样、采样器，互相正交' }).svg();
+}
+
+/* ============================================================
+ * 7.4 §2.3（afterHeading）— DDIM 的 η 滑杆
+ * ============================================================ */
+function ddimSlider() {
+  const UID = 'p7eta';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('DDIM 的 η 滑杆：σ_t = η·√β̃_t 在两个端点之间滑动，边缘分布始终不变'));
+  // 滑杆
+  body.push(`<line class="dia-edge strong" x1="120" y1="150" x2="600" y2="150"/>`);
+  body.push(`<circle cx="360" cy="150" r="7" fill="var(--seal)" stroke="var(--paper-raised)" stroke-width="2"/>`);
+  body.push(cap(360, 130, 'η ∈ [0,1]：随机性滑杆', { size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
+  const left = gnode(UID, { id: 'l', x: 40, y: 190, w: 220, h: 56, role: 'proj', title: 'η = 0 · DDIM', sub: 'σ=0 全确定 · 式 (5)', mono: true, titleSize: 12, subSize: 9.5 });
+  const right = gnode(UID, { id: 'r', x: 460, y: 190, w: 220, h: 56, role: 'cache', title: 'η = 1 · DDPM', sub: 'σ=√β̃ 收回 ancestral', mono: true, titleSize: 12, subSize: 9.5 });
+  body.push(left.svg, right.svg);
+  body.push(`<line class="dia-edge" x1="120" y1="150" x2="120" y2="190"/>`);
+  body.push(`<line class="dia-edge" x1="600" y1="150" x2="600" y2="190"/>`);
+  body.push(cap(120, 172, '旧噪声全保留', { size: 9, anchor: 'middle' }));
+  body.push(cap(600, 172, '新噪声补足', { size: 9, anchor: 'middle' }));
+  body.push(pathPulse('M 120 150 L 600 150', { dur: 3.2, r: 3.4 }));
+  body.push(sumBar(36, 268, 648, '跳步免重训：式 (5) 只用 (ᾱ_t, ᾱ_{t−1}) 两端点量，任取子序列直接跳，NFE 同比例下降', 26, 9.5));
+  body.push(sealCallout(36, 302, 648, '确定性端误差全是截断（可数值分析）；随机端靠多步平均——低 NFE 区间确定性占优', 26, 9.5));
+  return scene(720, 342, body, { label: 'DDIM η 滑杆：η=0 全确定 DDIM、η=1 收回 DDPM ancestral，边缘不变、跳步免重训' }).svg();
+}
+
+/* ============================================================
+ * 7.4 §5.2（afterHeading）— consistency 自一致性
+ * ============================================================ */
+function consistency() {
+  const UID = 'p7cm';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('自一致性（式 26）：同一条 PF-ODE 轨迹上的所有点，映到同一个终点 x_0'));
+  // 轨迹曲线 noise→data
+  const traj = 'M 90 90 C 240 100, 400 150, 560 210';
+  body.push(`<path class="dia-edge strong" d="${traj}"/>`);
+  body.push(pathPulse(traj, { dur: 3.6, r: 3.6 }));
+  body.push(cap(90, 76, 'x_1（噪声端）', { mono: true, size: 10 }));
+  // 轨迹上两点
+  [[200, 98, 'x_t'], [380, 142, "x_t'"]].forEach(([x, y, s], i) => {
+    body.push(`<circle cx="${x}" cy="${y}" r="5" fill="var(--seal)" stroke="var(--paper-raised)" stroke-width="1.5"/>`);
+    body.push(cap(x, y - 12, s, { mono: true, size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
+    const d = `M ${x} ${y} C ${x + 60} ${y + 60}, 480 210, 556 214`;
+    body.push(`<path class="dia-edge dash" d="${d}"/>`);
+    body.push(pathPulse(d, { dur: 2.4, delay: 0.4 + i * 0.4, r: 3.2 }));
+  });
+  const x0 = gnode(UID, { id: 'x0', x: 560, y: 190, w: 120, h: 44, role: 'data', title: 'x_0', sub: 'f(x_0,0)=x_0', mono: true, subSize: 9 });
+  body.push(x0.svg);
+  body.push(cap(300, 250, 'f(x_t,t) = f(x_t′,t′)：两处输出一致', { size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(sumBar(36, 268, 648, '1 步即 x_0 = f(x_1,1)；中途重启（积到 t′ 再加噪重映）免费得 2/4 步档，无需重训', 26, 9.5));
+  body.push(sealCallout(36, 302, 648, '边界条件做成恒等式（c_skip(0)=1, c_out(0)=0）：网络不用学「复制输入」，梯度无衰减直达', 26, 9.5));
+  return scene(720, 342, body, { label: 'consistency：同一 ODE 轨迹上 x_t 与 x_t′ 都映到同一 x_0，边界条件恒等' }).svg();
+}
+
+/* ============================================================
+ * 7.5 §3（afterHeading）— 两点数据集的边际场平均
+ * ============================================================ */
+function twoPoint() {
+  const UID = 'p7tp';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('最小例子：两点数据集在 x=0 处条件速度互相抵消，边际场 u_t(0)=E[ε]=0'));
+  const a = gnode(UID, { id: 'a', x: 60, y: 120, w: 130, h: 48, role: 'proj', title: '+a 来源', sub: '条件速度 ε−a', mono: true, subSize: 9.5 });
+  const b = gnode(UID, { id: 'b', x: 530, y: 120, w: 130, h: 48, role: 'proj', title: '−a 来源', sub: '条件速度 ε+a', mono: true, subSize: 9.5 });
+  const c = gnode(UID, { id: 'c', x: 290, y: 120, w: 140, h: 48, role: 'attn', title: 'x = 0', sub: '后验各占一半', mono: true, subSize: 9.5 });
+  body.push(a.svg, b.svg, c.svg);
+  const d1 = 'M 190 144 L 290 144';
+  const d2 = 'M 530 144 L 430 144';
+  body.push(`<path class="dia-edge" d="${d1}"/>`);
+  body.push(`<path class="dia-edge" d="${d2}"/>`);
+  body.push(pathPulse(d1, { dur: 2.0, r: 3.4 }));
+  body.push(pathPulse(d2, { dur: 2.0, delay: 0.3, r: 3.4 }));
+  body.push(tri(288, 144, 1, 0, 6));
+  body.push(tri(432, 144, -1, 0, 6));
+  body.push(cap(360, 196, '对称 ⇒ 两条件速度平均后抵消 ⇒ 轨迹在此减速让路', { size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(360, 216, '靠近 (1−t)a 处后验偏向单源，恢复单源速度', { size: 9.5, anchor: 'middle' }));
+  body.push(sumBar(36, 248, 648, '边际场处处是后验加权平均、权重随 x 连续变化——直线条件路径叠加出弯曲边际轨迹', 26, 9.5));
+  body.push(sealCallout(36, 282, 648, 'u_t 含后验 p(x_0|x_t)、后验含数据分布：所以边际场「写得出、算不出」，必须换条件靶（§4）', 26, 9.5));
+  return scene(720, 322, body, { label: '两点数据集：x=0 处两来源条件速度抵消、边际场为零，靠近单源恢复单源速度' }).svg();
+}
+
+/* ============================================================
+ * 7.5 §8（afterHeading）— logit-normal 压中段 + shift
+ * ============================================================ */
+function logitShift() {
+  const UID = 'p7ln';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('SD3 的两个 t 旋钮：logit-normal 把样本预算压中段；分辨率 shift 把整条曲线向噪声端平移'));
+  // 密度曲线：x=t(0..1)→90..450, y 密度
+  const X = (t) => 90 + t * 360;
+  body.push(`<line class="dia-edge" x1="90" y1="200" x2="460" y2="200"/>`);
+  body.push(tri(464, 200, 1, 0, 7));
+  body.push(cap(460, 218, 't →', { size: 10, anchor: 'end' }));
+  // uniform 平线
+  body.push(`<line x1="${X(0.02)}" y1="160" x2="${X(0.98)}" y2="160" stroke="#8b867a" stroke-width="1.4" stroke-dasharray="5 4"/>`);
+  body.push(cap(X(0.5), 150, '均匀：摊到两端', { size: 9, anchor: 'middle' }));
+  // logit-normal 钟形（中峰）
+  const bell = `M ${X(0.02)} 198 C ${X(0.25)} 196, ${X(0.35)} 90, ${X(0.5)} 88 C ${X(0.65)} 90, ${X(0.75)} 196, ${X(0.98)} 198`;
+  body.push(`<path class="dia-edge strong" d="${bell}" style="stroke:var(--seal)"/>`);
+  body.push(pathPulse(bell, { dur: 3.4, r: 3.4 }));
+  body.push(cap(X(0.5), 76, 'logit-normal(0,1)：压中段', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(X(0.5), 236, '中段 SNR≈1：构图/物体/文字在此决定', { size: 9, anchor: 'middle' }));
+  // 右：shift 示意
+  body.push(`<line class="dia-edge strong" x1="500" y1="120" x2="680" y2="120"/>`);
+  body.push(tri(684, 120, 1, 0, 7));
+  body.push(cap(500, 104, 't', { mono: true, size: 10 }));
+  body.push(cap(680, 104, '1', { mono: true, size: 10, anchor: 'end' }));
+  body.push(`<circle cx="560" cy="120" r="5" fill="#8b867a"/>`);
+  body.push(`<circle cx="640" cy="120" r="5" fill="var(--seal)"/>`);
+  const dShift = 'M 560 120 C 590 96, 610 96, 640 120';
+  body.push(`<path class="dia-edge dash" d="${dShift}"/>`);
+  body.push(pathPulse(dShift, { dur: 2.2, r: 3.2 }));
+  body.push(tri(638, 118, 0.6, 0.8, 6));
+  body.push(cap(600, 88, 'shift s=3', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(600, 146, 'logit(t′)=logit(t)+log s', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(600, 166, '1024² 档：向噪声端平移', { size: 9, anchor: 'middle' }));
+  body.push(sealCallout(36, 268, 648, '两个旋钮都在 logit/log-SNR 轴上是线性运算：先采 t 再平移到 t′，复合顺序不影响解读', 26, 9.5));
+  return scene(720, 308, body, { label: 'logit-normal 钟形密度压中段对照均匀平线；分辨率 shift 把 t 向噪声端平移（logit 加 log s）' }).svg();
+}
+
+/* ============================================================
+ * 7.6 §2（afterHeading）— scaling factor = log-SNR 平移
+ * ============================================================ */
+function scaleShift() {
+  const UID = 'p7sf';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('错误的 latent 尺度 = 把整条 noise schedule 在 log-SNR 轴上悄悄平移 2·ln σ_z'));
+  // log-SNR 轴
+  body.push(`<line class="dia-edge" x1="90" y1="210" x2="670" y2="210"/>`);
+  body.push(tri(674, 210, 1, 0, 7));
+  body.push(cap(670, 228, 'log-SNR →', { size: 10, anchor: 'end' }));
+  // nominal 曲线
+  const nom = 'M 110 90 C 250 100, 400 150, 640 196';
+  body.push(`<path class="dia-edge strong" d="${nom}" style="stroke:var(--seal)"/>`);
+  body.push(pathPulse(nom, { dur: 3.6, r: 3.4 }));
+  body.push(cap(150, 78, '名义 schedule（单位方差假设）', { size: 9.5, color: 'var(--seal-deep)' }));
+  // 未缩放：整体右移（σ_z>1 → SNR_eff 更大 → 同 t 更靠数据端）
+  const off = 'M 190 90 C 330 100, 480 150, 660 196';
+  body.push(`<path class="dia-edge dash" d="${off}" style="stroke:#8b867a"/>`);
+  body.push(cap(430, 120, '未缩放：平移 2·ln σ_z', { size: 9.5, anchor: 'middle' }));
+  // 平移箭头
+  const dArr = 'M 300 130 L 380 130';
+  body.push(`<path class="dia-edge" d="${dArr}"/>`);
+  body.push(tri(378, 130, 1, 0, 6));
+  body.push(sumBar(36, 248, 648, 's = 1/σ̂_z = 0.18215（σ̂_z≈5.49）：预乘 z 把 SNR_eff 拉回名义值，schedule 恢复设计语义', 26, 9.5));
+  body.push(sealCallout(36, 282, 648, '换 VAE 必重测 latent 逐分量标准差并同步换 s 与 decode 侧除法——否则质量静默劣化、无报错', 26, 9.5));
+  return scene(720, 322, body, { label: 'scaling factor：未缩放 latent 使 log-SNR 曲线整体平移 2 ln σ_z，s=0.18215 拉回名义' }).svg();
+}
+
+/* ============================================================
+ * 7.6 §3（afterHeading）— 四路条件注入
+ * ============================================================ */
+function condRoutes() {
+  const UID = 'p7cond';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('条件注入四路：注入位置 / 增量参数 / 逐层开销 / 条件是否被逐层更新'));
+  const rows = [
+    ['attn', 56, 'cross-attention', '每 block 插一层', 'O(NM)', '文本静态只读'],
+    ['norm', 116, '通道 concat', '仅输入层', '≈0', '需空间对齐'],
+    ['proj', 176, 'in-context 拼接', '整条序列', 'N²→(N+M)²', '条件逐层更新'],
+    ['cache', 236, 'adaLN(-Zero) 调制', '不进序列，调 LN', '≈0', '静态全局向量'],
+  ];
+  rows.forEach(([g, y, name, sub, m, ms]) => {
+    body.push(statCard(UID, g, 36, y, 648, 48, ROLE_STROKE[g], name, sub, m, ms));
+  });
+  body.push(sealCallout(36, 300, 648, 'DiT 同主干消融：adaLN-Zero FID 最好且几乎免费；cross-attn 与 in-context 多付算力却没换来质量', 26, 9.5));
+  return scene(720, 340, body, { label: '四路条件注入对照：cross-attention、concat、in-context、adaLN 调制的位置/开销/条件更新' }).svg();
+}
+
+/* ============================================================
+ * 7.7 §2（afterHeading）— SDXL micro-conditioning + base/refiner
+ * ============================================================ */
+function sdxlSplit() {
+  const UID = 'p7sdxl';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('SDXL：micro-conditioning 把裁剪坐标写进条件；base+refiner 沿 t 轴分工'));
+  // 条件 chips
+  const chips = ['原尺寸 (h_0,w_0)', '裁剪坐标 (c_y,c_x)', '目标尺寸 (h_t,w_t)'];
+  chips.forEach((s, i) => {
+    body.push(gradCard(UID, 'plain', 36 + i * 220, 56, 200, 34, '#c6c0af', 8));
+    body.push(cap(136 + i * 220, 77, s, { size: 9.5, anchor: 'middle' }));
+  });
+  body.push(cap(360, 108, 'Fourier 嵌入 → 拼进 time embedding 通路（式 1/2）', { size: 9.5, anchor: 'middle' }));
+  // t 轴分工
+  body.push(`<line class="dia-edge strong" x1="80" y1="170" x2="640" y2="170"/>`);
+  body.push(tri(644, 170, 1, 0, 7));
+  body.push(cap(80, 156, 't=1 噪声', { mono: true, size: 9.5 }));
+  body.push(cap(640, 156, 't=0 数据', { mono: true, size: 9.5, anchor: 'end' }));
+  body.push(`<rect class="dia-bar dia-bar-soft" x="80" y="163" width="330" height="14" rx="4"/>`);
+  body.push(`<rect class="dia-bar dia-bar-seal" x="410" y="163" width="230" height="14" rx="4"/>`);
+  body.push(cap(245, 196, 'base 2.6B：构图', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(525, 196, 'refiner：低噪声段精修纹理', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(410, 156, 't_s 切换', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(sumBar(36, 224, 648, '推理固定 (c_y,c_x)=(0,0)、(h_0,w_0)=(h_t,w_t)：采样落在「全幅构图」条件模式——标注替代丢弃', 26, 9.5));
+  body.push(sealCallout(36, 258, 648, '沿 t 轴分工同构 MoE 沿 token 轴：两个专家各只在自己擅长的噪声区间分配容量', 26, 9.5));
+  return scene(720, 298, body, { label: 'SDXL：尺寸/裁剪坐标作微条件，base 负责高噪声构图、refiner 负责低噪声精修，沿 t 轴切换' }).svg();
+}
+
+/* ============================================================
+ * 7.7 §3（afterHeading）— Imagen 像素级联 + 误差隔离
+ * ============================================================ */
+function imagenCascade() {
+  const UID = 'p7img';
+  const body = [gradDefs(UID, ROLE_GRADS)];
+  body.push(figTitle('Imagen 像素级联（式 3）：64² 定构图 → 256² → 1024² 补细节；SR 训练时对条件图加噪做误差隔离'));
+  const stages = [
+    ['proj', 40, 'base 64²', '全局构图', 'text-conditional'],
+    ['norm', 260, 'SR 64→256', '局部补全', '条件=上采样低清+文本'],
+    ['attn', 480, 'SR 256→1024', '高频纹理', '条件=上采样低清+文本'],
+  ];
+  stages.forEach(([g, x, name, sub, ms], i) => {
+    body.push(statCard(UID, g, x, 70, 200, 56, ROLE_STROKE[g], name, sub, '', ms));
+    if (i < 2) {
+      const d = `M ${x + 200} 98 L ${x + 220} 98`;
+      body.push(`<path class="dia-edge strong" d="${d}"/>`);
+      body.push(pathPulse(d, { dur: 1.6, delay: i * 0.4, r: 3.4 }));
+      body.push(tri(x + 218, 98, 1, 0, 6));
+    }
+  });
+  body.push(cap(360, 150, '训练 SR：低清条件图加少量高斯噪声 + 噪声水平作额外条件', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(360, 170, '推理 SR：输入干净低清图、条件拨到最低增广档', { size: 9.5, anchor: 'middle' }));
+  body.push(sumBar(36, 200, 648, '与 LDM 对照：同一份复杂度，LDM 压进表示空间（单模型 latent），Imagen 摊进模型链（像素级联）', 26, 9.5));
+  body.push(sealCallout(36, 234, 648, '误差隔离：下游按「上游输出有噪」建模，SR 学会不全信输入高频、按文本自己重画细节', 26, 9.5));
+  return scene(720, 274, body, { label: 'Imagen 三级像素级联 64→256→1024，SR 训练加噪做误差隔离、推理用干净低清图' }).svg();
+}
+
 /* ============ 注册表 ============ */
 export const FIGURES = [
   { slug: '07-diffusion-image-generation/01-generative-model-map', replacesBlock: 0, title: 'Part 7 章节地图：推导链与收口', svg: chapterMap },
@@ -876,8 +1288,21 @@ export const FIGURES = [
   { slug: '07-diffusion-image-generation/05-flow-matching', replacesBlock: 0, title: 'flow map：密度的 pushforward', svg: flowMap },
   { slug: '07-diffusion-image-generation/05-flow-matching', replacesBlock: 1, title: '条件直线 vs 边际弯曲', svg: condVsMarginal },
   { slug: '07-diffusion-image-generation/06-latent-diffusion-and-dit', replacesBlock: 0, title: '像素 → latent：扩散的两阶段分工', svg: latentPipeline },
-  { slug: '07-diffusion-image-generation/06-latent-diffusion-and-dit', replacesBlock: 1, title: 'MMDiT 一个 block 的双流数据账', svg: mmditFlow },
+  { slug: '07-diffusion-image-generation/06-latent-diffusion-and-dit', replacesBlock: 1, title: 'MMDiT 一个 block 的双流数据流', svg: mmditFlow },
   { slug: '07-diffusion-image-generation/07-t2i-systems-and-ar-image', replacesBlock: 0, title: 'SD3 整机数据流', svg: sd3Pipeline },
   { slug: '07-diffusion-image-generation/07-t2i-systems-and-ar-image', replacesBlock: 1, title: 'VAR：next-scale 的尺度链', svg: varScales },
   { slug: '07-diffusion-image-generation/07-t2i-systems-and-ar-image', replacesBlock: 2, title: 'MaskGIT：置信度 remask 的迭代并行解码', svg: maskgitRounds },
+  { slug: '07-diffusion-image-generation/01-generative-model-map', afterHeading: /^## 7\. 五家族对照总表/, title: '五家族的两轴定位：似然 × 采样步数', svg: familyMap },
+  { slug: '07-diffusion-image-generation/02-ddpm', afterHeading: /^### 4\.1 ELBO 三项分解/, title: 'ELBO 三项分解：端点 / 逐时 / 重建', svg: elboThree },
+  { slug: '07-diffusion-image-generation/02-ddpm', afterHeading: /^### 4\.3 SNR weighting/, title: '严格 ELBO 权重 vs L_simple', svg: snrWeight },
+  { slug: '07-diffusion-image-generation/03-score-sde', afterHeading: /^## 3\. Denoising score matching/, title: 'DSM：边缘 score = 条件 score 后验均值', svg: dsmAverage },
+  { slug: '07-diffusion-image-generation/03-score-sde', afterHeading: /^## 8\. 工程化收口/, title: 'EDM 三轴解耦', svg: edmAxes },
+  { slug: '07-diffusion-image-generation/04-sampling-and-guidance', afterHeading: /^### 2\.3 两个端点/, title: 'DDIM 的 η 滑杆', svg: ddimSlider },
+  { slug: '07-diffusion-image-generation/04-sampling-and-guidance', afterHeading: /^### 5\.2 consistency models/, title: 'consistency：轨迹自一致性', svg: consistency },
+  { slug: '07-diffusion-image-generation/05-flow-matching', afterHeading: /^## 3\. FM 目标/, title: '两点数据集：边际场是后验平均', svg: twoPoint },
+  { slug: '07-diffusion-image-generation/05-flow-matching', afterHeading: /^## 8\. /, title: 'logit-normal 压中段 + 分辨率 shift', svg: logitShift },
+  { slug: '07-diffusion-image-generation/06-latent-diffusion-and-dit', afterHeading: /^## 2\. Scaling factor/, title: 'scaling factor = log-SNR 轴平移', svg: scaleShift },
+  { slug: '07-diffusion-image-generation/06-latent-diffusion-and-dit', afterHeading: /^## 3\. 条件注入三机制/, title: '四路条件注入对照', svg: condRoutes },
+  { slug: '07-diffusion-image-generation/07-t2i-systems-and-ar-image', afterHeading: /^## 2\. SDXL/, title: 'SDXL：微条件 + base/refiner 分工', svg: sdxlSplit },
+  { slug: '07-diffusion-image-generation/07-t2i-systems-and-ar-image', afterHeading: /^## 3\. Imagen/, title: 'Imagen 像素级联与误差隔离', svg: imagenCascade },
 ];

@@ -1,10 +1,10 @@
 # 7.4 采样器与 Guidance（Samplers and Guidance）
 
-> 本章回答两笔账。第一笔：7.2 留下的 1000 次 NFE 怎么砍——DDIM 的非马尔可夫前向族推导、DDIM σ=0 = PF-ODE 指数积分的精确证明、DPM-Solver 的高阶展开 outline。第二笔：采样预算固定时质量怎么换——classifier guidance 的 Bayes 展开、CFG 的完整推导（隐式分类器与 log-likelihood tilt）、失效机制（score norm 膨胀）与缓解（dynamic thresholding / rescaled CFG）。最后是蒸馏族：把「步数」与「引导强度」双双蒸进单模型（progressive distillation / consistency / LCM / reflow / DMD） | 前置：7.2（ε-参数化、 $L_{simple}$、后验 $\tilde\beta_t$、ancestral 采样）、7.3（PF-ODE 式 (20)(21)、score↔ε 换算式 (9)、Tweedie 式 (10)、EDM Heun）、7.5（rectified flow 线性路径——reflow 一节） | 锚点：DDIM [A]、classifier guidance [A]、CFG [A]、consistency models [A]、LCM [A]、DMD/DMD2 [A]、DPM-Solver [A]、progressive distillation [A]、rectified flow [A]、common-diffusion [B]、Imagen [B]；ermongroup/ddim [A]、openai/consistency_models [A]、tianweiy/DMD2 [A]
+> 本章回答两个问题。第一个：7.2 留下的 1000 次 NFE 怎么砍——DDIM 的非马尔可夫前向族推导、DDIM σ=0 = PF-ODE 指数积分的精确证明、DPM-Solver 的高阶展开 outline。第二个：采样预算固定时质量怎么换——classifier guidance 的 Bayes 展开、CFG 的完整推导（隐式分类器与 log-likelihood tilt）、失效机制（score norm 膨胀）与缓解（dynamic thresholding / rescaled CFG）。最后是蒸馏族：把「步数」与「引导强度」双双蒸进单模型（progressive distillation / consistency / LCM / reflow / DMD） | 前置：7.2（ε-参数化、 $L_{simple}$、后验 $\tilde\beta_t$、ancestral 采样）、7.3（PF-ODE 式 (20)(21)、score↔ε 换算式 (9)、Tweedie 式 (10)、EDM Heun）、7.5（rectified flow 线性路径——reflow 一节） | 锚点：DDIM [A]、classifier guidance [A]、CFG [A]、consistency models [A]、LCM [A]、DMD/DMD2 [A]、DPM-Solver [A]、progressive distillation [A]、rectified flow [A]、common-diffusion [B]、Imagen [B]；ermongroup/ddim [A]、openai/consistency_models [A]、tianweiy/DMD2 [A]
 
 ## 1. 两条战线与一个共同接口
 
-7.2 §4.4 的采样算法先把账摆上桌面：
+7.2 §4.4 的采样算法先把成本摆上桌面：
 
 ```
 DDPM ancestral 采样（7.2 §4.4，T = 1000 步串行，随机）
@@ -18,7 +18,7 @@ for t = T, T-1, ..., 1:
 return x_0
 ```
 
-**符号**：NFE（network function evaluations）：采样全程的网络前向次数——本章统一计账单位（约定页口径）； $\sigma_t$：7.2 §5.2 的两个固定选择之一。
+**符号**：NFE（network function evaluations）：采样全程的网络前向次数——本章统一计量单位（全书约定）； $\sigma_t$：7.2 §5.2 的两个固定选择之一。
 
 1000 次串行前向就是原生 DDPM 的全部生成成本，而且它是串行的——不能并行、不能摊销。本章的全部内容是把这 1000 压到 100、10、4、1 的四条技术路线，外加一条不降成本反而翻倍（每步 2 次 NFE）却决定工业质量的轴线：
 
@@ -35,7 +35,7 @@ return x_0
 
 一个贯穿全章的判别准则先记下来：**凡是只依赖边缘分布 $q(x_t \mid x_0)$ 的训练目标，都对前向链的联合结构不敏感**。 $L_{simple}$（7.2 式 (26)）的期望只经过 $x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1-\bar\alpha_t}\thinspace \varepsilon$ 这一个边缘采样式，从没碰过转移核 $q(x_t \mid x_{t-1})$。这个观察是 DDIM 的立足点（§2），也是蒸馏可行的一半原因（§5）。
 
-本章口径：步数与 NFE 账一律以 1000 步训练出的模型为基准；质量数字不跨表转录，以各论文原表为准。
+本章约定：步数与 NFE 成本一律以 1000 步训练出的模型为基准；质量数字不跨表转录，以各论文原表为准。
 
 ## 2. DDIM：同一批边缘分布的一族前向过程
 
@@ -55,7 +55,7 @@ $$
 
 ### 2.2 边缘匹配引理（归纳推导）
 
-要验证这个族合法，只需证明它对一切 $t$ 复现 DDPM 的边缘。把这句话写成命题。**命题**（边缘匹配）：该前向族在每个时刻都复现 DDPM 的边缘分布。**证明**（归纳；路线：采样口径下逐层代入，关键一步是回传项恰好抽出已注入的全部噪声）：用采样口径（7.2 §2.2 的同一约定），设 $x_t = \sqrt{\bar\alpha_t}\thinspace x_0 + \sqrt{1-\bar\alpha_t}\thinspace \varepsilon$（归纳假设， $t = T$ 为基），按式 (1) 采 $x_{t-1}$：
+要验证这个族合法，只需证明它对一切 $t$ 复现 DDPM 的边缘。把这句话写成命题。**命题**（边缘匹配）：该前向族在每个时刻都复现 DDPM 的边缘分布。**证明**（归纳；路线：采样式写法下逐层代入，关键一步是回传项恰好抽出已注入的全部噪声）：用采样式写法（7.2 §2.2 的同一约定），设 $x_t = \sqrt{\bar\alpha_t}\thinspace x_0 + \sqrt{1-\bar\alpha_t}\thinspace \varepsilon$（归纳假设， $t = T$ 为基），按式 (1) 采 $x_{t-1}$：
 
 $$
 x_{t-1} = \sqrt{\bar\alpha_{t-1}}\thinspace x_0 + \sqrt{1 - \bar\alpha_{t-1} - \sigma_t^2}\cdot \varepsilon + \sigma_t\thinspace z, \qquad z \sim \mathcal{N}(0, I) \qquad (2)
@@ -93,7 +93,7 @@ $$
 
 **符号**： $\hat x_0 = \hat x_0(x_t, t)$：当前步的去噪估计。读法：「先 extrapolate 到数据端，再按 $t-1$ 的噪声预算重新加回预测噪声」——每一步都过一遍 $x_0$ 空间这个中转站。
 
-式 (5) 的结构值得拆一眼：右端两项是「信号方向」与「噪声方向」在以 $\hat x_0$ 为新原点的坐标系里的重新配比，配比只由 $\bar\alpha_{t-1}$ 决定。轨迹完全确定——同一个 $x_T$ 永远生成同一张图。这带来两个工程性质：(i) **可逆与插值**：噪声种子 ↔ 图像是近似双射，可以做 latent 插值与图像反演（把真实图像正向推回噪声端）；(ii) **误差全是截断**：没有随机项帮忙平均掉模型误差，步数与误差的账是纯数值分析的账，§3 的求解器军备竞赛由此而来。
+式 (5) 的结构值得拆一眼：右端两项是「信号方向」与「噪声方向」在以 $\hat x_0$ 为新原点的坐标系里的重新配比，配比只由 $\bar\alpha_{t-1}$ 决定。轨迹完全确定——同一个 $x_T$ 永远生成同一张图。这带来两个工程性质：(i) **可逆与插值**：噪声种子 ↔ 图像是近似双射，可以做 latent 插值与图像反演（把真实图像正向推回噪声端）；(ii) **误差全是截断**：没有随机项帮忙平均掉模型误差，步数与误差的关系是纯数值分析的问题，§3 的求解器军备竞赛由此而来。
 
 一般取 $\sigma_t = \eta\thinspace \sqrt{\tilde\beta_t}$（ $\eta \in [0, 1]$）在两个端点之间滑动，DDIM 原文记 $\eta$；该取值的边缘合法性留作练习 1。 $\eta$ 是随机性滑杆，7.3 §7 末尾的「注噪量可调的逆时扩散族」是它的连续对应。
 
@@ -105,7 +105,7 @@ $$
 
 **符号**： $\hat x_0$ 由 $(x_{\tau_i}, \tau_i)$ 处的预测给出；一跳跨过任意多个训练步。
 
-合法性来自 §2.1 的观察：网络是在全部 $t$ 的边缘上分别训练的，任何格点上的 $\varepsilon_\theta$ 都是那个噪声水平下的合法 score（经 7.3 式 (9) 换算）。换句话说，跳步不是近似调用一个「本来只在相邻步有效」的算子，而是同一个场在稀疏格点上的采样。1000 步训练出的模型直接以 $S = 50$ 或 $S = 100$ 采样，NFE 同比例下降，无需任何重训（[Song et al., 2021](../references.md)，arXiv:2010.02502，[A]；官方实现 [ermongroup/ddim](../references.md)，[A]）。代价是每跳跨距大，式 (5) 的离散误差按跨距累积；误差账的定量形态在 §2.4 与 §3。
+合法性来自 §2.1 的观察：网络是在全部 $t$ 的边缘上分别训练的，任何格点上的 $\varepsilon_\theta$ 都是那个噪声水平下的合法 score（经 7.3 式 (9) 换算）。换句话说，跳步不是近似调用一个「本来只在相邻步有效」的算子，而是同一个场在稀疏格点上的采样。1000 步训练出的模型直接以 $S = 50$ 或 $S = 100$ 采样，NFE 同比例下降，无需任何重训（[Song et al., 2021](../references.md)，arXiv:2010.02502，[A]；官方实现 [ermongroup/ddim](../references.md)，[A]）。代价是每跳跨距大，式 (5) 的离散误差按跨距累积；误差的定量形态在 §2.4 与 §3。
 
 ### 2.4 DDIM $\sigma = 0$ = PF-ODE 的一阶离散化（精确证明）
 
@@ -115,7 +115,7 @@ $$
 \frac{dx}{dt} = -\frac{1}{2}\thinspace \beta(t) \left[ x - \frac{\varepsilon_\theta(x, t)}{\sqrt{1 - \bar\alpha(t)}} \right] \qquad (7)
 $$
 
-**符号**： $t \in [0, 1]$ 连续时间（7.3 口径），采样沿 $t: 1 \to 0$； $\bar\alpha(t) = e^{-\int_0^t \beta(s) ds}$（7.3 式 (14)）。
+**符号**： $t \in [0, 1]$ 连续时间（7.3 的连续记号），采样按 $t: 1 \to 0$； $\bar\alpha(t) = e^{-\int_0^t \beta(s) ds}$（7.3 式 (14)）。
 
 换坐标。取**半对数信噪比**
 
@@ -145,7 +145,7 @@ $$
 x_s = \frac{\sqrt{\bar\alpha_s}}{\sqrt{\bar\alpha_t}}\hspace{5mu} x_t - \sqrt{\bar\alpha_s} \int_{\lambda_t}^{\lambda_s} e^{-\lambda}\thinspace \varepsilon_\theta(x_\lambda, \lambda)\thinspace d\lambda \qquad (10)
 $$
 
-**符号**： $x_\lambda$：ODE 轨迹在坐标 $\lambda$ 处的真值；第一项是线性传播子（只缩放、不修方向），第二项是网络场沿轨迹的指数加权积分——全部逼近误差只可能来自这一项。
+**符号**： $x_\lambda$：ODE 轨迹在坐标 $\lambda$ 处的真值；第一项是线性传播子（只缩放、不修方向），第二项是网络场顺着轨迹的指数加权积分——全部逼近误差只可能来自这一项。
 
 数值方法的选择只剩一个：怎么逼近积分里的 $\varepsilon_\theta$。**最粗的逼近——左端点冻结** $\varepsilon_\theta(x_\lambda, \lambda) \approx \varepsilon_\theta(x_t, t)$（常数外提）：
 
@@ -175,7 +175,7 @@ $$
 \varepsilon_\theta(x_\lambda, \lambda) = \sum_{k=0}^{K-1} \frac{(\lambda - \lambda_t)^k}{k!}\thinspace \varepsilon_\theta^{(k)}(x_t, \lambda_t) + O\left( (\lambda - \lambda_t)^K \right) \qquad (12)
 $$
 
-**符号**： $\varepsilon_\theta^{(k)} = \frac{d^k \varepsilon_\theta(x_\lambda, \lambda)}{d\lambda^k}$：网络场沿 ODE 轨迹的全导数（含轨迹自身对 $\lambda$ 的依赖，不是网络对输入的偏导）。
+**符号**： $\varepsilon_\theta^{(k)} = \frac{d^k \varepsilon_\theta(x_\lambda, \lambda)}{d\lambda^k}$：网络场顺着 ODE 轨迹的全导数（含轨迹自身对 $\lambda$ 的依赖，不是网络对输入的偏导）。
 
 代入式 (10)，积分号下只剩 $e^{-\lambda} (\lambda - \lambda_t)^k$ 型矩，全部闭式（反复分部积分）： $\int e^{-\lambda} (\lambda-\lambda_t)^k d\lambda = -e^{-\lambda} \sum_{j=0}^{k} \frac{k!}{j!} (\lambda-\lambda_t)^j$。于是 $K$ 阶更新式为
 
@@ -185,9 +185,9 @@ $$
 
 **符号**：求和是「 $k$ 阶导数 $\times$ 闭式标量矩」的线性组合——高阶信息全部进入系数，不打乱更新结构。
 
-剩下的问题是怎么拿到 $\varepsilon_\theta^{(k)}$。有两条路，DPM-Solver 都用了。**(i) 多步法（multistep）**：把前若干步的网络评估值缓存下来，用有限差分组合出各阶导数的估计。历史评估免费复用（口径：不增加任何网络评估，NFE 不变）——这是实际部署的主力形式（每步仍 1 次网络前向）。**(ii) 单步多阶段法**：在当前步内补采中间点（类似 Runge-Kutta 的级），每步 2-3 次 NFE 换更高的阶。 $K = 1$ 时式 (13) 退化为式 (11)，即 DDIM 是 DPM-Solver 的第 1 阶； $K = 2, 3$ 时每步误差降到 $O(\Delta\lambda^3)$、 $O(\Delta\lambda^4)$ 量级。
+剩下的问题是怎么拿到 $\varepsilon_\theta^{(k)}$。有两条路，DPM-Solver 都用了。**(i) 多步法（multistep）**：把前若干步的网络评估值缓存下来，用有限差分组合出各阶导数的估计。历史评估免费复用（不增加任何网络评估，NFE 不变）——这是实际部署的主力形式（每步仍 1 次网络前向）。**(ii) 单步多阶段法**：在当前步内补采中间点（类似 Runge-Kutta 的级），每步 2-3 次 NFE 换更高的阶。 $K = 1$ 时式 (13) 退化为式 (11)，即 DDIM 是 DPM-Solver 的第 1 阶； $K = 2, 3$ 时每步误差降到 $O(\Delta\lambda^3)$、 $O(\Delta\lambda^4)$ 量级。
 
-结论性的账（出处即论文标题与摘要口径）：在 $K = 2$ 或 $3$、配合格点在 $\lambda$ 坐标下均匀或按经验规则放置时，CIFAR-10 / ImageNet 规模上 **10 次上下 NFE 即可逼近数百步 DDPM ancestral 的样本质量**，同预算下优于 1 阶 DDIM 跳步（[Lu et al., 2022](../references.md)，[A]，具体 FID 数字以原表为准——口径随数据集与评估协议而变，本章不跨表转录）。对照 7.3 §8 的 EDM Heun（预测-校正、每步 2 NFE、二阶）：Heun 把同样的二阶精度买在通用 ODE 框架里；DPM-Solver 则利用扩散 ODE 的半线性结构，把线性项精确积分掉、只对网络场展开。同样阶数下后者的有效精度更高，因为误差只作用于网络项而非整个向量场。
+结论性的成本（出处即论文标题与按摘要）：在 $K = 2$ 或 $3$、配合格点在 $\lambda$ 坐标下均匀或按经验规则放置时，CIFAR-10 / ImageNet 规模上 **10 次上下 NFE 即可逼近数百步 DDPM ancestral 的样本质量**，同预算下优于 1 阶 DDIM 跳步（[Lu et al., 2022](../references.md)，[A]，具体 FID 数字以原表为准——数值随数据集与评估协议而变，本章不跨表转录）。对照 7.3 §8 的 EDM Heun（预测-校正、每步 2 NFE、二阶）：Heun 把同样的二阶精度买在通用 ODE 框架里；DPM-Solver 则利用扩散 ODE 的半线性结构，把线性项精确积分掉、只对网络场展开。同样阶数下后者的有效精度更高，因为误差只作用于网络项而非整个向量场。
 
 ### 3.2 步数-质量曲线的形状与读法
 
@@ -227,7 +227,7 @@ $$
 
 **符号**：第一项：无条件 score，已有（ $s_\theta$）；第二项：分类器对数似然对**输入图像**的梯度——注意不是对分类器参数的梯度。
 
-式 (14) 给出一条不改动扩散模型的条件化路线：额外训一个**耐噪分类器** $p_\phi(y \mid x_t, t)$（在加噪样本上训练， $t$ 作输入），采样时把两项相加。带强度 $w$ 的版本 $\tilde s = s_\theta + w\thinspace \nabla_x \log p_\phi(y \mid x_t)$ 经 score↔ε 换算（7.3 式 (9)， $s = -\varepsilon/\sqrt{1-\bar\alpha_t}$）写成 ε 口径——两边同乘 $-\sqrt{1-\bar\alpha_t}$：
+式 (14) 给出一条不改动扩散模型的条件化路线：额外训一个**耐噪分类器** $p_\phi(y \mid x_t, t)$（在加噪样本上训练， $t$ 作输入），采样时把两项相加。带强度 $w$ 的版本 $\tilde s = s_\theta + w\thinspace \nabla_x \log p_\phi(y \mid x_t)$ 经 score↔ε 换算（7.3 式 (9)， $s = -\varepsilon/\sqrt{1-\bar\alpha_t}$）写成 ε 形式——两边同乘 $-\sqrt{1-\bar\alpha_t}$：
 
 $$
 \tilde\varepsilon = \varepsilon_\theta(x_t, t) - w\thinspace \sqrt{1 - \bar\alpha_t}\hspace{5mu} \nabla_{x_t} \log p_\phi(y \mid x_t) \qquad (15)
@@ -269,9 +269,9 @@ $$
 
 **符号**： $w$：引导强度（guidance scale）； $\tilde\varepsilon$：替换采样更新里的 $\varepsilon_\theta$。
 
-式 (18) 是当前 T2I 采样环的标准组件。三个端点读法： $w = 0$ 退回无条件采样；**$w = 1$ 退回纯条件采样**（ $\tilde\varepsilon = \varepsilon_\theta(x_t, t, c)$），注意 classifier guidance 里 $w = 1$ 对应真后验，CFG 继承了同一标定； $w > 1$ 沿「条件方向」外推。工业典型区间 $w \in [2, 15]$（经验注记，约定页口径），远超 1。条件采样在实践中从来不是采真后验，而是采一个刻意加尖的分布。
+式 (18) 是当前 T2I 采样环的标准组件。三个端点读法： $w = 0$ 退回无条件采样；**$w = 1$ 退回纯条件采样**（ $\tilde\varepsilon = \varepsilon_\theta(x_t, t, c)$），注意 classifier guidance 里 $w = 1$ 对应真后验，CFG 继承了同一标定； $w > 1$ 沿「条件方向」外推。工业典型区间 $w \in [2, 15]$（经验注记），远超 1。条件采样在实践中从来不是采真后验，而是采一个刻意加尖的分布。
 
-等价的差分写法把机制看得更清： $\tilde\varepsilon = (1 - w)\thinspace \varepsilon_\theta(\varnothing) + w\thinspace \varepsilon_\theta(c)$——两个 score 的仿射组合，系数和为 1 但一正一负（ $w > 1$ 时无条件项系数为负），不是凸组合。成本账：每步两次网络前向（条件与无条件各一），可拼成一个 batch 维翻倍的批——**NFE 计 2**，墙钟时间通常远小于 2 倍（GPU 并行吃掉一部分）。
+等价的差分写法把机制看得更清： $\tilde\varepsilon = (1 - w)\thinspace \varepsilon_\theta(\varnothing) + w\thinspace \varepsilon_\theta(c)$——两个 score 的仿射组合，系数和为 1 但一正一负（ $w > 1$ 时无条件项系数为负），不是凸组合。成本：每步两次网络前向（条件与无条件各一），可拼成一个 batch 维翻倍的批——**NFE 计 2**，墙钟时间通常远小于 2 倍（GPU 并行吃掉一部分）。
 
 ### 4.3 $w$ 的数学含义：log-likelihood tilt 与失效机制
 
@@ -283,9 +283,9 @@ $$
 
 **符号**： $q_w$：tilt 后的目标分布； $\propto$ 隐藏归一化常数。
 
-的 score。所以 $w$ 的精确语义是**对分类器对数似然的指数倾斜（log-likelihood tilt）**：在无条件分布上把 $p(y \mid x)$ 高的区域密度乘上 $p(y \mid x)^{w-1}$ 的放大因子。 $w = 1$ 复原 Bayes 后验 $p(x \mid y)$； $w > 1$ 是「比后验更自信」的分布——等价于把分类器项降到温度 $1/w$。text-to-image 里 $p(y \mid x)$ 极不平滑（大多数图完全不匹配 prompt），tilt 把质量集中到高度匹配的尖锐区域——这正是 $w$ 买 fidelity/对齐的机制，也是它付多样性账的同一个机制。
+的 score。所以 $w$ 的精确语义是**对分类器对数似然的指数倾斜（log-likelihood tilt）**：在无条件分布上把 $p(y \mid x)$ 高的区域密度乘上 $p(y \mid x)^{w-1}$ 的放大因子。 $w = 1$ 复原 Bayes 后验 $p(x \mid y)$； $w > 1$ 是「比后验更自信」的分布——等价于把分类器项降到温度 $1/w$。text-to-image 里 $p(y \mid x)$ 极不平滑（大多数图完全不匹配 prompt），tilt 把质量集中到高度匹配的尖锐区域——这正是 $w$ 买 fidelity/对齐的机制，也是它付多样性代价的同一个机制。
 
-失效模式的机制拆解逐项看：过饱和与多样性下降不是感觉层面的印象，而是一笔范数账。记 $\Delta = \varepsilon_\theta(c) - \varepsilon_\theta(\varnothing)$，则 $\tilde\varepsilon = \varepsilon_\theta(\varnothing) + w \Delta$，其范数
+失效模式的机制拆解逐项看：过饱和与多样性下降不是感觉层面的印象，而是一项范数计算。记 $\Delta = \varepsilon_\theta(c) - \varepsilon_\theta(\varnothing)$，则 $\tilde\varepsilon = \varepsilon_\theta(\varnothing) + w \Delta$，其范数
 
 $$
 \Vert \tilde\varepsilon \Vert^2 = \Vert \varepsilon_\theta(\varnothing) \Vert^2 + 2w\thinspace \langle \varepsilon_\theta(\varnothing), \Delta \rangle + w^2 \Vert \Delta \Vert^2 \qquad (20)
@@ -345,7 +345,7 @@ $$
 \tilde x_0 = \frac{x''_{t-2}\thinspace \sqrt{1-\bar\alpha_t} - \sqrt{1-\bar\alpha_{t-2}}\hspace{5mu} x_t}{\sqrt{\bar\alpha_{t-2}}\thinspace \sqrt{1-\bar\alpha_t} - \sqrt{\bar\alpha_t}\thinspace \sqrt{1-\bar\alpha_{t-2}}} \qquad (24)
 $$
 
-**符号**：推导：把 DDIM 一步式 $x_s = \sqrt{\bar\alpha_s} \hat x_0 + \sqrt{1-\bar\alpha_s}\thinspace (x_t - \sqrt{\bar\alpha_t} \hat x_0)/\sqrt{1-\bar\alpha_t}$ 对 $\hat x_0$ 解出即得；分母为正（ $s < t$ 时 $\bar\alpha_s > \bar\alpha_t$）。论文实现用 v-prediction 参数化（式 (25) 的等价换算，7.2 §5.1）——原因正是 7.2 §5.1 的账： $\hat x_0$ 换算含 $1/\sqrt{\bar\alpha_t}$ 除法，蒸馏要跨全部 $t$ 回归目标，v 的无除法换算数值更稳。
+**符号**：推导：把 DDIM 一步式 $x_s = \sqrt{\bar\alpha_s} \hat x_0 + \sqrt{1-\bar\alpha_s}\thinspace (x_t - \sqrt{\bar\alpha_t} \hat x_0)/\sqrt{1-\bar\alpha_t}$ 对 $\hat x_0$ 解出即得；分母为正（ $s < t$ 时 $\bar\alpha_s > \bar\alpha_t$）。论文实现用 v-prediction 参数化（式 (25) 的等价换算，7.2 §5.1）——原因正是 7.2 §5.1 的计算： $\hat x_0$ 换算含 $1/\sqrt{\bar\alpha_t}$ 除法，蒸馏要跨全部 $t$ 回归目标，v 的无除法换算数值更稳。
 
 损失即学生对 $\tilde x_0$ 的回归（等价地对 $\tilde v$ 回归）。一轮训练完成 $T \to T/2$；然后把学生拷贝为新教师，重复减半：
 
@@ -355,11 +355,11 @@ $$
 
 **符号**： $k$：减半轮数，每轮一次完整蒸馏训练；从 $T = 1024$ 到 4 步需 $k = 8$ 轮。
 
-机制读法：每一轮学生只需学「教师的二步合成」。目标始终来自同一个高质量教师链，误差不在轮次间爆炸（论文报告 CIFAR-10 上一直减半到 4 步、样本质量接近全步教师，再往下开始掉；具体 FID 见原表）。代价同样清楚：**每轮一次完整训练**， $k$ 轮的累计训练成本远超单次教师训练，且学生绑死一个特定教师与 schedule。这是「蒸馏换 NFE」路线的总账本原型：后面三个家族都在压缩这笔训练账，或把目标换得更直接。
+机制读法：每一轮学生只需学「教师的二步合成」。目标始终来自同一个高质量教师链，误差不在轮次间爆炸（论文报告 CIFAR-10 上一直减半到 4 步、样本质量接近全步教师，再往下开始掉；具体 FID 见原表）。代价同样清楚：**每轮一次完整训练**， $k$ 轮的累计训练成本远超单次教师训练，且学生绑死一个特定教师与 schedule。这是「蒸馏换 NFE」路线的成本原型：后面三个家族都在压缩这项训练成本，或把目标换得更直接。
 
 ### 5.2 consistency models：ODE 轨迹的自一致性
 
-一致性模型（consistency model，[Song et al., 2023](../references.md)，arXiv:2303.01469，[A]；官方实现 [openai/consistency_models](../references.md)，[A]，CT/CD loss 走读锚点 `cm/losses.py`、`cm/karras_diffusion.py`）把蒸馏目标从「匹配教师步进」换成 PF-ODE 的一条几何性质：**同一条 ODE 轨迹上的所有点，应当映射到同一个终点**。定义一致性函数 $f(x_t, t)$ 为「轨迹上点 $(x_t, t)$ 沿 PF-ODE 积到 $t = 0$ 的端点」，则它满足**自一致性**：
+一致性模型（consistency model，[Song et al., 2023](../references.md)，arXiv:2303.01469，[A]；官方实现 [openai/consistency_models](../references.md)，[A]，CT/CD loss 代码对照 `cm/losses.py`、`cm/karras_diffusion.py`）把蒸馏目标从「匹配教师步进」换成 PF-ODE 的一条几何性质：**同一条 ODE 轨迹上的所有点，应当映射到同一个终点**。定义一致性函数 $f(x_t, t)$ 为「轨迹上点 $(x_t, t)$ 沿 PF-ODE 积到 $t = 0$ 的端点」，则它满足**自一致性**：
 
 $$
 f(x_t, t) = f(x_{t'}, t') \qquad \forall\thinspace t, t' \in [0, 1] \qquad (26)
@@ -391,11 +391,11 @@ $$
 
 ### 5.3 LCM：latent 空间 + CFG 的同步蒸馏
 
-LCM（latent consistency model，[Luo et al., 2023](../references.md)，arXiv:2310.04378，[A]）把 CD 搬到 latent 扩散（7.6）的空间： $x$ 换成 VAE latent $z$，教师换成带 CFG 的增广 PF-ODE。§4.5 的 guidance 蒸馏在此与一致性蒸馏合流：学生 $f_\psi(z_t, t, c, w)$ 以 $w$ 为输入，回归目标是教师「CFG 双前向 + 求解器步」的合成输出。一次蒸馏同时蒸掉两样东西：步数（1000 → 2-4）与引导的双倍 NFE。标题口径即「高分辨率 few-step」：Stable Diffusion 规模的文生图在 2-4 步内出图。工程含义很直接：一次蒸馏同时去掉「步数」与「引导」两份串行成本，这是实时 T2I 部署把一致性模型接在基础扩散模型下游的直接机制原因。
+LCM（latent consistency model，[Luo et al., 2023](../references.md)，arXiv:2310.04378，[A]）把 CD 搬到 latent 扩散（7.6）的空间： $x$ 换成 VAE latent $z$，教师换成带 CFG 的增广 PF-ODE。§4.5 的 guidance 蒸馏在此与一致性蒸馏合流：学生 $f_\psi(z_t, t, c, w)$ 以 $w$ 为输入，回归目标是教师「CFG 双前向 + 求解器步」的合成输出。一次蒸馏同时蒸掉两样东西：步数（1000 → 2-4）与引导的双倍 NFE。按标题即「高分辨率 few-step」：Stable Diffusion 规模的文生图在 2-4 步内出图。工程含义很直接：一次蒸馏同时去掉「步数」与「引导」两份串行成本，这是实时 T2I 部署把一致性模型接在基础扩散模型下游的直接机制原因。
 
 ### 5.4 reflow：先把轨迹拉直，再谈少步
 
-7.5 §10 的曲率账在这里兑现：rectified flow（[Liu et al., 2022](../references.md)，arXiv:2209.03003，[A]）的线性路径 $x_t = (1-t) x_0 + t\varepsilon$、目标速度 $\varepsilon - x_0$ 是**条件**直线；不同端点对的直线相交，学到的边际场在交点处平均，ODE 轨迹仍弯。**reflow** 用模型自身修这个耦合：用当前模型的确定性 ODE 生成配对 $(\hat x_0, \varepsilon)$（从 $\varepsilon$ 积到数据端），再以这批配对重新训练。新一轮的条件路径连接的是「真实会被映射到一起」的端点对，交叉减少，轨迹变直。迭代执行即 $k$-rectified flow：
+7.5 §10 的曲率成本在这里兑现：rectified flow（[Liu et al., 2022](../references.md)，arXiv:2209.03003，[A]）的线性路径 $x_t = (1-t) x_0 + t\varepsilon$、目标速度 $\varepsilon - x_0$ 是**条件**直线；不同端点对的直线相交，学到的边际场在交点处平均，ODE 轨迹仍弯。**reflow** 用模型自身修这个耦合：用当前模型的确定性 ODE 生成配对 $(\hat x_0, \varepsilon)$（从 $\varepsilon$ 积到数据端），再以这批配对重新训练。新一轮的条件路径连接的是「真实会被映射到一起」的端点对，交叉减少，轨迹变直。迭代执行即 $k$-rectified flow：
 
 $$
 \varepsilon \sim \mathcal{N}(0, I), \qquad \hat x_0 = \mathrm{ODEFlow}^{(k)}(\varepsilon); \qquad L_{\mathrm{reflow}} = \mathbb{E}_{t, \varepsilon} \left\Vert v_\theta^{(k+1)}\left( (1-t)\thinspace \hat x_0 + t\thinspace \varepsilon,\ t \right) - \left( \varepsilon - \hat x_0 \right) \right\Vert^2 \qquad (29)
@@ -433,31 +433,31 @@ $$
 
 机制读法：在 $x$ 处 $s_{\mathrm{fake}} > s_{\mathrm{real}}$（fake 密度坡度更陡）意味着该处 fake 质量过剩，梯度把生成器输出往反方向推——质量从过密区迁往欠密区，直到两 score 处处相等（即 $p_\psi = p_{\mathrm{real}}$，KL 的唯一不动点）。
 
-两个 score 的来源不对称，这是 DMD 的结构要点。**$s_{\mathrm{real}}$ 免费**：冻结的预训练教师经 score↔ε 换算（7.3 式 (9)）直接给出（把 fake 样本加噪到某 $t$、读教师 $\varepsilon_\theta$ 即得该噪声水平下的 real score）。**$s_{\mathrm{fake}}$ 要在线养**： $p_\psi$ 随训练时刻在变，没有现成 score，于是并行训一个小 score 网络，用标准 DSM（7.3 §3）在生成器当前输出上回归。生成器每更新一步，fake 分布变一点，fake score 网络跟着追。主循环是两者的交替优化。论文另配一项回归损失（在教师预生成的 $(z, x_0)$ ODE 配对上做 L2）作初始化与稳定器。成果口径：1 步生成、质量逼近多步教师（具体 FID 见原表）。
+两个 score 的来源不对称，这是 DMD 的结构要点。**$s_{\mathrm{real}}$ 免费**：冻结的预训练教师经 score↔ε 换算（7.3 式 (9)）直接给出（把 fake 样本加噪到某 $t$、读教师 $\varepsilon_\theta$ 即得该噪声水平下的 real score）。**$s_{\mathrm{fake}}$ 要在线养**： $p_\psi$ 随训练时刻在变，没有现成 score，于是并行训一个小 score 网络，用标准 DSM（7.3 §3）在生成器当前输出上回归。生成器每更新一步，fake 分布变一点，fake score 网络跟着追。主循环是两者的交替优化。论文另配一项回归损失（在教师预生成的 $(z, x_0)$ ODE 配对上做 L2）作初始化与稳定器。成果设定：1 步生成、质量逼近多步教师（具体 FID 见原表）。
 
 **DMD2 注记**（[Yin et al., 2024](../references.md)，arXiv:2405.14867，[A]；官方实现 [tianweiy/DMD2](../references.md)，[A]）：改进两点——(i) 去掉对教师生成数据配对的回归依赖（免教师数据）；(ii) **在分布匹配梯度之外加 GAN 分支**（判别器分真伪、生成器梯度与之叠加）补偿大步数压缩下的细节损失。
 
-> **坑**：写 DMD 相关文字或复现代码时，把 GAN 分支归到 DMD 名下——张冠李戴。**GAN 分量属 DMD2，不属 DMD**（与约定页口径一致）。
+> **坑**：写 DMD 相关文字或复现代码时，把 GAN 分支归到 DMD 名下——张冠李戴。**GAN 分量属 DMD2，不属 DMD**（与全书约定一致）。
 
 ### 5.6 few-step 现状表
 
-各路线的定位对照（数值口径随数据集/分辨率/评估协议而异——按 W4 研究纪律，FID 数字不跨表转录、一律回各论文原表；2026-11-12 口径）：
+各路线的定位对照（数值随数据集/分辨率/评估协议而异——FID 数字不跨表转录、一律回各论文原表）：
 
 | 方法 | 机制 | 免重训 | 需教师 | 最低实用 NFE | 关键出处 |
 | --- | --- | --- | --- | --- | --- |
 | DDIM 跳步（η=0） | 非马尔可夫族 + 跳格 | 是 | — | ~50（再低质量明显下降） | [Song et al., 2021](../references.md)（ddim） |
-| DPM-Solver（K=2/3） | 指数积分 + 高阶展开 | 是 | — | ~10（论文标题口径） | [Lu et al., 2022](../references.md)（dpm-solver） |
+| DPM-Solver（K=2/3） | 指数积分 + 高阶展开 | 是 | — | ~10（按论文标题） | [Lu et al., 2022](../references.md)（dpm-solver） |
 | progressive distillation | T→T/2 逐轮减半 | 否（k 轮训练） | 是 | 4（论文报告至 4 步质量近教师） | [Salimans & Ho, 2022](../references.md)（progressive-distillation） |
 | consistency（CD/CT） | ODE 轨迹自一致 | 否（1 轮） | CD 需 / CT 免 | 1-2 | [Song et al., 2023](../references.md)（consistency-models） |
-| LCM | latent 一致性 + CFG 蒸馏 | 否 | 是（带 CFG 教师） | 2-4（标题口径 few-step 高分辨率） | [Luo et al., 2023](../references.md)（lcm） |
+| LCM | latent 一致性 + CFG 蒸馏 | 否 | 是（带 CFG 教师） | 2-4（按标题 few-step 高分辨率） | [Luo et al., 2023](../references.md)（lcm） |
 | DMD | 分布匹配梯度 + 在线 fake score | 否 | 是（冻结 score + 配对初始化） | 1 | [Yin et al., 2023](../references.md)（dmd） |
 | DMD2 | DMD 免教师数据 + GAN 分支 | 否 | 是（冻结 score） | 1 | [Yin et al., 2024](../references.md)（dmd2） |
 | reflow（rectified flow） | 轨迹拉直（前置工序） | 否（可多轮） | 自蒸馏 | few-step（与上面组合使用） | [Liu et al., 2022](../references.md)（rectified-flow） |
 
 读表要点：
 
-- 「免重训」一列是部署决策的第一分叉：求解器路线当天可换，蒸馏路线要付训练账。
-- 1 步档目前由分布匹配路线（DMD 族）占据；自一致性路线的主力在 2-4 步，求解器在 ~10 步，跳步在 ~50 步。步数每下一档，训练账上一个量级。
+- 「免重训」一列是部署决策的第一分叉：求解器路线当天可换，蒸馏路线要付训练成本。
+- 1 步档目前由分布匹配路线（DMD 族）占据；自一致性路线的主力在 2-4 步，求解器在 ~10 步，跳步在 ~50 步。步数每下一档，训练成本上一个量级。
 - guidance 与该表正交：CFG 使所有行的 NFE ×2，guidance 蒸馏（§4.5）再把这个因子收回来，LCM 是两者合流的现存实例。
 
 ## 总结
@@ -476,7 +476,7 @@ $$
 | $w$ 的语义 | $q_w(x) \propto p(x) p(y \mid x)^w$，式 (19) | log-likelihood tilt；范数膨胀式 (20) |
 | 缓解 | dynamic thresholding 式 (21)；rescaled CFG 式 (22) | 修尺度不修方向 |
 | guidance 蒸馏 | 目标式 (23) | 每步 2 NFE → 1；工业默认 |
-| progressive distillation | 反解目标式 (24) + 减半迭代式 (25) | $k$ 轮训练账 |
+| progressive distillation | 反解目标式 (24) + 减半迭代式 (25) | $k$ 轮训练成本 |
 | consistency | 自一致性式 (26)；参数化式 (27)；CD 损失式 (28) | CT 免教师；任意 $t' \to 0$ 跳 |
 | DMD | KL 梯度式 (32)（两项拆分式 (30)(31)） | real score 冻结教师、fake score 在线训练；GAN 分量属 DMD2 |
 | reflow | 自产配对重训式 (29) | 拉直轨迹，蒸馏前置工序 |
@@ -484,15 +484,18 @@ $$
 ## 练习
 
 1.（推导 · [20]） $\eta$ 滑杆的合法性。证明：取 $\sigma_t = \eta \sqrt{\tilde\beta_t}$（ $\eta \in [0, 1]$ 任意），式 (1) 的前向族仍对所有 $t$ 复现边缘 $q(x_t \mid x_0) = \mathcal{N}(\sqrt{\bar\alpha_t} x_0, (1-\bar\alpha_t) I)$；并写出该取值下生成更新中 $\varepsilon_\theta$ 项的系数，验证 $\eta = 1$ 退回 DDPM ancestral（ $\tilde\beta_t$ 档）、 $\eta = 0$ 退回式 (5)。提示：只须重跑 §2.2 的方差求和。
+
 2.（推导 · [30]）CFG 的 tilt 恒等。(a) 验证式 (18) 对应的有效 score 恰为 $\nabla_x \log q_w(x)$（式 (19) 的分布），归一化常数不进 score；(b) 证明 $w = 1$ 时 $q_w(x) = p(x \mid y)$；(c) 设 $p(y \mid x) \propto e^{-E(x, y)}$（能量形式），说明 $w$ 相当于该能量的逆温度，并由此解释「大 $w$ = 多样性换对齐」的统计力学读法。
+
 3.（计算 · [30]）二阶矩的闭式。(a) 计算 $\int_{\lambda_t}^{\lambda_s} e^{-\lambda} (\lambda - \lambda_t)\thinspace d\lambda$ 的闭式（分部积分）；(b) 代入式 (13) 写出 $K = 2$ 的完整更新式，全部系数用 $\bar\alpha_t, \bar\alpha_s$ 表达；(c) 设格点在 $\lambda$ 坐标均匀、 $\Delta\lambda = \lambda_s - \lambda_t$，验证 $K = 2$ 的局部截断误差为 $O(\Delta\lambda^3)$。校验：(a) 的闭式在步长趋于零时归零；(b) 取 K = 1 时退化为正文的 DDIM 更新。
+
 4.（代码 · [40]）教学用，非优化实现：复用 7.2 练习 4 的二维 swiss-roll 迷你 DDPM。(a) 实现 DDIM 更新式 (5) 与 $\eta$ 滑杆（式 (1) 的生成版）；(b) 在 NFE ∈ {1000, 100, 20} 三档下对比 ancestral、DDIM $\eta = 1$、DDIM $\eta = 0$、DDIM 跳步（式 (6)，50 格点）的样本-数据协方差匹配误差，验证「低 NFE 下确定性占优」的曲线形状（§3.2）；(c) 加二分类条件（左月/右月），实现 CFG 式 (18)，扫 $w \in \lbrace1, 3, 7, 15\rbrace$，画出类内样本方差随 $w$ 的曲线——对应式 (20) 的范数膨胀与多样性塌缩。先写出 (b) 中四条曲线的排序预测，再跑实验对照。校验：(b) 的误差排序在低 NFE 档满足「确定性方法优于随机方法」；(c) 的类内方差曲线随 w 单调下降。
 
 ## 参考
 
 - [Song et al., 2021](../references.md)：Denoising Diffusion Implicit Models，arXiv:2010.02502，[A]（key: ddim）——式 (1)(2)(3)(4)(5)(6)：非马尔可夫前向族、σ 端点、跳步； $\eta$ 滑杆
 - [ermongroup/ddim](../references.md)：DDIM 官方实现，[A]（key: ddim-repo）
-- [Lu et al., 2022](../references.md)：DPM-Solver，arXiv:2206.00927，[A]（key: dpm-solver）——式 (12)(13)：半线性结构 + 指数积分 + Taylor 展开；~10 NFE 口径（标题）
+- [Lu et al., 2022](../references.md)：DPM-Solver，arXiv:2206.00927，[A]（key: dpm-solver）——式 (12)(13)：半线性结构 + 指数积分 + Taylor 展开；~10 NFE 设定（标题）
 - [Dhariwal & Nichol, 2021](../references.md)：Diffusion Models Beat GANs on Image Synthesis，arXiv:2105.05233，[A]（key: classifier-guidance）——式 (14)(15)：classifier guidance 的 Bayes 展开与 ε 形式
 - [Ho & Salimans, 2022](../references.md)：Classifier-Free Diffusion Guidance，arXiv:2207.12598，[A]（key: cfg）——式 (16)(17)(18)(19)：隐式分类器推导、tilt 语义
 - [Lin et al., 2023](../references.md)：Common Diffusion Noise Schedules and Sample Steps are Flawed，arXiv:2305.08891，[B]（key: common-diffusion）——rescaled CFG 式 (22)：std 比值与 $\phi$ 混合（[B]：无官方 repo，HF 权重经论文脚注链）

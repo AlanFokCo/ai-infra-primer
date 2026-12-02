@@ -105,7 +105,7 @@ function ddpmSchedule() {
   parts.push(`<text ${MONO_S} x='672' y='176' fill='var(--ink-faint)' text-anchor='end'>t ↑（前向 = 加噪）</text>`);
   parts.push(
     `<circle class='sig-flow' r='2.6' fill='var(--seal)'>` +
-      `<animateMotion dur='7s' repeatCount='indefinite' path='M 78 160 L 664 160'/></circle>`
+      `<animateMotion dur='7s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 78 160 L 664 160'/></circle>`
   );
 
   // SNR_dB 曲线（linear vs cosine；坐标：t∈[0,1000] → x 78..672；dB∈[+45,−45] → y 192..300）
@@ -137,7 +137,7 @@ function ddpmSchedule() {
   // 流光点沿 linear SNR 曲线下行（与 t 轴光点同周期）
   parts.push(
     `<circle class='sig-flow' r='2.6' fill='var(--seal)'>` +
-      `<animateMotion dur='7s' repeatCount='indefinite' path='M ${linPts.join(' L ')}'/></circle>`
+      `<animateMotion dur='7s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M ${linPts.join(' L ')}'/></circle>`
   );
 
   // 图例（置于曲线族右上空白区，避开末端端点）与 x 轴
@@ -151,7 +151,7 @@ function ddpmSchedule() {
     `<text ${CJK_S} x='24' y='326' fill='var(--ink-faint)'>√ᾱ_T = 0.0064 ＜ 量化台阶 1/127.5 ≈ 0.0078 ⇒ linear 末 22 步浪费</text>`
   );
   parts.push(
-    `<text ${CJK_S} x='24' y='343' fill='var(--ink-faint)'>cosine 恰在 t = T 归零（仅末 6 步低于台阶）、半程 SNR ≈ 0 dB（§2.3 的账）</text>`
+    `<text ${CJK_S} x='24' y='343' fill='var(--ink-faint)'>cosine 恰在 t = T 归零（仅末 6 步低于台阶）、半程 SNR ≈ 0 dB（§2.3 的计算）</text>`
   );
   parts.push('</svg>');
   return parts.join('');
@@ -214,8 +214,8 @@ function sdeOdeTrajectories() {
   parts.push(`<text ${MONO_S} x='630' y='152' fill='var(--ink-faint)' text-anchor='middle'>x(0) ~ p_data</text>`);
   // 流光：沿两条高亮随机路径
   parts.push(
-    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='4.2s' repeatCount='indefinite' path='${hp1}'/></circle>`,
-    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='4.2s' begin='0.9s' repeatCount='indefinite' path='${hp2}'/></circle>`
+    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='4.2s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${hp1}'/></circle>`,
+    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='4.2s' begin='0.9s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${hp2}'/></circle>`
   );
 
   // ---- 中间注记 ----
@@ -249,8 +249,8 @@ function sdeOdeTrajectories() {
   parts.push(`<text ${MONO_S} x='80' y='322' fill='var(--ink-faint)' text-anchor='middle'>x(1) ~ N(0, I)</text>`);
   parts.push(`<text ${MONO_S} x='630' y='322' fill='var(--ink-faint)' text-anchor='middle'>x(0) ~ p_data</text>`);
   parts.push(
-    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='3.6s' repeatCount='indefinite' path='${odePaths[1]}'/></circle>`,
-    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='3.6s' begin='1.1s' repeatCount='indefinite' path='${odePaths[4]}'/></circle>`
+    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='3.6s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${odePaths[1]}'/></circle>`,
+    `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='3.6s' begin='1.1s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${odePaths[4]}'/></circle>`
   );
 
   // 底部：方向与时刻注记
@@ -268,7 +268,7 @@ function sdeOdeTrajectories() {
 
 /* ============ 7.4 §4.2 — CFG 的向量合成几何 ============ */
 function cfgGeometry() {
-  const w = 720, h = 344;
+  const w = 720, h = 352;
   const parts = [svgOpen(w, h, 'CFG：epsilon_uncond 与 epsilon_cond 的向量合成，w 沿条件方向外推')];
   parts.push(
     `<text ${MONO_S} x='24' y='22' fill='var(--ink-soft)'>ε̃ = ε_u + w·Δ（式 18），Δ = ε_c − ε_u — 沿条件方向的外推：w = 1 是纯条件采样，w ＞ 1 越过它</text>`
@@ -333,7 +333,7 @@ function cfgGeometry() {
   // 流光点：沿 w 射线滑动（w 增大方向）
   parts.push(
     `<circle class='sig-flow' r='2.8' fill='var(--seal)'>` +
-      `<animateMotion dur='3s' repeatCount='indefinite' path='M ${U[0]} ${U[1]} L ${PE[0].toFixed(1)} ${PE[1].toFixed(1)}'/></circle>`
+      `<animateMotion dur='3s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M ${U[0]} ${U[1]} L ${PE[0].toFixed(1)} ${PE[1].toFixed(1)}'/></circle>`
   );
 
   // 分隔线
@@ -353,14 +353,14 @@ function cfgGeometry() {
   parts.push(`<text ${MONO_S} x='108' y='306' fill='var(--ink-faint)' text-anchor='middle'>p(x)</text>`);
   parts.push(`<text ${MONO_S} x='238' y='296' fill='var(--seal-deep)'>q_w · w=7.5</text>`);
   parts.push(
-    `<text ${CJK_S} x='24' y='332' fill='var(--ink-faint)'>w ＞ 1 = 比真后验更尖：对齐 ↑、多样性 ↓（§4.3）</text>`
+    `<text ${CJK_S} x='24' y='340' fill='var(--ink-faint)'>w ＞ 1 = 比真后验更尖：对齐 ↑、多样性 ↓（§4.3）</text>`
   );
 
-  // 右下：范数账（式 20）
+  // 右下：范数计算（式 20）
   parts.push(
-    `<text ${MONO_S} x='400' y='264' fill='var(--ink-faint)'>范数账（式 20）：‖ε̃‖² = ‖ε_u‖² + 2w⟨ε_u,Δ⟩ + w²‖Δ‖²</text>`
+    `<text ${MONO_S} x='400' y='264' fill='var(--ink-faint)'>范数计算（式 20）：‖ε̃‖² = ‖ε_u‖² + 2w⟨ε_u,Δ⟩ + w²‖Δ‖²</text>`
   );
-  const bars = [['w = 0', 55, '×1.0'], ['w = 1', 79, '×1.4'], ['w = 3', 128, '×2.2']];
+  const bars = [['w = 0', 55, '×1.0'], ['w = 1', 77, '×1.4'], ['w = 3', 121, '×2.2']];
   bars.forEach(([label, len, ratio], i) => {
     const y = 276 + i * 18;
     parts.push(`<text ${MONO_S} x='446' y='${y + 10}' fill='var(--ink-soft)' text-anchor='end'>${label}</text>`);
@@ -370,7 +370,7 @@ function cfgGeometry() {
     parts.push(`<text ${MONO_S} x='${452 + len + 6}' y='${y + 10}' fill='var(--ink-faint)'>${ratio}</text>`);
   });
   parts.push(
-    `<text ${CJK_S} x='400' y='332' fill='var(--ink-faint)'>‖ε̃‖ 随 w 膨胀 ⇒ x̂_0 出界、过饱和（§4.3）</text>`
+    `<text ${CJK_S} x='400' y='340' fill='var(--ink-faint)'>‖ε̃‖ 随 w 膨胀 ⇒ x̂_0 出界、过饱和（§4.3）</text>`
   );
   parts.push('</svg>');
   return parts.join('');
@@ -432,8 +432,8 @@ function rfVsVpPaths() {
 
   // 双流光点：同端点、同周期、不同路径（前向 = 加噪方向）
   parts.push(
-    `<circle class='sig-flow' r='2.8' fill='var(--seal)'><animateMotion dur='5.5s' repeatCount='indefinite' path='${arcPath}'/></circle>`,
-    `<circle class='sig-flow' r='2.8' fill='var(--seal)'><animateMotion dur='5.5s' repeatCount='indefinite' path='${chordPath}'/></circle>`
+    `<circle class='sig-flow' r='2.8' fill='var(--seal)'><animateMotion dur='5.5s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${arcPath}'/></circle>`,
+    `<circle class='sig-flow' r='2.8' fill='var(--seal)'><animateMotion dur='5.5s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${chordPath}'/></circle>`
   );
 
   // 右栏：图例与机制注记
@@ -538,7 +538,7 @@ function mmditDualStream() {
   parts.push(`<text ${MONO_S} x='524' y='248' fill='var(--ink-faint)' text-anchor='middle'>O_y</text>`);
   chip(560, 72, 148, 48, '#f1efe8', '#c6c0af', [
     ['Z += α_z⊙O_z·W_O^z', MONO_S, 'var(--ink)'],
-    ['+ MLP_z（式 8 同形）', MONO_S, 'var(--ink-faint)'],
+    ['+ MLP_z（式 8 结构相同）', MONO_S, 'var(--ink-faint)'],
   ]);
   chip(560, 208, 148, 48, '#e9edf3', '#aebcd2', [
     ['Y += α_y⊙O_y·W_O^y', MONO_S, 'var(--ink)'],
@@ -547,11 +547,11 @@ function mmditDualStream() {
 
   // 流光：Z/Y 两路 → 拼接 → 矩阵 → 分流
   parts.push(
-    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' repeatCount='indefinite' path='M 156 147 L 204 170'/></circle>`,
-    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' begin='0.15s' repeatCount='indefinite' path='M 156 201 L 204 178'/></circle>`,
-    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' begin='0.6s' repeatCount='indefinite' path='M 218 174 L 298 174'/></circle>`,
-    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.6s' begin='1.1s' repeatCount='indefinite' path='M 496 120 C 520 120, 536 100, 556 98'/></circle>`,
-    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.6s' begin='1.25s' repeatCount='indefinite' path='M 494 226 C 520 226, 536 231, 556 232'/></circle>`
+    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 156 147 L 204 170'/></circle>`,
+    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' begin='0.15s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 156 201 L 204 178'/></circle>`,
+    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.4s' begin='0.6s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 218 174 L 298 174'/></circle>`,
+    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.6s' begin='1.1s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 496 120 C 520 120, 536 100, 556 98'/></circle>`,
+    `<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='1.6s' begin='1.25s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 494 226 C 520 226, 536 231, 556 232'/></circle>`
   );
 
   // 底部注记
@@ -562,7 +562,7 @@ function mmditDualStream() {
     `<text ${CJK_S} x='24' y='332' fill='var(--ink-faint)'>S_yz（朱砂脉冲）= 文读图 — cross-attn 没有的对称块：文本逐层被图像去噪状态修正（双向 = 与 §3 (a) 的本质差异）</text>`
   );
   parts.push(
-    `<text ${CJK_S} x='24' y='348' fill='var(--ink-faint)'>出口只有 Z（末端 adaLN + 线性层回归 v_θ，7.5 式 22）；Y 只被读、不出图 — 多付的账 = 文本流 QKV/MLP + M² 自注意力</text>`
+    `<text ${CJK_S} x='24' y='348' fill='var(--ink-faint)'>出口只有 Z（末端 adaLN + 线性层回归 v_θ，7.5 式 22）；Y 只被读、不出图 — 多付的成本 = 文本流 QKV/MLP + M² 自注意力</text>`
   );
   parts.push('</svg>');
   return parts.join('');
