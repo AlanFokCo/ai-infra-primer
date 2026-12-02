@@ -473,6 +473,257 @@ function rooflineMeasured() {
   return scene(720, 414, body, { label: '实测 roofline 示意：A 点 compute-bound 距平台 loss 29.3%，B 点贴 memory 斜线 u_B 85.1%，C 点同强度并发减半落斜线下方 u 50%，提并发把 C 拉回 B' }).svg();
 }
 
+// 缓动脉冲（spline 配速：端点慢中段快），沿手工路径；reduced-motion 由 CSS 隐藏 dia-pulse
+const easePulse = (d, delay, dur = 1.8) =>
+  `<circle class="dia-pulse" r="4" fill="url(#${PULSE_GRAD_ID})">` +
+  `<animateMotion dur="${dur}s" begin="${delay}s" repeatCount="indefinite" calcMode="spline" keyTimes="0;1" keySplines="0.4 0 0.2 1" path="${d}"/></circle>`;
+
+// 渐变 defs + 软阴影（沿 cacheHierarchy/amat/lineSector 视觉语言）
+const gradDefs = (UID, grads, horizontal = false) => {
+  const [x2, y2] = horizontal ? [1, 0] : [0, 1];
+  const g = grads.map(([id, a, b]) => `<linearGradient id="${UID}-${id}" x1="0" y1="0" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`).join('');
+  return `<defs>${g}<filter id="${UID}-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`;
+};
+const gradCard = (UID, g, x, y, w, h, stroke, rx = 10) =>
+  `<g filter="url(#${UID}-sh)"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="url(#${UID}-${g})" stroke="${stroke}" stroke-width="1.1"/></g>`;
+
+/* ============================================================
+ * 2.2 §4（afterHeading）— L2 两分区 + partitioned crossbar + camping
+ * ============================================================ */
+function l2Partitions() {
+  const UID = 'g2i';
+  const body = [];
+  const nodes = [];
+  body.push(gradDefs(UID, [['p0', '#eef1f4', '#e2e7ec'], ['p1', '#e9edf2', '#d9e1ea'], ['warm', '#f7edde', '#f0e1c8'], ['seal', '#c4503f', '#a83228'], ['gpc', '#ecf0f6', '#dfe6ef']]));
+
+  body.push(cap(36, 28, 'L2 50 MB = 两分区各 25 MB：partitioned crossbar 把直连 GPC 访问 localize —— camping 让可用容量减半', { size: 12, color: 'var(--ink-soft)' }));
+
+  // GPC 组（直连关系）→ 本地分区短路径
+  const gpc0 = node({ id: 'gpc0', x: 111, y: 52, w: 140, h: 40, role: 'proj', title: 'GPC 0 · SM 组', sub: '直连分区 0', titleSize: 11, subSize: 8.5 });
+  const gpc1 = node({ id: 'gpc1', x: 469, y: 52, w: 140, h: 40, role: 'proj', title: 'GPC 1 · SM 组', sub: '直连分区 1', titleSize: 11, subSize: 8.5 });
+  nodes.push(gpc0, gpc1); body.push(gpc0.svg, gpc1.svg);
+
+  // 两分区面板：左名/容量、右服务口径 双栏扫读
+  [[36, 'p0', 'L2 分区 0', '25 MB', '服务直连 GPC 的 SM', 'localize · 缩短 crossbar 路径'],
+   [394, 'p1', 'L2 分区 1', '25 MB', '服务直连 GPC 的 SM', 'localize · 缩短 crossbar 路径']].forEach(([x, g, name, capc, r1, r2]) => {
+    body.push(gradCard(UID, g, x, 106, 290, 92, '#aebcd2'));
+    body.push(`<text class="dia-title" x="${x + 16}" y="128" font-size="13.5">${name}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="${x + 16}" y="146" font-size="10">${capc}</text>`);
+    body.push(`<text class="dia-mono" x="${x + 274}" y="128" text-anchor="end" font-size="10.5" fill="var(--ink-soft)">${r1}</text>`);
+    body.push(`<text class="dia-sub" x="${x + 274}" y="146" text-anchor="end" font-size="9.5">${r2}</text>`);
+    body.push(cap(x + 16, 182, '本地分区：crossbar 路径短', { size: 9, color: 'var(--ink-faint)' }));
+  });
+
+  // 本地短路径（脉冲）+ 跨分区虚线（经互连，延迟更高）
+  body.push(`<path class="dia-edge strong" d="M 181 92 V 106"/>`);
+  body.push(`<path class="dia-edge strong" d="M 539 92 V 106"/>`);
+  body.push(easePulse('M 181 92 V 106', 0, 1.2));
+  body.push(easePulse('M 539 92 V 106', 0.3, 1.2));
+  body.push(arrowHead(181, 106, 0, 1));
+  body.push(arrowHead(539, 106, 0, 1));
+  body.push(cap(190, 102, '本地', { size: 8.5 }));
+  body.push(cap(548, 102, '本地', { size: 8.5 }));
+  const cross = 'M 251 72 C 330 72, 400 78, 470 106';
+  body.push(`<path class="dia-edge dash" d="${cross}"/>`);
+  body.push(easePulse(cross, 0.8, 2.0));
+  body.push(arrowHead(470, 106, 0, 1));
+  body.push(cap(356, 64, '跨分区：经互连，延迟更高', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
+
+  // 分区间双向 crossbar（whitepaper Fig 6 双向箭头）
+  body.push(`<line class="dia-edge strong" x1="330" y1="152" x2="390" y2="152"/>`);
+  body.push(arrowHead(328, 152, -1, 0));
+  body.push(arrowHead(392, 152, 1, 0));
+  body.push(cap(360, 214, '分区间互连 = partitioned crossbar（whitepaper Fig 6 双向箭头）；本地路径短、跨分区更高', { size: 9.5, anchor: 'middle' }));
+
+  // partition camping：30 MB 工作集集中映射单分区 → ≥5 MB 挤出 HBM
+  body.push(cap(36, 240, 'partition camping：工作集 30 MB，总容量 50 MB 装得下；但集中映射到一个分区（25 MB）', { size: 10.5, color: 'var(--ink-soft)' }));
+  body.push(`<rect class="dia-zone dia-zone-seal" x="36" y="254" width="200" height="32" rx="6"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0" x="38" y="256" width="196" height="28" rx="4" fill="url(#${UID}-warm)"/>`);
+  body.push(cap(136, 274, '25 MB 装进分区', { mono: true, size: 9.5, anchor: 'middle' }));
+  body.push(`<rect class="sig-bar" style="--i:0.25" x="239" y="254" width="40" height="32" rx="6" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(259, 274, '≥5 MB', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
+  const hbm = node({ id: 'hbm', x: 340, y: 248, w: 200, h: 44, role: 'data', title: 'HBM', sub: '挤出：h₂↓、t_avg↑（式 1）', titleSize: 12, subSize: 8.5 });
+  nodes.push(hbm); body.push(hbm.svg);
+  body.push(edge([279, 270], hbm, { nodes, portTo: hbm.left, pulse: true, dur: 1.4, delay: 0.6, uid: UID, eid: 'x' }));
+  body.push(arrowHead(340, 270, 1, 0));
+  body.push(cap(36, 306, '地址 hash 闭源：最坏情形按 2.1 简化模型计算；camping 即 partition camping 在 L2 层的表现（2.1 §5）', { size: 9, color: 'var(--ink-faint)' }));
+
+  // 世代增量：GB200 126 MB = 2.52×
+  body.push(cap(36, 330, '世代增量：GB200 L2 126 MB —— 更大 L2 装下更大工作集，把 h₂ 推高、平均延迟压低', { size: 10 }));
+  body.push(cap(150, 351, 'H100', { mono: true, size: 9, anchor: 'end' }));
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="160" y="340" width="100" height="14" rx="3" fill="#aebcd2"/>`);
+  body.push(cap(268, 351, '50 MB', { mono: true, size: 9 }));
+  body.push(cap(150, 373, 'GB200', { mono: true, size: 9, anchor: 'end' }));
+  body.push(`<rect class="sig-bar" style="--i:0.55" x="160" y="362" width="252" height="14" rx="3" fill="#9fb0c6"/>`);
+  body.push(cap(420, 373, '126 MB = 2.52×', { mono: true, size: 9.5, weight: '650', color: 'var(--ink-soft)' }));
+
+  body.push(`<rect x="36" y="388" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 405, '跨分区精确 cycle 增量：官方与微基准均未给出精确值（Table IV 263 cycles 是未分区解析的 L2 命中实测）—— 本书不推定', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 430, 'Blackwell 双 die 的 L2 一致性经 NV-HBI 维持（§6）', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 444, body, { label: 'L2 两分区各 25 MB，GPC 直连本地分区短路径、跨分区经互连延迟更高，分区间 partitioned crossbar 双向箭头；工作集 30 MB 集中单分区挤出至少 5 MB 到 HBM；GB200 126 MB 为 2.52 倍；跨分区精确增量不推定' }).svg();
+}
+
+/* ============================================================
+ * 2.2 §5（afterHeading）— access policy window：set-aside 零和 + hitRatio
+ * ============================================================ */
+function persistWindow() {
+  const UID = 'g2j';
+  const body = [];
+  const nodes = [];
+  body.push(gradDefs(UID, [['sa', '#f7edde', '#f0e1c8'], ['nm', '#eef1f4', '#e2e7ec'], ['ok', '#ecf2ec', '#dfe9df'], ['warm', '#f7edde', '#f0e1c8'], ['seal', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, 'access policy window：set-aside 与 normal 零和切分 —— window × hitRatio 的期望足迹要装进 set-aside', { size: 12, color: 'var(--ink-soft)' }));
+
+  // L2 50 MB 零和切分（教学例 25/25）
+  body.push(gradCard(UID, 'sa', 36, 52, 322, 56, '#cbb98d'));
+  body.push(`<text class="dia-title" x="52" y="74" font-size="13.5">set-aside</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="52" y="92" font-size="9.5">25 MB（教学例：50 MB 的一半）</text>`);
+  body.push(`<text class="dia-mono" x="342" y="74" text-anchor="end" font-size="11" fill="var(--ink-soft)">persisting</text>`);
+  body.push(`<text class="dia-sub" x="342" y="92" text-anchor="end" font-size="9.5">专供 persisting 访问</text>`);
+  body.push(gradCard(UID, 'nm', 362, 52, 322, 56, '#aebcd2'));
+  body.push(`<text class="dia-title" x="378" y="74" font-size="13.5">normal</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="378" y="92" font-size="9.5">25 MB 剩余部分</text>`);
+  body.push(`<text class="dia-mono" x="668" y="74" text-anchor="end" font-size="11" fill="var(--ink-soft)">streaming</text>`);
+  body.push(`<text class="dia-sub" x="668" y="92" text-anchor="end" font-size="9.5">服务正常访问</text>`);
+  body.push(cap(36, 124, '零和切分：set-aside 越大正常区越小（与 shared/L1 carveout 同构，1.2 §4）；上限以设备属性查询为准，本书不断言具体值', { size: 9.5, color: 'var(--ink-faint)' }));
+
+  // 机制三参数链：window × hitRatio → 期望足迹
+  const win = node({ id: 'win', x: 36, y: 150, w: 200, h: 52, role: 'cache', title: 'window', sub: 'base_ptr + num_bytes', mono: true, titleSize: 12, subSize: 9 });
+  const hr = node({ id: 'hr', x: 280, y: 150, w: 150, h: 52, role: 'op', title: '× hitRatio', sub: '概率性标 persisting', mono: true, titleSize: 12, subSize: 8.5 });
+  const fp = node({ id: 'fp', x: 474, y: 150, w: 210, h: 52, role: 'norm', title: '期望足迹', sub: 'num_bytes × hitRatio', mono: true, titleSize: 12, subSize: 9 });
+  nodes.push(win, hr, fp); body.push(win.svg, hr.svg, fp.svg);
+  body.push(edge(win, hr, { nodes, pulse: true, dur: 1.2, delay: 0, uid: UID, eid: 'w' }));
+  body.push(arrowHead(hr.left[0], hr.left[1], 1, 0));
+  body.push(edge(hr, fp, { nodes, pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: 'h' }));
+  body.push(arrowHead(fp.left[0], fp.left[1], 1, 0));
+
+  // 两个教学例面板：期望足迹 vs set-aside 25 MB（6 px/MB）
+  body.push(gradCard(UID, 'ok', 36, 230, 316, 84, '#a9bfa9'));
+  body.push(cap(52, 252, 'window 20 MB × hitRatio 0.5', { mono: true, size: 10.5, weight: '650' }));
+  body.push(cap(336, 252, '10 MB ≤ 25 MB', { mono: true, size: 10, anchor: 'end', color: 'var(--ink-soft)' }));
+  body.push(`<rect class="dia-zone dia-zone-ink" x="52" y="262" width="150" height="16" rx="4"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="54" y="264" width="60" height="12" rx="3" fill="url(#${UID}-warm)"/>`);
+  body.push(cap(122, 274, '期望 10 MB', { mono: true, size: 9 }));
+  body.push(cap(210, 274, 'set-aside 25 MB', { mono: true, size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 296, 'hitRatio 提到 1.0：足迹 20 MB 仍装得下', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(gradCard(UID, 'warm', 368, 230, 316, 84, '#cbb98d'));
+  body.push(cap(384, 252, 'window 40 MB', { mono: true, size: 10.5, weight: '650' }));
+  body.push(cap(668, 252, 'hitRatio ≤ 0.625', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(`<rect class="dia-zone dia-zone-ink" x="384" y="262" width="150" height="16" rx="4"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="386" y="264" width="146" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(459, 274, '40 × 0.625 = 25 MB', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
+  body.push(cap(542, 274, 'set-aside 25 MB', { mono: true, size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(384, 296, 'hitRatio 至多 25/40 = 0.625 才不超 set-aside', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(cap(36, 332, 'hitRatio 低于 1 让期望足迹装进 set-aside，避免「都想留、谁都留不住」的 thrashing；hitRatio 是选取概率，不是数据驻留比例', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(`<rect x="36" y="350" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 367, '注意：persistence 是驱逐优先级 hint，不是驻留保证 —— 硬件不承诺 window 数据永不驱逐', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 390, '哪些数据值得标 persisting（KV cache 热页、embedding 表）是 serving/kernel 侧决策，在 inference 维度与 4.x 展开', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 404, body, { label: 'L2 50 MB 零和切分为 set-aside 25 MB persisting 与 normal 25 MB streaming；window base_ptr 加 num_bytes 乘 hitRatio 得期望足迹；20 MB 乘 0.5 得 10 MB 装进 25 MB，40 MB 时 hitRatio 至多 0.625；persistence 是驱逐优先级 hint 非驻留保证' }).svg();
+}
+
+/* ============================================================
+ * 2.2 §6（afterHeading）— 一致性四层 + 自旋读 flag 坑
+ * ============================================================ */
+function coherenceLayers() {
+  const UID = 'g2k';
+  const body = [];
+  body.push(gradDefs(UID, [['l1', '#f8ebe6', '#f1d8cf'], ['l2', '#eef1f4', '#e2e7ec'], ['xg', '#e9edf2', '#d9e1ea'], ['bw', '#ecf2ec', '#dfe9df']]));
+
+  body.push(cap(36, 28, '一致性四层：L1 私有非一致 → L2 全芯片一致点 → 跨封装非一致 → Blackwell 封装内例外', { size: 12, color: 'var(--ink-soft)' }));
+
+  // 四层卡：左层名/口径、右一致性判定 双栏
+  const layers = [
+    ['l1', 52, '#cf9d92', 'L1 · 每 SM 私有', '132 份 · 相互无硬件一致性协议', '非一致', true, '旧值不被别的 SM 写自动失效'],
+    ['l2', 124, '#aebcd2', 'L2 · 全芯片一致点', '所有 SM global 访问汇聚（两分区统一地址空间）', '一致', false, '跨 SM 可见性收敛到这一层'],
+    ['xg', 196, '#9fb0c6', '跨 GPU · 独立封装之间', 'P2P（NVLink load/store 或 copy）不自动失效对方缓存', '非一致', true, '可见性由程序员/框架管理'],
+    ['bw', 268, '#a9bfa9', 'Blackwell 双 die · 封装内例外', '两 die 经 NV-HBI 10 TB/s 互连', '封装内一致', false, 'brief：one fully coherent chip'],
+  ];
+  layers.forEach(([g, y, stroke, name, sub, verdict, hot, rsub]) => {
+    body.push(gradCard(UID, g, 36, y, 648, 56, stroke));
+    body.push(`<text class="dia-title" x="52" y="${y + 22}" font-size="13.5">${name}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="52" y="${y + 40}" font-size="9">${sub}</text>`);
+    body.push(`<text class="dia-mono" x="668" y="${y + 22}" text-anchor="end" font-size="12.5" fill="${hot ? 'var(--seal-deep)' : 'var(--ink-soft)'}" font-weight="650">${verdict}</text>`);
+    body.push(`<text class="dia-sub" x="668" y="${y + 40}" text-anchor="end" font-size="9.5">${rsub}</text>`);
+  });
+
+  // 层间：写汇聚 L2（脉冲）；跨封装无硬件协议（虚线）；例外（虚线+标）
+  body.push(`<path class="dia-edge strong" d="M 360 108 V 124"/>`);
+  body.push(easePulse('M 360 108 V 124', 0, 1.2));
+  body.push(arrowHead(360, 124, 0, 1));
+  body.push(`<path class="dia-edge dash" d="M 360 180 V 196"/>`);
+  body.push(arrowHead(360, 196, 0, 1));
+  body.push(`<path class="dia-edge dash" d="M 360 252 V 268"/>`);
+  body.push(arrowHead(360, 268, 0, 1));
+  body.push(cap(372, 264, '例外', { size: 9, color: 'var(--seal-deep)' }));
+
+  body.push(cap(36, 344, '为什么：若 L1 跨 SM 一致，每次写都要失效其余 131 个 SM 的副本，一致性流量随 SM 数增长；', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 360, '把一致点放在 L2，L1 保持私有、快（40.7 cycles），跨 SM 可见性收敛到 L2 一层', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(`<rect x="36" y="372" width="648" height="40" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 388, '坑：SM 0 写 flag、SM 1 自旋读命中自己 L1 旧值，又没有 fence/atomic 语义 → 自旋可能永远读不到新值', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(48, 404, 'volatile/atomic 访问绕过 L1 旧值；语义见 3.2', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 428, 'NV-HBI 是 die-to-die 互连，勿与 NVLink-C2C 的 Grace↔Blackwell CPU-GPU 互连混淆（CPU-GPU 一致性见 7.1）', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 442, body, { label: '一致性四层：L1 每 SM 私有 132 份非一致，L2 全芯片一致点，跨 GPU 独立封装非一致，Blackwell 双 die 经 NV-HBI 10 TB/s 封装内一致为例外；自旋读 flag 命中 L1 旧值的坑与 volatile/atomic 绕过' }).svg();
+}
+
+/* ============================================================
+ * 2.2 §7（afterHeading）— 两条旁路：常量 broadcast 与只读/纹理
+ * ============================================================ */
+function bypassPaths() {
+  const UID = 'g2l';
+  const body = [];
+  const nodes = [];
+  body.push(gradDefs(UID, [['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['seal', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, '两条旁路：常量缓存 broadcast 与只读缓存 —— 各管一类特殊访问模式，缓存结构与主路径不同', { size: 12, color: 'var(--ink-soft)' }));
+
+  // 三泳道：主路径 / 常量 / 只读
+  const lanes = [
+    ['g', 52, 'global 访存', 'L1/L2 主路径', 'L1 → L2', '每 SM 私有 L1 + 全芯片 L2'],
+    ['c', 116, 'constant memory', '64 KB', '每 SM 常量缓存', 'broadcast 优化'],
+    ['t', 180, '只读数据', 'const __restrict__', '每 SM 只读缓存', '4 Tex · 2D 局部性 + 插值'],
+  ];
+  lanes.forEach(([id, y, st, ss, ct, cs], i) => {
+    const s = node({ id: `s${id}`, x: 36, y, w: 180, h: 48, role: 'data', title: st, sub: ss, mono: true, titleSize: 11.5, subSize: 8.5 });
+    const c = node({ id: `c${id}`, x: 260, y, w: 200, h: 48, role: i === 0 ? 'cache' : i === 1 ? 'proj' : 'norm', title: ct, sub: cs, titleSize: 11.5, subSize: 8.5 });
+    nodes.push(s, c); body.push(s.svg, c.svg);
+    body.push(edge(s, c, { nodes, pulse: true, dur: 1.1, delay: i * 0.4, uid: UID, eid: id }));
+    body.push(arrowHead(c.left[0], c.left[1], 1, 0));
+  });
+  body.push(cap(490, 72, '主路径：参与写一致性', { size: 9 }));
+  body.push(cap(490, 88, 'L2 是全芯片一致点（§6）', { size: 9 }));
+  body.push(cap(490, 136, 'broadcast：同址一次广播全 warp', { size: 8.5 }));
+  body.push(cap(490, 152, '分歧：按 distinct 地址串行（最坏 32 次）', { size: 8.5 }));
+  body.push(cap(490, 200, 'ld.global.nc / __ldg', { mono: true, size: 8.5 }));
+  body.push(cap(490, 216, '不参与写一致性 → 只读可安全走', { size: 9 }));
+
+  // broadcast vs 分歧 对比面板（1 次 vs 32 次 = 32×，8 px/次）
+  body.push(gradCard(UID, 'ok', 36, 244, 316, 96, '#a9bfa9'));
+  body.push(cap(52, 266, 'uniform：32 线程同址', { size: 10.5, weight: '650' }));
+  body.push(cap(336, 266, '1 次', { mono: true, size: 10, anchor: 'end', color: 'var(--ink-soft)' }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="52" y="278" width="8" height="14" rx="3" fill="#a9bfa9"/>`);
+  body.push(cap(68, 289, '一次访问广播全 warp', { size: 9 }));
+  body.push(cap(52, 318, '适合全 warp 共享只读：kernel 参数、超参表', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(gradCard(UID, 'bad', 368, 244, 316, 96, '#cf9d92'));
+  body.push(cap(384, 266, '分歧：32 个不同地址', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
+  body.push(cap(668, 266, '串行 32 次', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="384" y="278" width="256" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(648, 289, '32×', { mono: true, size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 318, '与 uniform 读差 32 倍 —— 常量路径适合全 warp 共享', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(`<rect x="36" y="356" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 373, '只读路径不参与写一致性：只读可安全走；有写则须程序员保证读写不重叠（语义见 3.2）', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 396, '编译器把标注只读的数据（const __restrict__）路由此路径；AI kernel 少用纹理采样，纹理缓存为 2D 空间局部性优化、带硬件插值', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 410, body, { label: 'global 访存主路径 L1 到 L2 之外两条旁路：constant memory 64 KB 经每 SM 常量缓存，uniform 同址一次广播对分歧串行 32 次差 32 倍；只读数据经每 SM 只读缓存 4 Tex，ld.global.nc 与 __ldg 路由，不参与写一致性' }).svg();
+}
+
 /* ============ 注册表 ============ */
 export const FIGURES = [
   {
@@ -530,5 +781,33 @@ export const FIGURES = [
     replacesBlock: 1,
     title: '实测 roofline：A/B/C 三点 —— 点到 roof 距离 = 利用率损失',
     svg: rooflineMeasured,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/02-cache-hierarchy',
+    afterHeading: /^## 4\. /,
+    title: 'L2 两分区 + partitioned crossbar：locality 与 camping（30 MB → ≥5 MB 挤出）',
+    svg: l2Partitions,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/02-cache-hierarchy',
+    afterHeading: /^## 5\. /,
+    title: 'access policy window：set-aside 零和切分 × hitRatio 期望足迹（25 MB 教学例）',
+    svg: persistWindow,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/02-cache-hierarchy',
+    afterHeading: /^## 6\. /,
+    title: '一致性四层：L1 非一致 → L2 一致点 → 跨封装非一致 → Blackwell 封装内例外',
+    svg: coherenceLayers,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/02-cache-hierarchy',
+    afterHeading: /^## 7\. /,
+    title: '两条旁路：常量 broadcast 1 次 vs 分歧 32 次；只读缓存不参与写一致性',
+    svg: bypassPaths,
   },
 ];
