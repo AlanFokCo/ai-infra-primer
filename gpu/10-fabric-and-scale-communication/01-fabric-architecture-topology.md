@@ -1,6 +1,6 @@
 # 10.1 机间 fabric 架构与拓扑（Fabric Architecture and Topology）
 
-> 144 口的 XDR 交换机两级组网恰好接 10368 张 NIC—— $144^{2}/2$ 这个数从端口几何推出来；收敛比 1:1 保证什么、3:1 省了什么又丢了什么，都能从割容量算清楚；rail-optimized 让每张 GPU 各走一条独立 rail，集合带宽随 NIC 数线性增长。本章交付六块：IB/RoCE fabric 架构（SM/LID-GID/交换机层级/故障恢复）、fat-tree/Clos 收敛比带宽计算与规模上界（命题 1 全二分条件 + 命题 2 两级规模上界 + 三级 pod 计数）、rail-optimized 拓扑与集合带宽 × NIC 数推导、路由（LID forwarding/ECMP/adaptive routing）、dragonfly/torus 对照与 GB200 NVL72 超节点、多轨多 NIC 工程与子网管理 | 前置：9.1（IB vs RoCE 链路层、LID/GID、credit vs PFC）、9.2（GDR 带宽计算与多 NIC 聚合命题 2，回顾源）、9.3（拥塞控制与可靠性）、7.1/7.2（NVLink 域几何、节点出口 400 GB/s、9× 数量级差）、8.2/8.4（ring 带宽项与分层 ring、NCCL channel）；下游 10.2（拓扑感知集合与 SHARP）、10.3（a2a 拥塞）、10.4（点对点拓扑映射） | 锚点：Al-Fares fat-tree（[Al-Fares et al., 2008](../references.md)，[B] 老经典无 arXiv，SIGCOMM 2008 pp 63-74，元数据 Crossref 核实、公式独立重推）、Quantum 交换机（[NVIDIA, quantum-switch](../references.md)，[C] 官方规格披露·一手权威，Quantum-2/XDR 规格 + 10368 NICs 逐字）、IB cluster topology（[NVIDIA, ib-cluster-topology](../references.md)，[C]，rail-optimized 逐字）、NCCL 2.12 blog（[NVIDIA, nccl-all2all-blog](../references.md)，[C] 开放技术博客，rail/PXN）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]，SM 路由+QoS）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE/OpenSM/UFM）、NCCL docs + repo（[NVIDIA, nccl-docs](../references.md) / [nccl](../references.md)，[C] / 教学参照，AR/HCA/RAIL_POLICY）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、GB200 NVL72（[NVIDIA, gb200-nvl72](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 144 口的 XDR 交换机两级组网恰好接 10368 张 NIC—— $144^{2}/2$ 这个数从端口几何推出来；收敛比 1:1 保证什么、3:1 省了什么又丢了什么，都能从割容量算清楚；rail-optimized 让每张 GPU 各走一条独立 rail，集合带宽随 NIC 数线性增长。围绕这三问，本章从 IB/RoCE 的管理与寻址分层讲起，推 fat-tree/Clos 的收敛比带宽与规模上界（命题 1 全二分条件、命题 2 两级上界、三级 pod 计数），再讲 rail-optimized 怎么把 NIC 数变成集合带宽、路由怎么选路，最后对照 dragonfly/torus 与 GB200 NVL72 超节点、落到多轨多 NIC 工程与子网管理 | 前置：9.1（IB vs RoCE 链路层、LID/GID、credit vs PFC）、9.2（GDR 带宽计算与多 NIC 聚合命题 2）、9.3（拥塞控制与可靠性）、7.1/7.2（NVLink 域几何、节点出口 400 GB/s、9× 数量级差）、8.2/8.4（ring 带宽项与分层 ring、NCCL channel）；下游 10.2（拓扑感知集合与 SHARP）、10.3（a2a 拥塞）、10.4（点对点拓扑映射） | 锚点：Al-Fares fat-tree（[Al-Fares et al., 2008](../references.md)，[B] 老经典无 arXiv，SIGCOMM 2008 pp 63-74，元数据 Crossref 核实、公式独立重推）、Quantum 交换机（[NVIDIA, quantum-switch](../references.md)，[C] 官方规格披露·一手权威，Quantum-2/XDR 规格 + 10368 NICs 逐字）、IB cluster topology（[NVIDIA, ib-cluster-topology](../references.md)，[C]，rail-optimized 逐字）、NCCL 2.12 blog（[NVIDIA, nccl-all2all-blog](../references.md)，[C] 开放技术博客，rail/PXN）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]，SM 路由+QoS）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE/OpenSM/UFM）、NCCL docs + repo（[NVIDIA, nccl-docs](../references.md) / [nccl](../references.md)，[C] / 教学参照，AR/HCA/RAIL_POLICY）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、GB200 NVL72（[NVIDIA, gb200-nvl72](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 三个问题与本章基准
 
@@ -12,11 +12,11 @@
 2. 拓扑族怎么决定收敛比与规模上界、rail-optimized 怎么把 NIC 数变成集合带宽（§3-4）。
 3. 路由怎么选路、超节点与 fabric 怎么分工（§5-7）。
 
-**本章基准**（本章为多 SKU 对比章，基准在此一次声明）：交换机两代——**Quantum-2（NDR，64×400G 口）**与 **Quantum-X800（XDR，Q3400-RA，144×800G 口）**；NIC 两代——**ConnectX-7 NDR 400G = 50 GB/s 单向**与 **ConnectX-8 800G = 100 GB/s 单向**（按 $10^{9}$ 计，见 9.1 §7 / 9.2 §4）；节点形态——**8-GPU rail-optimized 节点**（每 GPU 一张 NIC，各挂独立 PCIe x16）；贯穿实例 $M = 1$ GB = $10^{9}$ B，通信精度 bf16（梯度精度按回顾源）。超节点对照取 GB200 NVL72（72-GPU NVLink 域）。拓扑推导取**图论结构**（端口计数与割容量，教学推导），不引特定厂商布线实现；dragonfly/torus 对照只作结构对比，无厂商数值断言。
+**本章基准**：交换机两代——**Quantum-2（NDR，64×400G 口）**与 **Quantum-X800（XDR，Q3400-RA，144×800G 口）**；NIC 两代——**ConnectX-7 NDR 400G = 50 GB/s 单向**与 **ConnectX-8 800G = 100 GB/s 单向**（按 $10^{9}$ 计，见 9.1 §7 / 9.2 §4）；节点形态——**8-GPU rail-optimized 节点**（每 GPU 一张 NIC，各挂独立 PCIe x16）；贯穿实例 $M = 1$ GB = $10^{9}$ B，通信精度 bf16（梯度精度与 9.2 相同）。超节点对照取 GB200 NVL72（72-GPU NVLink 域）。拓扑推导取**图论结构**（端口计数与割容量，教学推导），不引特定厂商布线实现；dragonfly/torus 对照只作结构对比，无厂商数值断言。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $k$ = 交换机端口数（radix，**本章局部声明，非 GEMM 归约维 $K$**）； $k_{\mathrm{down}}$ / $k_{\mathrm{up}}$ = leaf 下行（接 NIC）/上行（接 spine）端口数； $\rho$ = 收敛比（oversubscription ratio）； $n_{\mathrm{leaf}}$ / $n_{\mathrm{NIC}}$ = leaf 交换机数 / NIC 数（ $n$ 下标变体，按 9.2）； $n_{\mathrm{tier}}$ = 交换机层级数； $r$ = 单端口线速（GB/s）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间一律 T 下标。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $k$ = 交换机端口数（radix，本章局部符号，不是 GEMM 的归约维 $K$）； $k_{\mathrm{down}}$ / $k_{\mathrm{up}}$ = leaf 下行（接 NIC）/上行（接 spine）端口数； $\rho$ = 收敛比（oversubscription ratio）； $n_{\mathrm{leaf}}$ / $n_{\mathrm{NIC}}$ = leaf 交换机数 / NIC 数（ $n$ 下标变体，按 9.2）； $n_{\mathrm{tier}}$ = 交换机层级数； $r$ = 单端口线速（GB/s）。 符号区分： $N$、 $B$ 在本书别处指参数量与 batch，本章不涉及；时间统一用 T 下标。
 
-**边界声明**：本章讲 **fabric 架构与拓扑的硬件/结构机制**（代码 scope = 机制片段级：NCCL net_ib 路由与 rail 策略 env 锚，非模块全量走读）。拓扑感知集合构建/SHARP/万卡实测归 10.2，a2a 拥塞 transport 展开归 10.3，点对点拓扑映射归 10.4；GDR 带宽计算与多 NIC 聚合的 PCIe 前提已在 9.2 命题 2 给出、不重新推导，ring 消息量与带宽项已在 8.2（training 4.1 源）给出、不重新推导，拥塞控制机制已在 9.3 给出、不重新推导。平台编排（K8S 调度/容器网络）归 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）。**测量设定**按 7.2：本机无 NVIDIA GPU，数值为 Python 独立重算 + 官方披露值，非新跑 benchmark。
+**边界声明**：本章讲 **fabric 架构与拓扑的硬件/结构机制**，代码只到机制片段（NCCL net_ib 路由与 rail 策略 env 锚）。拓扑感知集合构建/SHARP/万卡实测见 10.2，a2a 拥塞 transport 展开见 10.3，点对点拓扑映射见 10.4；GDR 带宽计算与多 NIC 聚合的 PCIe 前提见 9.2 命题 2，ring 消息量与带宽项见 8.2（training 4.1 源），拥塞控制机制见 9.3，本章都不重推。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）。**测量设定**按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
 
 ## 2. IB/RoCE fabric 架构：SM、LID/GID、交换机层级
 
@@ -91,7 +91,7 @@ $$
 n_{\mathrm{NIC,max}} = \frac{k^{n_{\mathrm{tier}}}}{2^{n_{\mathrm{tier}} - 1}} \qquad (5)
 $$
 
-$n_{\mathrm{tier}} = 2$ 给 $k^{2}/2$、 $n_{\mathrm{tier}} = 3$ 给 $k^{3}/4$，与式 (3)(4) 逐数吻合；一般归纳按 pod 递归（每层把 $k/2$ 台下层交换机编成 pod、pod 数 k），本章交付两个已验证 case 与 pattern 式，完整归纳不展开。**规模上界的读法**：radix k 是规模的杠杆——k 翻倍，两级规模翻 4 倍、三级翻 8 倍；这就是 XDR 把 radix 从 64 推到 144 的意义（两层接 10368 NIC，保持最低跳数）。
+$n_{\mathrm{tier}} = 2$ 给 $k^{2}/2$、 $n_{\mathrm{tier}} = 3$ 给 $k^{3}/4$，与式 (3)(4) 逐数吻合；一般归纳按 pod 递归（每层把 $k/2$ 台下层交换机编成 pod、pod 数 k），这里给出两个已验证 case 与 pattern 式，完整归纳不展开。**规模上界的读法**：radix k 是规模的杠杆——k 翻倍，两级规模翻 4 倍、三级翻 8 倍；这就是 XDR 把 radix 从 64 推到 144 的意义（两层接 10368 NIC，保持最低跳数）。
 
 **超售的权衡**（3:1 例，k=64）： $k_{\mathrm{down}} = 48$、 $k_{\mathrm{up}} = 16$，spine 16 台每台 64 口接满 64 台 leaf → NIC 数 $64 \times 48 = 3072$（比 1:1 的 2048 多 50%），但二分带宽降到 1/3。**超售拿「每 NIC 平均跨割带宽」换「NIC 总数/端口成本」**——集合通信是全局流量（all-reduce 跨割流量大），超售 fabric 上集合带宽被割容量封顶；这正是 AI factory 推荐 1:1 fat-tree 的带宽依据（[NVIDIA, ib-cluster-topology](../references.md)，[C]：「Fat-Tree is NVIDIA's recommended topology」逐字）。
 
@@ -155,7 +155,7 @@ $$
 
 fat-tree 之外还有 torus 与 dragonfly 两个拓扑族值得对照，超节点则把 fabric 的边界向外推。本节作结构对照（图论结构，教学推导，不引厂商实现数值），再给 NVL72 的域/fabric 分工。
 
-**torus（环面）**：直连网络——每节点（或每交换机）只与固定邻居相连，标准名 k-ary n-cube 指每维 k 个节点的 n 维环面（**局部借用注**：此处 n = 维数、k = 每维边长（arity），本节临时借用，与章首 n = rank 数、k = 交换机 radix 不同义；下文二维 case 即 n=2）。二维 $k \times k$ torus 的二分带宽：按某一维对半切，割断该行方向的 $k$ 条边 + 环绕回来的 $k$ 条边，共 $2k$ 条链路：
+**torus（环面）**：直连网络——每节点（或每交换机）只与固定邻居相连，标准名 k-ary n-cube 指每维 k 个节点的 n 维环面（这里的 n 指维数、k 指每维边长（arity），与章首的 rank 数、交换机端口数含义不同；下文二维情形即 n=2）。二维 $k \times k$ torus 的二分带宽：按某一维对半切，割断该行方向的 $k$ 条边 + 环绕回来的 $k$ 条边，共 $2k$ 条链路：
 
 $$
 \mathrm{Bisection}_{\mathrm{torus2D}} = 2k \text{ 条链路}, \qquad \text{每节点摊} = \frac{2k}{k^{2}} = \frac{2}{k} \qquad (8)
@@ -165,7 +165,7 @@ $$
 
 **dragonfly**：分层直连——组内交换机全互连（局部高带宽），组间靠全局链路（每交换机少量远距口）。结构动机是拿「组内全连接 + 组间稀疏全局」折中 fat-tree 的全局无阻塞与 torus 的布线成本；代价是对抗性流量模式下全局链路拥塞，须配自适应路由（结构对照，无厂商数值断言）。对 AI 集合通信：dragonfly/torus 的全局带宽都不及同成本 1:1 fat-tree，故 AI factory 推荐 fat-tree + rail-optimized（§3/§4 官方逐字）。
 
-**GB200 NVL72 超节点 vs 传统 fat-tree**（域几何 7.1 已介绍，不重新推导）：超节点（supernode）是把 NVLink 域扩到机架尺度、域内通信不经 NIC/fabric 的形态——NVL72 把 72 张 Blackwell GPU 经 9 个 NVLink switch tray 全互连成一个域（18 compute tray + 9 switch tray，聚合 130 TB/s 双向，[NVIDIA, gb200-nvl72](../references.md)，[C]）。**scale-up（域内扩）vs scale-out（fabric 扩）的分工**：
+**GB200 NVL72 超节点 vs 传统 fat-tree**（域几何见 7.1）：超节点（supernode）是把 NVLink 域扩到机架尺度、域内通信不经 NIC/fabric 的形态——NVL72 把 72 张 Blackwell GPU 经 9 个 NVLink switch tray 全互连成一个域（18 compute tray + 9 switch tray，聚合 130 TB/s 双向，[NVIDIA, gb200-nvl72](../references.md)，[C]）。**scale-up（域内扩）vs scale-out（fabric 扩）的分工**：
 
 | 维度 | HGX H100 + IB fat-tree | GB200 NVL72 + XDR fat-tree |
 | --- | --- | --- |
@@ -187,7 +187,7 @@ $$
 
 rail 对齐在软件侧有三个落点：GPU-NIC 的 PCIe 亲和、NCCL 的 rail 策略、子网管理的配置流。
 
-**GPU-NIC rail 对齐**（9.2 已介绍，不重新推导）：每 GPU 的 NIC 挂本地 PCIe switch/root complex 下（同上游 root complex，GDR 三道门之一），各 NIC 独立 x16——9.2 命题 2「独立 PCIe 路径」前提的物理落点。rail 编号对齐：GPU_i 配 NIC_i、NIC_i 接 leaf_i（§4），NCCL 拓扑检测据此把 channel 映射到 rail（`src/graph/topo.cc`/`paths.cc`，10.2 走读）。
+**GPU-NIC rail 对齐**（9.2 已介绍）：每 GPU 的 NIC 挂本地 PCIe switch/root complex 下（同上游 root complex，GDR 三道门之一），各 NIC 独立 x16——9.2 命题 2「独立 PCIe 路径」前提的物理落点。rail 编号对齐：GPU_i 配 NIC_i、NIC_i 接 leaf_i（§4），NCCL 拓扑检测据此把 channel 映射到 rail（`src/graph/topo.cc`/`paths.cc`，10.2 走读）。
 
 **NCCL rail 策略**（[NVIDIA, nccl-docs](../references.md)，[C]）：`NCCL_IB_HCA` 过滤语法 `<hca>[:<port>[:<rail>[:<plane>]]]`——显式指定 rail/plane；`NCCL_IB_RAIL_POLICY`（2.30.5+）对 ConnectX SuperNIC 自动分配 rail/plane。多 channel 跨 NIC（MAXCHANNELS 64，8.4 已介绍）把消息拆到各 rail；SHARP 流式聚合同样要求每 HCA rail 一条聚合流、leaf 同 rail（10.2）。**rail 对齐是「拓扑—PCIe—通信库」三层一致的设计**：物理接线（§4）、PCIe 亲和（9.2）、channel 映射（10.2）任何一层错位，聚合带宽（式 (6)）就打折。
 
@@ -239,4 +239,4 @@ rail 对齐在软件侧有三个落点：GPU-NIC 的 PCIe 亲和、NCCL 的 rail
 - [NVIDIA, connectx7](../references.md)：ConnectX-7 NDR 400G（key: connectx7），[C] 官方规格披露，2026-11-25——单口 NDR 4×100G/lane = 400G = 50 GB/s 单向（NIC 线速限 regime，见 9.2 §4）（§1/§4）
 - [NVIDIA, connectx8](../references.md)：ConnectX-8 SuperNIC（key: connectx8），[C] 官方规格披露，2026-11-25——800G = 100 GB/s 单向；Quantum-X800 平台每 GPU 至多 1.6 Tb/s = 2×CX8（§6）
 - [NVIDIA, gb200-nvl72](../references.md)：GB200 NVL72 规格（key: gb200-nvl72），[C] 官方规格披露，2026-11-25——72 Blackwell GPU + 36 Grace、18 compute tray + 9 switch tray、NVLink 聚合 130 TB/s 双向（=72×1.8 TB/s）；域几何 7.1 已介绍、不重新推导（§6）
-- 9.1 / 9.2 / 9.3 / 7.1 / 7.2 / 8.2 / 8.4 / 10.2 / 10.3 / 10.4（纯文字指引，不挂链接）：IB vs RoCE 链路层与 LID/GID（9.1）、GDR 带宽计算与多 NIC 聚合 PCIe 前提（9.2 命题 2）、拥塞控制与 PFC/DCBX 配置（9.3）、NVLink 域几何与单对/聚合区分（7.1）、节点出口 400 GB/s 与 9×（7.2 §7）、ring 带宽项与分层环跨域字节（8.2）、NCCL channel（8.4）、拓扑感知集合/SHARP/PXN 走读（10.2）、a2a 拥塞（10.3）、点对点拓扑映射（10.4）——已交付，不重新推导
+- 9.1 / 9.2 / 9.3 / 7.1 / 7.2 / 8.2 / 8.4 / 10.2 / 10.3 / 10.4（纯文字指引，不挂链接）：IB vs RoCE 链路层与 LID/GID（9.1）、GDR 带宽计算与多 NIC 聚合 PCIe 前提（9.2 命题 2）、拥塞控制与 PFC/DCBX 配置（9.3）、NVLink 域几何与单对/聚合区分（7.1）、节点出口 400 GB/s 与 9×（7.2 §7）、ring 带宽项与分层环跨域字节（8.2）、NCCL channel（8.4）、拓扑感知集合/SHARP/PXN 走读（10.2）、a2a 拥塞（10.3）、点对点拓扑映射（10.4）——机制见各源章，本章不重推

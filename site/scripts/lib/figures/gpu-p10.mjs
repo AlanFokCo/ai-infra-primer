@@ -80,6 +80,10 @@ function fatTreeClos() {
   [64, 224, 444].forEach((x0) => {
     for (let j = 0; j < 3; j++) body.push(`<rect x="${x0 + j * 28}" y="210" width="24" height="8" rx="2" fill="#ecf0f6" stroke="#aebcd2" stroke-width="0.8"/>`);
   });
+  // leaf→NIC 下行边（半口接 NIC）
+  [[110, [76, 104, 132]], [270, [236, 264, 292]], [490, [456, 484, 512]]].forEach(([cx, xs]) => {
+    xs.forEach((nx) => body.push(`<line class="dia-edge" x1="${cx}" y1="196" x2="${nx}" y2="210" stroke-opacity="0.6"/>`));
+  });
   body.push(cap(560, 218, 'NIC（每 leaf k/2 张）', { size: 8 }));
   // leaf→spine 上行（拓扑链接无向；高亮 leaf_1→spine_2 一条缓动脉冲）
   [['M 110 160 C 110 140, 160 140, 160 120', null], ['M 110 160 C 110 136, 360 140, 360 120', 0], ['M 110 160 C 110 132, 560 140, 560 120', null], ['M 270 160 C 270 140, 360 140, 360 120', null], ['M 490 160 C 490 140, 560 140, 560 120', null]].forEach(([d, dl]) => {
@@ -302,24 +306,34 @@ function topoSupernode() {
   body.push(cap(36, 24, 'torus 每节点二分带宽随规模收缩（2/k），fat-tree 恒定（1/2）—— 超节点外推 fabric 边界，不消灭 fabric', { size: 12, color: 'var(--ink-soft)' }));
 
   // 左：torus 网格 + 割
-  body.push(gradCard(UID, 'cool', 36, 48, 316, 130, '#9fb0c6'));
+  body.push(gradCard(UID, 'cool', 36, 48, 316, 148, '#9fb0c6'));
   body.push(cap(52, 68, 'torus：k×k 直连环面（示意 4×4）', { size: 10.5, weight: '650' }));
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
       const x = 76 + j * 30, y = 84 + i * 22;
-      if (j < 3) body.push(`<line class="dia-edge" x1="${x + 4}" y1="${y}" x2="${x + 26}" y2="${y}"/>`);
+      if (j < 3) {
+        const cut = j === 1; // 割线穿过的横链
+        body.push(`<line class="dia-edge${cut ? ' strong' : ''}" x1="${x + 4}" y1="${y}" x2="${x + 26}" y2="${y}"${cut ? ' style="stroke:var(--seal)"' : ''}/>`);
+      }
       if (i < 3) body.push(`<line class="dia-edge" x1="${x}" y1="${y + 4}" x2="${x}" y2="${y + 18}"/>`);
       body.push(`<circle cx="${x}" cy="${y}" r="4" fill="#9fb0c6"/>`);
     }
   }
-  body.push(`<line class="dia-edge dash" x1="181" y1="78" x2="181" y2="152"/>`);
+  // 环绕回链（col3→col0）：网格下方嵌套 U，同样被割线穿过
+  for (let i = 0; i < 4; i++) {
+    const y = 84 + i * 22, lx = 68 - i * 6, rx = 174 + i * 6, dip = 160 + i * 6;
+    body.push(`<path class="dia-edge" d="M ${rx} ${y} C ${rx} ${dip}, ${lx} ${dip}, ${lx} ${y}" style="stroke:var(--seal)" stroke-opacity="0.75"/>`);
+  }
+  // 割线穿过网格中部（col1/col2 之间）：割断 4 直连横链 + 4 环绕链 = 2k
+  body.push(`<line class="dia-edge dash" x1="121" y1="78" x2="121" y2="182" style="stroke:var(--seal)"/>`);
   body.push(cap(240, 100, '对半切一维：', { size: 9 }));
   body.push(cap(240, 116, '割断 2k 条链路', { size: 9, weight: '650' }));
   body.push(cap(240, 132, '（含环绕回来的 k 条）', { size: 8.5, color: 'var(--ink-faint)' }));
-  body.push(cap(52, 168, 'k=32（1024 节点）：二分 64 条，每节点摊 2/32 = 1/16 条', { size: 8.5 }));
+  body.push(cap(240, 148, '示意 4×4 割 8 条 = 2k', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 190, 'k=32（1024 节点）：二分 64 条，每节点摊 2/32 = 1/16 条', { size: 8.5 }));
 
   // 右：fat-tree 对照
-  body.push(gradCard(UID, 'warm', 368, 48, 316, 130, '#cbb98d'));
+  body.push(gradCard(UID, 'warm', 368, 48, 316, 148, '#cbb98d'));
   body.push(cap(384, 68, '1:1 fat-tree：同规模对照', { size: 10.5, weight: '650' }));
   [[420, 86], [540, 86]].forEach(([x, y]) => {
     body.push(`<rect x="${x}" y="${y}" width="70" height="16" rx="4" fill="#f0f0f4" stroke="#b6b6c4" stroke-width="0.9"/>`);
@@ -335,13 +349,13 @@ function topoSupernode() {
   body.push(cap(384, 170, '每节点摊恒定 1/2 条，不随规模收缩', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 二分对比条
-  body.push(cap(36, 204, '二分带宽对比（k=32，1024 节点）：', { size: 10 }));
-  body.push(cap(150, 227, 'torus', { mono: true, size: 9.5, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0" x="160" y="216" width="32" height="14" rx="3" fill="#9fb0c6"/>`);
-  body.push(cap(200, 227, '64 条链路 · 每节点 1/16', { mono: true, size: 9.5 }));
-  body.push(cap(150, 251, 'fat-tree', { mono: true, size: 9.5, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="240" width="256" height="14" rx="3" fill="#cbb98d"/>`);
-  body.push(cap(424, 251, '512 条链路 · 每节点 1/2 —— 8× 差', { mono: true, size: 9.5, weight: '650' }));
+  body.push(cap(36, 210, '二分带宽对比（k=32，1024 节点）：', { size: 10 }));
+  body.push(cap(150, 233, 'torus', { mono: true, size: 9.5, anchor: 'end' }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="160" y="222" width="32" height="14" rx="3" fill="#9fb0c6"/>`);
+  body.push(cap(200, 233, '64 条链路 · 每节点 1/16', { mono: true, size: 9.5 }));
+  body.push(cap(150, 257, 'fat-tree', { mono: true, size: 9.5, anchor: 'end' }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="246" width="256" height="14" rx="3" fill="#cbb98d"/>`);
+  body.push(cap(424, 257, '512 条链路 · 每节点 1/2 —— 8× 差', { mono: true, size: 9.5, weight: '650' }));
 
   body.push(cap(36, 276, 'torus 的补偿是邻居直连低延迟与布线局部性（适合邻居通信为主的负载）；全局集合通信仍选 fat-tree', { size: 9 }));
   body.push(cap(36, 292, 'dragonfly：组内全连接 + 组间稀疏全局链路，折中布线成本；对抗性流量拥塞全局链路，须配自适应路由（结构对照）', { size: 9 }));
@@ -568,7 +582,7 @@ function collnetIntegration() {
   body.push(gradCard(UID, 'bad', 36, 226, 648, 64, '#cf9d92'));
   body.push(cap(52, 246, 'rail 拓扑硬要求（集成页逐字，部署关键）', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
   body.push(cap(52, 264, '每 HCA rail 一条 aggregation streaming flow，各 server 同 rail 的 NIC 必须接同一台 leaf', { size: 9.5 }));
-  body.push(cap(52, 280, 'rail 不对齐，SAT flow 建不起来 —— 这是 §3 rail-optimized 的 SHARP 侧兑现', { size: 9 }));
+  body.push(cap(52, 280, 'rail 不对齐，SAT flow 建不起来 —— 这是 §3 rail-optimized 在 SHARP 侧的体现', { size: 9 }));
 
   body.push(cap(36, 312, '依赖清单：ConnectX-6 HDR+ / Quantum HDR switch+ / DOCA-Host GPUDirectRDMA Plugin / nv_peer_mem 模块 / NCCL 2.7.3+；SAT 流式聚合限单 communicator', { size: 9 }));
   body.push(sealCallout(36, 326, 648, 40, [
@@ -638,7 +652,7 @@ function multiJobIsolation() {
   body.push(edge(ja, jb, { nodes, pulse: true, dur: 1.2, delay: 0, uid: UID, eid: 'x' }));
   body.push(arrowHead(192, 94, 1, 0));
   body.push(cap(360, 92, '共享 rail：a2a 突发性与全 bisection 需求互相挤占', { size: 9 }));
-  body.push(cap(360, 108, '拥塞 → β_eff 降 → 集合延迟涨（9.3）', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(360, 108, '拥塞 → 有效带宽降 → 集合延迟涨（9.3）', { size: 9, color: 'var(--seal-deep)' }));
 
   const means = [
     ['a', 36, '#aebcd2', 'rail 分区', ['各作业占不同 rail/分区，', '流量天然隔离；', 'rail 间连接可以更轻', '（超售，省端口预算）']],
@@ -699,7 +713,7 @@ function busbwMeasure() {
 
   body.push(sunkBand(36, 214, 648, 26, '命令：all_reduce_perf -b 8 -e 8G -f 2 -g 1 · 多机经 MPI（1024-rank 例：-np 1024 -map-by ppr:8:node）'));
   body.push(cap(36, 262, '读法：busbw 远低于 50 → 查 rail 映射 / 多 channel / GDR / 拥塞（§6/§7）；域内则趋 NVLink 有效带宽', { size: 9.5 }));
-  body.push(cap(36, 286, '万卡 regime：大消息带宽项主导、ring 仍可用（带宽最优）；小消息延迟项主导、必须 tree/SHARP —— M_c = nα/β 随 n 涨，更多消息落延迟主导侧', { size: 9.5 }));
+  body.push(cap(36, 286, '万卡消息大小情形：大消息带宽项主导、ring 仍可用（带宽最优）；小消息延迟项主导、必须 tree/SHARP —— M_c = nα/β 随 n 涨，更多消息落延迟侧', { size: 9.5 }));
   body.push(cap(36, 310, '已发表锚：Summit 24576 GPU 双树对 ring 延迟最高 180× 改善（NCCL 2.4 blog，官方披露非新跑）', { size: 9 }));
   body.push(cap(36, 326, '180× 是实测系统级（含带宽项与重叠），731× 是纯延迟项理论比 —— 同方向，两个数勿混', { size: 9, color: 'var(--ink-faint)' }));
 
@@ -892,7 +906,7 @@ function deepepLLHook() {
   body.push(cap(170, 331, 'prefill 1 MB', { size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="180" y="320" width="${8.25 * 40}" height="14" rx="3" fill="#cbb98d"/>`);
   body.push(cap(518, 331, '8.25 μs', { mono: true, size: 9 }));
-  body.push(cap(36, 356, '读数：小消息 LL 省一跳固定延迟赢延迟；大消息 normal 靠节点去重（命题 1）赢带宽 —— 两族各对应一个 regime', { size: 9.5 }));
+  body.push(cap(36, 356, '读数：小消息 LL 省一跳固定延迟赢延迟；大消息 normal 靠节点去重（命题 1）赢带宽 —— 两族各对应一种消息大小情形', { size: 9.5 }));
 
   // V2.5 版本漂移注
   body.push(zone({ x: 36, y: 372, w: 648, h: 92, tone: 'seal', label: '版本漂移注（main V2.5 锚）—— V1 hook 语义 ≠ 当前接口' }));
@@ -1050,7 +1064,7 @@ function epScaling() {
   // 四成分
   const comps = [
     ['① 跨机占比涨', '1−8/e，e=64 达 87.5%', 'g(e) 主成分'],
-    ['② 逐 peer 缩小', 'M/n 随 n 缩、fan-out 链长', '延迟主导（EP256 39 GB/s）'],
+    ['② 逐 peer 缩小', 'M/n 随 n 缩、一对多同步链长', '延迟主导（EP256 39 GB/s）'],
     ['③ QP 与 SM', 'hybrid QP = sms×16+1', 'EP 占 SM 与计算争'],
     ['④ 偏斜变粗', 'CV ∝ √(e/E)', 'incast 更频繁（§7）'],
   ];
@@ -1279,7 +1293,7 @@ function ringPhysicalMapping() {
   body.push(cap(542, 170, 'r8→r0（rail 0）', { mono: true, size: 8, anchor: 'middle' }));
   body.push(cap(412, 196, '机间边 r7→r15（rail 7）、r8→r0（rail 0）—— 同 rail 一跳 leaf', { size: 8.5 }));
 
-  body.push(cap(36, 232, '步拍 = 最慢边 = 机间 M_blk/50 GB/s = 5.369 ms；节点内 14 跳 370.8 GB/s 只决定非瓶颈 rank 的 slack', { size: 10 }));
+  body.push(cap(36, 232, '步拍 = 最慢边 = 机间 M_blk/50 GB/s = 5.369 ms；节点内 14 跳 370.8 GB/s 只决定非瓶颈 rank 的余量', { size: 10 }));
 
   // 阈值表
   body.push(cap(36, 260, '环放置', { size: 9, color: 'var(--ink-faint)' }));
