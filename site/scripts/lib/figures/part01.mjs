@@ -378,7 +378,7 @@ function toSimplex() {
   body.push(`<line class="dia-edge" x1="631" y1="104" x2="631" y2="136"/>`);
   body.push(arrowHead(631, 140, 0, 1));
   body.push(easePulse('M 631 104 V 136', 1.2, 1.0, 3.2));
-  body.push(card(UID, 'sealwash', 540, 140, 180, 56, '#cf9d92', 'q ∈ Δ^(V−1)', 'V 个概率：非负、和为 1', { ts: 12, ss: 8.5, mono: true }));
+  body.push(card(UID, 'sealwash', 578, 140, 106, 56, '#cf9d92', 'q ∈ Δ^(V−1)', 'V 个概率：非负、和为 1', { ts: 12, ss: 8, mono: true }));
 
   // 输出头参数规模
   body.push(cap(36, 132, '输出头自己就是一个 0.5B 量级的矩阵 —— 第 9 节 rank 瓶颈的来源', { size: 10, color: 'var(--ink-soft)' }));
@@ -735,7 +735,7 @@ function attnQuad() {
   const UID = 'f12d';
   const body = [gradDefs(UID, RAMP)];
   body.push(cap(36, 24, 'attention 的计算量随 T² 上涨：长上下文下反超参数项', { size: 12, color: 'var(--ink-soft)' }));
-  body.push(cap(130, 52, 'attention 占每 token 前向的比例（2N + 输出头 ≈ 1.50×10^10，条宽真比例）', { size: 9.5, color: 'var(--ink-soft)' }));
+  body.push(cap(130, 52, 'attention 占每 token 完整前向的比例（分母含 attention 本身；参数项 2N + 输出头 ≈ 1.50×10^10，条宽真比例）', { size: 9.5, color: 'var(--ink-soft)' }));
 
   const rows = [
     [4096, 6.7, '1.07×10^9'],
@@ -753,7 +753,7 @@ function attnQuad() {
   body.push(cap(130, 226, '交叉点 T* = N/(Ld) ≈ 5.3×10^4（53K）：attention 追平参数项 2N', { size: 10, color: 'var(--seal-deep)' }));
   body.push(cap(36, 248, 'GQA 共享 K/V 削减的是投影参数与 KV cache，不削减打分与加权和 —— 式 (6) 的 d 仍是 4096', { size: 9.5 }));
   body.push(callout(36, 264, 648, 'FlashAttention 不减少这些 FLOPs —— 它只把 T×T 打分矩阵从显存里消掉，省的是内存与访存带宽（4.1）', { h: 26, size: 9.5 }));
-  return scene(720, 306, body, { label: '三个序列长度下 attention 占每 token 前向 6.7%、36%、70%，交叉点约 53K；FlashAttention 省内存不减 FLOPs' }).svg();
+  return scene(720, 306, body, { label: '三个序列长度下 attention 占每 token 完整前向 6.7%、36%、70%（分母含 attention 本身），交叉点约 53K；FlashAttention 省内存不减 FLOPs' }).svg();
 }
 
 /* ============================================================
@@ -1123,12 +1123,16 @@ function emergenceArtifact() {
   body.push(`<rect x="364" y="208" width="296" height="12" fill="var(--seal-wash)" opacity="0.6"/>`);
   body.push(cap(386, 216, '地板 ~1/n（示意）', { size: 7.5, color: 'var(--seal-deep)' }));
   const Ls = [[1, 'var(--ink-soft)', '5 4'], [8, 'var(--seal)', ''], [64, 'var(--ink)', '']];
+  let em8Path = '';
   Ls.forEach(([L, stroke, dash]) => {
     const pts = [];
     for (let ln = 8; ln <= 11.001; ln += 0.05) pts.push(`${RX(ln).toFixed(1)} ${EY(Math.pow(pOf(ln), L)).toFixed(1)}`);
-    body.push(`<path d="M${pts.join(' L')}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`);
+    const d = 'M' + pts.join(' L');
+    if (L === 8) em8Path = d;
+    body.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`);
   });
-  body.push(easePulse(`M ${RX(8)} ${EY(Math.pow(pOf(8), 8)).toFixed(1)} L ${RX(9.6)} ${EY(0.663).toFixed(1)} L ${RX(11)} ${EY(Math.pow(pOf(11), 8)).toFixed(1)}`, 0.6, 3.0, 3.2));
+  // 脉冲与 L=8 曲线共用同一采样点列，保证脉冲点贴线（不离线）
+  body.push(easePulse(em8Path, 0.6, 3.0, 3.2));
   body.push(cap(656, 74, 'L=1', { mono: true, size: 8.5, anchor: 'end', color: 'var(--ink-soft)' }));
   body.push(cap(656, 104, 'L=8', { mono: true, size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(cap(656, 140, 'L=64', { mono: true, size: 8.5, anchor: 'end' }));
