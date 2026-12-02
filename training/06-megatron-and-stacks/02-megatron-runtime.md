@@ -67,7 +67,7 @@ DP 有两组，分工不同：`_DATA_PARALLEL_GROUP`（`"dp"`）与 `_DATA_PARAL
 - $p > 1$ 且无 virtual stage：`forward_backward_pipelining_without_interleaving`（行 2169）——即 5.3 推导过的非交错 1F1B；
 - $p > 1$ 且有 virtual stage：`forward_backward_pipelining_with_interleaving`（行 1013）——交错 1F1B，气泡再除 $v$ 倍的那套 schedule（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]；算法计算见 5.3）。
 
-**前向段**。`forward_step`（schedules.py 行 404）做三件事：从 data_iterator 取一个 micro-batch，跑模型，返回输出张量与 loss 闭包。PP 非首 stage 的输入先经 p2p 收上一 stage 的激活。`get_forward_backward_func` 的 docstring 里有一条形状注记：开 SP 时张量的序列维按原长除以 $t$ 传入——SP 的序列切分在调度入口就体现在形状里（机制归 5.2）。
+**前向段**。`forward_step`（schedules.py 行 404）做三件事：从 data_iterator 取一个 micro-batch，跑模型，返回输出张量与 loss 闭包。PP 非首 stage 的输入先经 p2p 收上一 stage 的激活。`get_forward_backward_func` 的 docstring 里有一条形状注记：开 SP 时张量的序列维按原长除以 $t$ 传入——SP 的序列切分在调度入口就体现在形状里（机制见 5.2）。
 
 层内的集合通信——TP 的 f/g 恒等算子、SP 区段的 all-gather / reduce-scatter、CP 的 ring 收发、EP 的 all-to-all——全部发生在各 transformer 层内部，机制与通信量计算见 6.1 与 5.1-5.4。调度层要管的只有 PP 的跨 stage 传递，它由 `P2PCommunicator`（`megatron/core/pipeline_parallel/p2p_communication.py` 行 148）的复合算子承担。1F1B 稳态里，每个 micro-batch 典型地调一次 `send_forward_recv_backward`：把本 stage 的前向输出发往下一 stage，同时收下一 stage 回传的梯度。warmup / cooldown 段则用 `recv_forward`、`send_forward` 等单方向算子。
 
@@ -118,7 +118,7 @@ train_step（p > 1，非交错 1F1B，dist-opt 开，overlap 开）
 Megatron 把 1.4 的重计算策略做成了三个配置字段，都在 `TransformerConfig`（`megatron/core/transformer/transformer_config.py`，行 699 / 710 / 718 核实）：
 
 - `recompute_granularity ∈ {full, selective}`。`full`：每个被标记的重算单元只存输入、弃全部中间激活，反向时整段重算。`selective`：只重算 attention 核心那部分 $O(T^{2})$ 激活（attention score 与 softmax 输出），保留廉价的逐元素激活——即 [Korthikanti et al., 2022](../references.md)（arXiv:2205.05198，[A]）的 selective recompute，1.4 已给完整计算（重算量 < 10% 换激活大头）。selective 开启时下面两个字段不适用。
-- `recompute_method ∈ {uniform, block}` + `recompute_num_layers`（granularity 为 full 时生效）。`uniform`：把本 stage 的层每 `recompute_num_layers` 层切成一个重算单元（单元内层数越省激活、重算越多——1.4 的 $\sqrt{L}$ 权衡在本 stage 层数上重演）；`block`：只对前 `recompute_num_layers` 层整段重算，其余层的激活全量保留。
+- `recompute_method ∈ {uniform, block}` + `recompute_num_layers`（granularity 为 full 时生效）。`uniform`：把本 stage 的层每 `recompute_num_layers` 层切成一个重算单元（单元内层数越多，越省激活、重算也越多——1.4 的 $\sqrt{L}$ 权衡在本 stage 层数上重演）；`block`：只对前 `recompute_num_layers` 层整段重算，其余层的激活全量保留。
 
 PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执行（1.4 的 PP 交互设定）。
 
@@ -128,7 +128,7 @@ PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执
 
 4.2 推导的 ZeRO 分阶，在 Megatron 里的对应物叫 `DistributedOptimizer`（`megatron/core/optimizer/distrib_optimizer.py` 行 202；类 docstring 自述 "Optimizer that shards state across data-parallel ranks"），外加一层 DDP 缓冲。官方文档（repo 内 `docs/user-guide/features/dist_optimizer.md`）把它直接声明为 ZeRO 论文分片思想在 DP 域的落地（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）。一个 step 拆成五段看（按文档 Data Flow 节的顺序 + 代码锚点）：
 
-1. **梯度缓冲与分片映射**。每个 model chunk 的参数摊平进一块连续梯度缓冲（`_ParamAndGradBuffer`，param_and_grad_buffer.py）。缓冲先 padding 到 $d$ 的整数倍，再按连续区间均分，rank $r$ own 第 $r$ 段。`_build_model_gbuf_param_range_map`（distrib_optimizer.py 行 281）为每个参数建四重 Range：gbuf_world（参数在全缓冲的区间）、gbuf_world_in_bucket（bucket 内区间）、gbuf_local（本 rank 区间内的段）、param（参数自身的哪一片归本 rank）。注意**切分不尊重参数边界**：一个参数可以被相邻两个 DP rank 各 own 一段，optimizer 的一切操作都走缓冲 view（该方法 docstring 原文："each created range references a shard (or subset) of the full parameter"）。
+1. **梯度缓冲与分片映射**。每个 model chunk 的参数摊平进一块连续梯度缓冲（`_ParamAndGradBuffer`，param_and_grad_buffer.py）。缓冲先 padding 到 $d$ 的整数倍，再按连续区间均分，rank $r$ 持有第 $r$ 段。`_build_model_gbuf_param_range_map`（distrib_optimizer.py 行 281）为每个参数建四重 Range：gbuf_world（参数在全缓冲的区间）、gbuf_world_in_bucket（bucket 内区间）、gbuf_local（本 rank 区间内的段）、param（参数自身的哪一片归本 rank）。注意**切分不尊重参数边界**：一个参数可以被相邻两个 DP rank 各持有一段，optimizer 的一切操作都走缓冲 view（该方法 docstring 原文："each created range references a shard (or subset) of the full parameter"）。
 2. **反向 + per-bucket reduce-scatter**。wgrad 产出即累加进缓冲，bucket 就绪即异步 RS（§2 已走读）。
 3. **RS 完成态**。每个 rank 只有自己区间内的梯度是归约完毕的，区间外的内容作废（官方文档的 16 元素示例原话：rank 0 拿到元素 [0:4]，"remaining 12 elements are garbage"）。
 4. **分片更新**。`optimizer.step()`（`megatron/core/optimizer/optimizer.py` 的 `MixedPrecisionOptimizer.step`，行 1076）→ `prepare_grads` 把本 rank 区间的梯度 cast 成 fp32 main grad（`_copy_model_grads_to_main_grads`）→ unscale 与 NaN 检查 → clip → 内层 optimizer 只在本 rank 的 fp32 master 分片上更新——fp32 master 与两阶矩估计都只有 $12N / d$ 量级。
@@ -157,7 +157,7 @@ PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执
 | 参数同步 | step 后一次 AG | step 后一次 AG | step 后一次 AG | 无（下步重新 gather） |
 | 每 step DP 域通信 | ≈ $2N$ 元素 | ≈ $2N$ | ≈ $2N$ | ≈ $3N$（1.5× 上限，4.2 式 (3)） |
 
-读表。Megatron dist-opt 的显存占用等于 ZeRO-1，通信模式（per-bucket RS 流水）与 ZeRO-2 结构相同，参数维完全不动。它没有 ZeRO-2 的梯度显存切分——全量缓冲常驻是 `main_grad` view 机制的代价；也不需要 ZeRO-3 的反向二次参数 gather（4.2 §4.1）——参数根本没有被切走。为什么停在 ZeRO-1 族？Megatron 的显存杠杆在模型并行维：TP/PP/EP 先把参数与激活切掉（5.1-5.5），DP 域只负责摊薄优化器状态。要 ZeRO-3 语义，要走 FSDP 系（4.3）或 DeepSpeed 系（4.2 §4）的栈——这是本书的分析读法。
+对照上表：Megatron dist-opt 的显存占用等于 ZeRO-1，通信模式（per-bucket RS 流水）与 ZeRO-2 结构相同，参数维完全不动。它没有 ZeRO-2 的梯度显存切分——全量缓冲常驻是 `main_grad` view 机制的代价；也不需要 ZeRO-3 的反向二次参数 gather（4.2 §4.1）——参数根本没有被切走。为什么停在 ZeRO-1 族？Megatron 的显存杠杆在模型并行维：TP/PP/EP 先把参数与激活切掉（5.1-5.5），DP 域只负责摊薄优化器状态。要 ZeRO-3 语义，要走 FSDP 系（4.3）或 DeepSpeed 系（4.2 §4）的栈——这是本书的分析读法。
 
 分片之后，逐 step 的监控统计多一项归约。梯度范数与零元素计数本是全局量——2.4 的 global norm clipping 定义在全体参数拼成的向量上——而 dist-opt 下每个 rank 只持自己分片的归约梯度。归约域写在 `DistributedOptimizer.get_grad_stats_parallel_group`（distrib_optimizer.py 行 1111）的 docstring 里：dist-opt 下梯度统计在 distributed optimizer 实例的全部 rank 上归约（非分布式时只需在 model-parallel 组上归约）。这项通信是标量级小量，但它是 clip 阈值语义正确的前提：范数必须在全 DP 域归约，否则每个 rank 拿局部范数裁剪，有效阈值会被抬高 $\sqrt{d}$ 倍量级（2.4 练习可推）。
 
@@ -182,7 +182,7 @@ optimizer 侧，`DistributedOptimizer` 声明了 fully-reshardable 格式集合�
 | 主题 | 结论 | 代码锚点 / 出处 |
 | --- | --- | --- |
 | rank 映射 | order 默认 `"tp-cp-ep-dp-pp"`，最左轴 stride 最小；式 (1)(2) | `parallel_state.py`：`RankGenerator`、`generate_masked_orthogonal_rank_groups` |
-| 进程组树 | dense 网格 $W = t c d p$ 与 expert 网格 $W = t_e e p d_e$ 双 generator；EP×CP 互斥断言；DP 分 dp 与 dp-cp 两组；embedding group = PP 首末 stage（练习 1、2） | `initialize_model_parallel`、`default_embedding_ranks` |
+| 进程组树 | dense 网格 $W = t c d p$ 与 expert 网格 $W = t' e p d_e$ 双 generator（记号同 5.5，四个因子依次是 expert-TP、EP、PP、expert-DP 度数）；EP×CP 互斥断言；DP 分 dp 与 dp-cp 两组；embedding group = PP 首末 stage（练习 1、2） | `initialize_model_parallel`、`default_embedding_ranks` |
 | 调度入口 | 三分支：no-pipelining / 非交错 1F1B / 交错 1F1B（vp） | `schedules.py` `get_forward_backward_func` |
 | train step 通信 | DP 域两项：梯度 per-bucket RS + 参数 AG ≈ $2N$ 元素；PP 走 `P2PCommunicator` 复合算子；累加中段 `no_sync_func`（练习 3(c)） | `distributed_data_parallel.py`、`param_and_grad_buffer.py` |
 | 重计算 | `recompute_granularity × recompute_method × recompute_num_layers`；selective = selective recompute 论文 | `transformer_config.py`；arXiv:2205.05198；1.4 对照 |

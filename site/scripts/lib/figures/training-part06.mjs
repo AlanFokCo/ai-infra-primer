@@ -162,10 +162,10 @@ function colSplit() {
     body.push(`<rect x="${52 + c * 11}" y="${150 + r * 11}" width="9" height="9" rx="2" fill="#e7e3d8" stroke="#c6c0af" stroke-width="0.6"/>`);
   body.push(cap(52, 208, 's 行 × 8 列', { size: 8, color: 'var(--ink-faint)' }));
 
-  body.push(cap(200, 70, '权重 A [8×8] 按列切', { size: 9.5, color: 'var(--ink-soft)' }));
+  body.push(cap(200, 66, '权重 A [8×8] 按列切', { size: 9.5, color: 'var(--ink-soft)' }));
   for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++)
     body.push(`<rect x="${200 + c * 17}" y="${80 + r * 17}" width="15" height="15" rx="3" fill="url(#${UID}-${c < 4 ? 'w0' : 'w1'})" stroke="${c < 4 ? '#cbb98d' : '#9fb0c6'}" stroke-width="0.8"/>`);
-  body.push(`<path class="dia-edge dash" d="M 267 76 V 218"/>`);
+  body.push(`<path class="dia-edge dash" d="M 267 80 V 216"/>`);
   body.push(cap(233, 232, 'rank 0', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--ink-soft)' }));
   body.push(cap(301, 232, 'rank 1', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--ink-soft)' }));
   body.push(cap(233, 246, 'A_1 [8×4]', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
@@ -181,7 +181,10 @@ function colSplit() {
 
   body.push(edge([156, 151], [200, 147], { pulse: true, dur: 1.3, delay: 0, uid: UID, eid: 'xw', arrow: false }));
   body.push(arrowHead(200, 147, 1, 0));
-  body.push(edge([334, 130], [400, 104], { pulse: true, dur: 1.3, delay: 0.3, uid: UID, eid: 'w1', arrow: false }));
+  // rank 0 → Y_1：从暖色半块右缘顶端出发，绕过 rank 1 半块上方进 Y_1（不穿格、不压表头）
+  const w1Path = 'M 266 80 C 266 68, 330 66, 400 104';
+  body.push(`<path class="dia-edge" d="${w1Path}"/>`);
+  body.push(pathPulse(w1Path, { dur: 1.3, delay: 0.3 }));
   body.push(arrowHead(400, 104, 1, 0));
   body.push(edge([334, 164], [400, 176], { pulse: true, dur: 1.3, delay: 0.5, uid: UID, eid: 'w2', arrow: false }));
   body.push(arrowHead(400, 176, 1, 0));
@@ -446,10 +449,11 @@ function rankGrid() {
   }
   body.push(cap(X0 - 14, Y0 + 2 * (CWd + ROW_GAP) + 16, 'TP 组', { mono: true, size: 9, anchor: 'end', color: 'var(--seal-deep)' }));
 
-  // PP 组弧线（顶部，{0,4,8,12}）
+  // PP 组弧线（顶部，{0,4,8,12}）；左端左移 12px，避开 i_pp=0 表头（x160 起）
   const pts = [0, 1, 2, 3].map((g) => cellX(g, 0) + CWd / 2);
-  body.push(`<path class="sig-dashflow" d="M ${pts[0]} 88 C ${pts[0]} 50, ${pts[3]} 50, ${pts[3]} 88" fill="none" stroke="rgb(24 27 32 / 0.45)" stroke-width="1.4"/>`);
-  body.push(cap((pts[0] + pts[3]) / 2, 44, 'PP 组 {0,4,8,12}（stride 4，跨节点）', { mono: true, size: 9, anchor: 'middle', color: 'var(--ink-soft)' }));
+  const arcL = pts[0] - 12;
+  body.push(`<path class="sig-dashflow" d="M ${arcL} 88 C ${arcL} 50, ${pts[3]} 50, ${pts[3]} 88" fill="none" stroke="rgb(24 27 32 / 0.45)" stroke-width="1.4"/>`);
+  body.push(cap((arcL + pts[3]) / 2, 44, 'PP 组 {0,4,8,12}（stride 4，跨节点）', { mono: true, size: 9, anchor: 'middle', color: 'var(--ink-soft)' }));
 
   // DP 组竖直连线（g=0,t=0 上下两格）
   body.push(`<path class="sig-dashflow" d="M ${cellX(0, 0) + CWd / 2} ${Y0 + CWd} V ${Y0 + CWd + ROW_GAP}" fill="none" stroke="var(--seal)" stroke-width="1.6"/>`);

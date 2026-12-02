@@ -193,7 +193,7 @@ $$
 
 MLP 支路是同样的结构： `linear_fc1` 输出 $[s, b, h_{ff} / t]$（GLU 时 gate/up 交错），逐元素激活本地算， `linear_fc2` 输出 $[s, b, h]$ 部分和再过 g。两个支路之间、以及层与层之间，残差流始终保持 $[s, b, h]$ 全量——通信只发生在「回到全量」的两个点上，这正是 5.1「通信只发生在回到全量的位置」的代码形状。
 
-把接线图写成可跑的教学实现（教学用，非优化实现；单进程模拟 $t$ 个 rank，通信用求和模拟；逐行与式 (3)(4) 对应。注意梯度方向在单进程模拟里由 autograd 自动正确——「求和」就是 g 的前向、其反向自动是广播，f 的恒等前向、其反向自动累加各分片对 $x$ 的梯度，这两个性质在多进程实现里才需要 §2 的手写 Function）：
+把接线图写成可跑的教学实现：教学用，非优化实现；单进程模拟 $t$ 个 rank，通信用求和模拟，逐行与式 (3)(4) 对应。梯度方向在单进程模拟里由 autograd 自动正确——「求和」就是 g 的前向、其反向自动是广播；f 的恒等前向、其反向自动累加各分片对 $x$ 的梯度。这两个性质在多进程实现里才需要 §2 的手写 Function。
 
 ```python
 import torch
@@ -224,7 +224,7 @@ assert torch.allclose(torch.cat([w.grad for w in W2s], 0), g2_ref, atol=1e-12)
 
 与官方实现的差异有两条。第一，官方版每个分片是独立 rank 上的独立张量，通信是真集合通信，反向要手写（§2）。第二，教学版在同一进程内用 `sum` 模拟 g，autograd 自动给出正确的梯度语义——数学上自动正确，不需要手写通信算子。对拍通过说明 5.1 的公式与 §2 的手写 backward 算的是同一件事；练习 4 把它推广到多进程。
 
-GQA 分支（attention.py 构造期）：`num_query_groups >= t` 时 K/V 按组整除（每 rank `num_query_groups / t` 组 QKV 行块）；`num_query_groups < t` 时走复制分支——每 rank 持有 1 个 KV 组加 `num_heads / num_query_groups` 个 Q head，KV 权重在组内复制。KV head 数小于 TP 度数的复制代价（权重与激活不除 $t$）推导归 5.1，这里是它的实现形态。
+GQA 分支（attention.py 构造期）：`num_query_groups >= t` 时 K/V 按组整除（每 rank `num_query_groups / t` 组 QKV 行块）；`num_query_groups < t` 时走复制分支——每 rank 持有 1 个 KV 组加 `num_heads / num_query_groups` 个 Q head，KV 权重在组内复制。KV head 数小于 TP 度数的复制代价（权重与激活不除 $t$）推导见 5.1，这里是它的实现形态。
 
 ## 7. 并行下权重初始化的一致性
 
