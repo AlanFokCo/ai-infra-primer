@@ -25,7 +25,7 @@
 
 **本章统一参数**：字节计算的基准层取单个线性层权重 $W \in \mathbb{R}^{4096 \times 4096}$ （16,777,216 个参数，bf16 = 32 MiB），全章格式开销与压缩比复用；算法推导的数字实例用 $2 \times 2$ / $2 \times 3$ 小矩阵（教学 toy，随文声明）；质量（perplexity）实例引 GPTQ / AWQ / SmoothQuant / LLM.int8 论文自报的 OPT / BLOOM / GLM 数字（换模型的原因：论文实验在这些模型族上，PPL 只能引原文，不在字节基准模型上）；§7 的 FP8/FP4 部署对照换 V3 / V4.1-Flash 参数（原因：格式披露只存在于这两者的 config / doc）。
 
-**符号约定**： $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ = 权重矩阵， $X \in \mathbb{R}^{d_{\mathrm{in}} \times n}$ = 校准激活（ $n$ = 校准 token 数），层输出 $Y = WX$ ； $q$ = 量化位宽、 $g$ = 量化组大小（元素数）、 $k$ = 块内元素数（按 OCP 规范记号，本章局部，与 MoE top-k 的 $k$ 无关）； $\Delta$ = 量化步长； $\alpha$ = 缩放指数 / 迁移强度（**本章局部记号，按 AWQ / SmoothQuant 原文，与 4.4 投机解码接受率 $\alpha$ 无关**）；bytes 一律文字「字节」或 $\mathrm{bytes}$ ，不占字母（ $b$ 专归 KV block size，2.1）。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。
+**符号约定**： $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ = 权重矩阵， $X \in \mathbb{R}^{d_{\mathrm{in}} \times n}$ = 校准激活（ $n$ = 校准 token 数），层输出 $Y = WX$ ； $q$ = 量化位宽、 $g$ = 量化组大小（元素数）、 $k$ = 块内元素数（按 OCP 规范记号，本章局部，与 MoE top-k 的 $k$ 无关）； $\Delta$ = 量化步长； $\alpha$ = 缩放指数 / 迁移强度（**本章局部记号，按 AWQ / SmoothQuant 原文，与 4.4 投机解码接受率 $\alpha$ 无关**）；字节数写「字节」或 $\mathrm{bytes}$ ；字母 $b$ 表示 KV block size（2.1），不作字节数用。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。
 
 ## 2. 量化格式：粒度、scale 与每元素字节
 
@@ -167,7 +167,7 @@ GPTQ 块更新（B=128，Fig 2 重绘）
 
 repo README 的三个开关（[Frantar et al., 2022](../references.md)，[A]，IST-DASLab/gptq）：`--act-order` 按激活幅度降序量化列（即按 $H_{jj} = 2\sum_i X_{j,i}^2$ 降序，先量化激活能量大的通道）；`--static-groups` 预先定死 group 网格，使 act-order 无需推理侧改动（否则列重排会拖慢推理）；`--true-sequential` 在单个 Transformer block 内也顺序量化。act-order 对 outlier 模型收益显著：OPT-66B 4 bit Wiki2 PPL 9.55 → 9.34、3 bit 14.16 → 9.95；LLaMA-7B 7.15 → 6.09（act-order + true-sequential）。机制：大激活通道对输出误差贡献大（式 (6) 的 $H_{jj}$ ），先量化它们时其余列尚未量化、可供补偿；留到末尾则补偿空间枯竭。GPTQ 量化 OPT-175B / BLOOM-176B 约 4 GPU 小时（单 A100-80GB），校准集仅 128 × 2048 token 的 C4 片段、不见任务数据（zero-shot）。
 
-> **说明**：GPTQ 与 AWQ 的取舍是「重建 vs 泛化」——GPTQ 在校准集上最小化层重建误差，AWQ 原文指出这可能过拟合校准集、且对 LLaMA-7B / OPT-66B 需要 reorder 技巧才 work；AWQ 只测逐通道激活平均幅度、对校准集依赖极小。两者不是谁取代谁，是校准数据敏感度与硬件友好度的不同权衡。
+> **说明**：GPTQ 与 AWQ 的取舍是「重建 vs 泛化」——GPTQ 在校准集上最小化层重建误差，AWQ 原文指出这可能过拟合校准集、且对 LLaMA-7B / OPT-66B 需要 reorder 技巧才管用；AWQ 只测逐通道激活平均幅度、对校准集依赖极小。两者不是谁取代谁，是校准数据敏感度与硬件友好度的不同权衡。
 
 ## 4. AWQ：激活感知逐通道缩放
 

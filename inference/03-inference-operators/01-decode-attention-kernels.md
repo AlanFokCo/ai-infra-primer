@@ -18,9 +18,9 @@ decode 时的张量形状：q 为 [B, H_q, 1, d_head]，K/V cache 为 [B, H_kv, 
 | V3 MLA | H_q = 128、d_latent = 512、d_rope = 64、61 层 | H800 SXM5（deep-dive doc 原文：3.35 TB/s、throttled 峰值约 865 TFlops）——§5 专用，换平台的原因：FlashMLA deep-dive 的原始 benchmark 设置 | [DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]；[DeepSeek-AI, FlashMLA](../references.md)，教学参照 |
 | V4.1-Flash | index_topk = 512、index_n_heads = 32、index_head_dim = 128、40 层 | §7 专用；KV 精度用 bf16 教学反事实，生产格式随文注 | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]（hf-mirror 传输核实，2026-11-23） |
 
-符号约定：B = batch 内请求数，T = KV 长度，b = block size（token 数，2.1），κ = 每 token 每层 KV 字节数（1.2），H_q = query head 数（本章声明），S = split 数；bytes 不占字母，一律文字「字节」或 $\mathrm{bytes}$ 。跨维度翻译按本书符号约定 §4.3：models 的 d（hidden）译 $d_{\mathrm{model}}$ 、b（每元素字节数）译「字节」（与 1.2 一致）。
+符号约定：B = batch 内请求数，T = KV 长度，b = block size（token 数，2.1），κ = 每 token 每层 KV 字节数（1.2），H_q = query head 数（本章局部记号），S = split 数；字节数写「字节」或 $\mathrm{bytes}$ ，字母 b 表示 KV block size（2.1），不作字节数用。跨维度翻译按本书符号约定 §4.3：models 的 d（hidden）译 $d_{\mathrm{model}}$ 、b（每元素字节数）译「字节」（与 1.2 一致）。
 
-内容分工（本书 §2 的三层划分）：本章讲算法、tiling 策略、IO 与算力计算、引擎调用接口；warp 内寄存器分配、tensor core 指令形状、SASS 调度归 gpu 1.3 / 2.3 / 6.3（纯文字指引，不展开）；引擎模块完整代码细节在 5.3 / 6.x / 7.3；模型侧数学归 models。下文 FA3 的 warp specialization 与 FlashMLA 的 seesaw 都是**调度策略级**描述，不属指令级内容。本章依次回答六个问题：§2 split-KV 正确性与开销、§3 FA2/FA3 策略、§4 FlashInfer 格式与接口（含 cascade 正确性）、§5 FlashMLA 吸收形几何、§6 paged kernel 接口、§7 DSA 选择链。
+本章讲到算法、tiling 策略、IO 与算力计算、引擎调用接口这一层；想往指令级实现、引擎完整代码或模型侧数学继续走的读者，章末有跳转表。下文 FA3 的 warp specialization 与 FlashMLA 的 seesaw 都按**调度策略**讲，不进指令级。本章依次回答六个问题：§2 split-KV 正确性与开销、§3 FA2/FA3 策略、§4 FlashInfer 格式与接口（含 cascade 正确性）、§5 FlashMLA 吸收形几何、§6 paged kernel 接口、§7 DSA 选择链。
 
 ## 2. split-KV：把 KV 维变成并行维（FlashDecoding）
 
@@ -87,7 +87,7 @@ $$
 M_{\mathrm{red}} \approx 2 S H_q (4 d_{\mathrm{head}} + 4), \qquad \eta = \frac{M_{\mathrm{red}}}{T \kappa} \qquad (4)
 $$
 
-**符号**：M_red = 归约额外 HBM 流量，单位字节（S 段 partial 写 + 读，最终输出写为高阶小量略去）；系数 4 = fp32 每元素字节数（字节量已编码在系数里，式尾不再乘 bytes 因子）；括号内 +4 = 每 head 一个 fp32 LSE 标量；η = 额外流量占 KV 读的比例；κ 见 1.2 式 (3)。代入本章基准参数（S = 14、H_q = 32、d_head = 128、T = 131072、κ = 4096 字节）：M_red ≈ 2 × 14 × 32 × 516 = 451.5 KiB，KV 读 Tκ = 512 MiB，η ≈ 0.086%。FLOPs 侧同理：归约约 S·H_q·d_head 量级，attention 本体 4T·H_q·d_head（1.2 式 (2) 的算法），占比 S/(4T) ≈ 0.003%。结论：归约是小头，并行度收益是主项——但收益能兑现多少，取决于 attention 在步时里的份额。
+**符号**：M_red = 归约额外 HBM 流量，单位字节（S 段 partial 写 + 读，最终输出写为高阶小量略去）；系数 4 = fp32 每元素字节数（字节数已含在系数里，不用再乘一个字节因子）；括号内 +4 = 每 head 一个 fp32 LSE 标量；η = 额外流量占 KV 读的比例；κ 见 1.2 式 (3)。代入本章基准参数（S = 14、H_q = 32、d_head = 128、T = 131072、κ = 4096 字节）：M_red ≈ 2 × 14 × 32 × 516 = 451.5 KiB，KV 读 Tκ = 512 MiB，η ≈ 0.086%。FLOPs 侧同理：归约约 S·H_q·d_head 量级，attention 本体 4T·H_q·d_head（1.2 式 (2) 的算法），占比 S/(4T) ≈ 0.003%。结论：归约是小头，并行度收益是主项——但收益能兑现多少，取决于 attention 在步时里的份额。
 
 收益的两级读数（博客原文 + 本章基准参数）。博客实测：CodeLlama-34B、batch 1、序列 512→64k，attention 本身至多比 FlashAttention 快 50×，e2e decode 至多快 8×；32k 以内 attention 时间近乎恒定（GPU 被铺满，序列变长只是每段变长）。e2e 远小于 attention 加速比是 Amdahl 折扣：decode 步时还有权重 GEMV（1.2 式 (4)）。用本章基准参数算这个折扣：8B、B = 1、T = 131072 时 attention KV 读每层 512 MiB，按 H100 3.35 TB/s 折合 160 μs/层、32 层合 5.13 ms；权重读 16.1 GB 折合 4.81 ms——即使 attention 降到零，e2e 上界也只有 (5.13 + 4.81)/4.81 ≈ 2.1×。博客的 8× 是 34B 模型长窗口设置（attention 份额更高），两个数不矛盾，差别全在 attention 占步时的比例。可用版本：FlashAttention ≥ 2.2、xFormers ≥ 0.0.22（博客原文）。
 
@@ -245,7 +245,7 @@ $$
 
 **符号**：分子 = score + 加权和 FLOPs（2 H_q s_q T (d_k + d_v)）；分母 = KV 读字节（bf16、K/V 同源只读一遍，2 T d_k；略去 q 与输出读写，doc 近似，T ≫ H_q s_q）；I_MLA 单位 FLOP/byte。推导一步：FLOPs 与字节各按定义写出、T 对消即得。
 
-代入 V3（H_q = 128、s_q = 1）：128 × 1088/576 = 241.8 FLOP/byte。doc 取 (d_k + d_v)/d_k ≈ 2 近似，阈值 H_q s_q ≥ 128（= 865/3.35/2 ≈ 129 的取整，H800 throttled 峰值 865 TFlops、带宽 3.35 TB/s），判 compute-bound；精确读数 241.8 是 throttled ridge 258.2 的 94%——更精确的说法是 compute-bound 边缘，kernel 按 compute-bound 设计（doc 原文）。
+代入 V3（H_q = 128、s_q = 1）：128 × 1088/576 = 241.8 FLOP/byte。doc 取 (d_k + d_v)/d_k ≈ 2 近似，阈值 H_q s_q ≥ 128（= 865/3.35/2 ≈ 129 的取整，H800 throttled 峰值 865 TFlops、带宽 3.35 TB/s），判 compute-bound；精确读数 241.8 是 throttled ridge 258.2 的 94%（ridge 就是 roofline 拐点：峰值算力 ÷ 带宽，即 3.3 §1 的 R；这里按 H800 throttled 峰值算，865 ÷ 3.35 ≈ 258.2 FLOP/byte）——更精确的说法是 compute-bound 边缘，kernel 按 compute-bound 设计（doc 原文）。
 
 doc 的部署前提：DeepSeek decode 实例不用 TP（deep-dive 引官方 inference system overview），H_q = 128 全量在单卡；若 TP 切 head，则 H_q 降、强度同降（TP 计算归 8.1）。对照 8B GQA decode attention：I = H_q / H_kv = 32/8 = 4（FLOPs 4T H_q d_head ÷ 字节 4T H_kv d_head），memory-bound。
 
@@ -334,7 +334,7 @@ candidate blocks（DeepInfer `deepinfer/model_executor/layers/tilelang_ops/candi
 
 > **坑**：把 block-max 预选当无条件无损。触发条件：预选名额不足（无强制名额时 K_b < K；强制当前块时 K_b ≤ K）且 top-K token 分散；现象：真实高分 token 不在候选块内，第二级 TopK 只能在候选里选次优——输出静默退化，不报错；规避：核对 K_b ≥ K + 1（含强制块的精确条件，分数互异前提），或显式接受近似选择并评估召回（models 4.2 §8）；分数同分时精确性还依赖 tie-breaking。
 
-读取量计算（V4.1 反事实全层 full attention、bf16 教学假设；实际混合几何在 7.2——本节只对比主路与 indexer 两个读取量，不展开层分布）：
+读取量计算（V4.1 反事实全层 full attention、bf16 教学假设；实际混合几何在 7.2，本节只对比主路与 indexer 两个读取量）：
 
 $$
 M_{\mathrm{main}} = K \kappa L, \qquad M_{\mathrm{idx}} = T d_I \cdot \mathrm{bytes}_I \cdot L \qquad (10)
@@ -402,4 +402,4 @@ sparse MLA 接口（FlashMLA README，2026-11-23 核实；Hopper kernel 内部�
 - [Yuan et al., 2025](../references.md)：NSA，arXiv:2502.11089，[B] 无官方 repo（key: nsa）——块级稀疏背景对照
 - [OCP MX](../references.md)：MX Specification v1.0，[C] 官方格式规范（key: ocp-mx）——MXFP4 每元素 0.5 + 1/32 字节
 - [DeepSeek-AI, DeepGEMM](../references.md)：教学参照（key: deepgemm）——indexer MQA logits kernel（代码细节在 3.3）
-- 跨维度指引（纯文字）：models 4.1 §5（online softmax 式 (15)(16)、tiling、IO 式 (17)）、§4.3-4.4（absorption 式 (11)-(14)）；models 4.2 §6（DSA indexer）/ §8（召回风险）；models 2.4（前缀不可变命题）；inference 1.2（κ 式 (3)、decode 计算式 (2)(4)）、1.4（batch invariance）、2.1（块表式 (3)）、2.2（prefix caching）、2.3 / 3.2（KV 量化与格式计算）、3.3（DeepGEMM）、3.4（融合 / CUDA Graph / batch-invariant kernels）、4.4 / 4.5（投机解码）、5.3（vLLM attention 完整代码）、7.2（V4.1 混合几何）、7.3（FlashMLA 当前 main 与 SASS 差距）、8.x（跨实例 partial attention 合并）；warp / tensor core / SASS 指令级归 gpu 6.3 / 6.4
+- 跨维度指引：models 4.1 §5（online softmax 式 (15)(16)、tiling、IO 式 (17)）、§4.3-4.4（absorption 式 (11)-(14)）；models 4.2 §6（DSA indexer）/ §8（召回风险）；models 2.4（前缀不可变命题）；inference 1.2（κ 式 (3)、decode 计算式 (2)(4)）、1.4（batch invariance）、2.1（块表式 (3)）、2.2（prefix caching）、2.3 / 3.2（KV 量化与格式计算）、3.3（DeepGEMM）、3.4（融合 / CUDA Graph / batch-invariant kernels）、4.4 / 4.5（投机解码）、5.3（vLLM attention 完整代码）、7.2（V4.1 混合几何）、7.3（FlashMLA 当前 main 与 SASS 差距）、8.x（跨实例 partial attention 合并）；warp / tensor core / SASS 指令级归 gpu 6.3 / 6.4

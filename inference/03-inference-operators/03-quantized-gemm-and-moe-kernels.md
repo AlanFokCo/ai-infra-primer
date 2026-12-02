@@ -4,7 +4,7 @@
 
 ## 1. 三个问题与本章统一参数
 
-3.2 把权重压到了 4 bit，字节数变成 bf16 的四分之一——但「字节少」不等于「时间短」：dequant（反量化，低比特权重还原为浮点，精确定义见 §2）要多花指令、batch 一大瓶颈就换边、MoE 把 GEMM（general matrix multiply，通用矩阵乘）切得又窄又碎。本章回答算子层怎么把字节节省兑现成时间节省，算清三个数：量化 GEMM 的带宽节省及其成立条件（§2–3）、grouped GEMM 的 padding 浪费（§4）、EP（expert parallelism，专家并行）扩张的收益拐点（§5），再看通信与采样算子的接口（§6–7）。内容分工（本书 §2 的三层划分）：本章讲算法、tiling（tile 划分）/ 分裂策略、IO 与算力计算、引擎调用接口；warp / tensor core / SASS 指令级实现归 gpu 5.2 / 6.2，RDMA / NVLink 硬件与拓扑归 gpu 7.1 / 9.1 / 10.1，均纯文字指引不展开。
+3.2 把权重压到了 4 bit，字节数变成 bf16 的四分之一——但「字节少」不等于「时间短」：dequant（反量化，低比特权重还原为浮点，精确定义见 §2）要多花指令、batch 一大瓶颈就换边、MoE 把 GEMM（general matrix multiply，通用矩阵乘）切得又窄又碎。本章回答算子层怎么把字节节省兑现成时间节省，算清三个数：量化 GEMM 的带宽节省及其成立条件（§2–3）、grouped GEMM 的 padding 浪费（§4）、EP（expert parallelism，专家并行）扩张的收益拐点（§5），再看通信与采样算子的接口（§6–7）。本章讲到算法、tiling（tile 划分）/ 分裂策略、IO 与算力计算、引擎调用接口这一层；指令级实现与通信硬件的去处见章末跳转表。
 
 本章统一参数（按 1.2 三组配置，例题复用，换平台随文说明）：
 
@@ -14,7 +14,7 @@
 | V3 MoE | DeepSeek-V3： $E$ = 256 routed + 1 shared、 $k$ = 8、 $d_{\mathrm{model}}$ = 7168、expert 中间维 2048、 $L_{\mathrm{moe}}$ = 58、单 expert 参数量 $W_{\mathrm{exp}} \approx 44.0$ M | 权重 fp8；带宽换算继续用 H100（教学假设，按 1.2 §6） | [DeepSeek-AI, 2024](../references.md)，[A]；1.2 §5–6 计算 |
 | V4.1-Flash | 40 层、 $d_{\mathrm{model}}$ = 5120、 $E$ = 384 routed + 1 shared、 $k$ = 6、expert 中间维 2304、词表 $V$ = 129280 | config 声明 fp8 权重（block [32,32]、scale ue8m0）/ expert fp4；SM100 处引 B200（FP4 dense 9000 TFLOPS、BF16 2250、HBM 7.7 TB/s） | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]（hf-mirror 传输核实，2026-11-23）；[NVIDIA datasheet](../references.md)，[C] |
 
-符号约定（本书符号约定 §4.3）： $B$ = batch——§2–3 指本次 GEMM 的行数（decode 时 = batch 内序列数），§4 起 MoE 计算指**全局 batch**（DP（data parallelism，数据并行）组合计，按 1.2 §5 设置）； $E$ = routed expert 总数、 $k$ = top-k、 $e$ = EP 度（大小写严格区分）； $R$ = ridge point = 峰值算力 ÷ 带宽；bytes 不占字母，一律文字「字节」或 $\mathrm{bytes}$ 。本章局部记号： $g$ = 量化 group size（每组权重的个数）、 $M_j$ = expert $j$ 收到的 token 数、 $M_{\mathrm{blk}}$ = GEMM M 轴 tile 行数（与 KV block size $b$ 无关，2.1 定义）、 $C$ = masked layout 每 expert 容量、 $V$ = 词表大小。 $d_{\mathrm{ff}}$ 为 FFN 中间维（记号接 models 1.2）。
+符号约定（本书符号约定 §4.3）： $B$ = batch——§2–3 指本次 GEMM 的行数（decode 时 = batch 内序列数），§4 起 MoE 计算指**全局 batch**（DP（data parallelism，数据并行）组合计，按 1.2 §5 设置）； $E$ = routed expert 总数、 $k$ = top-k、 $e$ = EP 度（E 与 e 大小写不同、是两个量）； $R$ = ridge point = 峰值算力 ÷ 带宽；字节数写「字节」或 $\mathrm{bytes}$ ，字母 b 表示 KV block size（2.1），不作字节数用。本章局部记号： $g$ = 量化 group size（每组权重的个数）、 $M_j$ = expert $j$ 收到的 token 数、 $M_{\mathrm{blk}}$ = GEMM M 轴 tile 行数（与 KV block size $b$ 无关，2.1 定义）、 $C$ = masked layout 每 expert 容量、 $V$ = 词表大小。 $d_{\mathrm{ff}}$ 为 FFN 中间维（记号接 models 1.2）。
 
 ## 2. W4A16 GEMM：把 dequant 融进 mainloop
 
@@ -182,9 +182,7 @@ DeepSelect（[DeepSeek-AI, DeepSelect](../references.md)，教学参照 + 官方
 | EP 跨域 | RDMA 网络 | decode 小消息 | DeepEP low-latency 语义（V1 锚 v1.2.1 / V2.5 EPBuffer） | §6 |
 | 采样 top-k | CUDA / Ascend | fp32、vocab ~128K | DeepSelect + fused penalties | §7 |
 
-内容分工：本章讲算法、tiling / 分裂策略、IO 与算力计算、引擎接口；指令级实现归 gpu 5.2 / 6.2，通信硬件归 gpu 7.1 / 8.4 / 9.1 / 10.1；量化算法与格式计算归 3.2，decode attention 算子族归 3.1，融合、图捕获与 batch-invariant kernel 归 3.4；EPLB 与 Wide-EP 生产形态归 7.4，serving 并行组合归 8.1。V4.1-Flash 模型侧形式化在 models 维度展开，本章只引 config 字段做 serving 计算。
-
-想继续深入的读者按下表跳转：
+V4.1-Flash 的模型侧形式化在 models 维度展开，本章只引 config 字段做 serving 计算。想继续深入的读者按下表跳转：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

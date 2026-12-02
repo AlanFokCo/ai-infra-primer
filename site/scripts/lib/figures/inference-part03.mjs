@@ -200,7 +200,7 @@ function faGenerations() {
   const gens = [
     ['neutral', 'FA1', 'batch × head × query 块', '同步两趟循环', 25, 40, '理论峰值 25–40%'],
     ['warm', 'FA2', '减 non-matmul · seq 维跨 block', 'warp 间 partitioning', 50, 73, 'A100 50–73% · 225 TFLOPs/s'],
-    ['cool', 'FA3', 'warp-specialization 异步重叠', 'ping-pong 交错 · FP8 block quant', 75, 75, 'H100 FP16 740 TFLOPs/s（75%）'],
+    ['cool', 'FA3', 'warp-specialization 异步重叠', 'ping-pong 交错 · FP8 块量化', 75, 75, 'H100 FP16 740 TFLOPs/s（75%）'],
   ];
   gens.forEach(([g, name, l1, l2, lo, hi, rep], i) => {
     const y = 48 + i * 78;
@@ -376,7 +376,7 @@ function gptqCompensation() {
   body.push(`<path class="sig-dashflow" d="${comp}" fill="none" stroke="var(--seal)" stroke-width="1.6"/>`);
   body.push(pathPulse(comp, { dur: 1.2, delay: 0.9 }));
   body.push(arrowHead(c2x, ay + 44, 1, 0));
-  body.push(cap(c2x + 8, ay + 48, '+δ₂ = 0.05 → 0.29', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(c2x + 16, ay + 48, '+δ₂ = 0.05 → 0.29', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
   body.push(edge([c2x, ay + 40], [q1x + 6, ay + 8], { pulse: true, dur: 1.4, delay: 1.5, uid: UID, eid: 'q2' }));
   body.push(arrowHead(q1x + 6, ay + 8, 0, -1));
   body.push(cap(252, ay + 74, '再量化落 0.5', { size: 9.5, anchor: 'middle' }));
@@ -537,7 +537,7 @@ function qualityCliff() {
     body.push(bar(200, y, Math.max(3, v * 3.6), 18, f, 0.15 + i * 0.2, lab, 200 + Math.max(3, v * 3.6) + 8, { color: i === 3 ? 'var(--seal-deep)' : undefined }));
   });
   body.push(cap(200, 200, '3bit RTN → PPL 上千（超出比例尺，箭头示意）', { size: 9.5, color: 'var(--seal-deep)' }));
-  body.push(`<path class="dia-edge strong" d="M 200 210 H 640"/>`);
+  body.push(`<path class="dia-edge strong" d="M 200 210 H 653"/>`);
   body.push(arrowHead(660, 210, 1, 0));
   body.push(callout(36, 232, 648, '收益数字都是「特定模型 × 位宽 × 粒度 × 任务」的论文自报结果：GPTQ 4bit 追平 full 是条件论断，不是普适定理'));
   body.push(cap(36, 274, '评估两层：perplexity（严格）与 task benchmark（zero-shot）要分别报；校准集分布偏移也会改变质量（「无损」隐含校准与部署同分布）', { size: 9.5 }));
@@ -593,31 +593,31 @@ function groupedGemmLayouts() {
   const M = [32, 17, 128, 5], pad = [96, 111, 0, 123];
   const segX = (i) => 52 + i * 152;
   const rowPx = 148 / 128;
-  body.push(zone({ x: 36, y: 44, w: 648, h: 122, label: 'contiguous（训练 fwd / prefill：CPU 知道每个 M_j）—— token 按 expert 排序拼接，每段对齐 M_blk' }));
+  body.push(zone({ x: 36, y: 44, w: 648, h: 126, label: 'contiguous（训练 fwd / prefill：CPU 知道每个 M_j）—— token 按 expert 排序拼接，每段对齐 M_blk' }));
   M.forEach((m, i) => {
     const x = segX(i), vw = m * rowPx;
-    body.push(bar(x, 82, vw, 26, 'var(--ink)', i * 0.25, null));
-    if (pad[i] > 0) body.push(`<rect x="${x + vw + 1}" y="82" width="${pad[i] * rowPx - 1}" height="26" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
-    body.push(cap(x + 74, 76, `expert ${i}`, { size: 9, anchor: 'middle' }));
-    body.push(cap(x + 74, 124, `M=${m} + pad ${pad[i]}`, { mono: true, size: 8.5, anchor: 'middle' }));
+    body.push(bar(x, 86, vw, 26, 'var(--ink)', i * 0.25, null));
+    if (pad[i] > 0) body.push(`<rect x="${x + vw + 1}" y="86" width="${pad[i] * rowPx - 1}" height="26" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+    body.push(cap(x + 74, 80, `expert ${i}`, { size: 9, anchor: 'middle' }));
+    body.push(cap(x + 74, 128, `M=${m} + pad ${pad[i]}`, { mono: true, size: 8.5, anchor: 'middle' }));
   });
   [0, 128, 256, 384, 512].forEach((off, i) => {
-    body.push(cap(52 + i * 152 - (i === 4 ? 4 : 0), 148, String(off), { mono: true, size: 8.5, anchor: i === 0 ? 'start' : i === 4 ? 'end' : 'middle' }));
+    body.push(cap(52 + i * 152 - (i === 4 ? 4 : 0), 152, String(off), { mono: true, size: 8.5, anchor: i === 0 ? 'start' : i === 4 ? 'end' : 'middle' }));
   });
-  body.push(cap(360, 162, 'offsets = [0,128,256,384,512] · 形状 [512, K] 随路由变 → 动态 shape', { size: 8.5, anchor: 'middle' }));
-  body.push(zone({ x: 36, y: 182, w: 648, h: 124, label: 'masked（decode + CUDA Graph：CPU 不知道 M_j）—— 静态容量 buffer + GPU 侧 mask' }));
+  body.push(cap(360, 166, 'offsets = [0,128,256,384,512] · 形状 [512, K] 随路由变 → 动态 shape', { size: 8.5, anchor: 'middle' }));
+  body.push(zone({ x: 36, y: 186, w: 648, h: 124, label: 'masked（decode + CUDA Graph：CPU 不知道 M_j）—— 静态容量 buffer + GPU 侧 mask' }));
   M.forEach((m, i) => {
     const x = segX(i), vw = m * rowPx;
-    body.push(`<rect x="${x}" y="222" width="148" height="26" rx="3" fill="var(--paper-raised)" stroke="#c6c0af" stroke-width="1.1"/>`);
-    body.push(bar(x, 222, vw, 26, 'var(--seal)', 0.8 + i * 0.25, null));
-    body.push(cap(x + 74, 216, '容量 C', { size: 8.5, anchor: 'middle' }));
-    body.push(cap(x + 74, 264, `有效 ${m}（mask）`, { mono: true, size: 8.5, anchor: 'middle' }));
+    body.push(`<rect x="${x}" y="226" width="148" height="26" rx="3" fill="var(--paper-raised)" stroke="#c6c0af" stroke-width="1.1"/>`);
+    body.push(bar(x, 226, vw, 26, 'var(--seal)', 0.8 + i * 0.25, null));
+    body.push(cap(x + 74, 220, '容量 C', { size: 8.5, anchor: 'middle' }));
+    body.push(cap(x + 74, 268, `有效 ${m}（mask）`, { mono: true, size: 8.5, anchor: 'middle' }));
   });
-  body.push(cap(52, 286, '形状 [4, C, K] 静态 · kernel 只算有效 block · buffer 形状不变 → 可被 CUDA Graph 捕获（典型输入 = DeepEP low-latency 输出）', { size: 9 }));
-  body.push(callout(36, 322, 648, 'padding（式 3）：w = 330/512 = 64.5% = 1 − 45.5/128；V3 decode μ=32 → w=75% 精确；prefill μ=512 → ≈11.0% —— decode 小 M 是重灾区'));
-  body.push(cap(36, 364, 'masked 不消除块粒度浪费（不足一 tile 仍按整块算），消除的是 CPU 同步与动态 shape；选型：prefill contiguous · decode+CG masked', { size: 9.5 }));
-  body.push(cap(36, 382, '容量代价（式 4）：4×1024×7168×1 = 29.4 MB/层/rank，是有效数据 0.92 MB 的 32× —— 绝对值小，块粒度计算浪费才是主成本', { size: 9.5, color: 'var(--ink-faint)' }));
-  return scene(720, 396, body, { label: 'grouped GEMM 两种布局：contiguous 按 expert 拼接每段补齐到 128 行、形状动态；masked 静态容量加 GPU 侧 mask 可图捕获；小 batch 下 padding 浪费高达 75%' }).svg();
+  body.push(cap(52, 290, '形状 [4, C, K] 静态 · kernel 只算有效 block · buffer 形状不变 → 可被 CUDA Graph 捕获（典型输入 = DeepEP low-latency 输出）', { size: 9 }));
+  body.push(callout(36, 326, 648, 'padding（式 3）：w = 330/512 = 64.5% = 1 − 45.5/128；V3 decode μ=32 → w=75% 精确；prefill μ=512 → ≈11.0% —— decode 小 M 是重灾区', { size: 9.5 }));
+  body.push(cap(36, 368, 'masked 不消除块粒度浪费（不足一 tile 仍按整块算），消除的是 CPU 同步与动态 shape；选型：prefill contiguous · decode+CG masked', { size: 9.5 }));
+  body.push(cap(36, 386, '容量代价（式 4）：4×1024×7168×1 = 29.4 MB/层/rank，是有效数据 0.92 MB 的 32× —— 绝对值小，块粒度计算浪费才是主成本', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 400, body, { label: 'grouped GEMM 两种布局：contiguous 按 expert 拼接每段补齐到 128 行、形状动态；masked 静态容量加 GPU 侧 mask 可图捕获；小 batch 下 padding 浪费高达 75%' }).svg();
 }
 
 /* ============================================================
@@ -686,12 +686,12 @@ function fp8TwoRegime() {
   body.push(cap(52, 56, 'B=16（memory-bound）· 条长比例 300px = 10 μs', { size: 9.5 }));
   body.push(bar(52, 64, 300, 15, '#c9c4b8', 0, 'bf16 33.6 MB · 10.0 μs', 360));
   body.push(bar(52, 85, 150, 15, 'var(--seal)', 0.25, 'FP8 16.8 MB · 5.01 μs（字节减半）', 210, { color: 'var(--seal-deep)' }));
-  body.push(cap(52, 122, 'B=512（compute-bound）· 同比例尺', { size: 9.5 }));
-  body.push(bar(52, 130, 300, 15, '#c9c4b8', 0, 'bf16 17.4 μs', 360));
-  body.push(bar(52, 151, 150, 15, 'var(--seal)', 0.5, 'FP8 8.68 μs（峰值 989.5→1979 TFLOPS 翻倍）', 210, { color: 'var(--seal-deep)' }));
-  body.push(card(UID, 'cool', 520, 64, 164, 64, '临界 batch 不变', 'B_max ≈ 295（对消）', { tsize: 12, ssize: 9 }));
-  body.push(cap(520, 140, '峰值翻倍、字节减半', { size: 9 }));
-  body.push(cap(520, 154, '在临界 batch 式里对消', { size: 9 }));
+  body.push(cap(52, 122, 'B=512（compute-bound）· 同一比例尺 300px = 10 μs', { size: 9.5 }));
+  body.push(bar(52, 130, 522, 15, '#c9c4b8', 0, 'bf16 17.4 μs', 313, { anchor: 'middle', color: 'var(--ink)', size: 9 }));
+  body.push(bar(52, 151, 260, 15, 'var(--seal)', 0.5, 'FP8 8.68 μs', 182, { anchor: 'middle', color: 'var(--paper-raised)', size: 9 }));
+  body.push(cap(320, 162, '峰值 989.5→1979 TFLOPS 翻倍', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(card(UID, 'cool', 520, 48, 164, 56, '临界 batch 不变', 'B_max ≈ 295（对消）', { tsize: 12, ssize: 9 }));
+  body.push(cap(520, 120, '峰值翻倍、字节减半，两效应对消', { size: 8.5 }));
   body.push(callout(36, 186, 648, 'FP8 的价值不是「更早进 compute-bound」，而是同 batch 下两个 regime 都快 2×；scale 开销 0.024% 可略，买的是精度'));
   body.push(cap(36, 228, 'DeepGEMM 细粒度 scaling：SM90 要求 FP32 SF（软件 rescale）；SM100 要求 packed UE8M0（4 个/int，纯指数、乘 scale = 指数加法）', { size: 9.5 }));
   body.push(cap(36, 246, 'V4.1 expert 换 MXFP4：0.53125 字节/元素、对 bf16 3.76×；B200 FP4 峰值 9000 = BF16 2250 的 4× → SM100 上复制成 4× 量级', { size: 9.5, color: 'var(--ink-faint)' }));
@@ -709,12 +709,12 @@ function deepepLatency() {
   body.push(cap(186, 126, '训练 / prefill：大消息带宽主导，两阶段把两段带宽都用满', { size: 9, anchor: 'middle' }));
   body.push(card(UID, 'cool', 380, 48, 304, 62, 'low-latency（decode）', '纯 RDMA 点对点 · hook 后台接收不占 SM', { tsize: 12.5, ssize: 9 }));
   body.push(cap(532, 126, 'decode：小消息延迟主导，两阶段多一跳延迟兑现不出带宽优势', { size: 9, anchor: 'middle' }));
-  body.push(cap(52, 160, '逐 peer 消息带宽时间（IB 50 GB/s）· 条长比例 300px = 1.1 μs', { size: 9.5 }));
+  body.push(cap(52, 160, '带宽时间：V3 每卡经 NVLink 900 GB/s ／ V4.1 逐 peer 经 IB 50 GB/s · 条长比例 300px = 1.1 μs', { size: 9 }));
   body.push(bar(52, 168, 278, 15, '#cbb98d', 0, 'V3 每卡 0.92 MB/层 → 1.02 μs（带宽主导）', 338));
   body.push(bar(52, 189, 167, 15, 'var(--seal)', 0.3, 'V4.1 逐 peer 30.7 KB → 0.61 μs ≈ RDMA 单跳延迟', 227, { color: 'var(--seal-deep)' }));
   body.push(callout(36, 224, 648, '量化省带宽不省延迟：FP8 dispatch 字节减半、延迟项不动；V2.5 统一 EPBuffer，do_cpu_sync 分训练/prefill（True）vs decode（False）'));
   body.push(cap(36, 266, 'EP dispatch/combine 占 SM（V2.5 Notes：zero-SM RDMA EP 不支持）；对照 2.4 GDR swap-in 零 SM —— 两者版本与范围不同，勿混读', { size: 9.5 }));
-  return scene(720, 280, body, { label: 'DeepEP normal 两阶段服务大消息、low-latency 纯 RDMA 服务 decode 小消息；V4.1 逐 peer 30.7KB 带宽时间 0.61 微秒与 RDMA 单跳延迟同量级故延迟主导' }).svg();
+  return scene(720, 280, body, { label: 'DeepEP normal 两阶段服务大消息、low-latency 纯 RDMA 服务 decode 小消息；V3 每卡 0.92MB 经 NVLink 900GB/s 带宽时间 1.02 微秒，V4.1 逐 peer 30.7KB 经 IB 50GB/s 为 0.61 微秒与 RDMA 单跳延迟同量级故延迟主导' }).svg();
 }
 
 /* ============================================================
@@ -724,7 +724,7 @@ function samplingPasses() {
   const UID = 'i3v';
   const body = [gradDefs(UID, PAL)];
   body.push(cap(36, 26, 'sampling：logits [B,V] 每遍 33.1 MB —— processor 链读几遍，融合就省几遍', { size: 12, color: 'var(--ink-soft)' }));
-  body.push(cap(52, 56, 'B=64 · V=129280 · FP32 · 单遍 9.88 μs（3.35 TB/s）· 条长比例 480px = 50 μs', { size: 9.5 }));
+  body.push(cap(52, 56, 'B=64 · V=129280 · FP32 · 单遍 9.88 μs（3.35 TB/s）· 5 遍为教学假设 · 条长比例 480px = 50 μs', { size: 9.5 }));
   body.push(bar(52, 64, 474, 16, '#c9c4b8', 0, '5 个 processor 各一遍 = 49.4 μs', 534));
   body.push(bar(52, 88, 95, 16, 'var(--seal)', 0.3, 'fused penalties 单遍 = 9.88 μs（省 39.5 μs/step）', 155, { color: 'var(--seal-deep)' }));
   body.push(card(UID, 'cool', 36, 124, 300, 56, '消费链（1.4）', 'penalty → top-k/top-p/min-p → softmax → 采样', { tsize: 12, ssize: 9 }));
@@ -781,7 +781,7 @@ function cudaGraphPiecewise() {
     body.push(cap(120 + i * 62, 112, `k${i + 1}`, { mono: true, size: 8, anchor: 'middle' }));
   }
   body.push(cap(478, 112, '⋯（间隙 = 提交）', { size: 8.5 }));
-  body.push(cap(560, 126, '步时 = τ_GPU + 330×t_launch', { mono: true, size: 8.5 }));
+  body.push(cap(540, 126, '步时 = τ_GPU + 330×t_launch', { mono: true, size: 8.5 }));
   body.push(zone({ x: 36, y: 148, w: 648, h: 84, label: 'CUDA Graph：DAG 一次录制（capture），整体重放（replay）' }));
   body.push(cap(52, 186, 'CPU', { mono: true, size: 9 }));
   body.push(`<rect x="92" y="174" width="150" height="16" rx="3" fill="var(--seal-wash)" stroke="var(--seal)" stroke-width="0.9"/>`);
@@ -793,7 +793,7 @@ function cudaGraphPiecewise() {
   }
   body.push(pathPulse('M 92 212 H 460', { dur: 1.8, delay: 0.3 }));
   body.push(cap(478, 216, '录好的 DAG 连续执行', { size: 8.5 }));
-  body.push(cap(560, 226, '省 ≈ 329×5 μs = 1.645 ms/step', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(540, 226, '省 ≈ 329×5 μs = 1.645 ms/step', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
   body.push(zone({ x: 36, y: 244, w: 648, h: 104, tone: 'seal', label: 'piecewise：在 attention 算子处切分（动态 shape 排除在图外）—— 逐层重复' }));
   body.push(card(UID, 'cool', 52, 276, 180, 44, 'norm+qkv+cast 子图', 'replay（静态 shape）', { tsize: 11, ssize: 8.5 }));
   body.push(card(UID, 'bad', 268, 276, 180, 44, 'attention（eager）', '读当前 T / block table', { tsize: 11, ssize: 8.5 }));
@@ -819,13 +819,16 @@ function nanoflowPipeline() {
   const lanes = ['compute 单元', 'memory 单元', 'network 单元'];
   body.push(zone({ x: 36, y: 44, w: 648, h: 106, label: '串行（eager 整批）：三类资源轮流忙、互相闲 —— 一批 12 ms' }));
   lanes.forEach((l, i) => body.push(cap(52, 82 + i * 26, l, { size: 9 })));
-  body.push(bar(140, 70, 264, 17, 'var(--ink)', 0, 'GEMM（整批）6 ms', 272, { mono: false, size: 8.5, color: 'var(--paper-raised)', anchor: 'middle' }));
-  body.push(`<rect x="404" y="70" width="264" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
-  body.push(bar(404, 96, 176, 17, '#cbb98d', 0.3, 'attn（整批）4 ms', 492, { mono: false, size: 8.5, anchor: 'middle' }));
-  body.push(`<rect x="140" y="96" width="264" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
-  body.push(`<rect x="580" y="96" width="88" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
-  body.push(bar(580, 122, 88, 17, 'var(--seal)', 0.6, 'comm 2 ms', 624, { mono: false, size: 8.5, color: 'var(--paper-raised)', anchor: 'middle' }));
-  body.push(`<rect x="140" y="122" width="440" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+  // 与流水区同一时间比例尺 22px = 1 ms：串行一批 12 ms = 264px
+  body.push(bar(140, 70, 132, 17, 'var(--ink)', 0, 'GEMM 6 ms', 206, { mono: false, size: 8.5, color: 'var(--paper-raised)', anchor: 'middle' }));
+  body.push(`<rect x="272" y="70" width="132" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+  body.push(bar(272, 96, 88, 17, '#cbb98d', 0.3, 'attn 4 ms', 316, { mono: false, size: 8.5, anchor: 'middle' }));
+  body.push(`<rect x="140" y="96" width="132" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+  body.push(`<rect x="360" y="96" width="44" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+  body.push(bar(360, 122, 44, 17, 'var(--seal)', 0.6, 'comm 2 ms', 412, { mono: false, size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(`<rect x="140" y="122" width="220" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
+  body.push(cap(420, 82, '时间比例尺 22px = 1 ms（两区同尺）', { size: 8.5 }));
+  body.push(cap(420, 110, '首批输出在 t=12 ms（C1 完成）', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(zone({ x: 36, y: 162, w: 648, h: 118, label: 'nano-batch 流水：G/A/C = 各 nano-batch 的 GEMM / attention / comm 段（按时间比例）' }));
   lanes.forEach((l, i) => body.push(cap(52, 200 + i * 26, l, { size: 9 })));
   const T = (t) => 140 + t * 22;
@@ -843,9 +846,9 @@ function nanoflowPipeline() {
   });
   body.push(`<rect x="140" y="240" width="220" height="17" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
   body.push(pathPulse(`M ${T(0)} 196 H ${T(18)}`, { dur: 2.4, delay: 0.5 }));
-  body.push(cap(140, 272, '填充 6 ms', { size: 8, anchor: 'middle' }));
-  body.push(cap(T(21), 272, '排空', { size: 8, anchor: 'middle' }));
-  body.push(cap(400, 272, '稳态：每 6 ms 产出一批（串行 12 ms）—— 3 批合计 24 ms vs 串行 36 ms', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(T(6), 272, '填充 12 ms', { size: 8, anchor: 'middle' }));
+  body.push(cap(330, 272, '稳态每 6 ms 出一批 · 3 批 24 ms（串行 36 ms）', { size: 8.5 }));
+  body.push(cap(T(21), 272, '排空 6 ms', { size: 8, anchor: 'middle' }));
   body.push(callout(36, 296, 648, 'F_max = (τ_c+τ_m+τ_n)/max ≤ 3（式 4）：本例 12/6 = 2×；资源越不均衡上界越低；干扰折扣使实测 1.91×、达 optimal 50–72%'));
   body.push(cap(36, 338, 'nano-batch 流水也是异步调度的算子层基础：SGLang overlap scheduler（6.2）与 DeepInfer 异步调度承此路线（doc L334）', { size: 9.5 }));
   return scene(720, 352, body, { label: 'NanoFlow 流水：串行时三类执行单元轮流忙共 12 毫秒，切成三个 nano-batch 后阶梯重叠，稳态每 6 毫秒产出一批，理想加速上界为三段和除以最长段' }).svg();
@@ -906,13 +909,14 @@ function tilelangDecouple() {
   const body = [gradDefs(UID, PAL)];
   body.push(cap(36, 26, 'TileLang：用户写数据流，编译器负责调度 —— 调度空间与数据流解耦的声明式 DSL', { size: 12, color: 'var(--ink-soft)' }));
   body.push(card(UID, 'warm', 36, 48, 300, 76, '数据流（用户写）', 'tile 在 DRAM ↔ SRAM 搬运', { tsize: 12.5, ssize: 9.5 }));
-  body.push(cap(186, 108, 'tile 上执行一串计算', { size: 9, anchor: 'middle' }));
+  body.push(cap(186, 116, 'tile 上执行一串计算', { size: 9, anchor: 'middle' }));
   body.push(card(UID, 'cool', 380, 48, 304, 76, '调度空间（编译器定）', 'thread binding · layout', { tsize: 12.5, ssize: 9.5 }));
-  body.push(cap(532, 108, 'tensorize · pipeline', { size: 9, anchor: 'middle' }));
+  body.push(cap(532, 116, 'tensorize · pipeline', { size: 9, anchor: 'middle' }));
   body.push(edge([336, 86], [380, 86], { pulse: true, dur: 1.4, delay: 0.3, uid: UID, eid: 'd' }));
   body.push(arrowHead(380, 86, 1, 0));
   body.push(cap(358, 76, '解耦', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(cap(36, 152, 'TileKernels 实证：数十个 TileLang 算子（MoE routing/cast/dequant、fused SwiGLU+quant、Engram gating、mHC、RoPE），多数接近硬件算力或带宽极限', { size: 9.5 }));
+  body.push(cap(36, 146, 'TileKernels 实证：数十个 TileLang 算子（MoE routing/cast/dequant、fused SwiGLU+quant、Engram gating、mHC、RoPE）', { size: 9.5 }));
+  body.push(cap(36, 162, '多数接近硬件算力或带宽极限，已用于内部训练与推理', { size: 9.5 }));
   body.push(callout(36, 176, 648, '手写 Marlin 八项技术每个 kernel 一遍代价太高；声明式路线让编译器复用调度优化，多硬件后端（NVIDIA + Ascend）运行时自动选择'));
   body.push(cap(36, 218, 'DeepInfer custom ops（tilelang_ops/）与 FlashMLA fused kernel 亦基于 TileLang；tile→thread/warp 映射与指令选择归 gpu 4.3 / 5.4', { size: 9.5, color: 'var(--ink-faint)' }));
   return scene(720, 232, body, { label: 'TileLang 把用户写的数据流（tile 搬运与计算）与编译器定的调度空间（thread binding layout tensorize pipeline）解耦，TileKernels 数十算子接近硬件极限' }).svg();
