@@ -14,9 +14,9 @@ TCP socket 发一条消息，内核要拷两次、上下文切换两次、走一
 
 延迟计算里的分量值（单次拷贝、上下文切换、协议栈、doorbell）都是**教学假设**，逐处标注。真正可靠的结论是结构——省掉了哪些项，而不是某一项恰好多少微秒。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**，§5 建连计算用）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s）。局部符号： $t_{\mathrm{copy}}$ = 单次内核拷贝时间、 $t_{\mathrm{ctx}}$ = 单次上下文切换、 $t_{\mathrm{stack}}$ = 协议栈处理、 $t_{\mathrm{db}}$ = 单次 doorbell 写（§2 命题 1）。 $N$ 专指参数量、 $B$ 专指 batch，本章不占用。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**，§5 建连计算用）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s）。局部符号： $t_{\mathrm{copy}}$ = 单次内核拷贝时间、 $t_{\mathrm{ctx}}$ = 单次上下文切换、 $t_{\mathrm{stack}}$ = 协议栈处理、 $t_{\mathrm{db}}$ = 单次 doorbell 写（§2 命题 1）。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分。
 
-> **说明**：本章只讲 verbs 机制层，代码只到机制片段级（rdma-core verbs.h 接口片段 + 教学骨架）。机间 fabric 工程（拓扑族 / SM / 路由 / 收敛比 / rail）见 10.1；GDR（NIC 直访 GPU HBM、peer memory、BAR1、带宽计算）见 9.2；拥塞控制（DCQCN / PFC / ECN）与传输可靠性见 9.3；NCCL NET transport 模块讲解见 8.4。数值按 7.2 的同一设定推导：本机无 NVIDIA GPU，是结构推导加教学假设分量，不是新跑的 benchmark。
+> **说明**：本章只讲 verbs 机制层，代码只到机制片段级（rdma-core verbs.h 接口片段 + 教学骨架）。机间 fabric 工程（拓扑族 / SM / 路由 / 收敛比 / rail）见 10.1；GDR（NIC 直访 GPU HBM、peer memory、BAR1、带宽计算）见 9.2；拥塞控制（DCQCN / PFC / ECN）与传输可靠性见 9.3；NCCL NET transport 模块讲解见 8.4。数值按 7.2 的同一设定推导，是结构推导加教学假设分量，不是新跑的 benchmark。
 
 ## 2. RDMA 三语义：绕过了哪三步
 
@@ -227,7 +227,7 @@ NIC 内部模块与 verbs 语义一一对应：
 | 包处理 | 封装/解封装、CRC | 线速封装 |
 | UAR/doorbell | 用户态提交入口（§3） | kernel bypass 的落点 |
 
-WR 提交后落成 WQE 由 DMA 引擎取走执行，完成写 CQE 进 CQ。NIC 线速 400G = 50 GB/s 与主机 PCIe Gen5 x16 = 64 GB/s 的关系（50 低于 64，NIC 线速限）是 9.2 命题 1 的带宽计算，本章只登记数值。NIC 往上接交换机、组 fabric——拓扑/rail/收敛比见 10.1，GDR（NIC 经 PCIe 直访 GPU HBM）见 9.2。
+WR 提交后落成 WQE 由 DMA 引擎取走执行，完成写 CQE 进 CQ。NIC 线速 400G = 50 GB/s 与主机 PCIe Gen5 x16 = 64 GB/s 的关系（50 低于 64，NIC 线速限）是 9.2 命题 1 的带宽计算，本章只给出数值。NIC 往上接交换机、组 fabric——拓扑/rail/收敛比见 10.1，GDR（NIC 经 PCIe 直访 GPU HBM）见 9.2。
 
 本章只讲 verbs 机制层，其余内容的去处见下表：
 

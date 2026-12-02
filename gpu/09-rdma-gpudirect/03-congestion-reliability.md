@@ -16,11 +16,11 @@ DCQCN 部署参数取论文披露值（CNP 间隔 50 μs、权重 timer 55 μs�
 
 符号声明（本书符号约定 §4.3）。全局符号： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s）。
 
-DCQCN 局部符号： $\mathrm{RC}$ / $\mathrm{RT}$ = 当前速率 / 目标速率（论文原名保留）； $w$ = 降速权重（**论文原符号 $\alpha$，本章译 $w$—— $\alpha$ 在本章专指消息延迟，译名注见 §4**）； $g$ = 权重增益； $\mathrm{RAI}$ = 加性增量； $F$ = fast recovery 迭代次数阈值（无量纲计数）； $T_{\mathrm{rec}}$ / $\mathrm{BC}$ = 恢复阶段 timer / byte counter 双触发计数（论文原符号 T/BC，无量纲计数，T 译下标避免裸 T）； $T_{\mathrm{CNP}}$ / $T_{w}$ = CNP 生成间隔 / 权重 timer（论文原符号 N/K，译 T 下标避免占用 $N$）。
+DCQCN 局部符号： $\mathrm{RC}$ / $\mathrm{RT}$ = 当前速率 / 目标速率（论文原名保留）； $w$ = 降速权重（**论文原符号 $\alpha$，本章译 $w$—— $\alpha$ 在本章专指消息延迟，译名注见 §4**）； $g$ = 权重增益； $\mathrm{RAI}$ = 加性增量； $F$ = fast recovery 迭代次数阈值（无量纲计数）； $T_{\mathrm{rec}}$ / $\mathrm{BC}$ = 恢复阶段 timer / byte counter 双触发计数（论文原符号 T/BC，无量纲计数，本章译作 T 下标）； $T_{\mathrm{CNP}}$ / $T_{w}$ = CNP 生成间隔 / 权重 timer（论文原符号 N/K，本章译作 T 下标，与参数量 $N$ 区分）。
 
-队列与注入局部符号： $A$ / $C$ = 端口聚合到达率 / 服务率； $Q$ / $Q_{\mathrm{th}}$ = 队列占用 / pause 阈值； $\mathrm{IPD}$ = 包间延迟。 $N$ 专指参数量、 $B$ 专指 batch，本章不占用；时间一律 T 下标。
+队列与注入局部符号： $A$ / $C$ = 端口聚合到达率 / 服务率； $Q$ / $Q_{\mathrm{th}}$ = 队列占用 / pause 阈值； $\mathrm{IPD}$ = 包间延迟。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；时间量均带 T 下标。
 
-> **说明**：本章讲拥塞控制与可靠性的硬件/协议机制，代码只到机制片段级（rdma-core QP 属性 + NCCL net_ib 超时锚）。fabric 拓扑与收敛比见 10.1，大规模 fabric 调优工程与拓扑感知集合见 10.2，a2a incast 的 transport 级展开见 10.3；GDR 带宽计算见 9.2，ring 消息量与 α-β 模型见 8.1/8.2（training 4.1 源），本章不再重复推导。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）。数值按 7.2 的同一设定推导：本机无 NVIDIA GPU，是 Python 独立重算加官方/论文披露值，不是新跑的 benchmark。
+> **说明**：本章讲拥塞控制与可靠性的硬件/协议机制，代码只到机制片段级（rdma-core QP 属性 + NCCL net_ib 超时锚）。fabric 拓扑与收敛比见 10.1，大规模 fabric 调优工程与拓扑感知集合见 10.2，a2a incast 的 transport 级展开见 10.3；GDR 带宽计算见 9.2，ring 消息量与 α-β 模型见 8.1/8.2（training 4.1 源），本章不再重复推导。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）。数值按 7.2 的同一设定推导，是 Python 独立重算加官方/论文披露值，不是新跑的 benchmark。
 
 ## 2. 无损网络为什么还需要拥塞控制
 
@@ -89,7 +89,7 @@ PFC pause 传播（拥塞点在 leaf 出口，逐跳反压）：
   victim flow：不经拥塞点、但与拥塞流共享上游端口/优先级的流，一并被停
 ```
 
-三个代价逐条登记（DCQCN 论文 §2.2 逐字，[Zhu et al., 2015](../references.md)，[B]）：
+三个代价逐条列出（DCQCN 论文 §2.2 逐字，[Zhu et al., 2015](../references.md)，[B]）：
 
 1. **head-of-line blocking**——pause 按优先级整类停，不区分流，同一优先级里不拥塞的流也被停（HoL）。
 2. **victim flow**——不经拥塞点的流因共享上游链路被牵连（论文 Fig 4）。
@@ -174,7 +174,7 @@ $$
 
 即与目标的差距每迭代减半（几何收敛）。**证明**（对 $k$ 归纳，基例 $k=0$、归纳步代入式 (5)）——完整证明留作练习 3。
 
-代入 $`\mathrm{RC}_{0} = 25`$、 $\mathrm{RT} = 50$： $k=5$ 时 $`\mathrm{RC}_{5} = 50 - 25/32 = 49.21875`$ GB/s，差距 0.78 GB/s（占 $\mathrm{RT}$ 的 1.56%）；要把差距压到 $\mathrm{RT}$ 的 1% 以内需 $k \ge 6$（ $25/64 = 0.39$ GB/s）。这解释了 $F=5$ 的整定含义：5 次折半已收回九成以上差距，再往上交给加性增死去探新增带宽。
+代入 $`\mathrm{RC}_{0} = 25`$、 $\mathrm{RT} = 50$： $k=5$ 时 $`\mathrm{RC}_{5} = 50 - 25/32 = 49.21875`$ GB/s，差距 0.78 GB/s（占 $\mathrm{RT}$ 的 1.56%）；要把差距压到 $\mathrm{RT}$ 的 1% 以内需 $k \ge 6$（ $25/64 = 0.39$ GB/s）。这解释了 $F=5$ 的整定含义：5 次折半已收回九成以上差距，再往上交给加性增去探新增带宽。
 
 additive increase 一步（**教学假设** $\mathrm{RAI} = 2$ GB/s）： $\mathrm{RT} = 50 + 2 = 52$， $\mathrm{RC} = (52 + 49.21875)/2 = 50.609$ GB/s——超过线速的部分被物理端口封顶（注入率不可能超过线速），实际回到 50。
 
@@ -236,7 +236,7 @@ NCCL 默认 `NCCL_IB_TIMEOUT` = 20（`src/transport/net_ib/connect.cc` L26，[NV
 
 对比本章设定：1 GB 消息正常传输 20 ms，一次超时等待 4.3 s 是它的 **215 倍**。**这就是无损网络对 RDMA 的意义**：丢包触发的不是「慢一点」，而是秒级尾延迟；PFC/credit 把丢包概率压下去，就是把这种尾延迟压下去。重传本身还注入重复流量、进一步加剧拥塞点负担——丢包 → 重传 → 更拥塞的正反馈，是「可靠性机制与拥塞控制必须协同」的又一层原因。
 
-**链路降级**（link degradation）。链路误码率升高或训练失败时，端口可降宽/降速运行（如 4 lane 降 1 lane、NDR 降 HDR）。带宽按 lane 几何重算：NDR 400G = 4 lane × 100 Gb/s/lane（9.1 §7 SKU 表）；降到 1 lane 即 100G = 12.5 GB/s， $\beta$ 涨 4 倍——一条降级链路混在 rail 里，就是 §7 的 straggler。降级检测靠错误计数器（CRC error / link down 事件），诊断流程见 11.3，本章只登记带宽后果。
+**链路降级**（link degradation）。链路误码率升高或训练失败时，端口可降宽/降速运行（如 4 lane 降 1 lane、NDR 降 HDR）。带宽按 lane 几何重算：NDR 400G = 4 lane × 100 Gb/s/lane（9.1 §7 SKU 表）；降到 1 lane 即 100G = 12.5 GB/s， $\beta$ 涨 4 倍——一条降级链路混在 rail 里，就是 §7 的 straggler。降级检测靠错误计数器（CRC error / link down 事件），诊断流程见 11.3，本章只给出带宽后果。
 
 > **坑**：把 RC 重传当「无感兜底」。触发条件：无损配置缺失（PFC 未配/优先级错配）或链路误码率高；现象：偶发秒级尾延迟（4.3 s 超时 × 重试），集合通信 max 语义下全局被拖慢。规避：先查无损配置与链路计数器（§8/11.3），再谈性能调优；超时参数（TIMEOUT/RETRY_CNT）是兜底不是常态路径。
 

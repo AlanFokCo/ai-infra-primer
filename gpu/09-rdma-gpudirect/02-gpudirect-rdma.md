@@ -14,9 +14,9 @@
 
 带宽计算取 **raw 峰值**：有效折扣两边同扣，比值结论不变（与 7.3 §1 同一设定）。对照设定是 ConnectX-8 800G（100 GB/s）加主机 PCIe Gen5/Gen6 两代——瓶颈判定须注明主机代际（§4）；多 NIC 聚合取 rail-optimized 每 GPU 一张 NIC（§5）。KV 容量对照引 inference 8.3 的 4.295 GB（32768-token），不再重复推导。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 NIC / PCIe / HBM / GDR / D2H / H2D / serial / pipe / pool 标各段与各设定。局部符号： $n_{\mathrm{NIC}}$ = 参与聚合的 NIC 数（§5）。 $N$ 专指参数量、 $B$ 专指 batch，本章不占用；inference 8.3 的 $\kappa/L/T$ 几何本章不引入，KV 容量以文字数值引用。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 NIC / PCIe / HBM / GDR / D2H / H2D / serial / pipe / pool 标各段与各设定。局部符号： $n_{\mathrm{NIC}}$ = 参与聚合的 NIC 数（§5）。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；inference 8.3 的 $\kappa/L/T$ 几何本章不展开，KV 容量以文字数值引用。
 
-> **说明**：inference 8.3 已讲过的 KV 传输语义（粒度/方向/时序三自由度、push/pull、layer-wise 暴露时间计算、egress/ingress 公式）本章只引用 + 指针，不再重复推导；本章增量是 **GDR 硬件路径**（NIC 直访 HBM、peer memory、带宽计算、BAR1）。代码只到机制片段级（nvidia-peermem/gdrcopy/NCCL net_ib 关键片段，DeepEP 全量讲解见 10.3）。数值按 7.2 的同一设定推导：本机无 NVIDIA GPU，是 Python 独立重算加官方披露值，不是新跑的 benchmark。
+> **说明**：inference 8.3 已讲过的 KV 传输语义（粒度/方向/时序三自由度、push/pull、layer-wise 暴露时间计算、egress/ingress 公式）本章只引用 + 指针，不再重复推导；本章增量是 **GDR 硬件路径**（NIC 直访 HBM、peer memory、带宽计算、BAR1）。代码只到机制片段级（nvidia-peermem/gdrcopy/NCCL net_ib 关键片段，DeepEP 全量讲解见 10.3）。数值按 7.2 的同一设定推导，是 Python 独立重算加官方披露值，不是新跑的 benchmark。
 
 ## 2. 从 KV 传输语义接到硬件问题
 
@@ -28,9 +28,9 @@ inference 8.3 留下的三条结论，本章直接引用：
 2. **GDR 的定位**——inference 8.3 §5 逐字「GDR（GPUDirect RDMA）... RDMA NIC 绕过 host memory 与 CPU 拷贝栈、直接读写 GPU HBM 的 PCIe 直连数据路径」，并给了三条拷贝路径对照（SM kernel 拷贝占 SM / CUDA copy engine 细粒度差 / GDR 不占 SM 且 NIC 饱和 PCIe）；Dynamo NIXL 的 KV 传输是 **VRAM→VRAM 直传**（prefill HBM → decode HBM 不经 host）。
 3. **多 NIC 池化**——Mooncake transfer engine 聚合带宽 $`\mathrm{BW}_{\mathrm{pool}} = \sum_j \mathrm{BW}_j`$（inference 8.3 式 (3)），4×400G = 200 GB/s。
 
-这三条是 serving 语义层的结论。本章的增量是把「GDR 直访 HBM」从一句定位展开成硬件机制与带宽计算：NIC 经什么路径直访（§3）、有效带宽取多少（§4）、多 NIC 怎么聚合（§5）、省掉 bounce 值多少（§6）、什么配置会挡掉它（§7）。inference 8.3 的暴露时间计算（命题 1）与 egress 恒等式（命题 2）属 serving 预算层，本章不再推导，只在 §6 引其 4.295 GB KV 数值做 BAR1 容量对照。
+这三条是 serving 语义层的结论。本章的增量是把「GDR 直访 HBM」从一句定位展开成硬件机制与带宽计算：NIC 经什么路径直访（§3）、有效带宽取多少（§4）、多 NIC 怎么聚合（§5）、省掉 bounce 值多少（§6）、什么配置会挡掉它（§7）。inference 8.3 的暴露时间计算（命题 1）与 egress 恒等式（命题 2）属 serving 预算层，本章不再推导，只在 §7 引其 4.295 GB KV 数值做 BAR1 容量对照。
 
-两层分工可以这样记：serving 侧问「传多久不亏」，本章答「硬件能传多快、瓶颈在哪」。两边经 4.295 GB KV 与 50 GB/s 线速这类共享数值对接，不重复推导。RDMA 协议与 QP 语义见 9.1，PCIe 拓扑与 NUMA 见 7.2，NVLink 域见 P7，交换机与 fabric 工程见 10.1，NCCL 实现见 8.4/10.2。
+两层分工可以这样记：serving 侧问「传多久不亏」，本章答「硬件能传多快、瓶颈在哪」。两边经 4.295 GB KV 与 50 GB/s 线速这类共享数值对接，不重复推导。RDMA 协议与 QP 语义见 9.1，PCIe 拓扑与 NUMA 见 7.2，NVLink 域见第 7 章，交换机与 fabric 工程见 10.1，NCCL 实现见 8.4/10.2。
 
 ## 3. GDR 硬件路径：NIC 直访 HBM 与 peer memory
 
@@ -138,7 +138,7 @@ $$
 
 两点合起来说明：min 不是经验拟合，是「串行路径取瓶颈 + NIC 内 cut-through 重叠」两个机制的结构性结论。
 
-> **说明**：本章数值按官方披露逐项重算核对（自查见 §9）；本机无 NVIDIA GPU，不是新跑的 benchmark。
+> **说明**：本章数值按官方披露逐项重算核对（自查见 §9），不是新跑的 benchmark。
 
 > **坑**：把单口 400G GDR 的瓶颈判成 PCIe。触发条件：见「GDR 走 PCIe」就以为 PCIe 是瓶颈；现象：误以为升 PCIe 代际能提 400G GDR 带宽。事实：50 低于 64，NIC 线速限，升 PCIe 不动瓶颈；只有 NIC 线速超 PCIe（800G + Gen5）升 PCIe 才有收益。规避：先按式 (1) 判瓶颈，再决定优化哪一段（§4 表）。
 
@@ -211,7 +211,7 @@ bounce 每侧 host buffer 写 $M$ + 读 $M$ = 2M，两侧合计 4M；GDR host DR
 
 ## 7. GDR 限制：PCIe 三道门与 BAR1 容量
 
-GDR 不是无条件成立：PCIe 拓扑三道门挡可行性，BAR1 孔径挡映射容量。三道门 7.3 §5 已讲，此处登记 GDR 侧的判定 + BAR1 增量。
+GDR 不是无条件成立：PCIe 拓扑三道门挡可行性，BAR1 孔径挡映射容量。三道门 7.3 §5 已讲，此处给出 GDR 侧的判定 + BAR1 增量。
 
 **PCIe 三道门**（GDR docs + CUDA PG §3.4.2.5 逐字）：
 
@@ -254,7 +254,7 @@ GDR 在集合通信与 EP 通信里怎么落地？NCCL 用 proxy 线程协调 GD
 
 **GDR 改变的是 proxy 的职责**：GDR 下 proxy 只做「提交描述符 + 轮询完成」的**控制面**，数据面 NIC 直读 GPU HBM（零拷贝）；非 GDR 下 proxy 还要做 D2H 搬运的**数据面**（host bounce）。
 
-GDR 可行性探测分两处：`net_ib/gdr.cc` L18 查 sysfs `/sys/kernel/mm/memory_peers/nv_mem/version`（即 nvidia-peermem 的 DRV_NAME，§3 互证）判模块是否加载；`paths.cc` `ncclTopoCheckGdr` L494 判 GPU-NIC 拓扑是否允许 GDR，`NCCL_NET_GDR_LEVEL` L542 控制启用阈值。NCCL docs 逐字：「By default, NCCL enables GPU Direct RDMA if the topology permits it」（`NCCL_IB_CUDA_SUPPORT`）；`NCCL_NET_GDR_READ` 控 send 侧 GDR read。gdrcopy 同步字（`GDRCOPY_SYNC_ENABLE` 默认 1，net.cc L338）让 proxy 把 RX tail 放 CUDA 内存、省一次 PCIe read flush（§3）。模块全量讲解见 8.4，本章只登记 GDR 怎么被协商与推进。
+GDR 可行性探测分两处：`net_ib/gdr.cc` L18 查 sysfs `/sys/kernel/mm/memory_peers/nv_mem/version`（即 nvidia-peermem 的 DRV_NAME，§3 互证）判模块是否加载；`paths.cc` `ncclTopoCheckGdr` L494 判 GPU-NIC 拓扑是否允许 GDR，`NCCL_NET_GDR_LEVEL` L542 控制启用阈值。NCCL docs 逐字：「By default, NCCL enables GPU Direct RDMA if the topology permits it」（`NCCL_IB_CUDA_SUPPORT`）；`NCCL_NET_GDR_READ` 控 send 侧 GDR read。gdrcopy 同步字（`GDRCOPY_SYNC_ENABLE` 默认 1，net.cc L338）让 proxy 把 RX tail 放 CUDA 内存、省一次 PCIe read flush（§3）。模块全量讲解见 8.4，本章只给出 GDR 怎么被协商与推进。
 
 **proxy 线程为什么不可省**。NIC 的 verbs 接口（ibv_post_send / ibv_poll_cq）是 host 侧用户态 API，操作的是 host 内存映射的队列与 UAR 寄存器；GPU kernel 代码跑在设备上，调不了这些 host API，所以必须有一个 CPU 线程替 GPU 向 NIC 提交请求。
 
