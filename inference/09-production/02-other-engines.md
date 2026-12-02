@@ -1,20 +1,20 @@
 # 9.2 其他推理引擎对照与选型（Other Inference Engines: Comparison and Selection）
 
-> vLLM / SGLang / DeepInfer 之外，TensorRT-LLM 与 LMDeploy 各自押注什么？给定模型、硬件、特性需求与团队栈，选型依据是什么？本章是短篇对照章：三主引擎只给一句定位与走读指针，PD 分离指向 8.4，正文核实两个引擎的当前形态并给出五引擎选型决策表 | 前置：P5（5.1–5.4 vLLM 走读）、P6（6.1–6.3 SGLang 走读）、P7（7.1–7.4 DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自走读章锚点
+> vLLM / SGLang / DeepInfer 之外，TensorRT-LLM 与 LMDeploy 各自押注什么？给定模型、硬件、特性需求与团队栈，选型依据是什么？本章是短篇对照章：三主引擎只给一句定位与走读指针，PD 分离指向 8.4，正文核实两个引擎的当前形态并给出五引擎选型决策表 | 前置：5.1–5.4（vLLM 走读）、6.1–6.3（SGLang 走读）、7.1–7.4（DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自走读章锚点
 
 ## 1. 对照框架：定位一层，选型一层
 
 五个引擎都能跑 LLM serving，为什么不能拿一张功能清单打勾就选型？因为功能清单抹掉了三类真实差异：硬件锁定（NVIDIA 专属还是双平台）、生态绑定（模型族 / 编排栈 / 社区插件）、开源完整度（引擎在不在 release、编排要不要自建）。本章把这三类差异对到具体证据上，再给决策表。
 
-**两层对照的安排**（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量走读在 P5 / P6 / P7，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
+**两层对照的安排**（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量走读在 5.1–5.4 / 6.1–6.3 / 7.1–7.4，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
 
 三主引擎定位（各一句，走读指针随后）：
 
 | 引擎 | 一句话定位 | 走读指针 |
 | --- | --- | --- |
-| vLLM | 通用生态最广的开源引擎：PagedAttention 分页 KV + continuous batching + connector 插件化 PD | P5（5.1 架构 / 5.2 调度与 KV / 5.3 分布式 / 5.4 特性） |
-| SGLang | 结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置 | P6（6.1 架构与 radix / 6.2 overlap scheduler / 6.3 分布式与 PD） |
-| DeepInfer | DeepSeek 模型族专用生产引擎开源版：SM100 + Ascend 950 双平台，编排层不在 release | P7（7.1 架构 / 7.2 DSpark / 7.3 kernel 栈 / 7.4 大规模 EP）；release 边界见 7.1 命题 1、8.4 §6 |
+| vLLM | 通用生态最广的开源引擎：PagedAttention 分页 KV + continuous batching + connector 插件化 PD | 5.1 架构 / 5.2 调度与 KV / 5.3 分布式 / 5.4 特性 |
+| SGLang | 结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置 | 6.1 架构与 radix / 6.2 overlap scheduler / 6.3 分布式与 PD |
+| DeepInfer | DeepSeek 模型族专用生产引擎开源版：SM100 + Ascend 950 双平台，编排层不在 release | 7.1 架构 / 7.2 DSpark / 7.3 kernel 栈 / 7.4 大规模 EP；release 边界见 7.1 命题 1、8.4 §6 |
 
 PD 分离选型一句：直传路线（vLLM connector / SGLang 内置 / TRT-LLM Python transceiver V2 + NIXL）与存储中转路线（DeepInfer 3FS）的成本形态差异、编排三型与六轴对照，全部归 8.4 §8 选型论断表，本章不重复。
 
@@ -102,9 +102,9 @@ $$
 
 | 场景（模型 × 硬件 × 特性 × 团队） | 选 | 论断依据 | 回指 |
 | --- | --- | --- | --- |
-| 通用开源模型 + 无专属硬件锁定 + 要社区插件 / 特性广度 + 团队栈未定 | vLLM | 通用生态最广：特性层（投机 / 结构化 / LoRA / offload）与 connector 插件化 PD | §1 表、P5（5.4 特性决策表） |
-| 结构化程序 / 多调用共享前缀（agent、few-shot fork）+ 前缀复用率敏感 | SGLang | RadixAttention + 前端语言协同设计；PD 引擎内置省一层编排 | §1 表、P6（6.1 / 2.2）、8.4 §3 |
-| DeepSeek 模型族（V3 / V4.1）+ SM100 或 Ascend 950 + 大规模 EP + 团队能自建编排 | DeepInfer | 模型族专用 kernel 栈 + 双平台；代价：编排层不在 release | §1 表、P7（7.3 / 7.4）、7.1 命题 1、8.4 §6 |
+| 通用开源模型 + 无专属硬件锁定 + 要社区插件 / 特性广度 + 团队栈未定 | vLLM | 通用生态最广：特性层（投机 / 结构化 / LoRA / offload）与 connector 插件化 PD | §1 表、5.4 特性决策表 |
+| 结构化程序 / 多调用共享前缀（agent、few-shot fork）+ 前缀复用率敏感 | SGLang | RadixAttention + 前端语言协同设计；PD 引擎内置省一层编排 | §1 表、6.1 / 2.2、8.4 §3 |
+| DeepSeek 模型族（V3 / V4.1）+ SM100 或 Ascend 950 + 大规模 EP + 团队能自建编排 | DeepInfer | 模型族专用 kernel 栈 + 双平台；代价：编排层不在 release | §1 表、7.3 / 7.4、7.1 命题 1、8.4 §6 |
 | NVIDIA 专属栈 + Dynamo / Triton 编排生态 + Blackwell 新代际首发 | TRT-LLM | PyTorch-native + 手写 kernel 混合；B200 / GB200 / B300 / GB300 / DGX Spark；勿按 legacy 编译路线文档 | §2、命题 1、8.4 §5 |
 | InternLM 生态 + W4A16 混合精度 + V100 级老卡或 Ascend（PyTorchEngine） | LMDeploy | TurboMind FasterTransformer lineage + AWQ INT4 + 论文级混合精度管线 | §3、式 (1) |
 | PD 分离生产选型（直传 vs 存储中转、编排三型） | 按 8.4 六轴表 | 此处不重复展开 | 8.4 §8 |
@@ -149,7 +149,7 @@ $$
 
 - [NVIDIA, TensorRT-LLM](../references.md)：key: tensorrt-llm，教学参照 + 官方实现（main a41224a3，2026-11-24 contents API 深核）——README L290「Architected on PyTorch」；docs/source/developer-guide/overview.md PyExecutor(Worker) 每 rank 循环（Scheduler / KVCacheManager / ModelEngine / Sampler）+ Overlap Scheduler 默认开 + CUDA Graph padding 至多 22%（repo 另有 docs/source/overview.md 产品页与 torch/arch_overview.md，同名易混，内容锚定 developer-guide 版）；tensorrt_llm/_torch/models/ native PyTorch 模型；legacy/architecture/workflow.md legacy TensorRT backend removed 逐字；docs/source/features/paged-attention-ifb-scheduler.md IFB 定义；supported-hardware.md Blackwell B200/GB200/B300/GB300/DGX Spark + Hopper/Ada/Ampere；disagg Python transceiver V2 + NIXL（见 8.4 §5）
 - [Zhang et al., 2025](../references.md)：LMDeploy Accelerates Mixed-Precision LLM Inference with TurboMind，arXiv:2508.15601，[A]（key: lmdeploy，EuroSys 2027，v2 2026-05-15；发表状态一手 = README L25 [2026/08] news）——双 hardware-aware 混合精度管线 + 四技术 + 16 LLM × 4 GPU + 至多 61% 降延迟（均值 30%）/ 156% 提吞吐（均值 58%）vs 现有混合精度框架；repo main 517cb6d7：docs/en/inference/turbomind.md（FasterTransformer lineage + persistent batch = continuous batching 逐字 + KV manager LRU recompute + cutlass FMHA INT8 KV）、docs/en/quantization/w4a16.md（AWQ/GPTQ INT4、lmdeploy lite auto_awq、V100/Turing/Ampere/Ada）、InternLM 生态与 MXFP4 / PyTorchEngine / DLSlime+Mooncake 披露
-- [Kwon et al., 2023](../references.md)：vLLM，arXiv:2309.06180，[A]（key: vllm-repo）——三主引擎定位锚点，模块走读归 P5（5.1–5.4），本章不重复展开
-- [Zheng et al., 2023](../references.md)：SGLang，arXiv:2312.07104，[A]（key: sglang-repo）——三主引擎定位锚点，模块走读归 P6（6.1–6.3），本章不重复展开
-- [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——DeepSeek 专用 + SM100/Ascend 950 双平台定位；release 边界（编排层不在）见 7.1 命题 1 与 8.4 §6；走读归 P7
+- [Kwon et al., 2023](../references.md)：vLLM，arXiv:2309.06180，[A]（key: vllm-repo）——三主引擎定位锚点，模块走读归 5.1–5.4，本章不重复展开
+- [Zheng et al., 2023](../references.md)：SGLang，arXiv:2312.07104，[A]（key: sglang-repo）——三主引擎定位锚点，模块走读归 6.1–6.3，本章不重复展开
+- [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——DeepSeek 专用 + SM100/Ascend 950 双平台定位；release 边界（编排层不在）见 7.1 命题 1 与 8.4 §6；走读归 7.1–7.4
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：key: deepinfer-doc，教学参照 + 官方披露——DeepInfer 生产形态（PD 配比 / 存储中转）归 8.4 §6 与 9.1，本章只定位引用

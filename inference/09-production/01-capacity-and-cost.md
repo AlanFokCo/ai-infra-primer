@@ -17,7 +17,7 @@
 
 SLO：TTFT 0.5 s、TPOT 30 ms（沿用 1.1 / 8.2 教学值）、attainment 目标 $\theta = 0.9$ （即 90%，按 DistServe 定义，1.1 式 (3)）。排队延迟预算 $q = 0.2$ s（计法：TTFT 0.5 s 扣除 prefill 计算与 KV 取回 / 传输暴露份额 0.3 s 的教学分配，保守覆盖最长 agent prefill 76.7 ms，§3）。decode 利用率余量 $\rho_D = 0.8$ （教学假设，沿用 8.2）。GPU 时价 $u_P = u_D = 2$ USD/GPU-hour（**教学假设，非市场报价、非官方披露**，只为把成本算到底；真实时价随云厂商 / 代际 / 租约变动）。
 
-**符号区分**：本章 $\lambda$ = 到达率（req/s），不是 training GAE 的 $\lambda$ 参数； $n_P / n_D$ = P / D 两池 GPU 数（实例数 = GPU 数 ÷ 每实例 GPU 数，本章教学实例取单 GPU）；bytes 不占数学字母，一律文字「字节」或 $\mathrm{bytes}$ ；并发用 $C$ ，本章不用字母 $B$ ；货币一律 USD。DeepInfer 生产数字（155T tokens/day、38 USD/GPU-hour、14.4 TB/GPU、64P+64D 等）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**，改用其他设定处一句话声明。
+**符号区分**：本章 $\lambda$ = 到达率（req/s），不是 training GAE 的 $\lambda$ 参数； $n_P / n_D$ = P / D 两池 GPU 数（实例数 = GPU 数 ÷ 每实例 GPU 数，本章教学实例取单 GPU）；并发记 $C$ 、带宽记 $\beta$ ，避免与字节记号混淆；字节数直接写文字「字节」或 $\mathrm{bytes}$ ；货币一律 USD。DeepInfer 生产数字（155T tokens/day、38 USD/GPU-hour、14.4 TB/GPU、64P+64D 等）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**，改用其他设定处一句话声明。
 
 ```text
 容量规划全链（章脊 λ=100 req/s，chatbot 80 / agent 20）

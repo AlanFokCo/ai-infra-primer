@@ -558,7 +558,7 @@ function hitSavings() {
 
 /* ============================================================
  * 9.2 §1（afterHeading）— 对照框架：三类真实差异 + 三主引擎定位（新增）
- * 硬件锁定 / 生态绑定 / 开源完整度；vLLM P5 / SGLang P6 / DeepInfer P7；PD → 8.4 §8
+ * 硬件锁定 / 生态绑定 / 开源完整度；vLLM 5.1–5.4 / SGLang 6.1–6.3 / DeepInfer 7.1–7.4；PD → 8.4 §8
  * ============================================================ */
 function engineFramework() {
   const UID = 'i9u';
@@ -579,9 +579,9 @@ function engineFramework() {
 
   body.push(zone({ x: 36, y: 140, w: 648, h: 150, label: '三主引擎定位（各一句，走读指针随后）' }));
   const rows = [
-    ['vLLM', '通用生态最广：PagedAttention 分页 KV + continuous batching + connector 插件化 PD', 'P5 · 5.1–5.4', 172, 'warm', '#cbb98d'],
-    ['SGLang', '结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置', 'P6 · 6.1–6.3', 214, 'cool', '#aebcd2'],
-    ['DeepInfer', 'DeepSeek 模型族专用生产引擎开源版：SM100 + Ascend 950 双平台，编排层不在 release', 'P7 · 7.1–7.4', 256, 'ok', '#a9bfa9'],
+    ['vLLM', '通用生态最广：PagedAttention 分页 KV + continuous batching + connector 插件化 PD', '5.1–5.4', 172, 'warm', '#cbb98d'],
+    ['SGLang', '结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置', '6.1–6.3', 214, 'cool', '#aebcd2'],
+    ['DeepInfer', 'DeepSeek 模型族专用生产引擎开源版：SM100 + Ascend 950 双平台，编排层不在 release', '7.1–7.4', 256, 'ok', '#a9bfa9'],
   ];
   rows.forEach(([name, desc, ptr, y, g, st], i) => {
     body.push(gradCard(UID, g, 52, y, 616, 36, st, 8));
@@ -595,7 +595,7 @@ function engineFramework() {
   body.push(cap(36, 312, 'PD 分离选型（直传 vs 存储中转 · 编排三型 · 六轴对照）→ 8.4 §8 选型论断表，此处不重复', { size: 9 }));
   body.push(cap(36, 330, '覆盖边界：llama.cpp / MLC-LLM 类端侧与 CPU 推理不覆盖；非 LLM serving 不覆盖；文本扩散 LLM 见 9.4 展望', { size: 9 }));
   body.push(sealCallout(342, '所有性能数字为官方披露或论文设定，不作跨引擎实测排名；「× vLLM」倍率是特定 workload 披露值，不是普适结论'));
-  return scene(720, 382, body, { label: '对照框架：硬件锁定、生态绑定、开源完整度三类真实差异对应三主引擎定位——vLLM 通用生态最广挂 P5，SGLang 结构化与前缀复用挂 P6，DeepInfer 模型族专用双平台挂 P7；PD 分离归八章四，性能数字皆披露值不作实测排名' }).svg();
+  return scene(720, 382, body, { label: '对照框架：硬件锁定、生态绑定、开源完整度三类真实差异对应三主引擎定位——vLLM 通用生态最广走读归 5.1–5.4，SGLang 结构化与前缀复用归 6.1–6.3，DeepInfer 模型族专用双平台归 7.1–7.4；PD 分离归八章四，性能数字皆披露值不作实测排名' }).svg();
 }
 
 /* ============================================================
@@ -763,9 +763,9 @@ function engineDecision() {
   body.push(cap(472, 44, '命中 → 选', { size: 8, weight: '650' }));
 
   const rows = [
-    ['c1', 'data', '通用开源模型 + 无专属硬件锁定', '要社区插件 / 特性广度 + 团队栈未定', 'cool', '#aebcd2', 'vLLM', 'PagedAttention + connector 插件化 PD · P5', 0.2],
-    ['c2', 'attn', '结构化程序 / 多调用共享前缀', 'agent、few-shot fork · 前缀复用率敏感', 'warm', '#cbb98d', 'SGLang', 'RadixAttention + 前端语言协同 · PD 内置 · P6', 0.5],
-    ['c3', 'cache', 'DeepSeek 族（V3 / V4.1）× SM100 / Ascend 950', '大规模 EP + 团队能自建编排', 'ok', '#a9bfa9', 'DeepInfer', '专用 kernel 栈双平台 · 编排不在 release · P7', 0.8],
+    ['c1', 'data', '通用开源模型 + 无专属硬件锁定', '要社区插件 / 特性广度 + 团队栈未定', 'cool', '#aebcd2', 'vLLM', 'PagedAttention + connector 插件化 PD · 5.1–5.4', 0.2],
+    ['c2', 'attn', '结构化程序 / 多调用共享前缀', 'agent、few-shot fork · 前缀复用率敏感', 'warm', '#cbb98d', 'SGLang', 'RadixAttention + 前端语言协同 · PD 内置 · 6.1–6.3', 0.5],
+    ['c3', 'cache', 'DeepSeek 族（V3 / V4.1）× SM100 / Ascend 950', '大规模 EP + 团队能自建编排', 'ok', '#a9bfa9', 'DeepInfer', '专用 kernel 栈双平台 · 编排不在 release · 7.1–7.4', 0.8],
     ['c4', 'proj', 'NVIDIA 专属栈 + Dynamo / Triton 编排', 'Blackwell 新代际首发（B200/GB200/B300/GB300）', 'step', '#9fb0c6', 'TRT-LLM', 'PyTorch-native + 手写 kernel 混合 · 勿按 legacy', 1.1],
     ['c5', 'norm', 'InternLM 生态 + W4A16 混合精度', 'V100 级老卡或 Ascend（PyTorchEngine）', 'warm', '#cbb98d', 'LMDeploy', 'TurboMind + AWQ INT4 + 混合精度管线', 1.4],
   ];
@@ -1203,9 +1203,9 @@ function mmLifecycle() {
   body.push(cap(346, 218, '3×3 邻域 channel-concat · 首层入维 9216', { size: 7 }));
   body.push(cap(196, 218, '布局 token 走 special_embeds（不走 ViT）', { size: 7 }));
 
-  const dc = mk('dc', 36, 240, 130, 52, 'attn', 'decode 循环', '与 1.1 结构相同 · 无多模态特例', 9.5, 5.8);
+  const dc = mk('dc', 36, 240, 130, 52, 'attn', 'decode 循环（首 token）', 'TTFT = queue+pre+VE+prefill', 9.5, 5.8);
   const dt = mk('dt', 196, 240, 120, 52, 'op', 'detokenize', null, 9.5);
-  const rt = mk('rt', 346, 240, 150, 52, 'data', '流式返回', 'TTFT = queue+pre+VE+prefill', 9.5, 6);
+  const rt = mk('rt', 346, 240, 150, 52, 'data', '流式返回', '与 1.1 结构相同 · 无多模态特例', 9.5, 6);
   body.push(edge(pf, dc, { nodes, portFrom: pf.bottom, portTo: dc.top, pulse: true, dur: 1, delay: 2.3, uid: UID, eid: 'c0' }));
   body.push(arrowHead(dc.top[0], dc.top[1], 0, 1));
   [[dc, dt, 2.6], [dt, rt, 2.9]].forEach(([a, b, dl], i) => {

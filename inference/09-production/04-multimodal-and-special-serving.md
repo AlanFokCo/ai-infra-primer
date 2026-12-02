@@ -41,11 +41,11 @@ $$
 
 **本章设定**：vision 侧一律取 V4.1-Flash vision_config [W]（§2 字段表），主例图 896×896；LLM 侧只引 $d_{\mathrm{model}}$ = 5120 / 40 层 [W] 做容量换算，不做模型侧推导（V4.1 形式化归 models 维度）；延迟、命中率与有效算力数值均为教学假设、随文声明，非生产实测；硬件逐卡参数表归 1.3。
 
-**符号区分**： $B$ = batch 内请求数； $T$ = 序列长（token 数）；bytes 一律文字； $\eta$ = encoder cache 命中率（按图像数加权，与 2.2 的 token 加权前缀命中率 $h$ 计法不同、符号不同，别混）。
+**符号区分**： $B$ = batch 内请求数； $T$ = 序列长（token 数）；字节数写文字「字节」； $\eta$ = encoder cache 命中率（按图像数加权，与 2.2 的 token 加权前缀命中率 $h$ 计法不同、符号不同，别混）。
 
 ## 2. image patch 计算：从像素到 LLM token
 
-896×896 的图，ViT 见 4096 个 patch（图像分块）、LLM 见 484 个图像 token——两个数各服从什么取整规则？先看 config 字段（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]，2026-11-24 hf-mirror 第五次重取 byte-identical）：
+896×896 的图，ViT 见 4096 个 patch（图像分块）、LLM 见 484 个图像 token——两个数各服从什么取整规则？先看 config 字段（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]，2026-11-24 hf-mirror 核实）：
 
 | vision_config 字段 | 值 | serving 含义 |
 | --- | --- | --- |
@@ -268,7 +268,7 @@ SGLang `dllm/algorithm/` 已有 DllmAlgorithm（base.py L30，step L83 / run L98
 
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：key: deepinfer-doc，教学参照 + 官方实现（官方披露，核实 2026-11-23，2026-11-24 byte-identical 再核）——L51 VE 单 GPU cheaper；L151 VE LB machine 随机 + fewest patches 尺寸直算；L344-348 SO 专用机异步编译三阶段逐字
 - [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——ve/multimodal_processor.py（MultimodalProcessor L29 / overwrite_prompt L105）、ve/processor/image_processor.py（downsampled_seqlens L81 / _layout_from_pixels L87 / expanded_image_token_len L76 / compute_image_layout L155 / safe_resize L131 / solve_resize_ratio L95 / estimate_num_tokens L308）、ve/prepare_tensor_input_vl.py（cache-hit 过滤 L99 / L125）、model_executor/models/vision_encoder/{vit.py（常量 L27-32 / Attention L90 causal=False L116 / SwiGLU L126 / VisionTransformer L168）, vl_aligner.py（L10 / _encode_images L47，docstring L57 / special_embeds L45）, mlp_projector.py（L10 / L16-17）}、npu_ops/vit_attn.py L16、structure_output/{compiler.py（XGrammarCompiler L14 / dispatch_and_compile L54 / compile_grammar L61 / kill switch L17-18 / CVE 警告 L23-29）, matcher.py（XGrammarMatcherFuture L261）}、utils.py get_idle_cpus L154、environ.py L175-178；main@a679bb86（2026-11-24 tarball byte-identical 复用）；VE-P-D 编排不在 release（8.4 §6）
-- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]（hf-mirror 传输核实，2026-11-24 第五次重取 byte-identical）——vision_config：patch_size 14 / downsample_ratio 3 / 32L / 1024h / 16 heads / 2816 inter / max_image_tokens 1024 / min_pixels 295936；LLM 侧 d_model 5120 / 40L；模型侧形式化归 models
+- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]（hf-mirror 传输，2026-11-24 核实）——vision_config：patch_size 14 / downsample_ratio 3 / 32L / 1024h / 16 heads / 2816 inter / max_image_tokens 1024 / min_pixels 295936；LLM 侧 d_model 5120 / 40L；模型侧形式化归 models
 - [Kwon et al., 2023](../references.md)：vLLM / PagedAttention，arXiv:2309.06180，[A]（key: vllm）——V1 架构与 encoder cache 设计背景
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——v1/core/encoder_cache_manager.py（EncoderCacheManager L18 / check_and_update_cache L111 / can_allocate L148 / allocate L211 / free_encoder_input L259 / reset L96 / compute_mm_encoder_budget L329 / EncoderDecoderCacheManager L392；行号无漂移）、v1/core/sched/scheduler.py _try_schedule_encoder_inputs L2111、model_executor/layers/pooler/（abstract.py Pooler L16 / seqwise/methods.py CLSPool L38 / LastPool L51 / MeanPool L61 / seqwise/poolers.py SequencePooler L44）、v1/pool/late_interaction.py（MaxSim）、AsyncLLM.encode；2026-11-24 contents API 核实（HEAD 6aeedab553dd）
 - [Zheng et al., 2023](../references.md)：SGLang / RadixAttention，arXiv:2312.07104，[A]（key: sglang）——srt 运行时与约束解码背景
