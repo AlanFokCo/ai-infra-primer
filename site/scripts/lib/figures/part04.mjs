@@ -223,7 +223,7 @@ function flashTiling() {
   body.push(chip(292, 142, 76, 30, 'V_j', { fill: 'url(#' + UID + '-kv)', stroke: '#cbb98d', size: 11.5 }));
   body.push(cap(292, 190, '外循环驻留本轮', { size: 9 }));
   body.push(chip(400, 104, 104, 38, 'Q_i', { fill: 'url(#' + UID + '-q)', stroke: '#c6c0af', size: 12 }));
-  body.push(cap(400, 158, '内循环逐块流入', { size: 9 }));
+  body.push(cap(510, 158, '内循环逐块流入', { size: 9 }));
   body.push(gradCard(UID, 's', 400, 176, 150, 46, '#cf9d92', 9));
   body.push(`<text class="dia-title dia-mono" x="475" y="196" text-anchor="middle" font-size="11.5">S_ij = Q_i K_jᵀ</text>`);
   body.push(`<text class="dia-sub" x="475" y="212" text-anchor="middle" font-size="9">片上算，不写 HBM</text>`);
@@ -246,7 +246,7 @@ function flashTiling() {
   body.push(arrowHead(292, 118, 1, 0));
   body.push(arrowHead(292, 156, 1, 0));
   body.push(arrowHead(400, 116, 1, 0));
-  body.push(cap(240, 106, '①', { mono: true, size: 12, color: 'var(--seal)' }));
+  body.push(cap(240, 110, '①', { mono: true, size: 12, color: 'var(--seal)' }));
   body.push(cap(240, 88, '②', { mono: true, size: 12, color: 'var(--seal)' }));
   body.push(edge([368, 119], [440, 176], { pulse: true, dur: 1.6, delay: 0.7, uid: UID, eid: 'ks' }));
   body.push(edge([452, 142], [470, 176], { pulse: true, dur: 1.6, delay: 0.6, uid: UID, eid: 'qs' }));
@@ -370,10 +370,17 @@ function nsaBranches() {
     sx += w;
   });
   body.push(cap(sx + 10, 389, '≈ 9.7K = 全量的 7.4%', { mono: true, size: 10, weight: '650', color: 'var(--seal-deep)' }));
-  body.push(cap(36, 412, '压缩 8192（t/16）+ 选择 1024（16×64）+ 滑窗 512；compression 项仍随 t 线性涨——NSA 对全局是稀释，不是删除', { size: 9.5, color: 'var(--ink-faint)' }));
-  body.push(cap(36, 430, 'selection 块长 64 对齐 tensor core tile；GQA 组内共享同一份块选择，选中块整块载入、一次 gather-matmul 服务全组', { size: 9.5, color: 'var(--ink-faint)' }));
-  body.push(cap(36, 448, '块分数 = 压缩支路真实 attention 权重的聚合（式 9）——选择器与主路共享梯度信号，这是 native 的第一层含义', { size: 9.5, color: 'var(--ink-faint)' }));
-  return scene(720, 464, body, { label: 'NSA 三分支：compression 块压缩、selection 用压缩支路权重选 top-16 块、sliding 最近 512，门控逐头合并；每 query key 位 9.7K 占全量 7.4% 的比例条' }).svg();
+  // 分段图例（色 → 支路）
+  body.push(`<rect x="36" y="402" width="12" height="12" rx="3" fill="#cbb98d"/>`);
+  body.push(cap(52, 412, 'compression 压缩', { size: 9 }));
+  body.push(`<rect x="180" y="402" width="12" height="12" rx="3" fill="#c4503f"/>`);
+  body.push(cap(196, 412, 'selection 选择', { size: 9 }));
+  body.push(`<rect x="320" y="402" width="12" height="12" rx="3" fill="#aebcd2"/>`);
+  body.push(cap(336, 412, 'sliding 滑窗', { size: 9 }));
+  body.push(cap(36, 430, '压缩 8192（t/16）+ 选择 1024（16×64）+ 滑窗 512；compression 项仍随 t 线性涨——NSA 对全局是稀释，不是删除', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 448, 'selection 块长 64 对齐 tensor core tile；GQA 组内共享同一份块选择，选中块整块载入、一次 gather-matmul 服务全组', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 466, '块分数 = 压缩支路真实 attention 权重的聚合（式 9）——选择器与主路共享梯度信号，这是 native 的第一层含义', { size: 9.5, color: 'var(--ink-faint)' }));
+  return scene(720, 482, body, { label: 'NSA 三分支：compression 块压缩、selection 用压缩支路权重选 top-16 块、sliding 最近 512，门控逐头合并；每 query key 位 9.7K 占全量 7.4% 的比例条' }).svg();
 }
 
 /* ============================================================
@@ -675,7 +682,7 @@ function streamBus() {
   body.push(edge([535, 138], [560, 100], { dash: true, uid: UID, eid: 'r3' }));
 
   // 下方：组件写入（只加不覆盖）
-  const wr = [{ x: 150, t: 'a₁', to: 200 }, { x: 250, t: 'f₁', to: 280 }, { x: 450, t: 'a_L, f_L', to: 510, w: 90 }];
+  const wr = [{ x: 150, t: 'a₁', to: 200 }, { x: 250, t: 'f₁', to: 230 }, { x: 450, t: 'a_L, f_L', to: 510, w: 90 }];
   wr.forEach((w) => {
     body.push(gradCard(UID, 'wr', w.x, 218, w.w ?? 60, 30, '#b6b6c4', 8));
     body.push(`<text class="dia-title dia-mono" x="${w.x + (w.w ?? 60) / 2}" y="238" text-anchor="middle" font-size="11">${w.t}</text>`);
@@ -831,6 +838,12 @@ function diffusionMask() {
     });
   });
 
+  // [M] 图例：朱砂 = 本步新掩，灰 = 既往已掩
+  body.push(`<rect x="36" y="266" width="12" height="12" rx="3" fill="var(--seal-wash)" stroke="var(--seal)" stroke-width="1"/>`);
+  body.push(cap(52, 276, '本步新掩', { size: 9 }));
+  body.push(`<rect x="116" y="266" width="12" height="12" rx="3" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
+  body.push(cap(132, 276, '既往已掩', { size: 9 }));
+
   // 前向腐蚀方向（左缘下行）/ 反向去掩码（右缘上行）
   body.push(`<line class="dia-edge sig-dashflow" x1="92" y1="58" x2="92" y2="242"/>`);
   body.push(`<polygon points="92,250 86.5,240 97.5,240" fill="var(--ink-soft)"/>`);
@@ -899,7 +912,7 @@ function ropeConflict() {
   body.push(cap(36, 28, '想只缓存压缩态 c_n，decode 时再展开——旋转矩阵卡在展开与压缩之间，且每个位置都不一样', { size: 12, color: 'var(--ink-soft)' }));
   body.push(sumBar(36, 44, 648, 's_{t,n} = ⟨R_t q_t, R_n W^UK c_n⟩ = ⟨q_t, R_{n−t} W^UK c_n⟩（式 4，第二步用 2.5 式 13 的内积不变性）', 26, 10));
 
-  // 链：q_t → R_{n−t} → W^UK → c_n（R 朱砂高亮 = 卡点）
+  // 节点按式 4 顺序：q_t · R_{n−t} · W^UK · c_n（R 朱砂高亮 = 卡点）；数据流见图内箭头
   const seq = [
     { x: 60, w: 100, g: 'q', stroke: '#c6c0af', t: 'q_t', s: '当前 query' },
     { x: 220, w: 130, g: 'rot', stroke: '#cf9d92', t: 'R_{n−t}', s: '逐位置不同 · 卡点' },
@@ -910,12 +923,15 @@ function ropeConflict() {
     body.push(gradCard(UID, n.g, n.x, 92, n.w, 52, n.stroke, 9));
     body.push(`<text class="dia-title dia-mono" x="${n.x + n.w / 2}" y="113" text-anchor="middle" font-size="12">${n.t}</text>`);
     body.push(`<text class="dia-sub" x="${n.x + n.w / 2}" y="132" text-anchor="middle" font-size="9"${i === 1 ? ' fill="var(--seal-deep)"' : ''}>${n.s}</text>`);
-    if (i > 0) {
-      body.push(edge([seq[i - 1].x + seq[i - 1].w, 118], [n.x, 118], { pulse: true, dur: 1.4, delay: i * 0.3, uid: UID, eid: `c${i}` }));
-      body.push(arrowHead(n.x, 118, 1, 0));
-    }
   });
-  body.push(cap(36, 166, '内积从右往左读：cache 里的 c_n 要先过 W^UK 展开、再过 R_{n−t} 旋转，才能和 q_t 打分', { size: 9.5, color: 'var(--ink-faint)' }));
+  // 数据流按真实计算方向：c_n → W^UK → R_{n−t}，q_t 作为内积第二操作数汇入 R（节点仍按式 4 顺序排）
+  body.push(edge([590, 118], [530, 118], { pulse: true, dur: 1.4, delay: 0.3, uid: UID, eid: 'c3' }));
+  body.push(arrowHead(530, 118, -1, 0));
+  body.push(edge([410, 118], [350, 118], { pulse: true, dur: 1.4, delay: 0.6, uid: UID, eid: 'c2' }));
+  body.push(arrowHead(350, 118, -1, 0));
+  body.push(edge([160, 118], [220, 118], { pulse: true, dur: 1.4, delay: 0.9, uid: UID, eid: 'c1' }));
+  body.push(arrowHead(220, 118, 1, 0));
+  body.push(cap(36, 166, '节点按式 4 顺序排，箭头是真实数据流：c_n 先经 W^UK 展开、再经 R_{n−t} 旋转，与 q_t 汇合做内积', { size: 9.5, color: 'var(--ink-faint)' }));
 
   const dead = [
     ['缓存展开并旋转后的 k_n', 'k_n = R_n W^UK c_n 是 H_kv·d_head 全尺寸——压缩白做'],
@@ -1362,7 +1378,7 @@ function recallBound() {
     body.push(`<rect class="${k < 40 ? 'dia-mx-hot sig-cell' : 'dia-mx-off'}" ${k < 40 ? `style="--i:${(0.2 + k * 0.02).toFixed(2)}"` : ''} x="${52 + c * 17}" y="${80 + r * 17}" width="14" height="14" rx="3"/>`);
   }
   body.push(cap(52, 158, 'd_k = 128 个独立方向 = 128 对联想预算（示意画 64 格）', { size: 9 }));
-  body.push(cap(52, 170, '第 10⁶ 步写入的内容与第 1 步竞争同一份状态', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 170, '朱砂 = 已被联想占用的方向；第 10⁶ 步与第 1 步竞争同一份状态', { size: 9, color: 'var(--seal-deep)' }));
 
   body.push(gradCard(UID, 'cache', 368, 46, 316, 130, '#aebcd2', 9));
   body.push(cap(384, 68, 'KV cache：数据库极端', { size: 11, weight: '650' }));
@@ -1451,7 +1467,7 @@ function designSpace() {
 
   // 层型二维网格
   body.push(gradCard(UID, 'grid', 36, 186, 648, 140, '#cbb98d', 9));
-  body.push(cap(52, 208, '层型选择：linear 侧四档 × full 侧三档——五家落点互不重合', { size: 10.5, weight: '650' }));
+  body.push(cap(52, 208, '层型选择：linear 侧四档 × full 侧三档——已落格四家互不重合', { size: 10.5, weight: '650' }));
   const lin = ['S6 / Mamba', 'RetNet 固定衰减', 'GDN 标量门', 'KDA 对角门'];
   const full = ['MHA', 'GQA', 'MLA'];
   lin.forEach((t, i) => body.push(cap(160, 245 + i * 22, t, { size: 9, anchor: 'end' })));
@@ -1463,15 +1479,17 @@ function designSpace() {
   body.push(cap(220 + 2 * 110, 245 + 3 * 22, 'Kimi Linear', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(`<rect class="dia-mx-hot" x="${170 + 1 * 110}" y="${232 + 2 * 22}" width="100" height="18" rx="3"/>`);
   body.push(cap(220 + 1 * 110, 245 + 2 * 22, 'Qwen3-Next', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(`<rect class="dia-mx-warm" x="170" y="232" width="100" height="18" rx="3"/>`);
-  body.push(cap(220, 245, 'Jamba / MiniMax', { size: 8.5, anchor: 'middle' }));
+  body.push(`<rect class="dia-mx-hot" x="${170 + 1 * 110}" y="232" width="100" height="18" rx="3"/>`);
+  body.push(cap(220 + 1 * 110, 245, 'Jamba', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(`<rect class="dia-mx-hot" x="${170 + 1 * 110}" y="${232 + 1 * 22}" width="100" height="18" rx="3"/>`);
+  body.push(cap(220 + 1 * 110, 245 + 1 * 22, 'MiniMax', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(500, 240, '填格子的依据应当来自 §7 的数字', { size: 9.5 }));
   body.push(cap(500, 258, '与 §8 前半的边界，而不是谱系惯性', { size: 9.5 }));
   body.push(cap(500, 282, '弱项任务族：精确复制与多 key 精确检索', { size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(500, 300, '强项：长上下文 PPL 与吞吐 / 内存', { size: 9.5 }));
 
   body.push(sealCallout(36, 342, 648, '强弱边界不是「hybrid 能不能检索」，而是「r 能推到多大」：7:1 把检索职责压到 10 层，跨模型检索质量的统一横评尚缺', 26, 9.5));
-  return scene(720, 382, body, { label: 'hybrid 设计空间三旋钮：比例 r、full 层位置、门控方式；linear 四档乘 full 三档的层型网格上五家落点互不重合，网格远未填满' }).svg();
+  return scene(720, 382, body, { label: 'hybrid 设计空间三旋钮：比例 r、full 层位置、门控方式；linear 四档乘 full 三档的层型网格上已落格四家互不重合（Kimi K3 未落格），网格远未填满' }).svg();
 }
 
 /* ============================================================
@@ -1731,17 +1749,18 @@ function stagedExt() {
   const body = [gradDefs(UID, [['st', '#f5efe2', '#ece1cb'], ['up', '#ecf0f6', '#dfe6ef'], ['ok', '#ecf2ec', '#dfe9df']])];
   body.push(cap(36, 28, '位置编码修好后，权重还要在目标长度上见过数据：分阶段抬窗 + 长文档上采样', { size: 12, color: 'var(--ink-soft)' }));
 
-  body.push(gradCard(UID, 'st', 36, 46, 648, 116, '#cbb98d', 9));
+  body.push(gradCard(UID, 'st', 36, 46, 648, 124, '#cbb98d', 9));
   body.push(cap(52, 68, 'staged extension：Llama-3.1 从 8K 出发，六个阶段扩到 128K（约 800B token 预算）', { size: 10.5, weight: '650' }));
-  const stages = ['8K', '16K', '32K', '64K', '96K', '128K'];
+  const stages = ['阶段1 · 8K', '阶段2', '阶段3', '阶段4', '阶段5', '阶段6 · 128K'];
   stages.forEach((t, i) => {
     const x = 60 + i * 104;
     body.push(gradCard(UID, 'st', x, 82, 84, 36, '#cbb98d', 8));
-    body.push(`<text class="dia-title dia-mono" x="${x + 42}" y="105" text-anchor="middle" font-size="11">${t}</text>`);
+    body.push(`<text class="dia-title dia-mono" x="${x + 42}" y="105" text-anchor="middle" font-size="10">${t}</text>`);
     if (i > 0) body.push(edge([x - 20, 100], [x, 100], { pulse: true, dur: 1.2, delay: i * 0.3, uid: UID, eid: `s${i}` }));
   });
-  body.push(cap(52, 138, '每阶段三步：抬窗（配 §2 缩放）→ 在长文档上采样后的混合数据上续训 → 双校验（长程 needle + 短上下文回归）', { size: 9.5 }));
-  body.push(cap(52, 154, 'DeepSeek-V3：两阶段扩窗，YaRN 落点 4096×40 = 163840，扩窗训练占 119K H800 GPU-hours', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 130, '中间阶段窗长几何递增（示意，公比 q）；端点 8K / 128K 按论文', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 146, '每阶段三步：抬窗（配 §2 缩放）→ 在长文档上采样后的混合数据上续训 → 双校验（长程 needle + 短上下文回归）', { size: 9.5 }));
+  body.push(cap(52, 162, 'DeepSeek-V3：两阶段扩窗，YaRN 落点 4096×40 = 163840，扩窗训练占 119K H800 GPU-hours', { size: 9, color: 'var(--ink-faint)' }));
 
   body.push(gradCard(UID, 'up', 36, 180, 316, 96, '#aebcd2', 9));
   body.push(cap(52, 202, '长文档上采样', { size: 11, weight: '650' }));
@@ -1750,8 +1769,8 @@ function stagedExt() {
   body.push(cap(52, 258, '做法：按长度桶重加权，提高长文档采样份额', { size: 9.5 }));
   body.push(gradCard(UID, 'ok', 368, 180, 316, 96, '#a9bfa9', 9));
   body.push(cap(384, 202, '阶段化买的是什么', { size: 11, weight: '650' }));
-  body.push(cap(384, 222, '不是 FLOPs 节省：等 token 量下开销同阶（末阶段主导）', { size: 9.5 }));
-  body.push(cap(384, 240, '是「逐段可校验」：每阶段末确认当前窗已吸收，', { size: 9.5 }));
+  body.push(cap(384, 222, '等 token 量下两者同阶，但阶段化更省（末阶段主导）', { size: 9.5 }));
+  body.push(cap(384, 240, '真正买的是「逐段可校验」：每阶段末确认当前窗已吸收，', { size: 9.5 }));
   body.push(cap(384, 258, '失败回退的成本只有一个阶段', { size: 9.5 }));
 
   body.push(sealCallout(36, 294, 648, '上采样同时改变领域分布（长文档集中在书籍 / 代码 / 长报告）——配方要在长程信号密度与领域漂移之间权衡，精确配比属未公开细节', 26, 9.5));
@@ -1890,7 +1909,7 @@ function modDepth() {
   // token × layer 网格：选中过 block，其余直通
   body.push(gradCard(UID, 'panel', 36, 88, 648, 176, '#cbb98d', 9));
   body.push(cap(52, 110, '每层一台标量 router r_i^l = wᵀx_i^l，静态容量取序列长的固定分数（如 1/8）', { size: 10 }));
-  const sel = [[0, 3], [1, 4], [0, 5], [2, 6]];
+  const sel = [[3], [4], [5], [2]];
   for (let l = 0; l < 4; l++) {
     body.push(cap(96, 140 + l * 30, `层 ${l + 1}`, { size: 9.5, anchor: 'end' }));
     for (let t = 0; t < 8; t++) {
@@ -1929,7 +1948,7 @@ function diffAttn() {
     body.push(cap(m.x + 14, 110, m.t, { size: 10, weight: '650' }));
     for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
       const signal = i === j;
-      const noise = (i + j) % 2 === 0;
+      const noise = (i + j) % 2 === 0 && i !== j;
       let cls = 'dia-mx-off';
       if (m.kind === 'both' && (signal || noise)) cls = signal ? 'dia-mx-hot' : 'dia-mx-warm';
       if (m.kind === 'noise' && noise) cls = 'dia-mx-warm';

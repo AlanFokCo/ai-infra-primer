@@ -95,7 +95,7 @@ $$
 
 **状态容量含义**：递推把任意长前缀压进 $d_v \times d_r$ 个定数。这是省内存的根源，也是 §10 回忆上界的根源——同一枚硬币。
 
-训练侧同样有开销：式 (7) 的朴素 cumsum 实现要为每个位置物化一份 $d_v \times d_r$ 前缀状态，内存 $O(Td_vd_r)$——上面教学代码里的 `S` 正是这个形状， $T$ = 8192、 $d_v = d_r$ = 128、bf16 时已占 256 MiB（单头单序列）。所以工程形态从来不是全前缀 cumsum，而是 §8 的 chunkwise：块内并行、块间只传一份状态。
+训练侧同样有开销：式 (7) 的朴素 cumsum 实现要为每个位置物化一份 $d_v \times d_r$ 前缀状态，内存 $O(Td_vd_r)$——下面教学代码里的 `S` 正是这个形状， $T$ = 8192、 $d_v = d_r$ = 128、bf16 时已占 256 MiB（单头单序列）。所以工程形态从来不是全前缀 cumsum，而是 §8 的 chunkwise：块内并行、块间只传一份状态。
 
 教学实现（教学用，非优化实现；生产 kernel 见 §8）：
 
@@ -272,7 +272,9 @@ $$
 
 反向一侧也顺带算一下：chunkwise 的反向与正向结构相同——对偶的 WY 形式把梯度同样写成块内 matmul 加状态传递；工程实现再配重算策略（块内中间量不物化、反向时按同式重算），激活内存压到块界状态级别。这与 4.1 FlashAttention「不物化大矩阵、反向重算」是同一套内存哲学，对象从 $T \times T$ scores 换成块内修正。
 
-工程锚点：fla-org/flash-linear-attention（[fla-org](../references.md)，[A]）实现 DeltaNet/GDN/KDA 的 chunkwise kernel（`chunk_gated_delta_rule` 等），transformers 的 Qwen3-Next 建模代码直接调该函数（读 transformers 源码确认）。> **坑**：本书公式约定 $S \in \mathbb{R}^{d_v \times d_k}$、右乘擦除，HF 侧 kernel 把状态存成转置 $(d_k, d_v)$、左乘写入——两套约定互为转置，读码时混用即维度错配。规避：用 fla kernel 前，先对输入输出 shape 做一次转置核对。
+工程锚点：fla-org/flash-linear-attention（[fla-org](../references.md)，[A]）实现 DeltaNet/GDN/KDA 的 chunkwise kernel（`chunk_gated_delta_rule` 等），transformers 的 Qwen3-Next 建模代码直接调该函数（读 transformers 源码确认）。
+
+> **坑**：本书公式约定 $S \in \mathbb{R}^{d_v \times d_k}$、右乘擦除，HF 侧 kernel 把状态存成转置 $(d_k, d_v)$、左乘写入——两套约定互为转置，读码时混用即维度错配。规避：用 fla kernel 前，先对输入输出 shape 做一次转置核对。
 
 ## 9. Mamba/S6：连续系统的离散化与 selectivity
 

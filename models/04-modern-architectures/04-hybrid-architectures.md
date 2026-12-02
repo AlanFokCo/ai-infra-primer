@@ -160,7 +160,7 @@ decode 算力也顺带算一下（§1 的第二条斜率）。linear 层每 toke
 | Kimi K3 | 2.8T / 104B | KDA 沿用 + LatentMoE（896 / 16）+ Attention Residuals（细节以 report 为准）（练习 2）；[A] |
 | Jamba | 32 = 28 Mamba + 4 attn；MoE 隔层 16 / top-2 | SSM 谱系交错形态；52B / 12B、256K（摘要）；[A] |
 | MiniMax-01 | 80 = 70 lightning + 10 full（7:1） | 456B / 45.9B；1M 训练 / 4M 外推（摘要）（练习 3）；DeepNorm 式 postnorm；[A] |
-| 内存统一计算 | §7 两表 | 每层 1 MiB 定长状态 vs 每层 0.6-2 KiB / token KV；交叉点约 $10^{3}$ token |
+| 内存统一计算 | §7 两表 | 每层 1 MiB 定长状态 vs full 层 1152 B / 2 KiB / 4 KiB 每 token KV（全层均摊 < 0.6 KiB）；交叉点约 $10^{3}$ token |
 | 设计空间 | $r$ / 位置 / 门控 | 检索密度 ↔ 内存斜率；末层例外；门控与位置编码为 full 层子旋钮（练习 1） |
 
 ## 练习
