@@ -2,7 +2,7 @@
 // 规范见 STYLE.md；组件库见 figure-kit.mjs；视觉语言基准 gpu-p02.mjs（渐变卡+软阴影+sig-bar+朱砂 callout）。
 // 脉冲渐变：用页面级 PULSE_GRAD_DEFS 的固定 id（Chapter.astro 注入），不自建 per-scene defs。
 // 所有 pulse delay < 3.5s（fig-check 截图时刻语义完整）；reduced-motion 由 CSS 给静态终态。
-// 方向硬规则（7.1 §1）：头条 900/1800 = 双向总和；per-link 25/50 = 单向；per-GPU 单向 = 头条 ÷ 2。
+// 方向约定（7.1 §1）：头条 900/1800 = 双向总和；per-link 25/50 = 单向；per-GPU 单向 = 头条 ÷ 2。
 // census：7.1 block0 NVSwitch 8-GPU crossbar / block1 三层互连；7.2 block0 HGX 拓扑（bash 围栏不计）；
 //         7.3 block0 peer 地址映射 / block1 bounce vs P2P / block2 cuFile 调用序列（伪代码，不画）。
 //         签名：7.1 §2 五代乘法链、§4 域聚合+NVL72、§6 NVLS、§7 vs PCIe；
@@ -45,7 +45,7 @@ const sealCallout = (x, y, w, text, h = 26) =>
   cap(x + 12, y + h / 2 + 4, text, { size: 10, color: 'var(--seal-deep)' });
 
 /* ============================================================
- * 7.1 §2（afterHeading）— NVLink 五代乘法链 + 方向硬规则
+ * 7.1 §2（afterHeading）— NVLink 五代乘法链 + 方向约定
  * ============================================================ */
 function nvlinkGenerations() {
   const UID = 'g7a';
@@ -527,7 +527,7 @@ function ringMapping() {
   body.push(cap(303, 303, '2.70 ms（1.75×）', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
   body.push(cap(150, 325, '延迟项', { size: 9, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.4" x="160" y="314" width="3" height="14" rx="1.5" fill="#cbb98d"/>`);
-  body.push(cap(171, 325, '0.028 ms —— 带宽项是其约 169 倍，大消息牢固带宽主导', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(171, 325, '0.028 ms —— 带宽项是其约 169 倍，大消息时间由带宽决定', { size: 9, color: 'var(--ink-faint)' }));
 
   // 路径类型
   [['PATH_NVL', 'NVLink 直连，带宽最高', 36], ['PATH_PHB', '经 root complex，受 PCIe/NUMA 约束', 252], ['PATH_PXN', '经中间 GPU 到 NIC，亲和优化', 468]].forEach(([t, s, x], i) => {

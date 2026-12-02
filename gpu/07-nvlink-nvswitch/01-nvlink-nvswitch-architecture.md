@@ -1,6 +1,6 @@
 # 7.1 NVLink / NVSwitch 架构（NVLink / NVSwitch Architecture）
 
-> 头条 900 GB/s 是双向总和——18 links × 25 GB/s 单向怎么乘出 450 再翻倍到 900？NVLink、NVSwitch、NVLink-C2C、NV-HBI 四条互连各连什么对象，带宽为什么差一个量级？本章交付五块：NVLink 五代几何与带宽乘法链（1.0 P100 → 5.0 B200，方向硬规则）、NVSwitch 非阻塞 crossbar 与端口清点（Hopper 4 chips × 3.2 TB/s 双向 / Blackwell NVLink Switch 9 trays × 144 ports）、NVLink 域聚合带宽恒等式（7.2 / 14.4 / 130 TB/s，命题 1）、三层互连分层（NV-HBI die-to-die / NVLink-C2C CPU-GPU / NVLink GPU-GPU）、NVLS 网内聚合流量计算与 vs PCIe 7×/14× 核对 | 前置：1.1（世代表与 NV-HBI/C2C 区分坑注）、2.4（层级带宽表 NVLink/PCIe 行与方向约定）；下游 7.2（P2P 带宽计算与节点拓扑）、7.3（GPUDirect P2P）、8.4/10.2（NVLS 走读与 IB SHARP 对照）、11.1（服务器形态） | 锚点：Pascal / Volta / Ampere / Hopper / Blackwell 五份 whitepaper（[NVIDIA, Pascal whitepaper](../references.md)、[NVIDIA, Volta whitepaper](../references.md)、[NVIDIA, Ampere whitepaper](../references.md)、[NVIDIA, Hopper whitepaper](../references.md)、[NVIDIA, Blackwell brief](../references.md)，[C] 官方规格披露·一手权威）、NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、GB200 blog（[NVIDIA, GB200 blog](../references.md)，[C] 开放技术博客）、NVLink/NVSwitch 产品页（[NVIDIA, NVLink/NVSwitch](../references.md)，[C]）、NVLink-C2C 产品页（[NVIDIA, NVLink-C2C](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C]）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 头条 900 GB/s 是双向总和——18 links × 25 GB/s 单向怎么乘出 450 再翻倍到 900？NVLink、NVSwitch、NVLink-C2C、NV-HBI 四条互连各连什么对象，带宽为什么差一个量级？本章交付五块：NVLink 五代几何与带宽乘法链（1.0 P100 → 5.0 B200，方向约定）、NVSwitch 非阻塞 crossbar 与端口清点（Hopper 4 chips × 3.2 TB/s 双向 / Blackwell NVLink Switch 9 trays × 144 ports）、NVLink 域聚合带宽恒等式（7.2 / 14.4 / 130 TB/s，命题 1）、三层互连分层（NV-HBI die-to-die / NVLink-C2C CPU-GPU / NVLink GPU-GPU）、NVLS 网内聚合流量计算与 vs PCIe 7×/14× 核对 | 前置：1.1（世代表与 NV-HBI/C2C 区分坑注）、2.4（层级带宽表 NVLink/PCIe 行与方向约定）；下游 7.2（P2P 带宽计算与节点拓扑）、7.3（GPUDirect P2P）、8.4/10.2（NVLS 走读与 IB SHARP 对照）、11.1（服务器形态） | 锚点：Pascal / Volta / Ampere / Hopper / Blackwell 五份 whitepaper（[NVIDIA, Pascal whitepaper](../references.md)、[NVIDIA, Volta whitepaper](../references.md)、[NVIDIA, Ampere whitepaper](../references.md)、[NVIDIA, Hopper whitepaper](../references.md)、[NVIDIA, Blackwell brief](../references.md)，[C] 官方规格披露·一手权威）、NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、GB200 blog（[NVIDIA, GB200 blog](../references.md)，[C] 开放技术博客）、NVLink/NVSwitch 产品页（[NVIDIA, NVLink/NVSwitch](../references.md)，[C]）、NVLink-C2C 产品页（[NVIDIA, NVLink-C2C](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C]）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
@@ -12,9 +12,9 @@ H100 SXM 的 NVLink 头条带宽是 900 GB/s，可 whitepaper 的乘法链是 18
 2. NVSwitch 凭什么把「每对分链路」变成「任意对满带宽」（§3–§4）？
 3. NVLink / NVSwitch / NVLink-C2C / NV-HBI 各连什么对象、各在哪一层（§5–§7）？
 
-**本章设定**：本章是世代对比章，多个 SKU 一次声明清楚。主线是 **H100 SXM**（NVLink4，18 links × 25 GB/s 单向）与 **HGX H100 8-GPU 域**（4 颗第三代 NVSwitch）；P100 / V100 / A100（NVLink 1.0/2.0/3.0）、B200（NVLink5）、GB200 NVL72（72-GPU 域）只作对比行，正文其余地方不再换平台。
+**本章设定**：本章做世代对比，主线统一按 **H100 SXM**（NVLink4，18 links × 25 GB/s 单向）与 **HGX H100 8-GPU 域**（4 颗第三代 NVSwitch）；P100 / V100 / A100（NVLink 1.0/2.0/3.0）、B200（NVLink5）、GB200 NVL72（72-GPU 域）只作对比行。
 
-**方向硬规则**（本书符号约定 §4.3）：官方头条——即产品页/datasheet 印刷的总带宽数——900 GB/s（H100）/ 1.8 TB/s（B200）均为**双向总和**；per-link 25 / 50 GB/s 均为**单向**；per-GPU 单向 = 头条 ÷ 2（450 / 900 GB/s）。本章所有带宽表与推导先注方向、再代数字；凡未注方向的披露值（NV-HBI 10 TB/s）按原值引、不做方向推定。
+**方向约定**（本书符号约定 §4.3）：官方头条——即产品页/datasheet 印刷的总带宽数——900 GB/s（H100）/ 1.8 TB/s（B200）均为**双向总和**；per-link 25 / 50 GB/s 均为**单向**；per-GPU 单向 = 头条 ÷ 2（450 / 900 GB/s）。本章所有带宽表与推导先注方向、再代数字；凡未注方向的披露值（NV-HBI 10 TB/s）按原值引、不做方向推定。
 
 符号声明（本书符号约定 §4.3）： $n_{\mathrm{link}}$ = 每 GPU link 数； $n_{\mathrm{lane}}$ = 每 link 每方向差分对数； $r_{\mathrm{lane}}$ = 每 lane 信令速率（Gbps）； $n_{\mathrm{port}}$ = 每 NVSwitch 芯片端口数； $n_{\mathrm{GPU}}$ = 域内 GPU 数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）；下标 uni / bidir 标单向 / 双向。 $n$ 专归 rank 数（7.2/8.x 章首声明），本章 GPU 数一律 $n_{\mathrm{GPU}}$； $N$ 专归参数量，本章不占用。单位约定：GB/s = $10^{9}$ B/s、TB/s = $10^{12}$ B/s（十进制，datasheet 印法）；Tbit/s ÷ 8 = TB/s（bit 转 byte）。
 
@@ -94,7 +94,7 @@ $$
 
 **符号**： $n_{\mathrm{port}} = 64$（每 chip 端口数）； $`\mathrm{BW}_{\mathrm{link}} = 25`$ GB/s 单向（NVLink4）。核对：blog 25.6 Tbit/s ÷ 8 = 3.2 TB/s，与式 (3) 逐数闭环。
 
-> **说明**：Hopper wp 印「Total switch throughput increases to 13.6 Tbits/sec」是 **switch throughput** 的数，blog 25.6 Tbit/s 是**双向有效带宽**（= 3.2 TB/s）——本书采用 blog 数并注 wp 原文，两数不混。13.6 Tbit/s 的方向与编码 basis 官方未逐字披露；按 64 端口 × 2 lanes × 100 Gbps × 1.0625 ≈ 13.6 Tbit/s 反推约为含编码开销的单向信令——此为推定值（1.0625 为反推拟合因子），非官方 characterization。
+> **说明**：Hopper wp 印「Total switch throughput increases to 13.6 Tbits/sec」是 **switch throughput** 的数，blog 25.6 Tbit/s 是**双向有效带宽**（= 3.2 TB/s）——本书采用 blog 数并注 wp 原文，两数不混。13.6 Tbit/s 按哪个方向、哪种编码计法统计，官方未逐字披露；按 64 端口 × 2 lanes × 100 Gbps × 1.0625 ≈ 13.6 Tbit/s 反推，约为含编码开销的单向信令——这是本书的推定值（1.0625 为反推拟合因子），不是官方给出的结论。
 
 系统级端口清点（聚合，可判定）：4 chips × 3.2 TB/s = **12.8 TB/s 双向**交换侧端口容量；GPU 侧 8 × 18 = **144 条 link**，每条 link 占一个交换侧端口，故 144 端口被占用（4 × 64 = 256 总端口，平均每 chip 36 个）。每 GPU 的 18 links 在 4 颗 switch 间的逐颗分布属闭源细节、官方未披露，本书只做聚合计算；任意对可经交换矩阵线速接通是 blog 的非阻塞披露（7.2 §2 拓扑图），逐颗分布本书不推定。
 
@@ -120,7 +120,7 @@ GPU0  GPU1  GPU2  GPU3  GPU4  GPU5  GPU6  GPU7
 
 ## 4. NVLink 域与聚合带宽恒等式
 
-「域聚合带宽 7.2 TB/s」这个数到底在数什么——是「任意两卡同时跑 7.2 TB/s」吗？不是。它数的是域内全部 GPU 注入带宽之和；任意单对仍受每 GPU 注入上限约束。先把「域」定义钉死，再给恒等式与证明。
+「域聚合带宽 7.2 TB/s」这个数到底在数什么——是「任意两卡同时跑 7.2 TB/s」吗？不是。它数的是域内全部 GPU 注入带宽之和；任意单对仍受每 GPU 注入上限约束。先明确「域」的定义，再给恒等式与证明。
 
 NVLink 域（NVLink domain）是经 NVLink/NVSwitch 可直接互访 HBM 的一组 GPU（P2P 语义，API 与地址映射归 7.3），域内通信不经 PCIe/NIC。
 
@@ -200,7 +200,7 @@ Hopper wp 逐字：「hardware acceleration of collective operations with multic
 
 流量计算（**教学推导**，机制级；精确协议流程与 kernel 走读归 8.4），分三步：
 
-1. **ring 的发送量**：每 rank 发送 $2(n-1)/n \cdot M$（回顾 training 4.1 式 (2)， $d \to n$ 翻译，不重推；此处 $n$ = rank 数、每 GPU 一个 rank， $M$ = 消息总字节——域 GPU 数本章其余处记 $n_{\mathrm{GPU}}$）。
+1. **ring 的发送量**：每 rank 发送 $2(n-1)/n \cdot M$（推导见 training 4.1 式 (2)，符号作 $d \to n$ 替换，不重推；此处 $n$ = rank 数、每 GPU 一个 rank， $M$ = 消息总字节——域 GPU 数本章其余处记 $n_{\mathrm{GPU}}$）。
 2. **NVLS 的发送量**：机制级图景是每 GPU 把自有 $M$ 字节写入 multicast 组（发送 $M$），NVSwitch 在交换侧完成归约、把全和 $M$ 字节回送每 GPU（接收 $M$）——每 rank 发送 $M$。
 3. **比值**：对比 ring 的 $2(n-1)/n \cdot M$，比值 $2(n-1)/n$： $n = 8$ 时 1.75， $n \to \infty$ 时趋于 2。这正是 wp「up to 2x throughput gain」的流量侧来源（「up to」是上界披露，非保证值；增益以 GPU 注入带宽为瓶颈，交换侧 multicast 复制流量由非阻塞端口容量承担，§3 式 (3)）。
 
@@ -210,7 +210,7 @@ Hopper wp 逐字：「hardware acceleration of collective operations with multic
 
 ## 7. vs PCIe：7× 与 14× 怎么算
 
-Hopper wp 逐字「7x the bandwidth of PCIe Gen 5」，Blackwell brief 逐字「over 14X the bandwidth of PCIe Gen5」——这两个比值是同方向相除的结果，不是头条对头条的随意比。先钉 PCIe 的数，再代比值。
+Hopper wp 逐字「7x the bandwidth of PCIe Gen 5」，Blackwell brief 逐字「over 14X the bandwidth of PCIe Gen5」——这两个比值是同方向相除的结果，不是头条对头条的随意比。先固定 PCIe 的数，再代比值。
 
 PCIe Gen5 x16 = **128 GB/s 双向 = 64 GB/s 单向**（Hopper wp p.49 逐字「128 GB/sec total bandwidth (64 GB/sec in each direction)」；H100/Blackwell datasheet Interconnect 行「PCIe Gen5: 128GB/s」互证；PCI-SIG 规范 URL 有 bot 拦截（403），数值经 NVIDIA 一手文档闭合，[PCI-SIG, PCIe](../references.md)，[C]）。同方向相除：
 
@@ -242,13 +242,13 @@ $$
 
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
-| 方向硬规则：头条 900 GB/s（H100）/1.8 TB/s（B200）= 双向总和；per-link 25/50 GB/s = 单向；per-GPU 单向 = 头条 ÷ 2 | 式 (2)，本书符号约定 §4.3 | §1、§2、练习 2 |
+| 方向约定：头条 900 GB/s（H100）/1.8 TB/s（B200）= 双向总和；per-link 25/50 GB/s = 单向；per-GPU 单向 = 头条 ÷ 2 | 式 (2)，本书符号约定 §4.3 | §1、§2、练习 2 |
 | per-link 信令几何 = lane 数 × 信令速率 ÷ 8（raw 值）；H100 2×100/8 = 25、B200 2×200/8 = 50；V100 25.78 raw → 25 有效（编码开销约 3%） | 式 (1) | §2、练习 1 |
 | 五代乘法链：信令 20→25.78→50→100→200 Gbps/lane，lane 8→8→4→2→2，link 4→6→12→18→18；NVLink4 = 1.5× NVLink3、NVLink5 = 2× NVLink4（wp/brief 逐字） | §2 五代表 | §2、练习 1 |
-| NVSwitch 非阻塞 crossbar：Hopper 第三代 64 ports/chip，HGX 8-GPU = 4 chips，每 chip 3.2 TB/s 双向（25.6 Tbit/s ÷ 8）；wp 13.6 Tbit/s 是 throughput 数勿混 | 式 (3) | §3、练习 3 |
+| NVSwitch 非阻塞 crossbar：Hopper 第三代 64 ports/chip，HGX 8-GPU = 4 chips，每 chip 3.2 TB/s 双向（25.6 Tbit/s ÷ 8）；wp 13.6 Tbit/s 是 throughput 数，别混 | 式 (3) | §3、练习 3 |
 | Blackwell 官方名 NVLink Switch（NVLink 5 Switch，第四代 NVSwitch 芯片），「NVSwitch 4.0」非官方；NVL72 9 trays × 144 ports @ 100 GB/s 双向 = 1296 = 72×18，聚合 130 TB/s | §3 端口清点 | §3、练习 3 |
 | 域聚合恒等式：BW_domain = n_GPU × per-GPU 双向 = 2 n_GPU n_link BW_link；7.2 / 14.4 / 129.6≈130 TB/s 与产品页/datasheet/brief 逐行吻合；576 GPU 域 >1 PB/s | 式 (4)，命题 1 | §4、练习 3 |
-| 三层互连勿混：NV-HBI 10 TB/s（die↔die，方向未披露）/ NVLink-C2C 900 GB/s 双向（CPU↔GPU 一致）/ NVLink5 1.8 TB/s 双向（GPU↔GPU）；C2C 支持 CHI/CXL，6× 能效 vs PCIe Gen6 PHY | §5 三层表 + 坑注 | §5、练习 4 |
+| 三层互连别混：NV-HBI 10 TB/s（die↔die，方向未披露）/ NVLink-C2C 900 GB/s 双向（CPU↔GPU 一致）/ NVLink5 1.8 TB/s 双向（GPU↔GPU）；C2C 支持 CHI/CXL，6× 能效 vs PCIe Gen6 PHY | §5 三层表 + 坑注 | §5、练习 4 |
 | NVLS = NVSwitch 网内 multicast + 归约；每 rank 发送 M vs ring 2(n-1)/n·M，比值 →2 即「up to 2x」流量侧来源；可用 = 第三代 NVSwitch + Hopper+；Blackwell SHARP FP8 4× | §6 流量计算（教学推导） | §6、8.4/10.2 |
 | vs PCIe Gen5 x16（64 单向/128 双向）：NVLink4 = 7×、NVLink5 = 14×（同向相除）；NVLink1 vs Gen3 = 5×；C2C = 7× | 式 (5) | §7、练习 4 |
 | Hopper 256-GPU NVLink Switch System 宣布未出货（wp 逐字 not available now）；GB200 NVL72 首个出货多节点 NVLink 域 | §3 历史注 | §3、§4 |
