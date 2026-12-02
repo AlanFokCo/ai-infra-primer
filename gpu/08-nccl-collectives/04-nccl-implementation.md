@@ -2,7 +2,7 @@
 
 > 8.1 说 ncclAllReduce 返回只是入队、不是传输完成——入队之后，真正把 1.75 GB 搬过 NVLink 的是 device kernel 与 proxy 线程。同一个调用，NCCL 要在 ring/tree/NVLS 等七种算法与 LL/LL128/Simple 三种协议里挑出一组、再落到一个 kernel；LL 协议宁可扔掉一半带宽也要用，为的是省同步延迟。本章对 NVIDIA/nccl **2.32.7-1**（commit 351f33fd）做模块逐行讲解：初始化流程（ncclCommInitRank → bootstrap → 拓扑 → 图搜索 → transport → devComm）、channel 构建（rings.cc/trees.cc，MAXCHANNELS 64）、transport 抽象（p2p/shm/net/collNet，NVLS 独立）、proxy 线程（GPU-NIC 协调）、三协议（LL 16B line 50% / LL128 128B line 93.75% / Simple 512B，命题 1 效率 + 命题 2 延迟-带宽交叉）、算法选择 cost model（ncclTuningGetTime 的 α-β 代码形态）、NVLS（cuMulticastCreate）、kernel 实现（src/device/ runRing/runTreeUpDown/runTreeSplit） | 前置：8.1（API 与 regime）、8.2（ring 下界与多 ring 式 (6)）、8.3（双树与 ring/tree 交叉）、7.1 §6（NVLS 流量计算）、7.2（有效带宽 370.8 GB/s）、7.3（peer 映射）；下游 9.2（NET/GDR）、10.2（fabric 工程）、10.3（a2a）、10.4（sendrecv） | 锚点：NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd087e，fresh tarball 全量 file:line 核实）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 滞后 repo 注）、NCCL 2.4 blog（[NVIDIA, NCCL 2.4 blog](../references.md)，[C] 开放技术博客）——代码锚 2026-11-25 一手核实
 
-## 1. 三个问题与本章基准
+## 1. 三个问题与本章设定
 
 ncclAllReduce 返回时数据还没动（8.1 §7 stream 入队语义）。之后真正搬数据的是 device kernel 与 proxy 线程；一个调用要经过「选算法 → 选协议 → 切 channel → 发射 kernel → proxy 推进」整条链。本章把这条链在 repo 里逐行走一遍，讲清三件事：
 
@@ -12,19 +12,19 @@ ncclAllReduce 返回时数据还没动（8.1 §7 stream 入队语义）。之后
 
 LL 协议每 16 B 只搬 8 B 有效数据、带宽效率只有一半，小消息还非用它不可——它省的是同步延迟，§6 给出定量交叉。
 
-**本章基准**：主基准 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB = $10^{9}$ B、bf16。
+**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB = $10^{9}$ B、bf16。
 
 **版本锚**：NVIDIA/nccl **2.32.7-1**，commit **351f33fd087e0c4d0cfb99f1c61dc13da7996c28**（master，2026-11-24「Merge v2.32.7-1 release into master」，makefiles/version.mk L9-11 MAJOR 2 / MINOR 32 / PATCH 7，+L13 PKG_REVISION 1 为「2.32.7-1」的「-1」出处）；本章全部 file:line 按该 commit 的 fresh tarball 核实（2026-11-25）。
 
 **结构漂移注**（vs 旧布局，阅读老资料必对）：`src/collectives/device/` → **`src/device/`**；`src/graph/tuning.cc` → **`src/tuning/`**（per-algo cost model）；`src/enqueue.cc` → **`src/enqueue/`**；`devcomm.h` → `device.h` + `plugin/nccl_tuner.h`；算法枚举新增 **NCCL_ALGO_PAT=6 / NVLS_TREE=5**。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）； $M$ = 被归约向量总字节； $C$ = 每 rank 流量字节（ring all-reduce $C = 2(n-1)/n \cdot M$，本章局部符号）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $k$ = 并行 channel 数（与 8.2 相同）； $\eta_{\mathrm{LL}}$ / $\eta_{\mathrm{LL128}}$ = 协议带宽效率、 $C^{\ast}$ = 协议交叉流量（§6 局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间一律 $T_{\mathrm{comm}}$ / $T_{\mathrm{ring}}$ 下标。cost model 代码变量 lat（μs）/ bw（GB/s）以 code span 给出，与 $\alpha/\beta$ 的教学约定分开（§7 计算约定）。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）； $M$ = 被归约向量总字节； $C$ = 每 rank 流量字节（ring all-reduce $C = 2(n-1)/n \cdot M$，本章局部符号）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $k$ = 并行 channel 数（与 8.2 相同）； $\eta_{\mathrm{LL}}$ / $\eta_{\mathrm{LL128}}$ = 协议带宽效率、 $C^{\ast}$ = 协议交叉流量（§6 局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{comm}}$ / $T_{\mathrm{ring}}$，下标区分场景。cost model 代码变量 lat（μs）/ bw（GB/s）以 code span 给出，与 $\alpha/\beta$ 的教学约定分开（§7 计算约定）。
 
-**回顾边界**（本书约定 §4.2）：8.1 原语语义与 API、8.2 ring 带宽最优性下界（命题 1）与多 ring 式 (6)、8.3 双树带宽最优（命题 1）与 ring/tree 交叉 $M^{\ast}$、7.1 §6 NVLS 流量计算、7.2 有效带宽折扣——**前面均已给出，本章只回顾 + 指引，不重推**。本章新讲：NCCL repo 模块逐行讲解 + 协议效率与交叉的定量计算（命题 1/2）+ cost model 逐行对照。
+**回顾范围**（本书约定 §4.2）：8.1 原语语义与 API、8.2 ring 下界与多 ring 式 (6)、8.3 双树与 ring/tree 交叉 $M^{\ast}$、7.1 §6 NVLS 流量计算、7.2 有效带宽折扣前面均已给出，本章直接取结论、不重推，专注 repo 模块逐行讲解与协议效率/交叉的定量计算（命题 1/2）。
 
-**两层分工（8.4 ↔ 10.2）**：本章是**代码机制层**——repo 里每个模块怎么实现、公式怎么落进代码；10.2 是**fabric 工程层**——拓扑感知 ring/tree 的跨机映射、rail 对齐、IB SHARP 部署、多 channel/多 NIC 调优、多作业干扰。凡涉及「怎么把环摆到物理 fabric 上」「SHARP 交换机怎么配」「NCCL_TOPO_FILE 怎么调」一律归 10.2，本章只讲解代码机制、不越界到工程。
+**两层分工（8.4 ↔ 10.2）**：本章讲**代码机制层**——repo 里每个模块怎么实现、公式怎么落进代码；10.2 讲**fabric 工程层**——拓扑感知 ring/tree 的跨机映射、rail 对齐、IB SHARP 部署、多 channel/多 NIC 调优、多作业干扰。「怎么把环摆到物理 fabric 上」「SHARP 交换机怎么配」「NCCL_TOPO_FILE 怎么调」这类问题在 10.2 展开。
 
-**代码范围**：模块讲解级（init/graph/transport/proxy/tuning/device 全量）；GDR 硬件机制归 9.2，a2a/DeepEP 归 10.3，sendrecv/Ring Attention 归 10.4，实测 drill-down 归 11.2。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，非新跑 benchmark。
+**代码范围**：模块讲解级（init/graph/transport/proxy/tuning/device 全量）；GDR 硬件机制归 9.2，a2a/DeepEP 归 10.3，sendrecv/Ring Attention 归 10.4，实测 drill-down 归 11.2。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，没有新跑实测。
 
 ## 2. 初始化：ncclCommInitRank 的完整流程
 
@@ -57,7 +57,7 @@ ncclCommInitRank            init.cc L3071   公共 API（newcomm, nranks, commId
 
 一张环图变成多个并行 channel：channel 是 NCCL 的并行单位——**一个 channel 对应 kernel 里一个 CTA**（blockIdx.x 映 channelId，common.h L436），多 channel 就是把消息拆到多个 CTA 同时搬。
 
-**ring 落 channel**：`ncclBuildRings`（src/graph/rings.cc L29）从本 rank 出发按 next 指针走 $n$ 步生成环数组，并做两道校验——「ring does not loop back to start」（走 $n$ 步须回起点，L51）与全 rank 覆盖校验（每 rank 恰出现一次，L55-60 位图快查）。这两道校验保证逻辑环是覆盖全 rank 的单一循环（8.2 §4 已回顾，不重推）；本章新讲的是 **nrings 维度**：函数对 `r = 0..nrings-1` 各建一条环，每条环落一个 channel。ringGraph 的 `maxChannels = MAXCHANNELS/2 = 32`（init.cc L1487，MAXCHANNELS 64 见 device.h L80），即环最多 32 个 channel。
+**ring 落 channel**：`ncclBuildRings`（src/graph/rings.cc L29）从本 rank 出发按 next 指针走 $n$ 步生成环数组，并做两道校验——「ring does not loop back to start」（走 $n$ 步须回起点，L51）与全 rank 覆盖校验（每 rank 恰出现一次，L55-60 位图快查）。这两道校验保证逻辑环是覆盖全 rank 的单一循环（8.2 §4 已回顾，不重推）；再看 **nrings 维度**：函数对 `r = 0..nrings-1` 各建一条环，每条环落一个 channel。ringGraph 的 `maxChannels = MAXCHANNELS/2 = 32`（init.cc L1487，MAXCHANNELS 64 见 device.h L80），即环最多 32 个 channel。
 
 **tree 落 channel**：`ncclGetBtree`（trees.cc L32）按 power-of-two 位模式建单棵二叉树，`ncclGetDtree`（L90）建双树——第一棵用 btree，第二棵在 nranks 为偶数时用 mirror、nranks 为奇数时用 shift，注释逐字「mirror tree (if nranks is even)... shift it by one rank (if nranks is odd)」（L69-88，含 12/13-rank 双树图）。双树互补性与带宽最优性已在 8.3 命题 1 证明，本章不重证，只讲解构建入口。treeGraph 的 channel 数直接取 ring 的 nChannels（init.cc L1494-1495），保证 ring/tree 切换时 channel 布局一致。
 
@@ -160,7 +160,7 @@ $C \lt C^{\ast}$ 时 LL 赢（延迟主导）、 $C \gt C^{\ast}$ 时 Simple 赢
 
 ## 7. 算法选择与 cost model：α-β 模型的代码形态
 
-七种算法 × 三种协议，NCCL 的挑法是对每个 (算法, 协议) 组合算一个预估时间，取最小。算法枚举（plugin/nccl_tuner.h L28-35）：**TREE 0 / RING 1 / COLLNET_DIRECT 2 / COLLNET_CHAIN 3 / NVLS 4 / NVLS_TREE 5 / PAT 6**；协议枚举（L39-41）：LL 0 / LL128 1 / SIMPLE 2。PAT（Parallel Aggregated Tree，2.23+）与 NVLS_TREE（多节点 NVLS，2.18+）是新增算法；symmetric kernels / GIN / RAS / CE 为 2.28+ 新特性（本章讲解范围以 ring/tree/NVLS/CollNet + 三协议为主，新特性注存在即可）。
+七种算法 × 三种协议，NCCL 的挑法是对每个 (算法, 协议) 组合算一个预估时间，取最小。算法枚举（plugin/nccl_tuner.h L28-35）：**TREE 0 / RING 1 / COLLNET_DIRECT 2 / COLLNET_CHAIN 3 / NVLS 4 / NVLS_TREE 5 / PAT 6**；协议枚举（L39-41）：LL 0 / LL128 1 / SIMPLE 2。PAT（Parallel Aggregated Tree，2.23+）与 NVLS_TREE（多节点 NVLS，2.18+）是新增算法；symmetric kernels / GIN / RAS / CE 为 2.28+ 新特性，本章不展开；讲解以 ring/tree/NVLS/CollNet + 三协议为主。
 
 **时间公式**：`ncclTuningGetTime`（tuning_general.cc L58）是 α-β 模型的代码形态：
 
@@ -217,11 +217,9 @@ ncclDevKernel_Generic (common.cu L23)
 
 > **说明**：per (coll × redop × type × algo × proto) 一份 kernel 的编译期特化看似二进制爆炸，换来的是运行期 dispatch 只剩一次函数指针查表、零分支——选择成本在编译期一次性付清，热路径（每次迭代通信）不再付。这与 CUTLASS 的 manifest 实例化同构（5.2 §9）：把组合成本前置到编译期，运行期只留查表。
 
-## 10. 边界：本章不做什么
+## 10. 想深入的方向
 
-讲解收口，剩下的各有专章。本章给出：初始化全流程（§2）、channel 构建与多 channel 聚合（§3）、transport 四件套与延迟计算（§4）、proxy 线程 GPU-NIC 协调（§5）、三协议效率与交叉（命题 1/2，§6）、cost model α-β 代码形态与 per-algo 修正（§7）、NVLS multicast 与 kernel（§8）、device dispatch 与三算法骨架（§9）。以下各有专章：**fabric 工程**（拓扑感知 ring/tree 跨机映射、rail 对齐、IB SHARP 部署、NCCL_TOPO_FILE/多 NIC 调优、多作业干扰）归 10.2；**GDR 硬件机制**（NIC→HBM 带宽计算、peer memory、BAR1）归 9.2；**a2a 拥塞与 DeepEP** 归 10.3；**sendrecv 与 Ring Attention** 归 10.4；**实测 drill-down**（Nsight、nccl-tests）归 11.2。代码范围：模块讲解级。
-
-下游章节与本章的回顾接口：
+本章把代码机制层走了一遍；要把机制落到真实 fabric 上、或继续往硬件与实测深挖，按下表找对应章节，表里同时给出与本章的回顾接口。
 
 | 想深入的方向 | 章节 | 回顾接口 |
 | --- | --- | --- |
@@ -264,5 +262,5 @@ ncclDevKernel_Generic (common.cu L23)
 - [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e0c4d0cfb99f1c61dc13da7996c28，master 2026-11-24）fresh tarball 全量核实——init.cc ncclCommInitRank L3071 / bootstrapInit L2314 / initTransportsRank L1219 / ncclTopoGetSystem L1447 / 图搜索 L1488-1525 / ncclTransportP2pSetup L1957 / devCommSetup L2076·L714·L847；graph/topo.h SM90_NVLINK_BW 20.6 L24 / topo.cc L944·L1994；graph.h PATH 梯子 L120-148 / ncclTopoGraph L173；paths.cc PATH_PHB L104 / PATH_PXN L243 / PATH_NVL L341；search.cc ncclTopoSearchRec L331 / ncclTopoCompute L1245；rings.cc ncclBuildRings L29；trees.cc ncclGetBtree L32 / ncclGetDtree L90（mirror/shift L69-88）；connect.cc ncclTopoPostset L395；transport.cc ncclTransports L15-20；p2p.cc p2pCanConnect L130 / p2pMap L358 / cudaIpcOpenMemHandle L331 / useRead L410；shm.cc shmCanConnect L61；net.cc sendSetup L296 / sendProxyProgress L1327 / recvProxyProgress L1496 / GDRCOPY L338-340；coll_net.cc sharedBuffersInit L416；proxy.cc ncclProxyProgress L956 / progressOps L801 / ncclProxyPost L481；ll__types.h L14-26（sizeof 16）/ ll128__types.h L13-15（DATAELEMS 15）/ prims_ll.h readLL L102-115 / prims_ll128.h FLAGTHREAD L10 / prims_simple.h L20·L104·L179；device.h MAXCHANNELS 64 L80 / NCCL_STEPS 8 L26 / ncclProtoGrainSize L304-310；plugin/nccl_tuner.h 算法枚举 L28-35 / 协议 L39-41；tuning_general.cc ncclTuningGetTime L58（FP8 ×1024 L65-67）；tuning.cc ncclTuningSelectBestTuning L153；cost_model.cc isLL128Enabled L125 / baseLatencies L152（Ring）/ hwLatencies L164·L174·L184 / NCCL_ALGO·PROTO L365-379；ring.cc LL×0.5 L40 / LL128×0.92 L43 / generalBandwidths L47 / ringSimplePlateau L109-139；tree.cc busBw×0.5 L44 / LL128 7/9·120/128 L38-40 / log2i 延迟项 L57-58 / treeCorrectionFactor L79-81；enqueue.cc LL trafficBytes×4 L554；task_posttuning.cc L547-548；nvls.cc cuMulticastCreate L270 / ncclNvlsSetup L494；all_reduce.h runRing L14 / runTreeUpDown L86 / runTreeSplit L146 / NVLS L390 / dispatch L229-244·L762-787；common.cu ncclDevKernel_Generic L23 / common.h ncclKernelMain L420 / RunWorkBatch L303；generate.py L16-17；init.cc DEFAULT_BUFFSIZE L1008-1011（§2-§9）
 - [NVIDIA, NCCL docs](../references.md)：NCCL User Guide（key: nccl-docs），[C] 官方规格披露·一手权威，2.32.3（滞后 repo 2.32.7 注）——NCCL_ALGO（Ring/Tree/NVLS/NVLSTree/PAT）/ NCCL_PROTO（LL/LL128/Simple，「enabling LL128 on platforms that don't support it can lead to data corruption」逐字）/ NCCL_NVLS_ENABLE（「third-generation NVSwitch systems (NVLink4) with Hopper and later」逐字）（§6/§7/§8）
 - [NVIDIA, NCCL 2.4 blog](../references.md)：Massively Scale Deep Learning Training with NCCL 2.4（key: nccl-tree-blog），[C] 开放技术博客、非闭源，2026-11-25——double binary tree 与 ring/tree 实测交叉（8.3 已引，本章 §3 双树构建出处）
-- 7.1 / 7.2 / 7.3 / 8.1 / 8.2 / 8.3（文字指引，不挂链接）：NVLS 流量计算每 rank 发送 M（7.1 §6）、有效带宽 370.8 GB/s 与 raw/模型两个数（7.2 §3）、peer 映射与 ACS/IOMMU（7.3）、API 入队语义与 regime $M_c$（8.1 §5/§7）、ring 下界与多 ring 式 (6)（8.2 §3/§5）、双树带宽最优与 ring/tree 交叉 M*（8.3 §3/§4）——回顾不重推（§1/§3/§6/§8）
+- 7.1 / 7.2 / 7.3 / 8.1 / 8.2 / 8.3（文字指引，不挂链接）：NVLS 流量计算每 rank 发送 M（7.1 §6）、有效带宽 370.8 GB/s 与 raw/模型两个数（7.2 §3）、peer 映射与 ACS/IOMMU（7.3）、API 入队语义与临界消息尺寸 $M_c$（8.1 §5/§7）、ring 下界与多 ring 式 (6)（8.2 §3/§5）、双树带宽最优与 ring/tree 交叉 M*（8.3 §3/§4）——回顾不重推（§1/§3/§6/§8）
 - 9.2 / 10.2 / 10.3 / 10.4 / 11.2（文字指引，不挂链接）：GDR 硬件机制（9.2）、fabric 工程与 IB SHARP（10.2）、a2a 拥塞与 DeepEP（10.3）、sendrecv 与 Ring Attention（10.4）、实测 drill-down（11.2）——两层分工下游（§10）

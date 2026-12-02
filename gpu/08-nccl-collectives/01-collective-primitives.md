@@ -2,7 +2,7 @@
 
 > 八个集合原语各搬多少字节——all-reduce 每 rank $2(n-1)/n \cdot M$ 已在 training 4.1 给出，all-gather / reduce-scatter / all-to-all 怎么算、每 rank 与每 peer 差的 $(n-1)$ 倍从哪来，本章一次算清。同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机走 50 GB/s——原语自己不挑链路，链路随放置变。小消息延迟主导、大消息带宽主导，临界 $M_c$ 可以从 α-β 模型解出，训练梯度与 serving decode 各落一侧。本章回顾 training 4.1 §2.2 ring 消息量 + α-β 模型（ $d \to n$ 翻译，归纳证明不重推）与 training P5 / inference 8.1 并行计算，新讲四块 GPU 侧内容：八原语语义全表与每 rank 消息量（命题 1 a2a 每 rank/每 peer）、原语组合与 a2a vs all-reduce 流量模式、latency/bandwidth regime 临界（命题 2 $M_c = n\alpha/\beta$）、原语→硬件映射与 NCCL API 接口 | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、7.1 §6（NVLS）、7.2（有效带宽 370.8 GB/s、ring 映射、节点内 vs 机间 9×）、7.3（peer 映射是域内 transport 底座）；inference 8.1（serving 并行计算回顾源）；下游 8.2（ring 带宽最优性下界证明）、8.3（tree 延迟与 ring/tree 交叉）、8.4（NCCL 模块讲解）、9.2（GDR）、10.2（分层 ring 与 fabric）、10.3（a2a 拥塞） | 锚点：NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 原语语义）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，nccl.h.in API + transport.cc）；回顾源 training 4.1 / inference 8.1（纯文字指引）——代码锚 2026-11-25 fresh tarball 核实
 
-## 1. 三个问题与本章基准
+## 1. 三个问题与本章设定
 
 一步训练结束，8 张卡各持一份梯度向量，all-reduce 把它们逐元素求和、再让每张卡都拿到完整结果：全量数据 1 GB 时，ring 下每 rank 实际发送 1.75 GB。这个数怎么来的、能不能更少，是通信优化的起点。本章把八个原语的消息量一次算清，再讲另外两件事：
 
@@ -10,17 +10,17 @@
 2. 延迟主导与带宽主导的临界 $M_c$ 怎么从 α-β 模型解出、两侧各该怎么优化（§5）。
 3. 原语语义与硬件链路的关系（§6）：原语自己不挑链路，同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机只有 50 GB/s，差别在 rank 摆在哪些 GPU 上。NCCL API 怎么对应这些量见 §7。
 
-**本章基准**：主基准 **HGX H100 8-GPU**（ $n = 8$，NVLink4，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度/激活精度与回顾源一致）。
+**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度/激活精度与回顾源一致）。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约/传输的全量数据字节（各原语所指见 §3 约定注，分片一律 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $M_c$ = regime 临界消息尺寸（本章局部符号，§5）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用（回顾数值以文字「参数量 7B」「batch 60」给出，不引入裸 $N$ 与 $B$）。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约/传输的全量数据字节（各原语所指见 §3 约定注，分片一律 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $M_c$ = 延迟主导与带宽主导的临界消息尺寸（本章局部符号，§5）。 $N$ 在全书专归参数量、 $B$ 专归 batch；本章提到这两个量时直接写文字（「参数量 7B」「batch 60」），不占用 $N$ 与 $B$ 两个符号。
 
-**回顾边界**（本书约定 §4.2）：training 4.1 §2.2 式 (2) ring 每 rank 消息量 $2(d-1)/d \cdot M$ 与式 (3) α-β 模型**前面已给出（含 scatter-reduce 不变式归纳证明），本章只回顾 + $d \to n$ 翻译，不重推归纳**；本章新讲：八原语语义全表、每原语消息量、原语→硬件映射、regime 临界。ring 带宽最优性下界证明归 8.2，ring/tree 延迟交叉归 8.3，NCCL 环构建与 cost model 代码讲解归 8.4，a2a 拥塞归 10.3，GDR 归 9.2。
+**回顾范围**（本书约定 §4.2）：ring 每 rank 消息量 $2(d-1)/d \cdot M$（式 (2)）与 α-β 模型（式 (3)）在 training 4.1 §2.2 已推导并给出归纳证明，本章做 $d \to n$ 翻译后直接取结论，不重推归纳。
 
-**代码范围**：机制片段级（API 签名锚 nccl.h.in + transport 表锚 transport.cc；模块逐行讲解归 8.4）。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，非新跑 benchmark。
+**代码范围**：机制片段级（API 签名锚 nccl.h.in + transport 表锚 transport.cc；模块逐行讲解归 8.4）。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，没有新跑实测。
 
 ## 2. 回顾：ring 消息量与并行计算
 
-ring all-reduce 每 rank 发多少、耗时多少，training 4.1 §2.2 已经推到数；本节回顾并翻译符号，不重推归纳。
+ring all-reduce 每 rank 发多少、耗时多少，training 4.1 §2.2 已经算出具体数字；本节回顾并翻译符号，不重推归纳。
 
 **ring 每 rank 消息量**（回顾 training 4.1 式 (2)， $d \to n$ 翻译）：ring 把向量切 $n$ 块、每块 $M/n$，分 scatter-reduce 与 all-gather 两阶段各走 $n-1$ 步，每步每 rank 发 $M/n$；合计每 rank 发送（接收同量）：
 
@@ -28,7 +28,7 @@ $$
 C_{\mathrm{rank}} = 2 \thinspace \frac{n-1}{n} \cdot M \hspace{5mu} \approx \hspace{5mu} 2M \qquad (1)
 $$
 
-**符号**： $C_{\mathrm{rank}}$ = 一次 all-reduce 每 rank 发送字节数； $M$ = 被归约向量总字节； $n$ = rank 数（training 原式用 $d$ = DP 度，此处译 $n$，计算约定：gpu 维度 $n$ 专归 rank 数）。系数 $2(n-1)/n$ 从 $n=2$ 的 1 单调逼近 2，**带宽计算与 $n$ 基本无关**——ring 撑到万卡的核心性质（对照星型基线 root 链路 $2(n-1)M$）。**归纳证明前面已给出（training 4.1 §2.2，scatter-reduce 不变式：第 $s$ 步每块部分和累加 $s+1$ 份贡献），本章不重推**；两阶段各 $(n-1)/n \cdot M$ 在 §3 单独登记为 reduce-scatter / all-gather 原语的消息量。代入 $n=8$、 $M=1$ GB： $2 \times 7/8 \times 1 = 1.75$ GB。
+**符号**： $C_{\mathrm{rank}}$ = 一次 all-reduce 每 rank 发送字节数； $M$ = 被归约向量总字节； $n$ = rank 数（training 原式用 $d$ = DP 度，此处译 $n$，计算约定：gpu 维度 $n$ 专归 rank 数）。系数 $2(n-1)/n$ 从 $n=2$ 的 1 单调逼近 2，**带宽计算与 $n$ 基本无关**——ring 撑到万卡的核心性质（对照星型基线 root 链路 $2(n-1)M$）。**归纳证明前面已给出（training 4.1 §2.2，scatter-reduce 不变式：第 $s$ 步每块部分和累加 $s+1$ 份贡献），本章不重推**；两阶段各 $(n-1)/n \cdot M$，§3 把它们分别作为 reduce-scatter / all-gather 原语的消息量给出。代入 $n=8$、 $M=1$ GB： $2 \times 7/8 \times 1 = 1.75$ GB。
 
 **α-β 时间模型**（回顾 training 4.1 式 (3)， $d \to n$ 翻译）：
 
@@ -36,11 +36,11 @@ $$
 T_{\mathrm{ring}} = 2(n-1)\thinspace \alpha + 2 \thinspace \frac{n-1}{n} \cdot M \cdot \beta \qquad (2)
 $$
 
-**符号**： $\alpha$ = 每跳消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $`\beta = 1/\mathrm{BW}_{\mathrm{eff}}`$ = 每字节传输时间。延迟项 $2(n-1)\alpha$ 与 $M$ 无关、随 $n$ 线性涨；带宽项 $2(n-1)/n \cdot M\beta$ 随 $M$ 线性、与 $n$ 基本无关。代入 $n=8$、 $M=1$ GB、 $\beta = 1/(370.8 \times 10^9)$ s/B、 $\alpha = 2$ μs：带宽项 ≈4.72 ms、延迟项 0.028 ms、合计 ≈4.75 ms（与 7.2 §3 逐数一致，带宽主导）。regime 临界 §5 解。
+**符号**： $\alpha$ = 每跳消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $`\beta = 1/\mathrm{BW}_{\mathrm{eff}}`$ = 每字节传输时间。延迟项 $2(n-1)\alpha$ 与 $M$ 无关、随 $n$ 线性涨；带宽项 $2(n-1)/n \cdot M\beta$ 随 $M$ 线性、与 $n$ 基本无关。代入 $n=8$、 $M=1$ GB、 $\beta = 1/(370.8 \times 10^9)$ s/B、 $\alpha = 2$ μs：带宽项 ≈4.72 ms、延迟项 0.028 ms、合计 ≈4.75 ms（与 7.2 §3 逐数一致，带宽主导）。延迟主导与带宽主导的临界消息尺寸在 §5 解出。
 
-**并行计算回顾**（training P5 / inference 8.1，文字指引不重推）——各并行维度用哪个原语、消息多大、落哪个 regime，是本章原语表的用例来源：
+**并行计算回顾**（training P5 / inference 8.1，文字指引不重推）——各并行维度用哪个原语、消息多大、落在延迟还是带宽主导一侧，是本章原语表的用例来源：
 
-| 并行维度 | 用的原语 | 消息量级（回顾） | regime 与放置 | 指引 |
+| 并行维度 | 用的原语 | 消息量级（回顾） | 延迟/带宽主导与放置 | 指引 |
 | --- | --- | --- | --- | --- |
 | DP 梯度同步 | all-reduce | bf16 梯度 = 2 × 参数量，7B ≈ 13 GiB | 带宽主导；跨机分层 ring | training 4.1 §2.2 |
 | ZeRO/FSDP | reduce-scatter（梯度）+ all-gather（参数） | 各 ≈ 参数量字节，合计与 DP 同构 | 带宽主导 | training 4.2/4.3 |
@@ -49,7 +49,7 @@ $$
 | EP dispatch/combine | all-to-all（无归约语义） | decode 逐 peer KB 级 | 延迟主导；域内或跨机 Wide-EP | training 5.4 / inference 8.1 §4 |
 | PP 层间 | send/recv（点对点，非集合） | 每 stage 边界一份激活 | 延迟；跨机 stage 边界 | training 5.3 / inference 8.1 §3 |
 
-这张表只登记「谁用什么原语、消息多大」，各并行维度的完整推导（TP f/g 共轭、PP 气泡、EP 木桶、ZeRO 通信不变）归训练/推理维度，本章回顾 + 指引。两条结构结论先给出：其一，**AR = RS + AG**（training 5.2 §2 SP 恒等，§4 展开）；其二，**serving 无 backward 把训练侧带宽主导翻成延迟主导**（inference 8.1 §1/§2 回顾，§5 用 $M_c$ 给定量读数）。
+这张表只列「谁用什么原语、消息多大」，各并行维度的完整推导（TP f/g 共轭、PP 气泡、EP 木桶、ZeRO 通信不变）归训练/推理维度，本章回顾 + 指引。两条结构结论先给出：其一，**AR = RS + AG**（training 5.2 §2 SP 恒等，§4 展开）；其二，**serving 无 backward 把训练侧带宽主导翻成延迟主导**（inference 8.1 §1/§2 回顾，§5 用 $M_c$ 给定量读数）。
 
 ## 3. 集合原语语义全表与消息量计算
 
@@ -70,9 +70,9 @@ $$
 | **gather** | 各持 $M/n$ 分片 → root 持全量 $M$ 字节 | 非 root $M/n$（直连）；root 收 $(n-1)/n \cdot M$ | 集中收集 |
 | **scatter** | root 持 $M$ 字节 → rank $r$ 持分片 $M/n$ | root $(n-1)/n \cdot M$；各收 $M/n$ | 集中分发 |
 
-全数字代入（ $n=8$、 $M=1$ GB）：all-gather / reduce-scatter / all-to-all 每 rank 发送均 $7/8 = 0.875$ GB；all-to-all 每 peer $1/8 = 0.125$ GB；all-reduce 每 rank $1.75$ GB；gather root 收 0.875 GB、scatter root 发 0.875 GB；naive star reduce root 收 $(n-1)M = 7$ GB。all-gather / reduce-scatter 的 $(n-1)/n \cdot M$ 即 training 4.1 §2.2 两阶段各自的量（ $n-1$ 步、每步每 rank 发 $M/n$，计数即得；归纳不重推），此处单独登记为原语消息量。
+全数字代入（ $n=8$、 $M=1$ GB）：all-gather / reduce-scatter / all-to-all 每 rank 发送均 $7/8 = 0.875$ GB；all-to-all 每 peer $1/8 = 0.125$ GB；all-reduce 每 rank $1.75$ GB；gather root 收 0.875 GB、scatter root 发 0.875 GB；naive star reduce root 收 $(n-1)M = 7$ GB。all-gather / reduce-scatter 的 $(n-1)/n \cdot M$ 即 training 4.1 §2.2 两阶段各自的量（ $n-1$ 步、每步每 rank 发 $M/n$，计数即得；归纳不重推），这里把它们单独算作原语的消息量。
 
-all-to-all 像互相寄快递：每个 rank 把数据切成 n 份，给其他每个 rank 各寄一份，自己那份留手里——发送总量是 n-1 份，每份尺寸就是「每 peer」的量。
+all-to-all 像互相寄快递：每个 rank 把数据按 rank 数切份（8 卡就切 8 份），给其他每个 rank 各寄一份，自己那份留手里——发送总量比切出的份数少一份，每份尺寸就是「每 peer」的量。
 
 **均衡四原语 vs root 四原语**。all-reduce / all-gather / reduce-scatter / all-to-all 是「均衡四原语」：每 rank 发送系数 $(n-1)/n$（all-reduce 为 $2(n-1)/n$）随 $n$ 趋于常数 1（或 2），**与 $n$ 解耦、无 root 热点、收发对称**——这是它们撑到万卡的结构原因（training 4.1 §2.2 的结论：带宽计算与 $d$ 基本无关）。
 
@@ -97,7 +97,7 @@ $$
 
 all-reduce 可以拆成 reduce-scatter + all-gather 两步；a2a 与 all-reduce 的流量模式完全不同。
 
-**组合恒等**（回顾 training 4.1 §2.2 / training 5.2 §2，不重推）：all-reduce = reduce-scatter + all-gather。语义追踪：reduce-scatter 让 rank $r$ 拿到分片 $r$ 的全归约和（每 rank 持一个全和分片），all-gather 把各分片的全和分发到全员——复合即「各持全量归约结果」的 all-reduce 语义。消息量恒等： $(n-1)/n \cdot M + (n-1)/n \cdot M = 2(n-1)/n \cdot M$，与式 (1) 逐项一致。语义组合的归纳证明前面已给出（training 4.1 §2.2），此处只给出恒等式与原语级读法。ZeRO 读法（training 4.2 回顾）：梯度 reduce-scatter + 参数 all-gather，两段分别落在「梯度归约」与「参数同步」两个事件上，每 rank 通信量与 DP 基线 all-reduce 严格同构——通信预算一文未涨，换优化器状态显存 $/n$。
+**组合恒等**（回顾 training 4.1 §2.2 / training 5.2 §2，不重推）：all-reduce = reduce-scatter + all-gather。语义追踪：reduce-scatter 让 rank $r$ 拿到分片 $r$ 的全归约和（每 rank 持一个全和分片），all-gather 把各分片的全和分发到全员——复合即「各持全量归约结果」的 all-reduce 语义。消息量恒等： $(n-1)/n \cdot M + (n-1)/n \cdot M = 2(n-1)/n \cdot M$，与式 (1) 逐项一致。语义组合的归纳证明前面已给出（training 4.1 §2.2），此处只给出恒等式与原语级读法。ZeRO 读法（training 4.2 回顾）：梯度 reduce-scatter + 参数 all-gather，两段分别落在「梯度归约」与「参数同步」两个事件上，每 rank 通信量与 DP 基线 all-reduce 严格同构——通信量一点没涨，换来优化器状态显存降到 $1/n$。
 
 **a2a vs all-reduce 流量模式**。两者通信图不同（ $n=4$ 示意）：
 
@@ -110,13 +110,17 @@ ring all-reduce（每 rank 只与 2 邻居通信）：     all-to-all（完全�
    2(n-1) 步转发，邻居链路持续均匀负载             单跳直达，每 peer M/n，全 bisection 需求
 ```
 
-ring all-reduce 每 rank 只与 prev/next 两个邻居通信，走 $2(n-1)$ 步转发，邻居链路承载持续均匀负载；all-to-all 是完全图，每 rank 同时向 $n-1$ 个 peer 各发 $M/n$，单跳直达、无多步转发。NVSwitch 非阻塞对任意排列线速（回顾 7.2 §4）：均衡 a2a 是均匀流量（双随机矩阵、非排列；每 rank 收发均 $(n-1)/n \cdot M$），域内总注入不变，switch 任意对可满带宽。a2a 的压力在**全 bisection 需求与突发性**，以及偏斜路由（热 expert）造成的 incast（多对一同时涌入）——拥塞计算归 10.3。语义差一条：all-reduce 有归约语义（数据被求和改变），a2a 是纯数据搬运（无归约；EP combine 的加权求和在接收后本地做，training 5.4 回顾）。
+ring all-reduce 每 rank 只与 prev/next 两个邻居通信，走 $2(n-1)$ 步转发，邻居链路承载持续均匀负载；all-to-all 是完全图，每 rank 同时向 $n-1$ 个 peer 各发 $M/n$，单跳直达、无多步转发。
 
-## 5. α-β regime：延迟主导 vs 带宽主导
+NVSwitch 非阻塞的意思是：不管哪几对 GPU 同时在传，交换矩阵都能让它们各自跑满带宽（7.2 §4 讲过）。均衡的 all-to-all 恰好是这种均匀流量——每个 rank 向所有 peer 各发同样一份、也从所有 peer 各收同样一份（收发均为 $(n-1)/n \cdot M$），而不是每个 rank 只对一个 peer 的「排列」式流量；域内总注入不变，所以任意收发对都能满带宽。
+
+a2a 的压力在**全对分带宽需求（网络任意切成两半，跨切口都要满带宽）与突发性**，以及偏斜路由（热 expert）造成的 incast（多对一同时涌入）——拥塞计算见 10.3。语义差一条：all-reduce 有归约语义（数据被求和改变），a2a 是纯数据搬运（无归约；EP combine 的加权求和在接收后本地做，training 5.4 回顾）。
+
+## 5. α-β 模型：延迟主导 vs 带宽主导
 
 小消息延迟主导、大消息带宽主导，分界从式 (2) 的两项直接解出。小消息像寄信，固定手续占大头；大消息像搬货，按重量计费占大头。
 
-**命题 2**（regime 临界消息尺寸）。令式 (2) 延迟项等于带宽项，解得临界：
+**命题 2**（延迟主导与带宽主导的临界消息尺寸）。令式 (2) 延迟项等于带宽项，解得临界：
 
 $$
 M_c = \frac{n \thinspace \alpha}{\beta} \qquad (4)
@@ -128,11 +132,11 @@ $$
 
 全数字代入（ $n=8$、 $\alpha = 2$ μs 教学假设、 $\beta = 1/(370.8 \times 10^9)$ s/B）： $M_c = 8 \times 2 \times 10^{-6} \times 370.8 \times 10^9 = 5.93 \times 10^6$ B ≈ **5.93 MB**。 $M = 1$ GB 时比值 $M/M_c \approx 168.6$，带宽项主导（与 §2 实例 4.72 ms vs 0.028 ms 一致）。
 
-**跨维度闭合**（两个回顾源各落 $M_c$ 一侧）：训练侧 7B bf16 梯度 $M \approx 13$ GiB ≈ 13.96 GB ≈ $2353 \times M_c$，牢固带宽主导（training 4.1 §2.2 结论回顾，注意力全在有效带宽）；serving 侧 TP decode 单次归约 $M = 2 \times 60 \times 5120 = 614400$ B ≈ 0.61 MB = $0.104 \times M_c$（inference 8.1 式 (1) 回顾，batch 60、 $d_{\mathrm{model}} = 5120$、bf16），延迟主导。
+**跨维度闭合**（两个回顾源各落 $M_c$ 一侧）：训练侧 7B bf16 梯度 $M \approx 13$ GiB ≈ 13.96 GB ≈ $2353 \times M_c$，稳稳落在带宽主导一侧（training 4.1 §2.2 的结论，优化时只需盯有效带宽）；serving 侧 TP decode 单次归约 $M = 2 \times 60 \times 5120 = 614400$ B ≈ 0.61 MB = $0.104 \times M_c$（inference 8.1 式 (1) 回顾，batch 60、 $d_{\mathrm{model}} = 5120$、bf16），延迟主导。
 
-**同一个 $n=8$ NVLink 域，训练梯度与 serving decode 各落 $M_c$ 两侧**——这就是「训练看带宽、serving 看延迟」的定量读数。DDP 桶 25 MiB（training 4.1 §3.1 回顾）大于 $M_c$，落带宽 regime；serving decode 0.61 MB 小于 $M_c$，落延迟 regime。
+**同一个 $n=8$ NVLink 域，训练梯度与 serving decode 各落 $M_c$ 两侧**——这就是「训练看带宽、serving 看延迟」的定量读数。DDP 桶 25 MiB（training 4.1 §3.1 回顾）大于 $M_c$，落在带宽主导一侧；serving decode 0.61 MB 小于 $M_c$，落在延迟主导一侧。
 
-后果（优化方向随 regime 分）：大消息 regime 注意力在有效带宽——ring 带宽最优（8.2 下界证明）、NVLS 把每 rank 发送降到 $M$（7.1 §6）；小消息 regime 注意力在延迟项——压跳数：tree $O(\log n)$ 延迟（8.3）、NVLS 约 2 跳（7.1 §6）、custom all-reduce kernel（inference 8.1 §2 回顾）。**计算约定**： $M_c$ 是 ring 算法**内部**延迟项与带宽项的临界，与 8.3 的 ring/tree **算法间**交叉临界不同——后者来自实测有效带宽差 $\beta_{\mathrm{tree,eff}} \gt \beta_{\mathrm{ring,eff}}$，理想 α-β 模型两者带宽项相同、无交叉（training 4.1 已给出结论，此处回顾），两个临界勿混。
+后果（优化方向按消息大小分）：大消息一侧，优化重点在有效带宽——ring 带宽最优（8.2 下界证明）、NVLS 把每 rank 发送降到 $M$（7.1 §6）；小消息一侧，优化重点在延迟项——压跳数：tree $O(\log n)$ 延迟（8.3）、NVLS 约 2 跳（7.1 §6）、custom all-reduce kernel（inference 8.1 §2 回顾）。**计算约定**： $M_c$ 是 ring 算法**内部**延迟项与带宽项的临界，与 8.3 的 ring/tree **算法间**交叉临界不同——后者来自实测有效带宽差 $\beta_{\mathrm{tree,eff}} \gt \beta_{\mathrm{ring,eff}}$，理想 α-β 模型两者带宽项相同、无交叉（training 4.1 已给出结论，此处回顾），两个临界勿混。
 
 a2a 的时间模型另有一个（inference 8.1 §4 回顾，共享出口约定）： $T_{\mathrm{a2a}} \approx \alpha_{\mathrm{a2a}} + (n-1)/n \cdot M\beta$， $\alpha_{\mathrm{a2a}}$ 为单次 a2a 固定延迟（launch + 组同步 + 单跳直达，非 ring 的 $2(n-1)$ 跳）；逐 peer 交换在 fabric 上并行，聚合时间不串行累加 $n-1$ 份。代入 $n=8$、 $M=1$ GB：带宽项 $(7/8) \times 10^9 / (370.8 \times 10^9) \approx 2.36$ ms。a2a 单跳直达、延迟项小，但逐 peer 消息小（每 peer $M/n$），小消息下每条消息的固定开销占比高——EP decode 逐 peer KB 级延迟主导（inference 8.1 §4 回顾）正是此读数。
 
@@ -143,7 +147,7 @@ a2a 的时间模型另有一个（inference 8.1 §4 回顾，共享出口约定�
 | 通信范围 | 物理路径 | transport | 带宽约定 |
 | --- | --- | --- | --- |
 | NVLink 域内 | GPU → NVSwitch → GPU（PATH_NVL） | **p2p**（peer 映射直访，7.3） | 370.8 GB/s 模型单向（7.2 式 (2)） |
-| 同机 PCIe（无 NVLink） | 同 root complex / PCIe switch（PATH_PHB 等） | **p2p**（PCIe P2P，三道门 7.3 §5）或 **shm**（P2P 不可行时 host 共享内存 proxy 拷贝） | ≤64 GB/s 单向再扣折扣 |
+| 同机 PCIe（无 NVLink） | 同 root complex / PCIe switch（PATH_PHB 等） | **p2p**（PCIe P2P，三道门 7.3 §5）或 **shm**（P2P 不可行时 host 共享内存 proxy 拷贝） | 理论 ≤64 GB/s 单向（Gen5 x16），有效带宽再扣协议开销 |
 | 跨节点 | NIC → fabric → NIC | **net**（IB RDMA / socket；GDR 9.2） | NIC 线速 50 GB/s（400G） |
 | 网内归约 | NVSwitch SHARP / IB SHARP | NVLS 独立路径 / **collNet** | 7.1 §6 / 10.2 |
 
@@ -151,7 +155,7 @@ p2p transport 的机制底座正是 7.3 的 peer 映射（p2pMap，p2p.cc L358�
 
 **放置表**（原语 × 并行 × 放置 × 硬件依据，回顾 §2 并行计算）：
 
-| 原语 / 并行 | 消息 regime | 放置 | 硬件依据 |
+| 原语 / 并行 | 消息主导项 | 放置 | 硬件依据 |
 | --- | --- | --- | --- |
 | TP 层内 all-reduce | 小消息延迟主导（serving decode） | NVLink 域内（节点内） | 9× 带宽差 + 延迟项敏感（7.2 §7） |
 | DP 梯度 all-reduce | 大消息带宽主导 | 分层 ring：节点内 NVLink + 机间 RDMA | 压跨域字节（10.2） |
@@ -196,7 +200,7 @@ p2p transport 的机制底座正是 7.3 的 peer 映射（p2pMap，p2p.cc L358�
 
 ## 总结
 
-本章的心智模型：原语是语义，算法是实现，链路是放置。消息量分两类读——均衡四原语每 rank 发送与 n 解耦、无 root 热点，撑得住万卡；root 四原语的 root 负载分有界与依赖实现两种。a2a 的每 rank 与每 peer 差 (n-1) 倍，自环份留本地不发。
+本章的心智模型：原语是语义，算法是实现，链路是放置。消息量分两类读——均衡四原语每 rank 发送与 rank 数解耦、无 root 热点，撑得住万卡；root 四原语的 root 负载分有界与依赖实现两种。a2a 的每 rank 发送等于每 peer 乘以 peer 数（8 卡时 7 倍），自环份留本地不发。
 
 时间分两段读：小消息延迟主导、大消息带宽主导，临界由式 (4) 给出（n=8 时 5.93 MB），训练梯度与 serving decode 各落一侧。高频集合留 NVLink 域内，跨机流量按分层组织。下表汇总本章论断与数值，供查阅。
 
@@ -206,8 +210,8 @@ p2p transport 的机制底座正是 7.3 的 peer 映射（p2pMap，p2p.cc L358�
 | 八原语语义全表； $M$ = 全量数据字节、分片 $M/n$；均衡四原语（AR/AG/RS/a2a）每 rank 与 $n$ 解耦无 root 热点，root 四原语（broadcast/reduce/gather/scatter）root 负载分有界（gather/scatter ≈M）与依赖实现（broadcast/reduce） | §3 全表 | §3、练习 1 |
 | a2a 每 rank 总发送 $(n-1)/n \cdot M$、每 peer $M/n$，自环份留本地不发；含自环多计 $M/n$（ $n=8$、 $M=1$ GB 时多计 125 MB） | 式 (3)，命题 1 | §3、练习 3 |
 | AR = RS + AG，量恒等 $(n-1)/n + (n-1)/n = 2(n-1)/n$（回顾 training 4.1/5.2）；ZeRO 梯度 RS + 参数 AG 与 DP 同构 | §4 组合 | §4、练习 4 |
-| a2a 完全图单跳直达、全 bisection 需求 + 偏斜 incast（→10.3）；ring 邻居链路持续负载；a2a 无归约语义（combine 加权求和本地） | §4 流量图 | §4、10.3 |
-| regime 临界 $M_c = n\alpha/\beta$（ $n=8$ → 5.93 MB）；带宽/延迟比 = $M/M_c$；训练 13 GiB ≈2353× 带宽主导 vs serving 0.61 MB = 0.104× 延迟主导 | 式 (4)，命题 2 | §5、练习 2/3 |
+| a2a 完全图单跳直达、全对分带宽需求 + 偏斜 incast（→10.3）；ring 邻居链路持续负载；a2a 无归约语义（combine 加权求和本地） | §4 流量图 | §4、10.3 |
+| 临界消息尺寸 $M_c = n\alpha/\beta$（ $n=8$ → 5.93 MB）；带宽/延迟比 = $M/M_c$；训练 13 GiB ≈2353× 带宽主导 vs serving 0.61 MB = 0.104× 延迟主导 | 式 (4)，命题 2 | §5、练习 2/3 |
 | $M_c$（ring 内部两项临界）≠ 8.3 ring/tree 算法间交叉（后者来自实测 $\beta_{\mathrm{eff}}$ 差，理想模型无交叉） | §5 计算约定 | §5、8.3 |
 | 原语是语义、链路是放置；transport 表 p2p/shm/net/collNet（NVLS 独立）；TP 留域内、DP 分层 ring、EP 域内或 Wide-EP；9× 带宽差是放置依据 | transport.cc L15-20；7.2 §7 | §6、练习 1 |
 | NCCL API：ncclAllReduce L602 / ReduceScatter L618 / AllGather L635 / **AlltoAll L648（小写 t）** / Broadcast L589 / Reduce L561 / Gather L663 / Scatter L678 / Send L739 / Recv L758；count 对应 $M$ 或 $M/n$；返回 = 入队；group 语义 | nccl.h.in 版本锚 2.32.7-1 | §7、8.4 |
@@ -215,7 +219,7 @@ p2p transport 的机制底座正是 7.3 的 peer 映射（p2pMap，p2p.cc L358�
 ## 练习
 
 1.（计算 · [10]）原语消息量代入（§3 表， $n=8$、 $M=1$ GB）：(a) all-gather / reduce-scatter / all-to-all 每 rank 发送各多少 GB；(b) all-to-all 每 peer 多少 GB；(c) all-reduce 每 rank 多少 GB；(d) gather root 收多少 GB。校验：(a) 均 0.875 GB（ $7/8$）；(b) 0.125 GB（ $1/8$）；(c) 1.75 GB（ $2 \times 7/8$）；(d) 0.875 GB，与 §3 全表逐数一致。
-2.（计算 · [20]）regime 判定（式 (2)(4)， $n=8$、 $\alpha=2$ μs、 $\beta=1/370.8$ GB/s，教学假设）：(a) $M_c$ 多少 MB；(b) 训练 7B bf16 梯度（≈13 GiB）与 serving decode 单次归约（0.61 MB）各约 $M_c$ 的几倍、各落哪个 regime；(c) $M=1$ GB 时 ring 带宽项 / 延迟项 / 合计各多少 ms？先预测 (b) 两负载的 regime 再算。校验：(a) ≈5.93 MB；(b) ≈2353× 带宽主导 / 0.104× 延迟主导；(c) 4.72 / 0.028 / ≈4.75 ms，与 7.2 §3 逐数一致（容差 1%）。
+2.（计算 · [20]）延迟/带宽主导判定（式 (2)(4)， $n=8$、 $\alpha=2$ μs、 $\beta=1/370.8$ GB/s，教学假设）：(a) $M_c$ 多少 MB；(b) 训练 7B bf16 梯度（≈13 GiB）与 serving decode 单次归约（0.61 MB）各约 $M_c$ 的几倍、各落哪一侧；(c) $M=1$ GB 时 ring 带宽项 / 延迟项 / 合计各多少 ms？先预测 (b) 两负载各落哪一侧再算。校验：(a) ≈5.93 MB；(b) ≈2353× 带宽主导 / 0.104× 延迟主导；(c) 4.72 / 0.028 / ≈4.75 ms，与 7.2 §3 逐数一致（容差 1%）。
 3.（推导 · [30]）证明命题 2（式 (4)）并做命题 1 自环反例：(a) 令式 (2) 延迟项 = 带宽项，解出 $M_c = n\alpha/\beta$；(b) 证明带宽项/延迟项 = $M/M_c$；(c) a2a 计数：为什么自环份不计发送，含自环会多计多少（ $n=8$、 $M=1$ GB）；(d) 说明 $M_c$ 与 8.3 ring/tree 交叉临界的区别。校验：(a) $n\alpha/\beta$；(b) $M/M_c$；(c) 多计 $M/n = 0.125$ GB；(d) $M_c$ 是 ring 内部两项临界，8.3 临界来自实测 $\beta_{\mathrm{eff}}$ 差（理想模型无交叉）。
 4.（代码 · [30]）教学用，非优化实现：纯 Python 模拟 $n=4$ 的原语消息量——(a) 逐步执行 ring all-gather（ $n-1$ 步、每步每 rank 发 $M/n$），断言每 rank 累计发送 = $(n-1)/n \cdot M$；(b) 模拟 a2a 每 peer 发送矩阵，断言每 rank 总发送 = $(n-1)/n \cdot M$、每 peer = $M/n$、自环（对角）发送 = 0；(c) 断言 AR = RS + AG 量恒等 $2(n-1)/n \cdot M$。校验：断言与 §3 表一致； $n=4$ 系数 0.75（AG/RS/a2a）/ 1.5（AR）；(b) 对角发送为 0（命题 1 自环排除）。
 
@@ -224,4 +228,4 @@ p2p transport 的机制底座正是 7.3 的 peer 映射（p2pMap，p2p.cc L358�
 - [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e，master 2026-11-24）fresh tarball 核实——src/nccl.h.in：ncclAllReduce L602 / ncclReduceScatter L618 / ncclAllGather L635 / ncclAlltoAll L648（小写 t）/ ncclBroadcast L589 / ncclReduce L561 / ncclGather L663 / ncclScatter L678 / ncclSend L739 / ncclRecv L758 / ncclGroupStart L873 / ncclGroupEnd L883，count 约定 + in-place 规则 + stream 入队语义 + group 语义 doc comment 逐字；src/transport.cc L15-20 ncclTransports[] = {p2p, shm, net, collNet}（NVLS 独立）；src/transport/p2p.cc p2pMap L358 / net.cc sendProxyProgress L1327；src/init.cc ncclCommInitRank L3071（模块逐行讲解归 8.4）（§6/§7）
 - [NVIDIA, NCCL docs](../references.md)：NCCL User Guide（key: nccl-docs），[C] 官方规格披露·一手权威，2026-11-25，版本 2.32.3（滞后 repo 2.32.7 注）——集合原语语义、NCCL_ALGO（Ring/Tree/NVLS/NVLSTree/PAT）/ NCCL_PROTO（LL/LL128/Simple）环境变量约定（§7，算法选择讲解归 8.4）
 - training 4.1 / 4.2 / 4.3 / 5.1 / 5.2 / 5.3 / 5.4（文字指引，不挂链接）：ring 消息量式 (2) + α-β 式 (3) + scatter-reduce 不变式归纳证明（4.1 §2.2，回顾不重推）、星型基线 root 链路 $2(d-1)M$（4.1 §2.1）、DDP 桶 25 MiB（4.1 §3.1）、ZeRO 梯度 RS + 参数 AG 通信不变（4.2）、FSDP（4.3）、TP f/g 共轭（5.1）、SP 恒等 AR=RS+AG（5.2 §2）、PP 气泡（5.3）、EP a2a 无归约语义 + 木桶（5.4）——训练侧计算回顾不重推（§2/§3/§4/§5）
-- inference 8.1（文字指引，不挂链接）：serving 无 backward 翻 regime（§1）、TP decode 消息 $2B d_{\mathrm{model}}$ 式 (1) + 延迟主导（§2）、PP 层间 send/recv（§3）、EP a2a 共享出口时间模型 + 逐 peer KB 级（§4）——serving 侧计算回顾不重推（§2/§5）
+- inference 8.1（文字指引，不挂链接）：serving 无 backward 把带宽主导翻成延迟主导（§1）、TP decode 消息 $2B d_{\mathrm{model}}$ 式 (1) + 延迟主导（§2）、PP 层间 send/recv（§3）、EP a2a 共享出口时间模型 + 逐 peer KB 级（§4）——serving 侧计算回顾不重推（§2/§5）

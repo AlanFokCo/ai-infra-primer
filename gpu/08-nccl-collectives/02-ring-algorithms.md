@@ -2,7 +2,7 @@
 
 > ring all-reduce 每 rank 发 $2(n-1)/n \cdot M$ 字节——本章证明这个数压不下去。先回顾 training 4.1 §2.2 式 (2)(3)（消息量 + α-β 模型， $d \to n$ 翻译，归纳证明已给出不重推），再讲四块 GPU 侧新内容：**带宽最优性下界证明**（命题 1 总流量 $\ge 2(n-1)M$，chunk 归约树 + 广播树两类不相交传输；推论负载均衡每 rank $\ge 2(n-1)/n \cdot M$，ring 达到下界；单阶段界 $(n-1)/n \cdot M$ 单独归属、勿与总量混 2×；弱界 $S_r \ge M$ 不足闭合）、ring 构造（逻辑环 → 物理拓扑，NVLink 域内 ring 回顾 7.2）、latency-bandwidth 计算（chunking/pipelining 摊薄延迟项 + 多 ring 并行带宽聚合）、ring vs 星型 / recursive halving 对照与万卡可扩展论证 + NVLink-aware 分层 ring | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、8.1（原语语义与 regime 临界 $M_c$）、7.2（有效带宽 370.8 GB/s、ring 映射 NVLink 域、节点内 vs 机间 9×）、7.1 §6（NVLS 网内归约对照）；下游 8.3（tree 延迟与 ring/tree 交叉 $M^{\ast}$）、8.4（NCCL 环构建与 cost model 模块讲解）、10.2（分层 ring 与 fabric 工程） | 锚点：Patarasuk-Yuan 2009（[Patarasuk et al., 2009](../references.md)，[B] 老经典无 arXiv，JPDC 69(2):117-124，ring 带宽最优出处支撑）、Rabenseifner 2004（[Rabenseifner, 2004](../references.md)，[B] 老经典无 arXiv，LNCS 3036，recursive halving 对照）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，rings.cc ncclBuildRings + tuning_general.cc ncclTuningGetTime）——经典 Crossref 2026-11-25 再核、代码 fresh tarball 核实
 
-## 1. 三个问题与本章基准
+## 1. 三个问题与本章设定
 
 ring all-reduce 每 rank 发送 $2(n-1)/n \cdot M$ 字节（training 4.1 式 (2)）。本章证明这个系数压不下去：任何正确算法的总流量、以及负载均衡下的每 rank 发送，都有紧下界，ring 恰好达到（带宽最优）。单阶段（reduce-scatter 或 all-gather）的 $(n-1)/n \cdot M$ 和 all-reduce 总量的 $2(n-1)/n \cdot M$ 差一个 2 倍因子，下界证明里分开标注、不混。大消息下 ring 的带宽项与 $n$ 无关，这是撑到万卡的核心性质；延迟项却随 rank 数线性涨，万卡下成为新瓶颈——tree 与分层 ring 由此而来。
 
@@ -12,17 +12,17 @@ ring all-reduce 每 rank 发送 $2(n-1)/n \cdot M$ 字节（training 4.1 式 (2)
 2. 逻辑环怎么落到物理拓扑、延迟项怎么摊薄、多 ring 怎么聚合带宽（§4–§5）。
 3. ring vs 星型 / recursive halving 差在哪、万卡可扩展的边界在哪、分层 ring 怎么把跨域字节压到最小（§6–§7）。
 
-**本章基准**：主基准 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度精度与回顾源一致）。只有万卡论证段用 $n = 10000$ 展示系数趋 2 的极限，其余段落一律 n = 8。
+**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度精度与回顾源一致）。只有万卡论证段用 $n = 10000$ 展示系数趋 2 的极限，其余段落都用 n = 8。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约向量总字节（分片恒 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $S_r$ = rank $r$ 的发送字节数、 $C_{\mathrm{rank}}$ = 每 rank 发送量、 $k$ = 并行 ring（channel）数（本章局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间一律 $T_{\mathrm{ring}}$ / $T_{\mathrm{comm}}$ 下标。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约向量总字节（分片恒 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $S_r$ = rank $r$ 的发送字节数、 $C_{\mathrm{rank}}$ = 每 rank 发送量、 $k$ = 并行 ring（channel）数（本章局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{ring}}$ / $T_{\mathrm{comm}}$，下标区分 ring 与一般通信。
 
-**回顾边界**（本书约定 §4.2）：training 4.1 §2.2 式 (2) ring 每 rank 消息量 $2(d-1)/d \cdot M$ 与式 (3) α-β 模型**前面已给出（含 scatter-reduce 不变式归纳证明），本章只回顾 + $d \to n$ 翻译，不重推归纳**；本章新讲：带宽最优性下界证明（按本书约定 §6.3 独立重推）+ chunking/pipelining 摊薄 + 多 ring 并行 + NVLink-aware 分层 ring。ring/tree 延迟交叉临界 $M^{\ast}$ 归 8.3，NCCL 环构建与 cost model 模块逐行讲解归 8.4，机间 fabric 工程归 10.2，GDR 归 9.2。
+**回顾范围**（本书约定 §4.2）：ring 每 rank 消息量 $2(d-1)/d \cdot M$ 与 α-β 模型在 training 4.1 §2.2 已推导并给出归纳证明，本章做 $d \to n$ 翻译后直接取结论；ring/tree 延迟交叉临界 $M^{\ast}$ 在 8.3 解出。
 
-**代码范围**：机制片段级（环构建锚 rings.cc ncclBuildRings + α-β 代码形态锚 tuning_general.cc ncclTuningGetTime；模块逐行讲解归 8.4）。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，非新跑 benchmark。
+**代码范围**：机制片段级（环构建锚 rings.cc ncclBuildRings + α-β 代码形态锚 tuning_general.cc ncclTuningGetTime；模块逐行讲解归 8.4）。**数值来源**与 7.2 相同：Python 独立重算 + 官方披露值，没有新跑实测。
 
 ## 2. 回顾：ring 消息量与时间模型
 
-ring all-reduce 每 rank 发多少、耗时多少，training 4.1 §2.2 已经推到数；本节回顾并翻译符号，不重推归纳。
+ring all-reduce 每 rank 发多少、耗时多少，training 4.1 §2.2 已经算出具体数字；本节回顾并翻译符号，不重推归纳。
 
 **ring 每 rank 消息量**（回顾 training 4.1 式 (2)， $d \to n$ 翻译）：ring 把向量切 $n$ 块、每块 $M/n$，分 scatter-reduce 与 all-gather 两阶段各走 $n-1$ 步，每步每 rank 发 $M/n$；合计每 rank 发送（接收同量）：
 
@@ -30,7 +30,7 @@ $$
 C_{\mathrm{rank}} = 2 \thinspace \frac{n-1}{n} \cdot M \hspace{5mu} \approx \hspace{5mu} 2M \qquad (1)
 $$
 
-**符号**： $C_{\mathrm{rank}}$ = 一次 all-reduce 每 rank 发送字节数； $M$ = 被归约向量总字节； $n$ = rank 数（training 原式用 $d$ = DP 度，此处译 $n$，计算约定：gpu 维度 $n$ 专归 rank 数）。系数 $2(n-1)/n$ 从 $n=2$ 的 1 单调逼近 2。**归纳证明前面已给出（training 4.1 §2.2，scatter-reduce 不变式：第 $s$ 步每块部分和累加 $s+1$ 份贡献），本章不重推**；两阶段各 $(n-1)/n \cdot M$ 在 8.1 §3 已单独登记为 reduce-scatter / all-gather 原语的消息量。代入 $n=8$、 $M=1$ GB： $2 \times 7/8 \times 1 = 1.75$ GB。这个 1.75 GB 是不是最少，§3 证它是紧下界。
+**符号**： $C_{\mathrm{rank}}$ = 一次 all-reduce 每 rank 发送字节数； $M$ = 被归约向量总字节； $n$ = rank 数（training 原式用 $d$ = DP 度，此处译 $n$，计算约定：gpu 维度 $n$ 专归 rank 数）。系数 $2(n-1)/n$ 从 $n=2$ 的 1 单调逼近 2。**归纳证明前面已给出（training 4.1 §2.2，scatter-reduce 不变式：第 $s$ 步每块部分和累加 $s+1$ 份贡献），本章不重推**；两阶段各 $(n-1)/n \cdot M$，8.1 §3 已把它们分别作为 reduce-scatter / all-gather 原语的消息量给出。代入 $n=8$、 $M=1$ GB： $2 \times 7/8 \times 1 = 1.75$ GB。这个 1.75 GB 是不是最少，§3 证它是紧下界。
 
 **α-β 时间模型**（回顾 training 4.1 式 (3)， $d \to n$ 翻译）：
 
@@ -38,7 +38,7 @@ $$
 T_{\mathrm{ring}} = 2(n-1)\thinspace \alpha + 2 \thinspace \frac{n-1}{n} \cdot M \cdot \beta \qquad (2)
 $$
 
-**符号**： $\alpha$ = 每跳消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $`\beta = 1/\mathrm{BW}_{\mathrm{eff}}`$ = 每字节传输时间。延迟项 $2(n-1)\alpha$ 与 $M$ 无关、随 $n$ 线性涨；带宽项 $2(n-1)/n \cdot M\beta$ 随 $M$ 线性、与 $n$ 基本无关。代入 $n=8$、 $M=1$ GB、 $\beta = 1/(370.8 \times 10^9)$ s/B、 $\alpha = 2$ μs：带宽项 ≈4.72 ms、延迟项 0.028 ms、合计 ≈4.75 ms（与 7.2 §3 / 8.1 §2 逐数一致，带宽主导，比值约 169）。regime 临界 $M_c = n\alpha/\beta$ 已在 8.1 §5 解出（ $n=8$ → 5.93 MB），本章不重推。
+**符号**： $\alpha$ = 每跳消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $`\beta = 1/\mathrm{BW}_{\mathrm{eff}}`$ = 每字节传输时间。延迟项 $2(n-1)\alpha$ 与 $M$ 无关、随 $n$ 线性涨；带宽项 $2(n-1)/n \cdot M\beta$ 随 $M$ 线性、与 $n$ 基本无关。代入 $n=8$、 $M=1$ GB、 $\beta = 1/(370.8 \times 10^9)$ s/B、 $\alpha = 2$ μs：带宽项 ≈4.72 ms、延迟项 0.028 ms、合计 ≈4.75 ms（与 7.2 §3 / 8.1 §2 逐数一致，带宽主导，比值约 169）。临界消息尺寸 $M_c = n\alpha/\beta$ 已在 8.1 §5 解出（ $n=8$ → 5.93 MB），本章不重推。
 
 ring 的两阶段结构如下（逻辑环，箭头 = 发送方向；归纳不变式回顾 training 4.1 §2.2，不重推）：
 
@@ -57,7 +57,7 @@ all-gather（n-1 步）：每 rank 把自己的全和块沿环转发
 
 ## 3. 带宽最优性下界证明
 
-式 (1) 的 $2(n-1)/n \cdot M$ 是 ring 的发送量；本节证它也是**所有** all-reduce 算法的下界——先证总流量下界（命题 1），再在负载均衡下推到每 rank（推论），最后说明单阶段界与弱界。这是本章的核心新内容（按本书约定 §6.3 独立重推），出处支撑 Patarasuk-Yuan 2009（[Patarasuk et al., 2009](../references.md)，[B]，ring 带宽最优经典），证明按本书命题-证明骨架独立重推。
+式 (1) 的 $2(n-1)/n \cdot M$ 是 ring 的发送量；本节证它也是**所有** all-reduce 算法的下界——先证总流量下界（命题 1），再在负载均衡下推到每 rank（推论），最后说明单阶段界与弱界。这是本章的核心新内容；按本书约定 §6.3，证明不引原文、在下面独立逐步给出，出处支撑 Patarasuk-Yuan 2009（[Patarasuk et al., 2009](../references.md)，[B]，ring 带宽最优经典）。
 
 **证明路线**（先给路线再下符号）：把向量切 $n$ 个 chunk，对每个 chunk 区分两类传输——归约树边（携带**未齐全**的部分和）与广播树边（携带**已齐全**的全和）；关键一步是这两类传输集合**不相交**（一次传输要么携带部分和、要么携带全和，不能同时），于是每 chunk 的流量下界是两类之和 $2(n-1)M/n$，对 $n$ 个 chunk 求和得总流量 $\ge 2(n-1)M$。下面逐 chunk 展开。
 
@@ -97,7 +97,7 @@ $$
 
 ring 每 rank 恰发 $2(n-1)/n \cdot M$（式 (1)），且每步每 rank 发送量相同（天然负载均衡），带宽项 $2(n-1)/n \cdot M\beta$ 恰好等于下界——**ring 带宽最优**。代入 $n=8$、 $M=1$ GB：每 rank 下界 1.75 GB，ring 实发 1.75 GB，达到下界。∎
 
-**单阶段界单独归属**（勿与总量混 2×）。命题 1 的归约树界单独就是 **reduce-scatter** 的总流量下界 $(n-1)M$，广播树界单独就是 **all-gather** 的总流量下界 $(n-1)M$。负载均衡下每 rank：
+**单阶段界分开看**（勿与总量混 2×）。命题 1 的归约树界单独就是 **reduce-scatter** 的总流量下界 $(n-1)M$，广播树界单独就是 **all-gather** 的总流量下界 $(n-1)M$。负载均衡下每 rank：
 
 $$
 S_r^{\mathrm{单阶段}} \ge \frac{n-1}{n} \cdot M \qquad (\text{reduce-scatter 或 all-gather，ring 逐阶段达界}) \qquad (5)
@@ -145,7 +145,7 @@ NCCL 把搜索得到的 prev/next 邻接表落成环数组的代码是 `ncclBuil
 
 式 (2) 的延迟项 $2(n-1)\alpha$ 随 $n$ 线性涨。本节讲两件事：大消息怎么摊薄延迟项、多 ring 怎么聚合带宽。
 
-**延迟项摊薄**（amortization）。延迟项 $2(n-1)\alpha$ 与 $M$ 无关，是固定的流水线填充/排空成本；每字节摊到的延迟为 $2(n-1)\alpha / M$，随 $M$ 增大趋于 0。代入 $n=8$、 $\alpha=2$ μs、 $M=1$ GB：每字节延迟 $28 \times 10^{-6} / 10^{9} = 2.8 \times 10^{-14}$ s/B，而每字节带宽时间 $\beta = 2.70 \times 10^{-12}$ s/B——延迟摊薄到带宽项的约 1/96，大消息牢固带宽主导（8.1 §5 regime 结论回顾）。
+**延迟项摊薄**（amortization）。延迟项 $2(n-1)\alpha$ 与 $M$ 无关，是固定的流水线填充/排空成本；每字节摊到的延迟为 $2(n-1)\alpha / M$，随 $M$ 增大趋于 0。代入 $n=8$、 $\alpha=2$ μs、 $M=1$ GB：每字节延迟 $28 \times 10^{-6} / 10^{9} = 2.8 \times 10^{-14}$ s/B，而每字节带宽时间 $\beta = 2.70 \times 10^{-12}$ s/B——延迟摊薄到带宽项的约 1/96，大消息稳稳落在带宽主导一侧（8.1 §5 的临界结论）。
 
 **chunking/pipelining 的作用**是把消息切成 chunk 让各链路同时忙：ring 每步 $n$ 个 rank 并行发送，流水线填满后所有邻居链路持续满载，带宽项才能实现在 §3 的下界上；若不切块、整条消息串行等每跳完成，链路利用率塌陷，带宽项远高于下界。所以 chunking 不减少字节数（式 (1) 不变），它保证下界带宽**可达**。
 
@@ -162,7 +162,7 @@ r3:    发c3   发c2   发c1
 带宽项 = 稳态传输 2(n-1)/n·Mβ（chunking 保证链路满载才达界）
 ```
 
-关键观察：流水线填满后， $n$ 条邻居链路**同时**在传不同 chunk，没有链路空等——这就是带宽项能实现在下界上的机制。延迟项 $2(n-1)\alpha$ 是填充与排空的固定成本，不随 chunk 数增加而叠加（更多 chunk 只是让每步更小、稳态更长，填充成本不变）。所以大消息下延迟项被摊薄、带宽项主导；小消息下填充成本占比高，落延迟主导 regime（8.1 §5 $M_c$ 临界回顾）。
+关键观察：流水线填满后， $n$ 条邻居链路**同时**在传不同 chunk，没有链路空等——这就是带宽项能实现在下界上的机制。延迟项 $2(n-1)\alpha$ 是填充与排空的固定成本，不随 chunk 数增加而叠加（更多 chunk 只是让每步更小、稳态更长，填充成本不变）。所以大消息下延迟项被摊薄、带宽项主导；小消息下填充成本占比高，落在延迟主导一侧（8.1 §5 $M_c$ 临界）。
 
 **多 ring 并行带宽聚合**（新内容）。把消息 $M$ 拆到 $k$ 个并行 ring（NCCL 称 channel）上，每个 ring 处理 $M/k$，各自走式 (2)； $k$ 个 ring 同时跑，带宽项除以 $k$、延迟项不变（并行不叠加）：
 
@@ -224,7 +224,7 @@ NVLS（NVSwitch 网内归约，7.1 §6）是另一条 bypass：每 rank 发送�
 | --- | --- | --- |
 | ring 每 rank $2(n-1)/n \cdot M \approx 2M$、α-β 延迟项 $2(n-1)\alpha$ + 带宽项 $2(n-1)/n \cdot M\beta$（回顾 training 4.1 式 (2)(3)， $d \to n$，归纳不重推） | 式 (1)(2) | §2、练习 1 |
 | 总流量下界 $\ge 2(n-1)M$：chunk 归约树（未齐部分和）+ 广播树（已齐全和）两类不相交传输，每 chunk $\ge 2(n-1)M/n$ 求和 | 式 (3)，命题 1 | §3、练习 3 |
-| 负载均衡每 rank $\ge 2(n-1)/n \cdot M$，ring 达到下界带宽最优；单阶段界 $(n-1)/n \cdot M$ 单独归属，勿与总量混 2× | 式 (4)(5)，推论 | §3、练习 3 |
+| 负载均衡每 rank $\ge 2(n-1)/n \cdot M$，ring 达到下界带宽最优；单阶段界 $(n-1)/n \cdot M$ 只管单阶段，勿与总量混 2× | 式 (4)(5)，推论 | §3、练习 3 |
 | 弱界 $S_r \ge M$ 漏转发流量、差 1.75×（ $n=8$）不足闭合；必须切 chunk 分类传输 | §3 弱界段 | §3、练习 3 |
 | 逻辑环每跳 = GPU→NVSwitch→GPU（回顾 7.2）；ncclBuildRings 两道校验（loopback + 全覆盖）；下界拓扑无关、达到下界带宽由拓扑供给 | rings.cc L29/L51 | §4、8.4 |
 | 延迟项摊薄 $2(n-1)\alpha/M \to 0$；chunking 保下界带宽可达；多 ring $T_{\mathrm{ring}}(k)$ 带宽项 $/k$（MAXCHANNELS 64） | 式 (6) | §5、练习 2 |
@@ -233,16 +233,18 @@ NVLS（NVSwitch 网内归约，7.1 §6）是另一条 bypass：每 rank 发送�
 
 ## 练习
 
-1.（计算 · [10]）ring 消息量与时间代入（式 (1)(2)， $n=8$、 $M=1$ GB、 $\beta=1/370.8$ GB/s、 $\alpha=2$ μs 教学假设）：(a) 每 rank 发送多少 GB；(b) 带宽项、延迟项、合计各多少 ms；(c) 单阶段（reduce-scatter）每 rank 发送多少 GB。校验：(a) 1.75 GB；(b) 4.72 / 0.028 / ≈4.75 ms，与 7.2 §3 逐数一致（容差 1%）；(c) 0.875 GB（单阶段是总量之半，勿混）。
+1.（计算 · [10]）ring 消息量与时间代入（式 (1)(2)， $n=8$、 $M=1$ GB、 $\beta=1/370.8$ GB/s、 $\alpha=2$ μs 教学假设）：(a) 每 rank 发送多少 GB；(b) 带宽项、延迟项、合计各多少 ms；(c) 单阶段（reduce-scatter）每 rank 发送多少 GB。
+
+   校验：(a) 1.75 GB；(b) 4.72 / 0.028 / ≈4.75 ms，与 7.2 §3 逐数一致（容差 1%）；(c) 0.875 GB（单阶段是总量之半，勿混）。
 2.（计算 · [20]）多 ring 并行与延迟摊薄（式 (6)）： $n=8$、 $M=1$ GB、 $\alpha=2$ μs。(a) $k=4$ 个 channel 时带宽项多少 ms、延迟项变不变；(b) 每字节摊到的延迟 $2(n-1)\alpha/M$ 多少 s/B、是 $\beta$ 的几分之一；(c) $n=10000$ 时延迟项多少 ms、系数 $2(n-1)/n$ 多少？先预测 (a) 带宽项相对 $k=1$ 的倍数再算。校验：(a) 1.18 ms、延迟项仍 0.028 ms；(b) $2.8 \times 10^{-14}$ s/B、约 1/96；(c) ≈40 ms、1.9998，与 §5/§7 逐数一致。
 3.（推导 · [30]）证明命题 1（式 (3) 总流量下界）并辨析单阶段/总量：(a) 对固定 chunk 写出归约树界（ $n-1$ 个贡献各首次离开源 rank、源互异、每次 $\ge M/n$）；(b) 写出广播树界（ $n-1$ 个 rank 各须 $\ge M/n$ 全和流入）；(c) 论证两类传输不相交并相加得每 chunk $\ge 2(n-1)M/n$、求和得 $2(n-1)M$；(d) 说明单阶段界 $(n-1)/n \cdot M$ 与 all-reduce 总量 $2(n-1)/n \cdot M$ 的 2× 关系，以及弱界 $S_r \ge M$ 为什么不足。校验：(c) $n=8$、 $M=1$ GB 总流量 14 GB；(d) 单阶段 0.875 GB、总量 1.75 GB、弱界 1 GB 差 1.75×，与 §3 逐数一致。
 4.（代码 · [30]）教学用，非优化实现：纯 Python 模拟 $n=4$ ring all-reduce 并验证下界达到——(a) 逐步执行 scatter-reduce 与 all-gather（每步每 rank 发 $M/n$），断言结束后每 rank 持全和向量；(b) 断言每 rank 累计发送恰 $2(n-1)/n \cdot M$、全网总流量恰 $2(n-1)M$；(c) 断言每步每 rank 发送量相同（负载均衡），从而每 rank 达式 (4) 下界。校验：断言 (b) $n=4$ 每 rank 系数 $2(n-1)/n = 1.5$、总流量 $2(n-1)M = 6M$；(c) 每步发送量恒 $M/n$，与命题 1 推论一致。
 
 ## 参考
 
-- [Patarasuk et al., 2009](../references.md)：Bandwidth optimal all-reduce algorithms for clusters of workstations（key: patarasuk-yuan），[B] 老经典无 arXiv，JPDC 69(2):117-124，2009-02，DOI 10.1016/j.jpdc.2008.09.002，Crossref 2026-11-25 再核——ring all-reduce 带宽最优经典出处支撑；本章下界证明按本书命题-证明骨架独立重推，经典只作出处（§3）
+- [Patarasuk et al., 2009](../references.md)：Bandwidth optimal all-reduce algorithms for clusters of workstations（key: patarasuk-yuan），[B] 老经典无 arXiv，JPDC 69(2):117-124，2009-02，DOI 10.1016/j.jpdc.2008.09.002，Crossref 2026-11-25 再核——ring all-reduce 带宽最优经典出处支撑；本章下界证明独立完整给出，经典只作出处（§3）
 - [Rabenseifner, 2004](../references.md)：Optimization of Collective Reduction Operations（key: rabenseifner），[B] 老经典无 arXiv，Springer LNCS 3036 ICCS 2004 pp 1-9，DOI 10.1007/978-3-540-24685-5_1，Crossref 2026-11-25 再核——recursive halving/doubling 对照（§6，延迟交叉展开归 8.3）
 - [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e，master 2026-11-24）fresh tarball 核实——src/graph/rings.cc ncclBuildRings L29（prev/next → 环数组 + loopback 校验 L51 + 全 rank 覆盖校验）；src/tuning/tuning_general.cc ncclTuningGetTime L58（time = lat×latCount + nBytes/(1000×bw)，α-β 代码形态，8.4 讲解）；src/include/device.h MAXCHANNELS 64 L80（多 channel 上限）（§4/§5）
 - [NVIDIA, NCCL 2.4 blog](../references.md)：Massively Scale Deep Learning Training with NCCL 2.4（key: nccl-tree-blog），[C] 开放技术博客、非闭源，2026-11-25——2D hierarchical ring 逐字「reduce-scatter inside the node, then multiple all-reduce between nodes, then all-gather inside the node again」（§7 分层 ring 动机；double binary tree 与 ring/tree 交叉归 8.3）
 - training 4.1（文字指引，不挂链接）：ring 消息量式 (2) + α-β 式 (3) + scatter-reduce 不变式归纳证明（§2.2，回顾不重推）、星型基线 root 链路 $2(d-1)M$（§2.1）、recursive halving/doubling 练习 3（§6 对照）——训练侧计算回顾不重推（§2/§6）
-- 7.1 / 7.2 / 8.1（文字指引，不挂链接）：NVLink 域几何与非阻塞 crossbar（7.1 §3）、NVLS 网内归约每 rank 发送 $M$（7.1 §6）、有效带宽 370.8 GB/s 与 ring 映射（7.2 §3/§4）、节点内 vs 机间 9×（7.2 §7）、原语语义与 regime 临界 $M_c$（8.1 §3/§5）——硬件侧计算回顾不重推（§2/§4/§5/§7）
+- 7.1 / 7.2 / 8.1（文字指引，不挂链接）：NVLink 域几何与非阻塞 crossbar（7.1 §3）、NVLS 网内归约每 rank 发送 $M$（7.1 §6）、有效带宽 370.8 GB/s 与 ring 映射（7.2 §3/§4）、节点内 vs 机间 9×（7.2 §7）、原语语义与临界消息尺寸 $M_c$（8.1 §3/§5）——硬件侧计算回顾不重推（§2/§4/§5/§7）

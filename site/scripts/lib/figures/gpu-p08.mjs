@@ -106,7 +106,7 @@ function primitiveVolume() {
 
   body.push(cap(36, 386, '命题 1（a2a）：M 切 n 份每份 M/n、第 j 份发 rank j —— 每 rank (n-1)·M/n、每 peer M/n，自环份留本地不发', { size: 10 }));
   body.push(sealBand(36, 392, 648, '坑：每 rank 与每 peer 差 (n-1) 倍；含自环多计 M/n = 125 MB；ncclAlltoAll 的 count = 每 peer 元素数'));
-  body.push(cap(36, 432, 'AR = RS + AG：(n-1)/n + (n-1)/n = 2(n-1)/n —— ZeRO 梯度 RS + 参数 AG 与 DP 同构，通信预算一文未涨', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 432, 'AR = RS + AG：(n-1)/n + (n-1)/n = 2(n-1)/n —— ZeRO 梯度 RS + 参数 AG 与 DP 同构，通信量一点没涨', { size: 9.5, color: 'var(--ink-faint)' }));
 
   return scene(720, 440, body, { label: '八原语每 rank 发送量：均衡四 all-reduce 1.75 GB 其余 0.875 GB 与 n 解耦，root 四 broadcast reduce 依赖实现 gather scatter 有界，a2a 每 peer 0.125 GB 自环不发' }).svg();
 }
@@ -169,12 +169,12 @@ function ringVsA2a() {
   body.push(`<path class="dia-edge dash" d="M 586 124 L 482 196"/>`);
   body.push(arrowHead(482, 196, -104, 72));
   body.push(cap(534, 284, '单跳直达 · 每 peer M/n = 0.125 GB', { size: 9.5, anchor: 'middle' }));
-  body.push(cap(534, 298, '要全 bisection 带宽 + 突发；热 expert 偏斜造成多对一涌入（10.3）', { size: 9, anchor: 'middle' }));
+  body.push(cap(534, 298, '要全对分带宽 + 突发；热 expert 偏斜造成多对一涌入（10.3）', { size: 9, anchor: 'middle' }));
 
   body.push(sunkBand(36, 310, 648, '语义差一条：all-reduce 有归约（数据被求和改变）；a2a 纯数据搬运 —— EP combine 加权求和在接收后本地做', { size: 10, mono: false }));
-  body.push(cap(36, 350, '均衡 a2a 是均匀流量（双随机矩阵、非排列，每 rank 收发 (n-1)/n·M）：NVSwitch 非阻塞，任意排列都线速，域内总注入不变', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 350, '均衡 a2a 是均匀流量：每 rank 收发 (n-1)/n·M，给所有 peer 各发一份、收一份；NVSwitch 非阻塞，任意收发对都满带宽，域内总注入不变', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 360, body, { label: 'n=4 流量模式对比：ring 四节点方形环六步转发邻居链路均匀负载，all-to-all 完全图单跳直达每 peer M/n 全 bisection 需求与偏斜 incast' }).svg();
+  return scene(720, 360, body, { label: 'n=4 流量模式对比：ring 四节点方形环六步转发邻居链路均匀负载，all-to-all 完全图单跳直达每 peer M/n 全对分带宽需求与偏斜 incast' }).svg();
 }
 
 /* ============================================================
@@ -198,8 +198,8 @@ function regimeBalance() {
   body.push(`<text class="dia-mono" x="668" y="72" text-anchor="end" font-size="12" fill="var(--seal-deep)" font-weight="650">4.72 ms</text>`);
   body.push(cap(360, 138, 'M = M_c 时两项相等', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
 
-  // log 位置轴：两个真实负载各落一侧
-  body.push(cap(36, 152, '两个真实负载各落一侧（log 位置示意）：带宽项/延迟项 = M/M_c', { size: 10 }));
+  // 位置示意轴（非对数比例，坐标不动）：两个真实负载各落一侧
+  body.push(cap(36, 152, '两个真实负载各落一侧（横轴位置仅示意，非对数比例）：带宽项/延迟项 = M/M_c', { size: 10 }));
   body.push(`<line class="dia-edge strong" x1="60" y1="200" x2="660" y2="200"/>`);
   body.push(arrowHead(660, 200, 1, 0));
   const marks = [
@@ -343,7 +343,7 @@ function ringTwoPhase() {
 
   body.push(sunkBand(36, 318, 648, '每 rank 发送 = (n-1)·M/n + (n-1)·M/n = 2(n-1)/n·M（式 1）；n=8, M=1 GB → 1.75 GB（接收同量）', { size: 10 }));
   body.push(cap(36, 358, '单阶段（RS 或 AG）每 rank (n-1)/n·M = 0.875 GB —— all-reduce 总量是它的 2 倍，勿混（§3）', { size: 9.5, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 376, '归纳不变式回顾 training 4.1 §2.2：第 s 步每块部分和累加 s+1 份贡献 —— 本章不重推', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 376, '归纳不变式在 training 4.1 §2.2 已证：第 s 步每块部分和累加 s+1 份贡献，这里直接取结论', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 384, body, { label: 'ring 两阶段：逻辑环每步发 M/n，六步时间轴前三步 scatter-reduce 终态每 rank 持一个全和块对角，后三步 all-gather 终态集齐全部全和块，每 rank 合计 2(n-1)/n·M' }).svg();
 }
@@ -405,7 +405,7 @@ function lowerBoundTrees() {
 
   body.push(cap(36, 332, '推论（负载均衡）：max_r S_r ≥ (1/n)·Σ S_r ≥ 2(n-1)/n·M —— ring 每步每 rank 同量、天然负载均衡，达到下界 → 带宽最优', { size: 9.5 }));
   body.push(sunkBand(36, 340, 648, 'n=8, M=1 GB：总流量下界 14 GB · 每 rank 下界 1.75 GB = ring 实发 1.75 GB（达到下界）', { size: 10, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 382, '单阶段界单独归属：归约树界单独 = RS 总下界 (n-1)M、广播树界 = AG —— 每 rank (n-1)/n·M 是总量之半', { size: 9.5 }));
+  body.push(cap(36, 382, '单阶段界分开看：归约树界 = RS 总下界 (n-1)M、广播树界 = AG 总下界 —— 每 rank (n-1)/n·M 是总量之半', { size: 9.5 }));
   body.push(sealBand(36, 390, 648, '坑：把单阶段 0.875 GB 当 all-reduce 总下界会少算一半 —— 「ring 达到下界」变「ring 超界 2×」假象'));
   body.push(cap(36, 434, '弱界 S_r ≥ M 只数「自有份离开」、漏中继转发（约再一个 M）—— 差 1.75× 不足闭合；必须切 chunk 分类传输', { size: 9, color: 'var(--ink-faint)' }));
 
@@ -463,7 +463,7 @@ function ringPhysical() {
   body.push(pathPulse('M 592 114 H 608', { dur: 1.1, delay: 0.8 }));
   body.push(arrowHead(608, 114, 1, 0));
   body.push(cap(537, 158, '每跳单向：raw 450 / 模型 370.8 GB/s', { size: 9, anchor: 'middle' }));
-  body.push(cap(537, 196, '环排列任意：非阻塞保证任意排列线速接通', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(537, 196, '环排列任意：非阻塞保证任意环排列都满带宽接通', { size: 9.5, anchor: 'middle' }));
   body.push(`<path class="dia-edge dash" d="M 366 168 C 378 168, 378 114, 390 114"/>`);
 
   body.push(sunkBand(36, 310, 648, 'ncclBuildRings（rings.cc L29）：按 next 指针走 n 步生成环 + 两道校验 —— 回到起点（L51）+ 全 rank 恰覆盖一次', { size: 9.5, mono: false }));
@@ -503,7 +503,7 @@ function ringPipeline() {
   body.push(cap(480, 266, '稳态：n 条邻居链路同时满载', { size: 9, anchor: 'middle' }));
 
   body.push(sunkBand(36, 276, 648, '延迟项 = 流水线填充/排空 2(n-1)α（与 M 无关、不随 chunk 数叠加）；带宽项 = 稳态传输 2(n-1)/n·Mβ', { size: 9.5, mono: false }));
-  body.push(cap(36, 318, '每字节延迟摊薄 2(n-1)α/M → 0：n=8, M=1 GB → 2.8e-14 s/B ≈ β 的 1/96 —— 大消息牢固带宽主导', { size: 9.5 }));
+  body.push(cap(36, 318, '每字节延迟摊薄 2(n-1)α/M → 0：n=8, M=1 GB → 2.8e-14 s/B ≈ β 的 1/96 —— 大消息稳稳落在带宽主导一侧', { size: 9.5 }));
 
   // 多 ring 带宽聚合
   body.push(cap(36, 340, '多 ring 并行（k channel 各搬 M/k）：带宽项 ÷ k、延迟项不变（式 6）', { size: 10.5 }));
@@ -768,7 +768,7 @@ function doubleBinaryTree() {
 
   body.push(cap(36, 306, '朱砂 = 第一棵内部（偶数）· 蓝 = 第二棵内部（奇数）· 纸面 = 叶子 —— 每 rank 至多在一棵树当内部节点', { size: 9.5 }));
   body.push(cap(36, 328, '单树缺陷：内部节点发 3D（上行 D + 下行 2D）、叶子发 D，root 收 2D 热点 —— 每 rank 可达 3M，带宽不最优', { size: 9.5 }));
-  body.push(sunkBand(36, 336, 648, '双树：各处理 D = M/2，每 rank ≤ 3D + D = 2M —— 与 ring 同 leading term（差 2M/n），带宽最优且延迟 O(log n)', { size: 9.5, mono: false, color: 'var(--seal-deep)' }));
+  body.push(sunkBand(36, 336, 648, '双树：各处理 D = M/2，每 rank ≤ 3D + D = 2M —— 与 ring 主导项相同（差 2M/n），带宽最优且延迟 O(log n)', { size: 9.5, mono: false, color: 'var(--seal-deep)' }));
   body.push(cap(36, 376, 'n=8, M=1 GB：双树 ≈2 GB 对 ring 1.75 GB（差 0.25 GB = 2M/n）；ncclGetDtree：偶 mirror / 奇 shift（trees.cc L90）', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 384, body, { label: '12-rank 双二叉树：第一棵内部节点为偶数 rank，mirror 第二棵内部节点为奇数 rank，互补无重叠，各处理一半数据每 rank 至多 3D 加 D 等于 2M 带宽最优' }).svg();
