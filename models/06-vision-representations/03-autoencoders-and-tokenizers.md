@@ -1,17 +1,17 @@
 # 6.3 Autoencoder 与 Visual Tokenizer：图像的两种压缩表示（Autoencoders and Visual Tokenizers）
 
-> 本章回答一个问题：图像在进生成模型之前先被压成什么。连续一族讲 VAE：ELBO 完整推导（Jensen 与 KL 非负性两条路径）、reparameterization 的梯度流通推导、Gaussian KL 闭式、posterior collapse 机制。离散一族讲 VQ-VAE：最近邻量化、straight-through 梯度拷贝推导、commitment loss 与 EMA 更新、codebook collapse 机制与缓解。再讲三个扩展：VQGAN 的 LPIPS 感知项与 PatchGAN 对抗项（对抗 loss 就地讲），RVQ 残差递推与 bitrate 账（P10 音频 codec 直接复用），LFQ 的 sign 量化与熵正则。最后是现代 AE 三档——SD-VAE f8/4ch 与 scaling factor 0.18215 的单位方差化、SD3/FLUX f8 16ch、DC-AE f32/f64 深压缩（SANA 基石）——外加离散 vs 连续选择表（P7/P8 伏笔）| 前置：1.1（KL 散度与 CE 分解式 (6)）、2.6（逐位置账的口径）、6.1（patchify 与 token 数账） | 锚点：VAE [A]、VQ-VAE [A]、VQGAN [A]、MAGVIT-v2 [A]、DC-AE [A]；CompVis/taming-transformers [A]、diffusers AutoencoderKL [A]、mit-han-lab/efficientvit [A]、lucidrains/vector-quantize-pytorch（教学参照）
+> 本章回答一个问题：图像在进生成模型之前先被压成什么。连续一族讲 VAE：ELBO 完整推导（Jensen 与 KL 非负性两条路径）、reparameterization 的梯度流通推导、Gaussian KL 闭式、posterior collapse 机制。离散一族讲 VQ-VAE：最近邻量化、straight-through 梯度拷贝推导、commitment loss 与 EMA 更新、codebook collapse 机制与缓解。再讲三个扩展：VQGAN 的 LPIPS 感知项与 PatchGAN 对抗项（对抗 loss 就地讲），RVQ 残差递推与码率（第 10 章音频 codec 直接复用），LFQ 的 sign 量化与熵正则。最后是现代 AE 三档——SD-VAE f8/4ch 与 scaling factor 0.18215 的单位方差化、SD3/FLUX f8 16ch、DC-AE f32/f64 深压缩（SANA 基石）——外加离散 vs 连续选择表（供第 7/8 章选用）| 前置：1.1（KL 散度与 CE 分解式 (6)）、2.6（逐位置计算的约定）、6.1（patchify 与 token 数） | 锚点：VAE [A]、VQ-VAE [A]、VQGAN [A]、MAGVIT-v2 [A]、DC-AE [A]；CompVis/taming-transformers [A]、diffusers AutoencoderKL [A]、mit-han-lab/efficientvit [A]、lucidrains/vector-quantize-pytorch（教学参照）
 
-## 1. 压缩的账：为什么不在像素空间生成
+## 1. 压缩的收益：为什么不在像素空间生成
 
 一张 $512 \times 512$ 的 RGB 图像是 $786432$ 个标量。把它直接塞进 1.1 的样本空间框架，就是一条长 26 万的序列（每像素 3 个 8-bit 值），任何自回归模型都无法在这个长度上工作。6.1 式 (3) 的硬切 patch $N = HW/p^{2}$ 也只是折中： $p$ 取 8 时仍有 4096 个 token，且每个 patch 内部的高频结构被一次线性投影（6.1 式 (2)）提前丢掉，找不回来。
 
-autoencoder 的回答是把「下采样」从固定算子换成可学映射。encoder $E$ 把 $x \in \mathbb{R}^{H \times W \times C}$ 压成 latent $z \in \mathbb{R}^{h \times w \times c}$，空间压缩率 $f = H/h$（全书约定：f8 即 $h = H/8$，f32 即 $h = H/32$）。decoder $D$ 学近似逆映射 $\hat{x} = D(z)$，训练目标让重建误差足够小。同一张 $512^{2}$ 图：f8 留 $64 \times 64 = 4096$ 个位点，f32 留 $16 \times 16 = 256$ 个，f64 只剩 $8 \times 8 = 64$ 个，已经低于 ViT 224/16 的 196 这一量级。与硬切 patch 的差别在信息论意义上：patch 投影是一个固定的线性算子，丢什么由网格决定； $E$ 是被重建目标监督过的非线性压缩，丢什么、留什么由数据决定。本章口径：图像实例一律取 512 px 见方、RGB 三通道，词表与级数的数字默认 1024 与 8；唯一的换档是音频侧的帧率实例，随文自带声明。
+autoencoder 的回答是把「下采样」从固定算子换成可学映射。encoder $E$ 把 $x \in \mathbb{R}^{H \times W \times C}$ 压成 latent $z \in \mathbb{R}^{h \times w \times c}$，空间压缩率 $f = H/h$（全书约定：f8 即 $h = H/8$，f32 即 $h = H/32$）。decoder $D$ 学近似逆映射 $\hat{x} = D(z)$，训练目标让重建误差足够小。同一张 $512^{2}$ 图：f8 留 $64 \times 64 = 4096$ 个位点，f32 留 $16 \times 16 = 256$ 个，f64 只剩 $8 \times 8 = 64$ 个，已经低于 ViT 224/16 的 196 这一量级。与硬切 patch 的差别在信息论意义上：patch 投影是一个固定的线性算子，丢什么由网格决定； $E$ 是被重建目标监督过的非线性压缩，丢什么、留什么由数据决定。本章约定：图像实例一律取 512 px 见方、RGB 三通道，词表与级数的数字默认 1024 与 8；唯一的换档是音频侧的帧率实例，随文单独声明。
 
-压缩出来的 latent 分两族接口，本章沿这条线展开：
+压缩出来的 latent 分两族接口，本章按这条划分展开：
 
-- **连续 latent**（§2、§7）： $z$ 是连续张量，配显式的概率语义（高斯后验 + 高斯先验），下游生成器（diffusion，P7 主线）在连续空间里回归它；
-- **离散 token**（§3–§6）： $z$ 被量化成 codebook 下标的网格，图像变成「词表 $K$、长度 $hw$ 的离散序列」，与 1.1 的 token 序列同构，下游是 AR/transformer 生成（P8 多模态生成）。
+- **连续 latent**（§2、§7）： $z$ 是连续张量，配显式的概率语义（高斯后验 + 高斯先验），下游生成器（diffusion，第 7 章主线）在连续空间里回归它；
+- **离散 token**（§3–§6）： $z$ 被量化成 codebook 下标的网格，图像变成「词表 $K$、长度 $hw$ 的离散序列」，与 1.1 的 token 序列结构相同，下游是 AR/transformer 生成（第 8 章多模态生成）。
 
 两族都活着，互为竞争方案；§7.4 的选择表给出判定依据。visual tokenizer 的命名也由此而来：它之于图像，就是 2.2 的 BPE 之于文本——决定生成模型的「词表」，后续一切生成质量先被它卡一道上限。
 
@@ -124,13 +124,13 @@ $$
 \nabla_{\phi}\thinspace \mathbb{E}_{q_{\phi}}\left[ f(z) \right] = \mathbb{E}_{\varepsilon}\left[ \nabla_{z} f(z)\thinspace \frac{\partial g_{\phi}}{\partial \phi} \right] = \mathbb{E}_{\varepsilon}\left[ \nabla_{z} f(z) \odot \frac{\partial (\mu_{\phi} + \sigma_{\phi} \odot \varepsilon)}{\partial \phi} \right] \qquad (10)
 $$
 
-逐分量看雅可比： $\partial z_i / \partial \mu_i = 1$， $\partial z_i / \partial \sigma_i = \varepsilon_i$。与 log-derivative 的实质差别在梯度经由 $f$ 对 $z$ 的局部斜率传导：用上了 $f$ 的光滑性（decoder 关于 $z$ 可微），采样值本身不进入梯度表达式，方差因此远低。工程上这就是一行代码：`z = mu + sigma * torch.randn_like(sigma)`，反向传播自动走式 (10)。
+逐分量看雅可比： $\partial z_i / \partial \mu_i = 1$， $\partial z_i / \partial \sigma_i = \varepsilon_i$。这就像先抽签、再用抽到的数做确定性计算：随机性被挪到梯度路径外面，梯度就能穿过采样这一步。与 log-derivative 的实质差别在梯度经由 $f$ 对 $z$ 的局部斜率传导：用上了 $f$ 的光滑性（decoder 关于 $z$ 可微），采样值本身不进入梯度表达式，方差因此远低。工程上这就是一行代码：`z = mu + sigma * torch.randn_like(sigma)`，反向传播自动走式 (10)。
 
 ### 2.6 posterior collapse：KL 项的暗面
 
 式 (8) 的 KL 项单独取最优的解是 $q_{\phi}(z \mid x) = p(z)$ 对所有 $x$ 成立：后验塌成先验， $z$ 不带 $x$ 的任何信息。这个解在 recon 项不抵抗时就是全局最优，称为 posterior collapse（后验坍缩）。
 
-机制拆解：collapse 发生的条件是 decoder 强到 recon 项对 $z$ 不敏感。极端情形是自回归 decoder。 $p_{\theta}(x_t \mid x_{\lt t}, z)$ 里 $x_{\lt t}$ 已经足以预测 $x_t$， $z$ 被旁路， $\mathbb{E}[\log p_{\theta}(x \mid z)]$ 在 $z$ 被忽略时照样取到高值。于是 KL 项把 $q_{\phi}$ 一路拉向先验，KL → 0，latent 通道报废。训练中的可观测信号有两个：KL 项单调降到 0 附近；从 $\mathcal{N}(0, I)$ 采样 $z$ 生成的结果，与 encoder 编码真实图像得到的 $z$ 不可区分——后验已经不带信息。
+机制拆解：collapse 发生的条件是 decoder 强到 recon 项对 $z$ 不敏感。极端情形是自回归 decoder。 $p_{\theta}(x_t \mid x_{\lt t}, z)$ 里 $x_{\lt t}$ 已经足以预测 $x_t$， $z$ 被旁路， $\mathbb{E}[\log p_{\theta}(x \mid z)]$ 在 $z$ 被忽略时照样取到高值。于是 KL 项把 $q_{\phi}$ 一路拉向先验，KL → 0，latent 通道报废——好比学生发现课本已足以应付考试，再好的笔记也被闲置。训练中的可观测信号有两个：KL 项单调降到 0 附近；从 $\mathcal{N}(0, I)$ 采样 $z$ 生成的结果，与 encoder 编码真实图像得到的 $z$ 不可区分——后验已经不带信息。
 
 缓解手段全部从「打破 recon 与 KL 的失衡」出发：
 
@@ -138,9 +138,9 @@ $$
 - **free bits**：给每维 KL 一个免罚额度 $\lambda$，把式 (7) 换成 $`\sum_{i} \max(\lambda,\ \mathrm{KL}_i)`$。低于额度的维度不产生梯度，强制每维至少保留 $\lambda$ nats 的信息通道。
 - **限制 decoder 的条件容量**：砍掉自回归通路。
 
-对图像 conv decoder（非自回归），collapse 压力天然较小。§7 会看到的实践口径是把 $\beta$ 压到远小于 1，让式 (8) 行为上接近确定性 AE，概率语义只剩一层薄正则。
+对图像 conv decoder（非自回归），collapse 压力天然较小。§7 会看到的实践做法是把 $\beta$ 压到远小于 1，让式 (8) 行为上接近确定性 AE，概率语义只剩一层薄正则。
 
-VAE 数据流（教学口径）：
+VAE 数据流（教学示例）：
 
 ```
 x [B, H, W, C]
@@ -170,7 +170,7 @@ $$
 
 **符号**： $z_e(i, j) \in \mathbb{R}^{d_e}$：位点 $(i, j)$ 的 encoder 输出； $z_q(i, j)$：量化后的 latent，即被选中的 codebook entry。
 
-decoder 只吃量化结果： $\hat{x} = D(z_q)$。量化之后，图像的表示是 $h \times w$ 网格，每格一个 $\lbrace1, \ldots, K\rbrace$ 里的下标。这正是 1.1 的「词表 $K$、长度 $hw$」的样本空间结构，2.x 的全套文本模型机制可以原样搬上来。VQ-VAE 论文就是这样接龙的：先训 VQ-VAE，再在离散网格上训一个 PixelCNN 先验做采样。「离散 latent + AR 先验」这条路线（P8 视觉生成的原型）从这里开始。
+decoder 只吃量化结果： $\hat{x} = D(z_q)$。量化之后，图像的表示是 $h \times w$ 网格，每格一个 $\lbrace1, \ldots, K\rbrace$ 里的下标。这正是 1.1 的「词表 $K$、长度 $hw$」的样本空间结构，第 2 章的全套文本模型机制可以原样搬上来。VQ-VAE 论文就是这样接龙的：先训 VQ-VAE，再在离散网格上训一个 PixelCNN 先验做采样。「离散 latent + AR 先验」这条路线（第 8 章视觉生成的原型）从这里开始。
 
 ### 3.2 straight-through estimator：梯度拷贝推导
 
@@ -199,7 +199,7 @@ decoder 输入端的梯度被原样拷贝到 encoder 输出端，式 (11) 的查
 
 ### 3.3 三项 loss 与 EMA 更新
 
-VQ-VAE 的训练目标（论文 eq. 3 口径）：
+VQ-VAE 的训练目标（论文 eq. 3）：
 
 $$
 L = \log p(x \mid z_q) + \left\Vert \mathrm{sg}[z_e] - e \right\Vert_{2}^{2} + \beta \left\Vert z_e - \mathrm{sg}[e] \right\Vert_{2}^{2} \qquad (14)
@@ -241,7 +241,7 @@ $$
 
 **符号**： $H_l, W_l$：第 $l$ 层特征图的空间尺寸。机制：分类网络的特征对「纹理相同、位置差几个像素」天然不敏感（这是它训练目标的副产物），在特征空间算距离就把监督从像素对齐换成语义对齐——模糊解在像素空间是「平均草地」，在特征空间仍然是错误答案。
 
-**补丁二：PatchGAN 对抗项**（全书范围决策：GAN 不单独展开，对抗 loss 在用处就地讲）。判别器 $D$ 不把整图压成一个真/假标量，而是输出 $h \times w$ 的 patch 级 logits——每个输出位点只感受输入的一个局部块，对全图取均值。minimax 目标：
+**补丁二：PatchGAN 对抗项**（这里只讲对抗项怎么为重建服务，GAN 自身的训练动力学不展开）。判别器 $D$ 不把整图压成一个真/假标量，而是输出 $h \times w$ 的 patch 级 logits——每个输出位点只感受输入的一个局部块，对全图取均值。minimax 目标：
 
 $$
 \min_{E, D_{ec}, E_{cb}}\hspace{5mu} \max_{D}\hspace{5mu} L_{\mathrm{rec}} + \lambda\hspace{5mu} \mathbb{E}_{x}\left[ \log D(x) \right] + \mathbb{E}_{\hat{x}}\left[ \log\left( 1 - D(\hat{x}) \right) \right] \qquad (17)
@@ -253,7 +253,7 @@ $$
 L_{D} = \mathbb{E}_{x}\left[ \max\left( 0,\ 1 - D(x) \right) \right] + \mathbb{E}_{\hat{x}}\left[ \max\left( 0,\ 1 + D(\hat{x}) \right) \right], \qquad L_{G} = -\mathbb{E}_{\hat{x}}\left[ D(\hat{x}) \right] \qquad (18)
 $$
 
-hinge 与对数版的机制同构：真图打分推过 $+1$、假图压过 $-1$ 之后梯度归零，判别器不在已分对的样本上继续用力，对抗训练更稳。
+hinge 与对数版的机制相同：真图打分推过 $+1$、假图压过 $-1$ 之后梯度归零，判别器不在已分对的样本上继续用力，对抗训练更稳。
 
 对抗项引入一个新问题：它与重建项的量级互不可知，固定 $\lambda$ 不是压垮重建就是被重建淹没。VQGAN 的自适应权重按两边对 decoder 最后一层参数的梯度范数现场配比：
 
@@ -263,11 +263,11 @@ $$
 
 **符号**： $G_L$：decoder 最后一层的参数； $\nabla_{G_L}$ 取梯度后按范数计。机制一目了然：让两项在「对输出端的拉力」上始终同阶——训练早期重建梯度大、 $\lambda$ 自动缩小对抗项；重建收敛后对抗项接管细节。量化环节沿用 §3 的 STE（式 (12)(13)）与 EMA（式 (15)），原样嵌进式 (17) 的最小化侧。
 
-落地坐标：VQGAN 的常用档是 f16、 $K = 1024$（官方 checkpoint 命名 `vqgan_imagenet_f16_1024` 即此口径）。 $256^{2}$ 图被压成 $16 \times 16 = 256$ 个 code 的网格，「图像 = 256 个离散 token」由此成为可用实现，后来的 T2I 系统（SD 系、DALL·E 系）的 tokenizer 都由此起步。
+用到哪里：VQGAN 的常用档是 f16、 $K = 1024$（官方 checkpoint 命名 `vqgan_imagenet_f16_1024` 即此档）。 $256^{2}$ 图被压成 $16 \times 16 = 256$ 个 code 的网格，「图像 = 256 个离散 token」由此成为可用实现，后来的 T2I 系统（SD 系、DALL·E 系）的 tokenizer 都由此起步。
 
-## 5. RVQ：残差量化递推与 bitrate 账
+## 5. RVQ：残差量化递推与码率
 
-单级 VQ 的量化误差由词表大小决定：误差半径量级是 code 间距，要把误差减半， $K$ 得按维度的幂次涨—— $d_e$ 维空间里覆盖同样密度，词表要指数级变大，而 §3.4 的 collapse 风险随 $K$ 一起涨。RVQ（residual vector quantization，残差向量量化）换一条加法路线：用 $n_q$ 个小 codebook 逐级量化残差，
+单级 VQ 的量化误差由词表大小决定：误差半径量级是 code 间距，要把误差减半， $K$ 得按维度的幂次涨—— $d_e$ 维空间里覆盖同样密度，词表要指数级变大，而 §3.4 的 collapse 风险随 $K$ 一起涨。RVQ（residual vector quantization，残差向量量化）换一条加法路线，像用几个砝码逐级逼近一个重量：先放最接近的大砝码，再用小砝码补差额。具体是用 $n_q$ 个小 codebook 逐级量化残差，
 
 $$
 r_1 = z_e, \qquad e_1 = Q_1(r_1); \qquad r_{i+1} = r_i - e_i, \quad e_{i} = Q_{i}(r_{i}), \quad i = 1, \ldots, n_q; \qquad \hat{z} = \sum_{i=1}^{n_q} e_i \qquad (20)
@@ -287,17 +287,17 @@ z_e ─▶ Q1 ─▶ e1 ─┐
 
 总误差就是最后一段残差 $\Vert r_{n_q + 1} \Vert$。第 $i$ 级 codebook 学习的是「前 $i-1$ 级量化完之后剩下的残差」的条件分布：级数越深，残差分布越集中，同样 $K$ 的量化半径越小。实践中误差逐级递减（这是训练使然的经验性质，无严格单调保证）。
 
-两笔账，都按 2.6 的逐位置口径算（先定每位点的量，再乘位点率）：
+两项计算，都按 2.6 的逐位置方法算（先定每位点的量，再乘位点率）：
 
-**容量账**。每位点的量化结果是 $n_q$ 元组 $(k_1, \ldots, k_{n_q})$，组合空间大小 $K^{n_q}$——有效词表随级数指数涨，参数只线性涨（ $n_q$ 张 $K \times d_e$ 的表）。 $K = 1024$、 $n_q = 8$：有效词表 $2^{80}$，每位点等效 80 bit，而单级 VQ 要到同样容量得塞 $2^{80}$ 个 entry。加法结构换指数容量，这是 RVQ 的全部卖点。
+**容量**。每位点的量化结果是 $n_q$ 元组 $(k_1, \ldots, k_{n_q})$，组合空间大小 $K^{n_q}$——有效词表随级数指数涨，参数只线性涨（ $n_q$ 张 $K \times d_e$ 的表）。 $K = 1024$、 $n_q = 8$：有效词表 $2^{80}$，每位点等效 80 bit，而单级 VQ 要到同样容量得塞 $2^{80}$ 个 entry。加法结构换指数容量，这是 RVQ 的全部卖点。
 
-**bitrate 账**。每位点占 $n_q \log_2 K$ bit，乘上 latent 位点的时间密度 $f_{\mathrm{rate}}$（图像：每图位点数按图均摊；音频：每秒 latent 帧数，即 fps）：
+**bitrate**。每位点占 $n_q \log_2 K$ bit，乘上 latent 位点的时间密度 $f_{\mathrm{rate}}$（图像：每图位点数按图均摊；音频：每秒 latent 帧数，即 fps）：
 
 $$
 b = n_q \cdot \log_{2} K \cdot f_{\mathrm{rate}} \qquad (21)
 $$
 
-**符号**： $b$：码率（bit/s）； $f_{\mathrm{rate}}$：latent 帧率（fps）。实例： $n_q = 8$、 $K = 1024$、75 fps $\Rightarrow$ $8 \times 10 \times 75 = 6000$ bps $\approx$ 6 kbps，这是神经音频 codec 的标准档位。**式 (21) 连同它的实例账在 P10 音频 codec 章直接复用**：SoundStream/Encodec 系 codec 的全部码率标注都是这个公式的取值表，届时只需把 $f_{\mathrm{rate}}$ 的物理含义换成音频帧率，本章的推导原样生效。分级结构还白送一个性质：只传前 $m < n_q$ 级即得低码率版本，码率伸缩不需要重训。
+**符号**： $b$：码率（bit/s）； $f_{\mathrm{rate}}$：latent 帧率（fps）。实例： $n_q = 8$、 $K = 1024$、75 fps $\Rightarrow$ $8 \times 10 \times 75 = 6000$ bps $\approx$ 6 kbps，这是神经音频 codec 的标准档位。**式 (21) 连同它的实例在第 10 章音频 codec 章直接复用**：SoundStream/Encodec 系 codec 的全部码率标注都是这个公式的取值表，届时只需把 $f_{\mathrm{rate}}$ 的物理含义换成音频帧率，本章的推导原样生效。分级结构还附带一个性质：只传前 $m < n_q$ 级即得低码率版本，码率伸缩不需要重训。
 
 ## 6. LFQ（MAGVIT-v2）：lookup-free 量化与熵正则
 
@@ -317,17 +317,17 @@ $$
 
 **符号**：第一项：逐样本熵，最小化它把每个样本的每维推向 $0$ 或 $1$—— $z_i$ 贴向 $\pm 1$ 的顶点，不许「骑墙」（ $p_i \approx 1/2$ 时熵最大）。第二项：batch 聚合熵，式 (23) 里带负号即最大化它，把逐维的边缘使用推向均匀（ $`\bar{p}_i = 1/2`$），进而让 $2^{d}$ 个顶点被整批样本铺开。一压一抬，正是 §3.4 collapse 的目标函数级解法：逐样本要确定，逐维边缘要均匀。总目标是 VQGAN 家族三项（重建 + LPIPS + 对抗）再加 $L_{\mathrm{ent}}$。
 
-定位：MAGVIT-v2 用 LFQ 把视频与图像量化进同一个 vocabulary（摘要口径，[A]），并在该论文的评测上让语言模型路线的生成质量超过同期扩散模型——标题主张即此。注意其主结果的采样范式是 masked LM（掩码迭代解码）而非严格逐 token 自回归。「tokenizer 质量是语言模型视觉路线的杠杆点」这一判断由此坐实，直接影响 P7 的「AR vs diffusion」讨论与 P8 的多模态 tokenizer 选择。
+定位：MAGVIT-v2 用 LFQ 把视频与图像量化进同一个 vocabulary（按论文摘要，[A]），并在该论文的评测上让语言模型路线的生成质量超过同期扩散模型——标题主张即此。注意其主结果的采样范式是 masked LM（掩码迭代解码）而非严格逐 token 自回归。「tokenizer 质量是语言模型视觉路线的杠杆点」这一判断由此坐实，直接影响第 7 章的「AR vs diffusion」讨论与第 8 章的多模态 tokenizer 选择。
 
 ## 7. 现代 AE：SD-VAE、SD3/FLUX、DC-AE
 
-连续族（§2 的 $\beta$ 极小口径）是当代扩散模型的标配前端。三档实例按压缩率递进，数值出处均为 W3 research pass 的 config/代码实测。
+连续族（§2 的 $\beta$ 极小做法）是当代扩散模型的标配前端。三档实例按压缩率递进，数值出处均为 config/代码实测。
 
 ### 7.1 SD-VAE：f8/4ch 与 scaling factor 的单位方差化
 
-Stable Diffusion 1.x 的 VAE： $f = 8$（encoder 三次 stride-2 下采样， $H/2 \to H/4 \to H/8$），latent 通道 $c = 4$（runwayml/stable-diffusion-v1-5 的 `vae/config.json` 实测 `latent_channels = 4`）。后验是对角高斯，走读锚点是 diffusers 的 `autoencoder_kl.py`（[AutoencoderKL](../references.md)，[A]）：`encode` 产出后验分布，`sample`/`mode` 取 $z$，随后乘一个常数 scale factor。
+Stable Diffusion 1.x 的 VAE： $f = 8$（encoder 三次 stride-2 下采样， $H/2 \to H/4 \to H/8$），latent 通道 $c = 4$（runwayml/stable-diffusion-v1-5 的 `vae/config.json` 实测 `latent_channels = 4`）。后验是对角高斯，代码对照锚点是 diffusers 的 `autoencoder_kl.py`（[AutoencoderKL](../references.md)，[A]）：`encode` 产出后验分布，`sample`/`mode` 取 $z$，随后乘一个常数 scale factor。
 
-这个常数的数学值得单独写。训练好的 AE 的 latent 标准差实测 $`\hat{\sigma}_z \approx 5.49`$，而下游扩散模型的 noise schedule 按单位方差输入标定（P7 展开），于是把 latent 归一到 $\mathcal{O}(1)$：
+这个常数的数学值得单独写。训练好的 AE 的 latent 标准差实测 $`\hat{\sigma}_z \approx 5.49`$，而下游扩散模型的 noise schedule 按单位方差输入标定（第 7 章展开），于是把 latent 归一到 $\mathcal{O}(1)$：
 
 $$
 z' = s \cdot z, \qquad s = \frac{1}{\hat{\sigma}_z} = 0.18215 \qquad (24)
@@ -335,13 +335,13 @@ $$
 
 **符号**： $s$：scaling factor。数值自检： $1 / 0.18215 \approx 5.49$，与 $`\hat{\sigma}_z`$ 互倒。式 (24) 就是单位方差化，不是模型结构的一部分，纯粹是分布标定。decode 侧先除以 $s$ 再进 decoder。
 
-> **坑**：0.18215 不在 diffusers 版 config 里——照 diffusers 找会扑空。它的出处是 CompVis/stable-diffusion 的 `configs/stable-diffusion/v1-inference.yaml`（W3 实测）。
+> **坑**：0.18215 不在 diffusers 版 config 里——照 diffusers 找会扑空。它的出处是 CompVis/stable-diffusion 的 `configs/stable-diffusion/v1-inference.yaml`（代码实测）。
 
-$\beta$ 口径上，这条线的 KL 权重压得极小，式 (8) 行为上接近确定性 AE。§2.6 的概率语义只剩一层薄正则，这与「latent 规整」而非「后验推断」的目标一致。
+$\beta$ 取值上，这条线的 KL 权重压得极小，式 (8) 行为上接近确定性 AE。§2.6 的概率语义只剩一层薄正则，这与「latent 规整」而非「后验推断」的目标一致。
 
 ### 7.2 SD3/FLUX：f8 16ch
 
-同 $f = 8$， $c$ 从 4 提到 16：每 latent 位点的容量乘 4，重建保真（尤其文字渲染与高频纹理这类 f8/4ch 的传统弱项）随之抬升。代价是 AE 自身变重，而下游扩散主干的序列长度不变（通道在 patchify 时被吃掉，6.1 式 (2) 的 $p^{2}C$ 项吸收）。FLUX 的归一化比式 (24) 多一项 shift： $z' = s\thinspace(z - m)$，实测 $s = 0.3611$、 $m = 0.1159$（black-forest-labs/flux 的 `src/flux/util.py` 代码实测；HF 的 FLUX 权重 gated，以代码为准）。多出来的 $m$ 把 latent 均值也一并归零，是式 (24) 的「减均值 + 除方差」完整版。SD3 同属 16ch 家族（论文细节归 P7/W4 范围，本章只登记 16ch 这一架构事实，证据挂 FLUX 代码实测）。
+同 $f = 8$， $c$ 从 4 提到 16：每 latent 位点的容量乘 4，重建保真（尤其文字渲染与高频纹理这类 f8/4ch 的传统弱项）随之抬升。代价是 AE 自身变重，而下游扩散主干的序列长度不变（通道在 patchify 时被吃掉，6.1 式 (2) 的 $p^{2}C$ 项吸收）。FLUX 的归一化比式 (24) 多一项 shift： $z' = s\thinspace(z - m)$，实测 $s = 0.3611$、 $m = 0.1159$（black-forest-labs/flux 的 `src/flux/util.py` 代码实测；HF 的 FLUX 权重 gated，以代码为准）。多出来的 $m$ 把 latent 均值也一并归零，是式 (24) 的「减均值 + 除方差」完整版。SD3 同属 16ch 家族（论文细节归第 7 章，本章只写明 16ch 这一架构事实，证据挂 FLUX 代码实测）。
 
 ### 7.3 DC-AE：f32/f64 深压缩
 
@@ -361,35 +361,45 @@ $$
 
 block 输出 = 卷积主路 + 捷径输出，中间 stage 按同一原则改造。机制：捷径把可保结构的低频分量直通下去，每个 block 的可学支路只需拟合本级的局部残差，优化景观从「学整图」变成「逐级学差分」。深压缩下这是训得动与训不动的分界（论文 Figure 3 的消融对照）。
 
-**(b) decoupled high-resolution adaptation（解耦高分辨率适配）**。动机是一笔实测账：f64 AE 从 $256^{2}$ 直接泛化到 $1024^{2}$ 时 rFID 从 0.50 恶化到 7.40，而同设置下 f8 AE 反而从 0.51 改善到 0.19。论文称之为高空间压缩 AE 的 generalization penalty，压缩率越高越重。直接上高分辨率训练则两头挨打：训练成本高，且高分辨率 GAN 训练不稳定。DC-AE 的解法是三阶段（论文 Figure 6 口径）：
+**(b) decoupled high-resolution adaptation（解耦高分辨率适配）**。动机是一组实测：f64 AE 从 $256^{2}$ 直接泛化到 $1024^{2}$ 时 rFID 从 0.50 恶化到 7.40，而同设置下 f8 AE 反而从 0.51 改善到 0.19。论文称之为高空间压缩 AE 的 generalization penalty，压缩率越高越重。直接上高分辨率训练则两头挨打：训练成本高，且高分辨率 GAN 训练不稳定。DC-AE 的解法是三阶段（论文 Figure 6）：
 
-- **phase 1 低分辨率全量训练**：完整 AE 在低分辨率（ $256^{2}$ 口径）上训，loss 为 L1 + LPIPS，不含 GAN。
-- **phase 2 高分辨率 latent adaptation**：高分辨率下只调中间层——encoder 头部与 decoder 的**输入层**——其余冻结，loss 同 phase 1。作用是适配 latent 空间以缓解 generalization penalty，实验上只调中间层即够；显存从全量高分辨率训练的 153.98 GB 降到 67.81 GB（ $1024^{2}$、batch 12 口径）。
+- **phase 1 低分辨率全量训练**：完整 AE 在低分辨率（ $256^{2}$）上训，loss 为 L1 + LPIPS，不含 GAN。
+- **phase 2 高分辨率 latent adaptation**：高分辨率下只调中间层——encoder 头部与 decoder 的**输入层**——其余冻结，loss 同 phase 1。作用是适配 latent 空间以缓解 generalization penalty，实验上只调中间层即够；显存从全量高分辨率训练的 153.98 GB 降到 67.81 GB（ $1024^{2}$、batch 12）。
 - **phase 3 低分辨率 local refinement**：GAN（PatchGAN）loss 解耦到本阶段才进场，只调 decoder 的头部层、其余全部冻结，并且在**低分辨率**上跑。
 
 phase 3 的机制依据有两条。第一，重建 loss 单独已足够学到内容与语义，GAN loss 的边际贡献集中在局部细节与去 artifact（论文 Figure 5 对照），只调 decoder 头部即可拿到这份收益且比全量训练更准。第二，冻结其余层保证 GAN 训练不改动 latent 空间，于是本阶段可以留在低分辨率、不必担心 generalization penalty——既绕开高分辨率 GAN 的不稳定，又再省一份训练成本。
 
-账： $512^{2}$ 图经 f32 得 $16 \times 16 = 256$ 个 latent 位点，f64 得 $8 \times 8 = 64$ 个。对照 §1 的 26 万位像素序列省约三个半量级，相对 p=8 的 patch 序列再省一到两个量级。DC-AE 是 SANA 文生图系统的 latent 基石（SANA 用 f32 档，P7 展开）；官方实现在 mit-han-lab/efficientvit 的 `applications/dc_ae` 目录（[efficientvit](../references.md)，[A]）。
+算一下： $512^{2}$ 图经 f32 得 $16 \times 16 = 256$ 个 latent 位点，f64 得 $8 \times 8 = 64$ 个。对照 §1 的 26 万位像素序列省约三个半量级，相对 p=8 的 patch 序列再省一到两个量级。DC-AE 是 SANA 文生图系统的 latent 基石（SANA 用 f32 档，第 7 章展开）；官方实现在 mit-han-lab/efficientvit 的 `applications/dc_ae` 目录（[efficientvit](../references.md)，[A]）。
 
 ### 7.4 离散 vs 连续：选择表
 
 | 维度 | 连续 latent（KL-VAE 系，§2、§7.1–7.3） | 离散 token（VQ/LFQ 系，§3–§6） |
 | --- | --- | --- |
 | latent 形态 | 连续张量 $h \times w \times c$，高斯后验采样 | 每位点 1 个（RVQ 为 $n_q$ 个）codebook 下标 |
-| 配套生成范式 | diffusion / flow 在连续空间回归（P7 主线） | AR / transformer 逐 token 预测（P8 视觉生成） |
+| 配套生成范式 | diffusion / flow 在连续空间回归（第 7 章主线） | AR / transformer 逐 token 预测（第 8 章视觉生成） |
 | 先验语义 | 显式 $\mathcal{N}(0, I)$，ELBO 可算（式 (3)(4)） | 无连续先验；先验由离散网格上的 AR 模型学（PixelCNN 是原型） |
 | 正则机制 | $\beta \cdot$ KL，闭式（式 (7)） | commitment + codebook/EMA（式 (14)(15)）或熵正则（式 (23)） |
 | 压缩前沿 | f8（SD 系）→ f32/f64（DC-AE） | f8–f16 主流；大词表走 LFQ（ $2^{d}$ 隐式） |
 | 失效模式 | posterior collapse（§2.6） | codebook collapse（§3.4） |
 | 代表 | SD-VAE f8/4ch、SD3/FLUX f8/16ch、DC-AE f32/f64 | VQ-VAE、VQGAN f16/K=1024、MAGVIT-v2 LFQ |
 
-选择不由「谁重建更好」决定，而由下游生成器吃哪种序列决定：diffusion 的 score 回归天然作用在连续向量上，离散 token 反而要额外嵌入层；AR 的 softmax 输出头需要有限词表，连续 latent 无法直接进。两族因此长期并存：P7 默认连续族，P8 的 AR 多模态路线默认离散族，本章全部公式在那两处直接复用。
+选择不由「谁重建更好」决定，而由下游生成器吃哪种序列决定：diffusion 的 score 回归天然作用在连续向量上，离散 token 反而要额外嵌入层；AR 的 softmax 输出头需要有限词表，连续 latent 无法直接进。两族因此长期并存：第 7 章默认连续族，第 8 章的 AR 多模态路线默认离散族，本章全部公式在那两处直接复用。
+
+想继续往下挖的方向：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| KL 散度与 CE 分解 | 1.1 |
+| 逐位置计算方法 | 2.6 |
+| patchify 与 token 数 | 6.1 |
+| 连续下游 diffusion | 第 7 章 |
+| 离散下游 AR 生成 | 第 8 章 |
 
 ## 总结
 
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
-| 压缩的账 | $z \in \mathbb{R}^{h \times w \times c}$， $f = H/h$ | $512^{2}$ 图：f8 → 4096 位点、f32 → 256、f64 → 64；可学压缩 vs 硬切 patch |
+| 压缩的收益 | $z \in \mathbb{R}^{h \times w \times c}$， $f = H/h$ | $512^{2}$ 图：f8 → 4096 位点、f32 → 256、f64 → 64；可学压缩 vs 硬切 patch |
 | ELBO | 式 (3)(4)(5) | Jensen 与 KL 两条路径；gap = KL(q‖真后验)；= recon − KL(q‖先验) |
 | Gaussian KL | 式 (7)： $\frac{1}{2}\sum(\mu_i^2 + \sigma_i^2 - \log\sigma_i^2 - 1)$ | 闭式可微，无采样噪声 |
 | reparameterization | 式 (9)(10)： $z = \mu + \sigma \odot \varepsilon$ | 期望外层换成无参噪声；梯度经 $\nabla_z f$ 传导，方差远低于 log-derivative |
@@ -399,7 +409,7 @@ phase 3 的机制依据有两条。第一，重建 loss 单独已足够学到内
 | VQ-VAE loss | 式 (14)(15) | recon + codebook + commitment（β=0.25）；EMA（γ=0.99，Appendix A.1 替代方案，主实验未用）= K-Means 闭式解的在线版 |
 | codebook collapse | §3.4 | 不选中 → 不更新的死锁；诊断用使用分布 perplexity；缓解：EMA / 死码重启 / 熵正则 |
 | VQGAN | 式 (16)(17)(18)(19) | LPIPS 换特征空间监督；PatchGAN + hinge；自适应 λ = 梯度范数比 |
-| RVQ | 式 (20)(21) | 残差递推 $r_{i+1} = r_i - e_i$；容量 $K^{n_q}$；bitrate $= n_q \log_2 K \cdot f_{\mathrm{rate}}$，P10 直接复用 |
+| RVQ | 式 (20)(21) | 残差递推 $r_{i+1} = r_i - e_i$；容量 $K^{n_q}$；bitrate $= n_q \log_2 K \cdot f_{\mathrm{rate}}$，第 10 章直接复用 |
 | LFQ | 式 (22)(23) | sign 量化、隐式 codebook $2^{d}$；逐样本熵压、聚合熵抬 |
 | 现代 AE | 式 (24)(25)(26) | SD-VAE f8/4ch、s=0.18215 单位方差化；FLUX 16ch、加 shift；DC-AE f32/f64：逐 block 非参捷径 + 三阶段适配（phase 2 调中间层高分辨率适配、phase 3 低分辨率只调 decoder 头部上 GAN） |
 | 离散 vs 连续 | §7.4 表 | 由下游生成范式定：diffusion 用连续、AR 用离散 |
@@ -407,8 +417,11 @@ phase 3 的机制依据有两条。第一，重建 loss 单独已足够学到内
 ## 练习
 
 1.（推导 · [20]）补全式 (6) 到式 (7)：对 $q = \mathcal{N}(\mu, \sigma^{2})$、 $p = \mathcal{N}(0, 1)$，从 $`\mathrm{KL}(q \Vert p) = \mathbb{E}_q[\log q - \log p]`$ 出发，写出两个密度的完整形式、逐项取期望，得到单维闭式；再说明多维对角情形为何是逐维求和。验证 $\mu = 0, \sigma = 1$ 时取 0、 $\sigma = 1$ 时退化为 $\mu^{2}/2$。
+
 2.（推导 · [30]）EMA 与均值闭式解的关系：证明式 (14) 第二项 $\sum_{z \in S_i} \Vert z - e_i \Vert^{2}$ 关于 $e_i$ 的全局极小是 $`\bar{z}_i = |S_i|^{-1} \sum_{z \in S_i} z`$；再说明式 (15) 在 $N_i$ 收敛（ $`N_i \approx \bar{n}_i`$ 的稳态）时等价于对历史 batch 的 $`\bar{z}_i`$ 做指数滑动平均，并讨论 $\gamma = 0.99$ 对应的有效窗口长度量级。
+
 3.（计算 · [30]）(a) 用式 (21) 复算文中实例（ $n_q = 8$、 $K = 1024$、75 fps）；(b) 码率预算压到 1.5 kbps、 $K$ 不变，给出两组可行的 $(n_q, f_{\mathrm{rate}})$ 组合并比较各自的重建风险（提示： $n_q$ 与 $f_{\mathrm{rate}}$ 分别伤什么）；(c) $K = 1024$、 $n_q = 8$ 时有效词表是 $2^{80}$，若换成单级 VQ 达到同容量，词表多大、 $d_e = 256$ 时参数多少？以此说明加法结构的参数效率。动手前先预测 (b) 中两组方案各自更伤什么，再算。校验：(a) 的结果应与正文实例的 6 kbps 档一致。
+
 4.（代码 · [30]）教学用，非优化实现：实现式 (11)(12) 的 VQ 层——`z_q = z_e + (z_q - z_e).detach()`，随机初始化 codebook、encoder 用两层 MLP，在合成二维数据上训练；(a) 打印训练前后 codebook 使用分布的 perplexity $\exp(H(u))$；(b) 把 codebook 初始化拉到远离数据的位置复训——先预测 perplexity 曲线的走向，再观察 collapse 的发生与实际曲线；(c) 加入死码重启（使用率低于阈值的 entry 重置为 batch 内随机 $z_e$）对照。验证 STE：对同一输入，比较 `loss.backward()` 后 `z_e.grad` 与手动拷贝的 decoder 输入端梯度是否一致。
 
 ## 参考
@@ -420,5 +433,5 @@ phase 3 的机制依据有两条。第一，重建 loss 单独已足够学到内
 - [Chen et al., 2024](../references.md)：Deep Compression Autoencoder for Efficient High-Resolution Diffusion Models，arXiv:2410.10733，[A]（key: dc-ae）——式 (25)(26)，f32/f64、residual autoencoding 与三阶段适配
 - [CompVis/taming-transformers](../references.md)：[A]（key: taming-transformers-repo）——`taming/models/vqgan.py`（模型）、`taming/modules/losses/vqperceptual.py`（LPIPS/hinge loss），VQGAN 官方实现
 - [mit-han-lab/efficientvit](../references.md)：[A]（key: efficientvit-repo）——`applications/dc_ae`，DC-AE 官方实现
-- [diffusers AutoencoderKL](../references.md)：[A]（key: autoencoderkl）——`src/diffusers/models/autoencoders/autoencoder_kl.py`，SD 系 VAE 走读锚点
+- [diffusers AutoencoderKL](../references.md)：[A]（key: autoencoderkl）——`src/diffusers/models/autoencoders/autoencoder_kl.py`，SD 系 VAE 代码对照锚点
 - [lucidrains/vector-quantize-pytorch](../references.md)：教学参照（key: vector-quantize-pytorch）——VQ/RVQ/LFQ 教学实现，死码重启配置对照

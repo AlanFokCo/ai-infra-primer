@@ -2,11 +2,11 @@
 // 规范见 STYLE.md；数字全部来自对应章节原文（config 实测 / 论文来源，照章内标注）。
 // 视觉语言基准 gpu-p02.mjs / part04.mjs：渐变卡 + feDropShadow 软阴影、暖→冷 ramp、朱砂 seal-wash callout、
 // 缓动 SMIL（calcMode spline）、sig-bar/sig-cell 生长、三层字级。脉冲渐变用页面级固定 id。
-// 本次仅升级 Part05 三函数（llamaLedger / auxLossFree / kvWallRoutes）；Part06 两函数（vitPatchify / rvqLadder）未动。
+// Part05 三函数（llamaLedger / auxLossFree / kvWallRoutes）与 Part06 两函数（vitPatchify / rvqLadder）均已升级为渐变卡视觉语言。
 
 import { PULSE_GRAD_ID } from '../figure-kit.mjs';
 
-// 渐变 defs + 软阴影（Part05 升级用；Part06 函数不引用）
+// 渐变 defs + 软阴影（Part05 / Part06 函数共用）
 const gradDefs = (UID, grads, horizontal = false) => {
   const [x2, y2] = horizontal ? [1, 0] : [0, 1];
   const g = grads.map(([id, a, b]) => `<linearGradient id="${UID}-${id}" x1="0" y1="0" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`).join('');
@@ -155,92 +155,97 @@ function auxLossFree() {
 
 /* ============ 6.1 §1 — patchify：conv(k=p,s=p) ≡ 单线性层 ============ */
 function vitPatchify() {
-  const w = 720, h = 304;
+  const w = 720, h = 340;
+  const UID = 'p56vp';
   const p = [svgOpen(w, h, 'patchify 的 shape 流与 conv-linear 等价：图像到 196 个 token')];
+  p.push(gradDefs(UID, [['data', '#f7edde', '#f0e1c8'], ['op', '#ecf0f6', '#dfe6ef'], ['panel', '#fbf7ef', '#f4ecdd'], ['vec', '#f5efe2', '#ece1cb']]));
+  p.push(`<text class="dia-cap" x='36' y='28' font-size='12.5' style="fill:var(--ink-soft)" fill="var(--ink-soft)">patchify：一个 patch 的 shape 流与 conv ≡ linear 等价（式 1–4）</text>`);
 
   // 左：图像 224×224×3（以 4×4 可见网格代表 14×14）
-  const ix = 32, iy = 52, is = 116, g = is / 4;
-  p.push(`<text ${MONO_S} x='${ix}' y='40' fill='var(--ink-faint)'>x [224, 224, 3]</text>`);
-  p.push(`<rect x='${ix}' y='${iy}' width='${is}' height='${is}' rx='2' fill='#f1efe8' stroke='#c6c0af'/>`);
+  const ix = 40, iy = 64, is = 104, g = is / 4;
+  p.push(gradCard(UID, 'panel', 32, 48, 120, 140, '#cbb98d'));
+  p.push(`<text ${MONO_S} x='${ix}' y='${iy - 6}' fill='var(--ink-faint)'>x [224, 224, 3]</text>`);
+  p.push(`<rect x='${ix}' y='${iy}' width='${is}' height='${is}' rx='3' fill='#f3f1ea' stroke='#c6c0af'/>`);
   for (let i = 1; i < 4; i++) {
     p.push(`<line x1='${ix + i * g}' y1='${iy}' x2='${ix + i * g}' y2='${iy + is}' stroke='var(--rule)' stroke-width='1'/>`);
     p.push(`<line x1='${ix}' y1='${iy + i * g}' x2='${ix + is}' y2='${iy + i * g}' stroke='var(--rule)' stroke-width='1'/>`);
   }
-  // 高亮一个 patch（第 2 行第 1 列）
-  p.push(`<rect x='${ix}' y='${iy + g}' width='${g}' height='${g}' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.2'/>`);
+  p.push(`<rect class='sig-cell' style='--i:0.2' x='${ix}' y='${iy + g}' width='${g}' height='${g}' rx='2' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.2'/>`);
   p.push(`<text ${MONO_S} x='${ix}' y='${iy + is + 16}' fill='var(--ink-faint)'>14×14 网格（p = 16）</text>`);
 
   // 中：放大 patch → flatten 向量
-  const px = 210, py = 62, ps = 54;
+  const px = 210, py = 74, ps = 54;
   p.push(`<path d='M ${ix + g} ${iy + g} L ${px} ${py} M ${ix + g} ${iy + 2 * g} L ${px} ${py + ps}' fill='none' stroke='var(--rule)' stroke-width='1'/>`);
-  p.push(`<rect x='${px}' y='${py}' width='${ps}' height='${ps}' rx='2' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/>`);
-  p.push(`<text ${MONO_S} x='${px + ps / 2}' y='${py + ps + 14}' fill='var(--ink-faint)' text-anchor='middle'>16×16×3</text>`);
+  p.push(`<rect x='${px}' y='${py}' width='${ps}' height='${ps}' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/>`);
+  p.push(`<text ${MONO_S} x='${px + ps / 2}' y='${py + ps + 16}' fill='var(--ink-faint)' text-anchor='middle'>16×16×3</text>`);
 
-  // flatten 向量（竖条）
-  const vx = 310, vy = 52, vh = 96;
-  p.push(`<rect x='${vx}' y='${vy}' width='24' height='${vh}' rx='2' fill='#f1efe8' stroke='#c6c0af'/>`);
+  // flatten 向量（竖条，渐变）
+  const vx = 312, vy = 64, vh = 96;
+  p.push(`<rect x='${vx}' y='${vy}' width='24' height='${vh}' rx='3' fill='url(#${UID}-vec)' stroke='#cbb98d'/>`);
   for (let i = 1; i < 6; i++) {
     p.push(`<line x1='${vx}' y1='${vy + (i * vh) / 6}' x2='${vx + 24}' y2='${vy + (i * vh) / 6}' stroke='var(--rule)' stroke-width='0.8'/>`);
   }
-  p.push(`<text ${MONO_S} x='${vx + 12}' y='${vy + vh + 14}' fill='var(--ink-faint)' text-anchor='middle'>vec ∈ R^768</text>`);
-  p.push(`<text ${MONO_S} x='${vx + 12}' y='${vy + vh + 28}' fill='var(--ink-faint)' text-anchor='middle'>(u,v,c) 序</text>`);
+  p.push(`<text ${MONO_S} x='${vx + 12}' y='${vy + vh + 16}' fill='var(--ink-faint)' text-anchor='middle'>vec ∈ R^768</text>`);
+  p.push(`<text ${MONO_S} x='${vx + 12}' y='${vy + vh + 30}' fill='var(--ink-faint)' text-anchor='middle'>(u,v,c) 序</text>`);
 
-  // W 投影 → token
-  p.push(`<rect x='382' y='76' width='128' height='52' rx='3' fill='#e9edf3' stroke='#aebcd2'/>`);
-  p.push(`<text ${MONO} x='446' y='98' fill='var(--ink)' text-anchor='middle'>W ∈ R^768×768</text>`);
-  p.push(`<text ${MONO_S} x='446' y='116' fill='var(--ink-faint)' text-anchor='middle'>+ b（单线性层）</text>`);
-  p.push(`<rect x='556' y='76' width='120' height='52' rx='3' fill='#f1efe8' stroke='#c6c0af'/>`);
-  p.push(`<text ${MONO} x='616' y='98' fill='var(--ink)' text-anchor='middle'>z⁽ⁱʲ⁾ ∈ R^768</text>`);
-  p.push(`<text ${MONO_S} x='616' y='116' fill='var(--ink-faint)' text-anchor='middle'>196 个 token 之一</text>`);
+  // W 投影 → token（渐变卡）
+  p.push(gradCard(UID, 'op', 384, 88, 128, 52, '#aebcd2'));
+  p.push(`<text ${MONO} x='448' y='110' fill='var(--ink)' text-anchor='middle'>W ∈ R^768×768</text>`);
+  p.push(`<text ${MONO_S} x='448' y='128' fill='var(--ink-faint)' text-anchor='middle'>+ b（单线性层）</text>`);
+  p.push(gradCard(UID, 'data', 556, 88, 128, 52, '#cbb98d'));
+  p.push(`<text ${MONO} x='620' y='110' fill='var(--ink)' text-anchor='middle'>z⁽ⁱʲ⁾ ∈ R^768</text>`);
+  p.push(`<text ${MONO_S} x='620' y='128' fill='var(--ink-faint)' text-anchor='middle'>196 个 token 之一</text>`);
 
-  // 数据流连线与光点
-  [[264, 310, 92], [334, 382, 102], [510, 556, 102]].forEach(([x1, x2, yy]) => {
+  // 数据流连线与缓动流光
+  [[264, 312, 104], [336, 384, 114], [512, 556, 114]].forEach(([x1, x2, yy]) => {
     p.push(`<line x1='${x1}' y1='${yy}' x2='${x2}' y2='${yy}' stroke='#a9a498' stroke-width='1.2'/>`);
   });
-  p.push(`<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='2.8s' repeatCount='indefinite' path='M ${ix + is} ${iy + is / 2} C 180 ${iy + is / 2}, 190 ${py + ps / 2}, ${px} ${py + ps / 2} L 264 92 L 616 102'/></circle>`);
+  p.push(flow(`M ${ix + is} ${iy + is / 2} C 180 ${iy + is / 2}, 190 ${py + ps / 2}, ${px} ${py + ps / 2} L 264 104 L 620 114`, 2.8, 0));
 
-  // 等价性框
-  p.push(`<rect x='32' y='196' width='400' height='76' rx='3' fill='var(--paper-raised)' stroke='var(--rule)'/>`);
-  p.push(`<text ${MONO} x='48' y='222' fill='var(--ink)'>conv(k=16, s=16, 3→768) ≡ reshape + Linear</text>`);
-  p.push(`<text ${CJK_S} x='48' y='242' fill='var(--ink-soft)'>k = s ⇒ 滑窗互不重叠：每像素恰入一个输出位、恰被采样一次</text>`);
-  p.push(`<text ${MONO_S} x='48' y='262' fill='var(--ink-faint)'>W[o,(u,v,c)] = K[u,v,c,o] —— 同一权重的两种排布</text>`);
+  // 等价性卡
+  p.push(gradCard(UID, 'panel', 32, 200, 400, 80, '#cbb98d'));
+  p.push(`<text ${MONO} x='48' y='226' fill='var(--ink)'>conv(k=16, s=16, 3→768) ≡ reshape + Linear</text>`);
+  p.push(`<text ${CJK_S} x='48' y='248' fill='var(--ink-soft)'>k = s ⇒ 滑窗互不重叠：每像素恰入一个输出位、恰被采样一次</text>`);
+  p.push(`<text ${MONO_S} x='48' y='268' fill='var(--ink-faint)'>W[o,(u,v,c)] = K[u,v,c,o] —— 同一权重的两种排布</text>`);
 
-  // 账框
-  p.push(`<rect x='452' y='196' width='236' height='92' rx='3' fill='var(--paper-sunk)' stroke='var(--rule-soft)'/>`);
-  p.push(`<text ${MONO_S} x='468' y='218' fill='var(--ink)'>N = HW/p² = 196（+CLS → 197）</text>`);
-  p.push(`<text ${MONO_S} x='468' y='238' fill='var(--ink-soft)'>嵌入 FLOPs = 2HWCd，与 p 无关</text>`);
-  p.push(`<text ${MONO_S} x='468' y='256' fill='var(--ink-soft)'>p 减半 → N×4，attention ×16</text>`);
+  // 数字卡
+  p.push(gradCard(UID, 'vec', 452, 200, 236, 80, '#cbb98d'));
+  p.push(`<text ${MONO_S} x='468' y='222' fill='var(--ink)'>N = HW/p² = 196（+CLS → 197）</text>`);
+  p.push(`<text ${MONO_S} x='468' y='240' fill='var(--ink-soft)'>嵌入 FLOPs = 2HWCd，与 p 无关</text>`);
+  p.push(`<text ${MONO_S} x='468' y='258' fill='var(--ink-soft)'>p 减半 → N×4，attention ×16</text>`);
   p.push(`<text ${MONO_S} x='468' y='276' fill='var(--ink-faint)'>参数 0.59M / ViT-B 86M（零头）</text>`);
+
+  p.push(sealCallout(32, 296, 656, '坑：conv 与 reshape+linear 混用时，权重摊平序必须与 patch 摊平序一致（同为 (u,v,c)）；序错则输出逐元素静默错位、shape 仍合法', 26, 9.5));
   p.push('</svg>');
   return p.join('');
 }
 
-/* ============ 6.3 §5 — RVQ 残差量化层级与 bitrate 账 ============ */
+/* ============ 6.3 §5 — RVQ 残差量化层级与码率 ============ */
 function rvqLadder() {
-  const w = 720, h = 356;
-  const p = [svgOpen(w, h, 'RVQ 三级残差量化：逐级细化与容量、码率两笔账')];
+  const w = 720, h = 372;
+  const UID = 'p56rv';
+  const p = [svgOpen(w, h, 'RVQ 三级残差量化：逐级细化与容量、码率两项计算')];
+  p.push(gradDefs(UID, [['res', '#f7edde', '#f0e1c8'], ['op', '#ecf0f6', '#dfe6ef'], ['code', '#f5efe2', '#ece1cb'], ['panel', '#fbf7ef', '#f4ecdd']]));
+  p.push(`<text class="dia-cap" x='24' y='28' font-size='12.5' style="fill:var(--ink-soft)" fill="var(--ink-soft)">RVQ 残差层级：逐级细化，用加法结构换指数容量（式 20–21）</text>`);
 
-  // 三级：输入残差条（宽度递减）→ Q_i → e_i 选中码
+  // 三级：输入残差条（宽度递减，示意）→ Q_i → e_i 选中码
   const stages = [
     { label: 'r₁ = z_e', bw: 300, q: 'Q₁', e: 'e₁ ∈ C₁' },
     { label: 'r₂ = z_e − e₁', bw: 118, q: 'Q₂', e: 'e₂ ∈ C₂' },
     { label: 'r₃ = r₂ − e₂', bw: 46, q: 'Q₃', e: 'e₃ ∈ C₃' },
   ];
-  const y0 = 58, rh = 62;
+  const y0 = 64, rh = 62;
   stages.forEach((s, i) => {
     const y = y0 + i * rh;
     p.push(`<text ${MONO_S} x='24' y='${y - 8}' fill='var(--ink-faint)'>${s.label}</text>`);
-    p.push(`<rect class='sig-bar' style='--i:${(i * 1.2).toFixed(1)}' x='24' y='${y}' width='${s.bw}' height='22' rx='2' fill='#f1efe8' stroke='#c6c0af'/>`);
-    // Q_i 量化器
-    p.push(`<rect x='352' y='${y - 4}' width='86' height='30' rx='3' fill='#eeeef2' stroke='#b6b6c4'/>`);
+    p.push(`<rect class='sig-bar' style='--i:${(i * 1.2).toFixed(1)}' x='24' y='${y}' width='${s.bw}' height='22' rx='3' fill='url(#${UID}-res)' stroke='#cbb98d'/>`);
+    p.push(gradCard(UID, 'op', 352, y - 4, 86, 30, '#aebcd2', 6));
     p.push(`<text ${MONO_S} x='395' y='${y + 15}' fill='var(--ink)' text-anchor='middle'>${s.q} 最近邻</text>`);
-    // e_i 选中码
-    p.push(`<rect class='sig-cell' style='--i:${(0.4 + i * 1.2).toFixed(1)}' x='470' y='${y - 4}' width='96' height='30' rx='3' fill='#f3ecdc' stroke='#cbb98d'/>`);
+    p.push(`<rect class='sig-cell' style='--i:${(0.4 + i * 1.2).toFixed(1)}' x='470' y='${y - 4}' width='96' height='30' rx='6' fill='url(#${UID}-code)' stroke='#cbb98d'/>`);
     p.push(`<text class='sig-cell-text' style='--i:${(0.4 + i * 1.2).toFixed(1)}' ${MONO_S} x='518' y='${y + 15}' fill='var(--ink)' text-anchor='middle'>${s.e}</text>`);
-    // 连线 + 流光
     p.push(`<line x1='${24 + s.bw}' y1='${y + 11}' x2='352' y2='${y + 11}' stroke='#a9a498' stroke-width='1.1'/>`);
     p.push(`<line x1='438' y1='${y + 11}' x2='470' y2='${y + 11}' stroke='#a9a498' stroke-width='1.1'/>`);
-    p.push(`<circle class='sig-flow' r='2.4' fill='var(--seal)'><animateMotion dur='2s' begin='${(i * 0.5).toFixed(1)}s' repeatCount='indefinite' path='M ${24 + s.bw} ${y + 11} L 566 ${y + 11}'/></circle>`);
+    p.push(flow(`M ${24 + s.bw} ${y + 11} L 566 ${y + 11}`, 2, i * 0.5, 2.4));
   });
 
   // 右侧注记：每级学什么 + STE 逐级适用
@@ -248,6 +253,7 @@ function rvqLadder() {
   p.push(`<text ${CJK_S} x='596' y='${y0 + 24}' fill='var(--ink-soft)'>量化完剩下的残差分布</text>`);
   p.push(`<text ${CJK_S} x='596' y='${y0 + rh + 6}' fill='var(--ink-faint)'>级数越深、残差越集中</text>`);
   p.push(`<text ${CJK_S} x='596' y='${y0 + rh + 24}' fill='var(--ink-faint)'>STE 在每级原样拷贝梯度</text>`);
+  p.push(`<text ${CJK_S} x='24' y='${y0 + 2 * rh + 40}' fill='var(--ink-faint)'>条长为示意：残差逐级递减是经验性质，无严格单调保证</text>`);
 
   // 第 4 行：ẑ = e₁+e₂+e₃ 堆叠，与 r₁ 同尺度对齐；缺口即误差 r₄
   const y4 = y0 + 3 * rh;
@@ -263,16 +269,14 @@ function rvqLadder() {
     p.push(`<text ${MONO_S} x='${acc + s.w / 2}' y='${y4 + 15}' fill='var(--ink-soft)' text-anchor='middle'>${s.t}</text>`);
     acc += s.w;
   });
-  // 误差缺口（r₄）
   p.push(`<rect x='${acc}' y='${y4}' width='18' height='22' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1' stroke-dasharray='2 2'/>`);
   p.push(`<text ${MONO_S} x='${acc + 26}' y='${y4 + 15}' fill='var(--seal)'>r₄</text>`);
-  p.push(`<text ${MONO_S} x='352' y='${y4 + 15}' fill='var(--seal)'>误差 = ‖r₄‖ = ‖z_e − ẑ‖（逐级递减是经验性质，无严格单调保证）</text>`);
+  p.push(`<text ${MONO_S} x='360' y='${y4 + 15}' fill='var(--seal)'>误差 = ‖r₄‖ = ‖z_e − ẑ‖</text>`);
 
-  // 底部两笔账
+  // 底部两项计算
   const by = y4 + 40;
-  p.push(`<rect x='24' y='${by}' width='664' height='56' rx='3' fill='var(--paper-sunk)' stroke='var(--rule-soft)'/>`);
-  p.push(`<text ${MONO_S} x='40' y='${by + 22}' fill='var(--ink)'>容量：每位点 (k₁..k₈) ∈ [1024]⁸ → 有效词表 2⁸⁰；参数仅 8 张 1024×d_e 的表</text>`);
-  p.push(`<text ${MONO_S} x='40' y='${by + 42}' fill='var(--ink)'>bitrate：b = n_q·log₂K·f = 8×10×75 = 6000 bps ≈ 6 kbps；只传前 m 级即低码率版</text>`);
+  p.push(sumBar(24, by, 664, '容量：每位点 (k₁..k₈) ∈ [1024]⁸ → 有效词表 2⁸⁰；参数仅 8 张 1024×d_e 的表', 30, 10));
+  p.push(sumBar(24, by + 36, 664, '码率：b = n_q·log₂K·f = 8×10×75 = 6000 bps ≈ 6 kbps；只传前 m 级即低码率版', 30, 10));
   p.push('</svg>');
   return p.join('');
 }
@@ -343,7 +347,7 @@ export const FIGURES = [
   {
     slug: '06-vision-representations/03-autoencoders-and-tokenizers',
     afterHeading: /^## 5\. RVQ/,
-    title: 'RVQ 残差层级：逐级细化与 bitrate 账',
+    title: 'RVQ 残差层级：逐级细化与码率',
     svg: rvqLadder,
   },
   {
