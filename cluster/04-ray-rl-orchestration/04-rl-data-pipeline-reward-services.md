@@ -1,10 +1,10 @@
 # 4.4 RL 数据管线与 Reward 服务（RL Data Pipeline and Reward Services）
 
-> 一条轨迹从 prompt 到梯度，要在 rollout、reward、replay buffer、trainer 四个集群组件之间走一条数据路——这条路走 object store 还是直传、reward 用 GPU 模型还是 CPU 沙箱、管线满了谁先停？本章回答四个问题：experience 数据放在哪、控制面与数据面怎么分离（TransferQueue = AsyncFlow，tag → meta server / value → 分布式 CPU storage）；experience 传输带宽（rollout 产出速率 × 序列长 × bytes vs 组件间带宽，文本 RL 数据面不是带宽瓶颈）；reward 服务容量（RM scoring 是 prefill-only，回顾 inference 9.1 sizing 式 (6)，新讲 = RL reward 负载）；code execution reward 沙箱编排（SandboxFusion lite 隔离 + 并发 / 启动 → P9）与多轮 agent 数据流 | 前置：4.2（RL 集群组件拓扑）、4.3（weight sync / 版本 backpressure）；training 8.5 §1（数据流算法侧，回顾）、training 9.5 §1（RLVR 规则验证器，回顾）、inference 9.1（prefill sizing / 排队余量，回顾不重推）、inference P5（推理引擎，回顾）；下游 9.1（隔离机制）/ 9.2（warm pool）/ 9.3（RL 沙箱选型） | 锚点：verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、AsyncFlow / TransferQueue（[Han et al., 2025](../references.md)，arXiv:2507.01663，[A]）、Ascend/TransferQueue（[TransferQueue, repo](../references.md)，教学参照）、bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照）、OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
+> 一条轨迹从 prompt 到梯度，要在 rollout、reward、replay buffer、trainer 四个集群组件之间走一条数据路——这条路走 object store 还是直传、reward 用 GPU 模型还是 CPU 沙箱、管线满了谁先停？本章回答四个问题：experience 数据放在哪、控制面与数据面怎么分离（TransferQueue = AsyncFlow，tag → meta server / value → 分布式 CPU storage）；experience 传输带宽（rollout 产出速率 × 序列长 × bytes vs 组件间带宽，文本 RL 数据面不是带宽瓶颈）；reward 服务容量（RM scoring 是 prefill-only，回顾 inference 9.1 sizing 式 (6)，新讲 = RL reward 负载）；code execution reward 沙箱编排（SandboxFusion lite 隔离 + 并发 / 启动 → 9.2/9.3）与多轮 agent 数据流 | 前置：4.2（RL 集群组件拓扑）、4.3（weight sync / 版本 backpressure）；training 8.5 §1（数据流算法侧，回顾）、training 9.5 §1（RLVR 规则验证器，回顾）、inference 9.1（prefill sizing / 排队余量，回顾不重推）、inference 5.1（推理引擎，回顾）；下游 9.1（隔离机制）/ 9.2（warm pool）/ 9.3（RL 沙箱选型） | 锚点：verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、AsyncFlow / TransferQueue（[Han et al., 2025](../references.md)，arXiv:2507.01663，[A]）、Ascend/TransferQueue（[TransferQueue, repo](../references.md)，教学参照）、bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照）、OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
 
 ## 1. 数据管线全景：四个组件一条路
 
-一条轨迹从 prompt 到梯度要经过几个组件、数据走哪条路？先把全景画出来，再钉住本章设定与符号。
+一条轨迹从 prompt 到梯度要经过几个组件、数据走哪条路？先把全景画出来，再看本章设定与符号。
 
 ```
 RL 数据管线全景（集群组件数据流，V1 async 口径）
@@ -29,11 +29,11 @@ RL 数据管线全景（集群组件数据流，V1 async 口径）
                                                       └──► rollout
 ```
 
-算法侧的数据流（rollout → 打分 → advantage → 更新 → 同步）已在 training 8.5 §1 讲清，引擎侧的 sleep/wake 与 partial rollout 归 inference 9.3——本章回顾不重推，新讲是**集群组件间的数据放置 / 传输 / 容量 / 背压**：experience 放在哪个组件的哪种存储（§2）、组件间带宽够不够（§3）、reward 服务要多少硬件（§4）、沙箱 reward 的并发与启动（§5）、管线满了谁先停（§6）。
+算法侧的数据流（rollout → 打分 → advantage → 更新 → 同步）已在 training 8.5 §1 讲清，引擎侧的 sleep/wake 与 partial rollout 归 inference 9.3——本章回顾不重推，讲的是**集群组件间的数据放置 / 传输 / 容量 / 背压**：experience 放在哪个组件的哪种存储（§2）、组件间带宽够不够（§3）、reward 服务要多少硬件（§4）、沙箱 reward 的并发与启动（§5）、管线满了谁先停（§6）。
 
 **本章设定**：平台版本 verl v0.9.1 V1 async（TransferQueue 数据面）/ OpenRLHF v0.12.0 / AReaL v2.1.1。数值设定（教学构造，逐处声明）：rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s（按 inference 9.3 §7 教学设定）、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、prompt 长 $T_{\mathrm{in}} = 1024$、GRPO 组大小 $n_{\mathrm{grp}} = 8$、训练批 $B = 512$ 轨迹；reward model $N_{\mathrm{rm}} = 7 \times 10^{9}$ bf16、 $L = 32$、 $d_{\mathrm{model}} = 4096$；硬件按 inference 9.1 设定 H100（ $F_P = 494.75$ TFLOPS = MFU 0.5 × 989.5， $\rho = 0.72$ attainment 上界，回顾不重推）。
 
-**符号区分**（本书符号约定 §4.3）： $B$ = batch、 $T$ = 序列长、 $\mathrm{bytes}$ 不占字母； $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $u_{\mathrm{GPU}}$ = GPU 利用率（写全下标，不裸写 $u$）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章组大小写 $n_{\mathrm{grp}}$）； $\Theta$ = rollout 聚合 decode 吞吐（tokens/s，按 inference 9.3）。**排队语义**（回顾 inference 1.3/9.1，不重推 M/M/1/Kingman）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率、 $\rho$ = 排队利用率 / 负载因子；配额写 $q_{\mathrm{quota}}$（写全下标，不裸写 $q$——inference 9.1 的 $q$ = TTFT 排队预算）；GPU 时价按 inference 9.1 保留 $u_P / u_D$（本章不代入成本）。本章局部符号： $C$ = 并发沙箱数（**inference 9.1 的 $C$ = 并发序列数，对象不同，局部声明**）； $b_{\mathrm{tok}}$ = 每 token experience 字节数（教学设定）； $\tau_t$ = 训练步时长（s/版本，教学构造值见 §6）。
+**符号区分**（本书符号约定 §4.3）： $B$ = batch、 $T$ = 序列长、 $\mathrm{bytes}$ 一律写文字； $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $u_{\mathrm{GPU}}$ = GPU 利用率（下标写全；单字母 $u$ 在别处另有含义）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章组大小写 $n_{\mathrm{grp}}$）； $\Theta$ = rollout 聚合 decode 吞吐（tokens/s，按 inference 9.3）。**排队语义**（回顾 inference 1.3/9.1，不重推 M/M/1/Kingman）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率、 $\rho$ = 排队利用率 / 负载因子；配额写 $q_{\mathrm{quota}}$（下标写全；inference 9.1 的 $q$ = TTFT 排队预算，单写 $q$ 指那个含义）；GPU 时价按 inference 9.1 保留 $u_P / u_D$（本章不代入成本）。本章局部符号： $C$ = 并发沙箱数（**inference 9.1 的 $C$ = 并发序列数，对象不同，局部声明**）； $b_{\mathrm{tok}}$ = 每 token experience 字节数（教学设定）； $\tau_t$ = 训练步时长（s/版本，教学构造值见 §6）。
 
 ## 2. Experience 数据放置与 locality：控制面 / 数据面分离
 
@@ -78,7 +78,7 @@ TransferQueue key（verl replay_buffer.py L64）
 
 ### 3.1 每 token 字节与写读速率
 
-一条轨迹的 experience 载荷（教学设定，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token（跨章互注：4.2 组件间数据流取每 token 9 B 最小载荷——response_ids 4 + rollout_log_probs 4 + response_mask 1；本章另计 3 B 元数据 / 其他得 12 B，两章差 3 B 源于此，跨章代入须对齐）。rollout 聚合产出 $\Theta = 2 \times 10^{5}$ tokens/s，故 buffer 写速率
+一条轨迹的 experience 载荷（教学设定，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token（4.2 组件间数据流取每 token 9 B 最小载荷——response_ids 4 + rollout_log_probs 4 + response_mask 1；本章另计 3 B 元数据 / 其他得 12 B，两章差的 3 B 就是元数据）。rollout 聚合产出 $\Theta = 2 \times 10^{5}$ tokens/s，故 buffer 写速率
 
 $$
 R_{\mathrm{exp}} = \Theta \cdot b_{\mathrm{tok}} \qquad (1)
@@ -100,19 +100,19 @@ $$
 
 ## 4. Reward 服务容量：RM scoring 是 prefill-only
 
-reward 要多少硬件？先分三条路径，再对 GPU RM 路径做 sizing（回顾 inference 9.1，新讲 = RL reward 负载）。
+reward 要多少硬件？先分三条路径，再对 GPU RM 路径做 sizing（公式回顾 inference 9.1，负载换成 RL reward）。
 
 ### 4.1 三条 reward 路径与拓扑
 
 | 路径 | 计算载体 | 机制 | 锚 |
 | --- | --- | --- | --- |
-| 学习 RM | GPU 推理服务 | 对 (prompt+response) 前向取标量分，**prefill-only 无 decode** | inference P5 引擎回顾 |
+| 学习 RM | GPU 推理服务 | 对 (prompt+response) 前向取标量分，**prefill-only 无 decode** | inference 5.1 引擎回顾 |
 | 规则验证器（RLVR） | CPU 子进程 | 数学符号等价 / 格式判定， $r \in \lbrace 0, 1 \rbrace$（回顾 training 9.5 式 (1)） | verl math_verify.py |
 | code execution | CPU 隔离沙箱 | 抽代码跑单测，全过为 1（§5） | SandboxFusion |
 
-RM serving 拓扑（[verl, docs](../references.md)，[C]，reward_loop）：**colocate（默认）**= RM 与 actor/rollout/ref 同池，全部 rollout 完成后唤醒 RM 推理；**standalone** = 独立池（`reward.reward_model.enable_resource_pool`），逐样本流式 reward。reward router 把多个 RM server 统一成一个地址做 LB；DisRM 走 HTTP classify、GenRM 走 chat_complete。OpenRLHF 的 Reward 是独立 Ray actor group（distributed）或 colocate_critic_reward；AReaL 的 Reward Service 是论文四组件之一（4.3 §4.1）。编排新讲：**放置决定到达形态与延迟**——colocate 批量到达（reward 延迟 = 整个 rollout 相），standalone 流式到达（reward 延迟藏在 rollout 里，每条完成立即算）。流式条件（reward_loop L82-83 逐字）：rule-based reward，或 RM 有独立资源池。
+RM serving 拓扑（[verl, docs](../references.md)，[C]，reward_loop）：**colocate（默认）**= RM 与 actor/rollout/ref 同池，全部 rollout 完成后唤醒 RM 推理；**standalone** = 独立池（`reward.reward_model.enable_resource_pool`），逐样本流式 reward。reward router 把多个 RM server 统一成一个地址做 LB；DisRM 走 HTTP classify、GenRM 走 chat_complete。OpenRLHF 的 Reward 是独立 Ray actor group（distributed）或 colocate_critic_reward；AReaL 的 Reward Service 是论文四组件之一（4.3 §4.1）。编排层的要点：**放置决定到达形态与延迟**——colocate 批量到达（reward 延迟 = 整个 rollout 相），standalone 流式到达（reward 延迟藏在 rollout 里，每条完成立即算）。流式条件（reward_loop L82-83 逐字）：rule-based reward，或 RM 有独立资源池。
 
-### 4.2 RM sizing：回顾 inference 9.1 式 (6)，新讲 = RL 负载
+### 4.2 RM sizing：inference 9.1 式 (6) 换上 RL 负载
 
 路线：把 RM scoring 当 prefill-only 负载，套 inference 9.1 的 prefill sizing 式 (6)，负载换成 RL 轨迹完成率 × 每轨迹 scoring FLOPs——关键一步是认出 RM 不 decode，只算一遍前向，所以走 prefill 算力闸而非 decode 带宽闸。
 
@@ -126,7 +126,7 @@ $$
 
 代入（ $N_{\mathrm{rm}} = 7 \times 10^{9}$、 $L = 32$、 $d_{\mathrm{model}} = 4096$、 $T = 5120$）：线性项 $2 \times 7 \times 10^{9} \times 5120 = 7.168 \times 10^{13}$，attention 项 $2 \times 32 \times 4096 \times 5120^2 = 6.872 \times 10^{12}$，合 $f_{\mathrm{rm}} = 7.855 \times 10^{13}$ FLOPs（attention 占 8.7%）。
 
-RL reward 负载（新讲）：轨迹完成率 = $\Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s（ $\Theta$ 已含 $n_{\mathrm{grp}} = 8$ 条/prompt，**不再乘组大小**）。故 $\lambda_{\mathrm{rm}} = 48.83$ req/s，需求率 $D = \lambda_{\mathrm{rm}} f_{\mathrm{rm}} = 3.836 \times 10^{15}$ FLOPs/s。套式 (6)：
+RL reward 负载：轨迹完成率 = $\Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s（ $\Theta$ 已含 $n_{\mathrm{grp}} = 8$ 条/prompt，**不再乘组大小**）。故 $\lambda_{\mathrm{rm}} = 48.83$ req/s，需求率 $D = \lambda_{\mathrm{rm}} f_{\mathrm{rm}} = 3.836 \times 10^{15}$ FLOPs/s。套式 (6)：
 
 $$
 n_{\mathrm{RM}} \ge \frac{\lambda_{\mathrm{rm}} f_{\mathrm{rm}}}{F_P \rho} = \frac{3.836 \times 10^{15}}{4.9475 \times 10^{14} \times 0.72} = 10.77 \rightarrow 11 \qquad (4)
@@ -163,7 +163,7 @@ $$
 
 ### 5.3 多轮 / agent RL 数据流：tool call → sandbox → observation
 
-单轮 code reward 是「生成代码 → 跑 → 判分」；多轮 agent RL 是「生成 tool call → 沙箱执行 → observation 回填 context → 继续生成」。数据流差异三条：其一，**observation 追加进 context**，序列随轮数增长，KV 与 experience 字节同步涨（§3 容量的 $T$ 项随轮数漂移）；其二，**沙箱从一次性判分器变成多轮交互环境**，session 要保状态（AReaL agent_service 的 DataProxy 与 Worker 1:1 管对话历史，4.3 §4.3）；其三，**路由要 session-affine**——verl AgentLoop 首 turn 选 least-request server、后续 turn sticky session 绑同 server（[verl, docs](../references.md)，[C]），AReaL Router 新 session round-robin + 亲和保持。编排新讲：多轮把 §5.2 的一次性并发计算变成「session 数 × 每 session 轮数 × 每轮沙箱占用」，warm pool 与 session 保活归 9.2/9.3。
+单轮 code reward 是「生成代码 → 跑 → 判分」；多轮 agent RL 是「生成 tool call → 沙箱执行 → observation 回填 context → 继续生成」。数据流差异三条：其一，**observation 追加进 context**，序列随轮数增长，KV 与 experience 字节同步涨（§3 容量的 $T$ 项随轮数漂移）；其二，**沙箱从一次性判分器变成多轮交互环境**，session 要保状态（AReaL agent_service 的 DataProxy 与 Worker 1:1 管对话历史，4.3 §4.3）；其三，**路由要 session-affine**——verl AgentLoop 首 turn 选 least-request server、后续 turn sticky session 绑同 server（[verl, docs](../references.md)，[C]），AReaL Router 新 session round-robin + 亲和保持。编排上的变化：多轮把 §5.2 的一次性并发计算变成「session 数 × 每 session 轮数 × 每轮沙箱占用」，warm pool 与 session 保活归 9.2/9.3。
 
 ## 6. 数据管线背压吞吐
 
@@ -207,4 +207,4 @@ $$
 - [SandboxFusion, repo](../references.md)：bytedance/SandboxFusion HEAD 469de084（key: sandboxfusion-repo，教学参照，无 tag）——run_config.py isolation Literal['none','lite'] / lite docstring「< 100 ms overhead」；isolation.py overlayfs lowerdir=/ + cgroup v1 + netns；base.py L162-171 cgexec + unshare --pid + ip netns exec + chroot（默认 mem 4G/cpu 1，无 nsjail/seccomp）；HTTP POST /run_code；privileged container 前提；关联论文 FullStack Bench arXiv:2412.00535 仅 README 转引未独立核实
 - [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo，教学参照）——NaiveReplayBuffer cpu_offload=True 默认（trainer/ppo_utils/replay_buffer.py L17）；Reward 独立 actor group / colocate_critic_reward；experience_maker make_experience colocate 感知串行化
 - [AReaL, repo](../references.md)：areal-project/AReaL v2.1.1（key: areal-repo，教学参照）——Reward Service 独立组件（论文四组件）；agent_service Gateway→Router（session-affine）→DataProxy（session 状态，Worker 1:1）→Worker；数据只用一次 / 老轨迹优先
-- 纯文字指引（不挂链接）：training 8.5 §1（数据流算法侧）/ §2（GRPO 省 RM 预算搬到 rollout）/ §8（长 CoT 长度漂移）；training 9.5 §1 式 (1)（RLVR 规则验证器 / ProcessPoolExecutor 4 worker / 30 s 超时）；inference 9.1 式 (5)(6)（prefill FLOPs / sizing）/ §2（ρ 三上界取最小 / attainment 0.72）/ 设定 F_P=494.75 TFLOPS；inference 9.3 §7（Θ 教学设定）；inference P5（推理引擎，RM serving 底座）；4.2（组件拓扑）、4.3 §5（Q=Δ̄·b / 准入 Q≤η+1）、9.1（隔离机制 / 选型矩阵）、9.2（warm pool break-even）、9.3（RL 沙箱）
+- 纯文字指引（不挂链接）：training 8.5 §1（数据流算法侧）/ §2（GRPO 省 RM 预算搬到 rollout）/ §8（长 CoT 长度漂移）；training 9.5 §1 式 (1)（RLVR 规则验证器 / ProcessPoolExecutor 4 worker / 30 s 超时）；inference 9.1 式 (5)(6)（prefill FLOPs / sizing）/ §2（ρ 三上界取最小 / attainment 0.72）/ 设定 F_P=494.75 TFLOPS；inference 9.3 §7（Θ 教学设定）；inference 5.1（vLLM 推理引擎，RM serving 底座）；4.2（组件拓扑）、4.3 §5（Q=Δ̄·b / 准入 Q≤η+1）、9.1（隔离机制 / 选型矩阵）、9.2（warm pool break-even）、9.3（RL 沙箱）

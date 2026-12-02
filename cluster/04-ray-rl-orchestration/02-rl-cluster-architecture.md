@@ -4,7 +4,7 @@
 
 ## 1. 边界与本章设定
 
-RL 集群的计算，哪些前面已经算清、哪些是本章新讲？training 8.5 与 inference 9.3 已经把训练侧与引擎侧的系统计算交付完毕，本章只回顾一句 + 纯文字指引，不重推；本章新讲的是**集群组件拓扑、放置、联动**——谁放在哪、谁和谁共卡、数据在组件间走哪条路、K8S 如何承载。
+RL 集群的计算，哪些前面已经算清、哪些本章接着讲？training 8.5 与 inference 9.3 已经把训练侧与引擎侧的系统计算算清了，本章只回顾一句 + 纯文字指引，不重推；本章讲的是**集群组件拓扑、放置、联动**——谁放在哪、谁和谁共卡、数据在组件间走哪条路、K8S 如何承载。
 
 | 前面已讲清（回顾，不重推） | 结论一句 | 指引 |
 | --- | --- | --- |
@@ -19,9 +19,9 @@ RL 集群的计算，哪些前面已经算清、哪些是本章新讲？training
 
 **本章设定**：平台版本 KubeRay v1.8.0 / Ray 2.60.1（按 4.1）；框架版本 verl-project/verl v0.9.1（file:line 锚点 pin 此版）、OpenRLHF v0.12.0。数值设定：experience 计算按 inference 9.3 §7 集群级设定（ $n_{\mathrm{prompt}} = 512$、 $G = 8$、 $`\bar{L}_{\mathrm{out}} = 4096`$、 $T_{\mathrm{roll}} \approx 83.9$ s）；权重/同步计算按 training 8.5 的 7B/70B bf16 两档与 HybridFlow 测试床带宽两档（节点内 600 GB/s、节点间约 25 GB/s）；verl V1 基准取官方 4 节点 Qwen3.5-35B-A3B 150 步设定。其余数值为教学构造值，逐处声明。
 
-符号区分（本书符号约定 §4.3）： $n$ = rank/GPU 数（回顾 gpu/training， $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$/ $n_{\mathrm{node}}$ = fleet GPU 总数/节点数； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）；**$G$ = GRPO 组大小**（回顾 training 8.4 / inference 9.3，本章 experience 计算用此义；cluster 的 goodput $G$（有效时间占比）归 8.2/8.3，本章不用这个字母，两者别混）； $N_a$ = actor 参数量（回顾 training 8.5）； $\mathrm{BW}$ = 同步路径有效带宽（回顾 inference 9.3 译文，training 8.5 原记号 $B$， $B$ 在本维度专归 batch）； $T_r$/ $T_t$ = rollout/训练相时长、 $s$ = colocate 切换开销、 $r$ = disagg 跨集群广播耗时（回顾 inference 9.3 §4）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟（**不是 inference 接受率**）、 $\beta$ = 每字节时间（通信模型，回顾 gpu 8.1 / training 4.1）；bytes 一律写文字，不占字母。
+符号区分（本书符号约定 §4.3）： $n$ = rank/GPU 数（回顾 gpu/training， $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$/ $n_{\mathrm{node}}$ = fleet GPU 总数/节点数； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）；**$G$ = GRPO 组大小**（回顾 training 8.4 / inference 9.3，本章 experience 计算用此义；cluster 8.2/8.3 的 goodput $G$ 指有效时间占比，是另一个含义，读到时要区分）； $N_a$ = actor 参数量（回顾 training 8.5）； $\mathrm{BW}$ = 同步路径有效带宽（回顾 inference 9.3 译文；training 8.5 原记号 $B$ 指带宽，本维度 $B$ 指 batch）； $T_r$/ $T_t$ = rollout/训练相时长、 $s$ = colocate 切换开销、 $r$ = disagg 跨集群广播耗时（回顾 inference 9.3 §4）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟（**不是 inference 接受率**）、 $\beta$ = 每字节时间（通信模型，回顾 gpu 8.1 / training 4.1）；bytes 一律用文字写出。
 
-**边界**：四模型显存/resharding 数学/veRL hybrid 控制模型模块走读归 training 8.5（本章回顾，**不重做模块走读、不重推 resharding**）；sleep/wake 引擎内部与 colocate 判据命题 1 归 inference 9.3（本章回顾，**不重推 $2r \lt s$**）；weight sync 的 NCCL group 构建/rendezvous/失败恢复归 4.3；TransferQueue 存储内部/reward 容量/沙箱 reward 归 4.4；NVLink/NCCL 硬件机制归 gpu。代码只到**集群架构级**（部署 config / resource pool 配置 / CRD 片段，非引擎模块走读）。本章数值为官方披露（[C]/[A] 标注）或显式教学假设，每个数值都经独立 Python 重算；教学配置标「教学用，非生产配置」（本书约定 §6.2）。
+**边界**：四模型显存/resharding 数学/veRL hybrid 控制模型模块走读归 training 8.5（本章回顾，**不重做模块走读、不重推 resharding**）；sleep/wake 引擎内部与 colocate 判据命题 1 归 inference 9.3（本章回顾，**不重推 $2r \lt s$**）；weight sync 的 NCCL group 构建/rendezvous/失败恢复归 4.3；TransferQueue 存储内部/reward 容量/沙箱 reward 归 4.4；NVLink/NCCL 硬件机制归 gpu。代码只到**集群架构级**（部署 config / resource pool 配置 / CRD 片段，非引擎模块走读）。本章数值为官方披露（[C]/[A] 标注）或显式教学假设；教学配置标「教学用，非生产配置」（本书约定 §6.2）。
 
 ## 2. RL 集群组件拓扑：谁作为什么存在
 
@@ -34,7 +34,7 @@ RL 集群的计算，哪些前面已经算清、哪些是本章新讲？training
 | reward service | Ray actor 组或独立 HTTP 服务 | 打分（RM 前向 / 规则验证 / 沙箱执行） | colocate 默认或 standalone（§6） |
 | replay buffer | driver 内存 / CPU Ray actor / 分布式 CPU 存储 | 缓存 experience 供训练消费 | 控制面/数据面分离（§5） |
 
-控制面与数据面如何联动，回顾一句（**模块走读归 training 8.5 §6，本章不重做**）：hybrid 控制模型用 single-controller（driver 单进程）编排模型间数据流顺序，用 multi-controller（各 WorkerGroup 自治）执行模型内分布式计算。集群层新讲的是这条控制链如何映射到资源池与数据通路——driver 把 batch 切块 dispatch 给各 WorkerGroup、collect 拼回，experience 在组件间搬运（§5 算这条搬运）。
+控制面与数据面如何联动，回顾一句（**模块走读归 training 8.5 §6，本章不重做**）：hybrid 控制模型用 single-controller（driver 单进程）编排模型间数据流顺序，用 multi-controller（各 WorkerGroup 自治）执行模型内分布式计算。集群层接着讲这条控制链如何映射到资源池与数据通路——driver 把 batch 切块 dispatch 给各 WorkerGroup、collect 拼回，experience 在组件间搬运（§5 算这条搬运）。
 
 ```
 RL 集群组件拓扑（分离部署形态；共卡形态见 §4）
@@ -111,7 +111,7 @@ OpenRLHF 两档（[OpenRLHF, repo](../references.md)，教学参照）：**Distr
 
 **判据回顾（不重推）**：平衡同步情形（ $T_r = T_t$、 $m = n$）disagg GPU·时间更省当且仅当 $2r \lt s$（inference 9.3 §4 命题 1）；共卡/分卡的每轮时间构成与判据框架见 training 8.5 练习 4。两者前面都已讲清，本章直接引用，不重推。
 
-**本章新讲：异步重叠改变判据前提**。同步分离下训练卡在 rollout 相空闲（inference 9.3 式 (2) 的 $\max$ 语义）；异步分离让 rollout 持续超前生产，训练侧从 buffer 取样本，两池重叠满载。
+**异步重叠改变判据前提**。同步分离下训练卡在 rollout 相空闲（inference 9.3 式 (2) 的 $\max$ 语义）；异步分离让 rollout 持续超前生产，训练侧从 buffer 取样本，两池重叠满载。
 
 **命题 1**（异步重叠解除串行空闲）：分离部署下，若 rollout 稳态产出速率不低于训练消费速率、且 staleness 在预算内（training 8.5 §5 回顾），则训练卡不再等 rollout，端到端迭代时间由训练相主导，而非同步的 $\max(T_r, T_t) + r$。**证明**（要点，三步）：其一，稳态缓冲不枯竭（产出 ≥ 消费）→ 训练随时有样本可取；其二，训练卡持续计算，rollout 相被重叠隐藏，不再占训练卡的时间；其三，rollout 超前量受 staleness 预算约束（不会无限超前），权重同步每 `parameter_sync_step` 一次、开销摊薄。故迭代时间降为训练相主导。∎
 
@@ -137,7 +137,7 @@ $$
 
 代入本章算例（ $n_{\mathrm{prompt}} = 512$、 $G = 8$、 $`\bar{L}_{\mathrm{out}} = 4096`$、 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B、 $T_{\mathrm{iter}} \approx T_{\mathrm{roll}} = 83.9$ s，回顾 inference 9.3 §7）：每轮 token 数 $512 \times 8 \times 4096 = 1.678 \times 10^{7}$，experience 体积 $1.678 \times 10^{7} \times 9 \approx 1.51 \times 10^{8}$ B ≈ 151 MB； $`\mathrm{BW}_{\mathrm{exp}} = 151\ \mathrm{MB} / 83.9\ \mathrm{s} \approx 1.8`$ MB/s。对照链路（HybridFlow 测试床设定）：节点内 NVLink 600 GB/s = $6 \times 10^{5}$ MB/s、节点间 25 GB/s = $2.5 \times 10^{4}$ MB/s。**1.8 MB/s 比最慢链路还低约 4 个数量级**——experience 数据流根本打不满链路。
 
-> **说明**（跨章互注）：本章 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B 是 experience **最小载荷**（response_ids 4 + rollout_log_probs 4 + response_mask 1）；4.4 §3.1 数据管线计算用 $b_{\mathrm{tok}} = 12$ B（在此基础上加元数据 / 其他 3 B）。差异源于计入字段集不同——本章算组件间搬运的最小载荷下界，4.4 算含元数据的完整 buffer 载荷；两章各自符号段声明，「文本 RL 数据面非带宽瓶颈」的结论一致，不互推。
+> **说明**：9 B 与 12 B 的差别。本章 $`\mathrm{bytes}_{\mathrm{tok}} = 9`$ B 是 experience **最小载荷**（response_ids 4 + rollout_log_probs 4 + response_mask 1）；4.4 §3.1 数据管线计算用 $b_{\mathrm{tok}} = 12$ B（在此基础上加元数据 / 其他 3 B）。差异源于计入字段集不同——本章算组件间搬运的最小载荷下界，4.4 算含元数据的完整 buffer 载荷；两章各自符号段声明，「文本 RL 数据面非带宽瓶颈」的结论一致，不互推。
 
 那瓶颈在哪？两处。其一，**driver 聚合内存**：v0 sync 把整批 DataProto 存在 driver 进程内存（[verl, docs](../references.md)，[C]，hybrid_flow 页），所有 experience 过 driver 一手，规模一大 driver 内存吃紧。其二，**往返延迟**：single-controller 每阶段 dispatch/collect 一次 RPC 往返，阶段数 × 单次延迟构成控制开销（控制模型机制归 training 8.5 §6，本章只讲数据流后果）。这两处都不是带宽问题，是**聚合点与延迟**问题——正是控制面/数据面分离的动机：把 experience 数据面从 driver 卸载到分布式 CPU 存储（TransferQueue，tag→meta server / value→storage units，4.4 详展），driver 只管控制消息。
 
@@ -205,7 +205,7 @@ spec:
 
 | 论断 | 公式 / 数值 | 见 |
 | --- | --- | --- |
-| 训练侧/引擎侧计算回顾不重推（38N/20N、 $t_{\mathrm{sync}} \ge 2N_a/\mathrm{BW}$、3D-HybridEngine、hybrid 控制模型、sleep/wake、 $2r \lt s$）；新讲 = 集群拓扑/放置/联动 | §1 回顾表 | §1、training 8.5 / inference 9.3 |
+| 训练侧/引擎侧计算回顾不重推（38N/20N、 $t_{\mathrm{sync}} \ge 2N_a/\mathrm{BW}$、3D-HybridEngine、hybrid 控制模型、sleep/wake、 $2r \lt s$）；本章讲集群拓扑/放置/联动 | §1 回顾表 | §1、training 8.5 / inference 9.3 |
 | RL 集群四组件：rollout pool / train pool / reward service / replay buffer；buffer 载体一律 CPU 侧 | §2 表 + 图 | §2 |
 | verl 放置 = RayResourcePool + ray.util.placement_group（无 RayPlacementGroup 类）；每节点一 STRICT_PACK PG，bundle {CPU:max_colocate_count, GPU:1}；WorkerDict 进程合并 | §3 file:line | §3、练习 1 |
 | OpenRLHF 整组 PACK（软）+ 分数 GPU 0.25；verl STRICT_PACK（硬）——默认策略差异是放置语义对照锚 | §3 对照 | §3、4.1 §5 |

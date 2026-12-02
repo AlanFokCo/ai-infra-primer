@@ -267,13 +267,14 @@ function gcsFtRecovery() {
   body.push(cap(52, 66, '没开 GCS FT：元数据全在内存，GCS 死则整集群死（fate-sharing）', { size: 9.5, color: 'var(--seal-deep)' }));
   const bad = ['GCS 进程死', 'head 60 s 后死', 'head 重启', 'worker 重连', '被当陌生 worker 终止'];
   bad.forEach((t, i) => {
-    const x = 52 + i * 124;
-    body.push(gradCard(UID, i === 4 ? 'seal' : 'bad', x, 76, 112, 44, i === 4 ? '#a83228' : '#cf9d92', 8));
-    body.push(`<text class="dia-title" x="${x + 56}" y="${i === 4 ? 94 : 94}" text-anchor="middle" font-size="9"${i === 4 ? ' style="fill:var(--paper-raised)" fill="var(--paper-raised)"' : ''}>${t}</text>`);
-    if (i === 4) body.push(`<text class="dia-sub" x="${x + 56}" y="110" text-anchor="middle" font-size="7" style="fill:var(--paper-raised)" fill="var(--paper-raised)">集群状态已丢</text>`);
+    // 卡宽 104 + 间距 128 → 间隙 24px：容得下 pulse（直径 8.4）与箭头（7px），不挤叠
+    const x = 52 + i * 128;
+    body.push(gradCard(UID, i === 4 ? 'seal' : 'bad', x, 76, 104, 44, i === 4 ? '#a83228' : '#cf9d92', 8));
+    body.push(`<text class="dia-title" x="${x + 52}" y="${i === 4 ? 94 : 94}" text-anchor="middle" font-size="9"${i === 4 ? ' style="fill:var(--paper-raised)" fill="var(--paper-raised)"' : ''}>${t}</text>`);
+    if (i === 4) body.push(`<text class="dia-sub" x="${x + 52}" y="110" text-anchor="middle" font-size="7" style="fill:var(--paper-raised)" fill="var(--paper-raised)">集群状态已丢</text>`);
     if (i < 4) {
-      body.push(edge([x + 112, 98], [x + 124, 98], { pulse: true, dur: 0.9, delay: i * 0.3, uid: UID, eid: `b${i}` }));
-      body.push(arrowHead(x + 124, 98, 1, 0));
+      body.push(edge([x + 104, 98], [x + 128, 98], { pulse: true, dur: 0.9, delay: i * 0.3, uid: UID, eid: `b${i}` }));
+      body.push(arrowHead(x + 128, 98, 1, 0));
     }
   });
   body.push(cap(52, 134, '状态丢失 → worker 全终止 → 作业只能从 checkpoint 重建（分钟级，见 3.3）', { size: 8.5, color: 'var(--seal-deep)' }));
@@ -553,7 +554,7 @@ function experienceBandwidth() {
     body.push(cap(200 + Math.max(4, lv * 66) + 8, y + 14, note, { mono: true, size: 9, color: g === 'seal' ? 'var(--seal-deep)' : undefined }));
   });
 
-  body.push(sealBox(36, 262, 648, 26, '跨章互注：本章每 token 9 B 是最小载荷（组件间搬运下界）；4.4 §3.1 用 12 B（加元数据/其他 3 B）—— 两章不互推', 9.5));
+  body.push(sealBox(36, 262, 648, 26, '本章每 token 9 B 是最小载荷（组件间搬运下界）；4.4 §3.1 用 12 B（加元数据/其他 3 B）—— 差的 3 B 是元数据', 9.5));
 
   body.push(gradCard(UID, 'attn', 36, 300, 316, 52, '#cf9d92'));
   body.push(`<text class="dia-title" x="196" y="322" text-anchor="middle" font-size="11.5">瓶颈① driver 聚合内存</text>`);
@@ -604,7 +605,8 @@ function ncclBroadcastGroup() {
   body.push(cap(384, 156, '② 每个 vLLM worker 都收全量权重', { size: 8.5 }));
   body.push(cap(384, 172, 'world = 1 + 3×4 = 13 ranks', { mono: true, size: 8.5 }));
 
-  const bus = 'M 92 132 V 140 H 44 V 212 H 660 V 140 H 430';
+  // bus 两侧竖段都走卡外（左 x=20 < 卡左缘 36；右 x=700 > 卡右缘 684），不再穿卡内边距
+  const bus = 'M 92 132 V 140 H 20 V 212 H 700 V 140 H 430';
   body.push(`<path class="dia-edge strong" d="${bus}"/>`);
   body.push(pathPulse(bus, { dur: 2.2, delay: 0.5 }));
   [430, 532, 634].forEach((x) => {
@@ -869,13 +871,14 @@ function preemptionOrder() {
   body.push(cap(36, 176, '两层正确性边界对照：引擎管「KV 何时失效」（inference 5.4 §6 命题 4），编排管「请求何时改道」—— 各司其职', { size: 9.5 }));
 
   // 重建 vs 重采 成本条
-  body.push(cap(36, 208, '抢占后恢复的两条路（inference 9.3 §5）：', { size: 10 }));
+  // 两条 bar 同一线性尺度 7 px/s：0.284 s → 2.0px、41 s → 287px，条长比 144× 与标签一致
+  body.push(cap(36, 208, '抢占后恢复的两条路（inference 9.3 §5；条长同一线性尺度，1 s = 7 px）：', { size: 10 }));
   body.push(cap(150, 229, '前缀重建', { size: 9, anchor: 'end' }));
-  body.push(`<rect class="sig-bar" style="--i:0" x="160" y="218" width="${0.284 * 300}" height="16" rx="4" fill="url(#${UID}-ok)"/>`);
-  body.push(cap(160 + 0.284 * 300 + 8, 230, '≈284 ms（一次 prefill）', { mono: true, size: 9 }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="160" y="218" width="${(0.284 * 7).toFixed(1)}" height="16" rx="1" fill="url(#${UID}-ok)"/>`);
+  body.push(cap(160 + 0.284 * 7 + 8, 230, '≈284 ms（一次 prefill，条长只有约 2 px）', { mono: true, size: 9 }));
   body.push(cap(150, 253, '丢弃重采', { size: 9, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="242" width="${41 * 7}" height="16" rx="4" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(160 + 41 * 7 + 8, 254, '≈41 s（重建便宜约 144×）', { mono: true, size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(160 + 41 * 7 + 8, 254, '≈41 s（287 px）—— 重建便宜约 144×', { mono: true, size: 9, color: 'var(--seal-deep)' }));
 
   body.push(cap(36, 288, 'step switching（V1 separate_async）把 trainer 步末等样本的空闲窗借给 rollout 帮生成（switch_threshold_ratio=0.4）；不能与 rollout PD 分离同用', { size: 9 }));
   body.push(sealBox(36, 304, 648, 26, '权衡：interruptible 每次版本更新都中断在途、付前缀重建；不中断则长轨迹独占资源拖住迭代 —— 用可控重建成本换尾部阻塞消除', 9.5));
@@ -918,9 +921,15 @@ function rlDataPipelinePanorama() {
 
   body.push(edge([106, 92], [106, 140], { pulse: true, dur: 1.0, delay: 0, uid: UID, eid: 's' }));
   body.push(arrowHead(106, 140, 0, 1));
-  body.push(edge([176, 168], [296, 176], { pulse: true, strong: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'traj' }));
-  body.push(arrowHead(296, 176, 1, 0));
-  body.push(cap(236, 158, '轨迹', { size: 8, anchor: 'middle' }));
+  // tag/value 分离：rollout 的就绪元数据走 tag→meta server（虚线控制面），
+  // 轨迹载荷（tokens+logprobs+mask）走 value→storage units（实线数据面）；reward 的 score 也并入 value
+  body.push(edge([176, 152], [296, 164], { dash: true, pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'meta' }));
+  body.push(arrowHead(296, 164, 1, 0));
+  body.push(cap(236, 146, '就绪元数据（tag）', { size: 8, anchor: 'middle' }));
+  body.push(edge([176, 184], [296, 238], { pulse: true, strong: true, dur: 1.2, delay: 0.6, uid: UID, eid: 'traj' }));
+  body.push(arrowHead(296, 238, 1, 0));
+  body.push(cap(236, 230, '轨迹载荷', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(236, 242, 'tokens+logprobs+mask', { mono: true, size: 7, anchor: 'middle' }));
   body.push(edge([106, 196], [106, 252], { pulse: true, dur: 1.0, delay: 0.6, uid: UID, eid: 'resp' }));
   body.push(arrowHead(106, 252, 0, 1));
   body.push(cap(116, 228, 'response', { mono: true, size: 8 }));
@@ -938,10 +947,10 @@ function rlDataPipelinePanorama() {
 
   body.push(cap(36, 372, 'key 三段：{uid}_{session_id}_{index} —— uid=prompt 采样生成 · session_id=GRPO 组 [0,n_grp) · index=组内轨迹序；raw prompt 另存 key uid', { size: 8.5 }));
   body.push(cap(36, 390, 'status 跟踪组采样 pending/running/finished/failure；字段就绪才可消费 = 流式解耦键：rollout 写完 tokens 即下一条', { size: 9 }));
-  body.push(sealBox(36, 406, 648, 26, 'verl 128×H100 多模态 +49.1%；Dressage 32 节点 master 数据面峰值内存 −91%（是分布形态变了，不是总容量降）—— 多模态口径勿外推文本', 9.5));
+  body.push(sealBox(36, 406, 648, 26, 'verl 128×H100 多模态 +49.1%；Dressage 32 节点 master 数据面峰值内存 −91%（是分布形态变了，不是总容量降）—— 多模态设定，勿外推文本', 9.5));
   body.push(cap(36, 450, '每任务独立消费历史，同字段多任务互不干扰；SimpleStorage 按行数均衡（不计 payload，官方自认局限）；载荷从 GPU 显存逐步外移到分布式 CPU', { size: 9 }));
 
-  return scene(720, 466, body, { label: 'RL 数据管线全景：prompt dataset 采样进 rollout 引擎池，轨迹写 TransferQueue 的 tag 到 meta server，response 送 reward 打分入 value 到分布式 CPU storage units，trainer 采全字段就绪 batch 训练，新权重经 weight sync 回 rollout；字段就绪才可消费解耦各级，key 三段 uid session index' }).svg();
+  return scene(720, 466, body, { label: 'RL 数据管线全景：prompt dataset 采样进 rollout 引擎池，rollout 把就绪元数据写 tag 到 meta server、把轨迹载荷 tokens logprobs mask 写 value 到分布式 CPU storage units，response 送 reward 打分、score 也写入 value，trainer 采全字段就绪 batch 训练，新权重经 weight sync 回 rollout；字段就绪才可消费解耦各级，key 三段 uid session index' }).svg();
 }
 
 /* ============================================================
@@ -1065,7 +1074,7 @@ function pipelineBackpressure() {
   body.push(arrowHead(368, 274, 1, 0));
 
   body.push(cap(36, 328, 'R_exp = Θ·b_tok = 2×10⁵×12 = 2.4 MB/s（式 1）—— 链路 25 GB/s 利用率 0.0096%；weight sync 7B 每步 14 GB 是 experience 秒级流量的数千倍', { size: 9 }));
-  body.push(sealBox(36, 344, 648, 26, 'b_tok = 12 B（ids 4 + logprobs 4 + mask 1 + 元数据 3）vs 4.2 的 9 B 最小载荷 —— 跨章代入须对齐；多模态须重算载荷（+49.1% 是多模态口径）', 9.5));
+  body.push(sealBox(36, 344, 648, 26, 'b_tok = 12 B（ids 4 + logprobs 4 + mask 1 + 元数据 3）vs 4.2 的 9 B 最小载荷 —— 差的 3 B 是元数据；多模态须重算载荷（+49.1% 是多模态设定）', 9.5));
   body.push(cap(36, 388, 'RM sizing（命题 1 prefill-only）：f_rm = 7.855×10¹³ FLOPs；λ_rm = 48.83（Θ 已含 n_grp=8 不乘）；n_RM ≥ 10.77 → 11 卡；RLVR 省掉全部 11 卡', { size: 9 }));
 
   return scene(720, 404, body, { label: '管线背压吞吐：rollout 48.83 轨迹每秒 reward 11 卡 49.9 trainer 512 除 10.486 秒 48.83 三级匹配取最小；扰动 buffer 涨 Q 涨 staleness 涨触发背压；buffer 容量约 1.0 GB 分布放别集中；写速率 2.4 MB/s 链路利用率万分之零点九六' }).svg();
