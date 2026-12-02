@@ -12,20 +12,22 @@ inference 8.5 已经算清「该有多少机在线」：prefill 按 non-cached t
 
 符号声明（本书符号约定 §4.3；本章同时用到 quota、成本、排队三种语义，逐个带下标区分）：
 
-- **GPU 利用率** $u_{\mathrm{GPU}}$ = 有效计算占占用时间的比例（带下标，不写裸 $u$）；
+- **GPU 利用率** $u_{\mathrm{GPU}}$ = 有效计算占占用时间的比例；
 - **quota 利用率** $u_{\mathrm{quota}}$ = 计算需求占在线容量的比例（inference 8.5 的 $u$ 在这里译作 $u_{\mathrm{quota}}$； $u_{\max}=0.8$ 以上不许缩容）；
-- **GPU 时价** $u_P/u_D$ = 两池每 GPU 每小时价格（USD/GPU-hour，inference 9.1 的原记号；单池 $u_P=u_D$）；**break-even 式里的价格符号用 $u_P$**（即 $u_P n$ 这一项，本章统一写 $u_P$），避免与裸 $u$ 混；
+- **GPU 时价** $u_P/u_D$ = 两池每 GPU 每小时价格（USD/GPU-hour，inference 9.1 的原记号；单池 $u_P=u_D$）；break-even 式里的价格项写作 $u_P n$；
 - **KV cache 利用率** $u_{\mathrm{KV}}$ = KV cache 占用比例（引擎指标 `vllm:gpu_cache_usage_perc`）；
 - **排队利用率** $\rho$ = 排队负载因子（inference 1.3/9.1 已讲，这里是排队语义，M/M/1 与 Kingman 公式不重推）；
-- **配额** $q_{\mathrm{quota}}$（带下标，不写裸 $q$—— $q$ 在 inference 9.1 是 TTFT 排队分量预算）；
-- **副本 GPU 数** $n$ = 每副本 GPU 数（TP rank 数；本书 $n$ 专归 rank/GPU 数）；**fleet 规模**写 $n_{\mathrm{GPU}}$，不用裸 $n$ 表示；
+- **配额** $q_{\mathrm{quota}}$ = 租户/队列获准使用的资源上限；
+- **副本 GPU 数** $n$ = 每副本 GPU 数（TP rank 数）；**fleet 规模**写 $n_{\mathrm{GPU}}$；
 - **goodput** $G$ = 有效时间占比（cluster 的定义）vs inference $\mathcal{G}$ = per-GPU goodput（req/s/GPU，attainment 约束下）——本章以成本计算为主， $G/\mathcal{G}$ 只出现在指路句里；
 - **冷启动** $t_{\mathrm{cold}} = t_{\mathrm{sched}} + t_{\mathrm{image}} + t_{\mathrm{load}} + t_{\mathrm{warm}}$（调度+拉镜像+加载权重+预热，§6）；
 - **break-even** $I$ = 空闲间隙长、 $I^{\ast}$ = 盈亏平衡间隙、 $f$ = 冷启动频率（次/h）、 $f_{\mathrm{peak}}$ = 频率峰值（**与 8.5 命题 4 的故障比例 $f_{\max}$ 不同**，§5 区分）、 $\lambda$ = 到达率（req/s）、 $t_{\mathrm{grace}}$ = 缩容到零前的空闲窗、 $P$ = 每次冷启动的 SLO 罚（USD，教学货币化）； $H$ = 观测时长、 $I_{\mathrm{tot}}$ = 总空闲时间、 $\bar{I} = I_{\mathrm{tot}}/f$ = 平均空闲间隙； $n_{\mathrm{inst}}$ = provisioned 副本数（§4 credit 用，区别于 $n$ = 每副本 GPU 数）。
 
+符号区分： $u$ 按语义带下标—— $u_{\mathrm{GPU}}$ 是 GPU 利用率、 $u_{\mathrm{quota}}$ 是 quota 利用率、 $u_P$ 是时价；配额写 $q_{\mathrm{quota}}$，因为 $q$ 在 inference 9.1 是 TTFT 排队分量预算； $n$ 表示每副本 GPU 数（TP rank 数），fleet 规模写 $n_{\mathrm{GPU}}$，两者粒度不同。
+
 **两个 grace 不是一回事**： $t_{\mathrm{grace}}$（缩容空闲窗）**与 inference 8.5 的 grace period 不同**——后者是 decode 机收到 shutdown 后转发剩余 KV 的 1 min 缓冲（请求迁移），前者是「空闲多久才缩到零」的计时窗（KEDA cooldownPeriod / KPA scale-to-zero-grace）。两者同名不同物，§8 优雅终止再把它们放在一起对照。
 
-inference 8.5 的触发计算（式 (1)-(5)）、SLO 双路线（命题 2）、grace 迁移（式 (6)）、冗余 quota（式 (7) 命题 4）前面都已推导过，本章只翻译符号、接到平台上，**不重推导**；inference 9.1 的成本式 (12) 与 $u_P/u_D$、inference 8.4 §4.3 的 planner 双模结构同样只取结论。本章新算的是四件事：HPA/KEDA 接线、scale-to-zero 的盈亏平衡、冷启动分解、LWS/PDB/planner 的 K8S 落地。
+inference 8.5 的触发计算（式 (1)-(5)）、SLO 双路线（命题 2）、grace 迁移（式 (6)）、冗余 quota（式 (7) 命题 4）前面都已推导过，本章只翻译符号、接到平台上，**不重推导**；inference 9.1 的成本式 (12) 与 $u_P/u_D$、inference 8.4 §4.3 的 planner 双模结构同样只取结论。本章讲四件事：HPA/KEDA 接线、scale-to-zero 的盈亏平衡、冷启动分解、LWS/PDB/planner 的 K8S 落地。
 
 ## 2. 前面算好的触发计算，翻译成平台接线
 
@@ -40,9 +42,9 @@ inference 8.5 给出的「该有多少机」结论如下表（**不重推**，�
 | grace 迁移 | 1 min 一次性转发剩余 KV， $t_{\mathrm{fwd}}=\kappa L T_{\mathrm{rem}}/\beta_{\mathrm{net}}$（8.5 式 (6)） | K8S 优雅终止 / drain（§8） |
 | 冗余 quota | $u_{\mathrm{quota}}>0.8$ 禁 scale-in， $f_{\max}\ge 1-u_{\max}=0.2$（8.5 式 (7) 命题 4） | minReplicas / PDB / 配额（§4/§8） |
 
-**翻译注**（本书符号约定 §4.3）：8.5 的 quota 利用率 $u$ 在本章写 $u_{\mathrm{quota}}$（避免与 GPU 利用率 $u_{\mathrm{GPU}}$、时价 $u_P$ 混）；8.5 的 $n_P/n_D$ 是 P/D 两池机数，本章 $n$ 专归每副本 GPU 数，fleet 用 $n_{\mathrm{GPU}}$，两者粒度不同，不混用。
+**翻译注**（本书符号约定 §4.3）：8.5 的 quota 利用率 $u$ 在本章写 $u_{\mathrm{quota}}$（避免与 GPU 利用率 $u_{\mathrm{GPU}}$、时价 $u_P$ 混）；8.5 的 $n_P/n_D$ 是 P/D 两池机数，本章 $n$ 表示每副本 GPU 数，fleet 规模写 $n_{\mathrm{GPU}}$，两者粒度不同。
 
-这张表是本章的枢纽：左列是「该有多少机」的数学（前面已推导），右列是「谁把它变成副本数」的平台接线（本章新讲）。**8.5 的冗余 quota（ $u_{\mathrm{quota}}\le 0.8$）在平台层落成 minReplicas 下界与 PDB**——它保证在线容量至少是需求的 1.25 倍，这 25% 余量既是伸缩缓冲也是故障落点（8.5 命题 4）。
+这张表是本章的枢纽：左列是「该有多少机」的数学（前面已推导），右列是本章要讲的「谁把它变成副本数」的平台接线。**8.5 的冗余 quota（ $u_{\mathrm{quota}}\le 0.8$）在平台层落成 minReplicas 下界与 PDB**——它保证在线容量至少是需求的 1.25 倍，这 25% 余量既是伸缩缓冲也是故障落点（8.5 命题 4）。
 
 冗余 quota 与 scale-to-zero 直接冲突：缩到零意味着 $u_{\mathrm{quota}}$ 瞬时为 0、在线容量为 0，冗余无从谈起。所以 scale-to-zero 只适合「冗余要求低、空闲长」的 workload，值不值要算 §5 的盈亏平衡。
 

@@ -119,8 +119,10 @@ function dualTrackCrd() {
     nodes.push(n); body.push(n.svg);
     return n;
   });
-  body.push(edge(fan[2], wl[1], { nodes, portFrom: [439, 238], portTo: wl[1].top, pulse: true, dur: 1.1, delay: 1.5, uid: UID, eid: 'sel' }));
-  body.push(arrowHead(wl[1].top[0], wl[1].top[1], 0, 1));
+  // selector 选 zone 内全部引擎 pod（箭头落在 zone 顶边 Deployment/LWS/两池之间的空隙，不特指某一形态）
+  body.push(edge(fan[2], [470, 272], { nodes, portFrom: [439, 238], pulse: true, dur: 1.1, delay: 1.5, uid: UID, eid: 'sel' }));
+  body.push(arrowHead(470, 272, 0, 1));
+  body.push(cap(480, 268, 'selector 选 zone 内全部引擎 pod', { size: 8, color: 'var(--ink-faint)' }));
 
   body.push(callout(36, 372, 648, '依赖前置：Gateway API + GIE（InferencePool + EPP）+ LWS —— 缺任一 CRD/controller，调谐不出完整链路'));
   body.push(cap(36, 418, '双轨按 workload 分流，不是新旧替代：predictive 模型仍走 InferenceService', { size: 9.5 }));
@@ -146,7 +148,7 @@ function runtimeBoundary() {
   const rt = [
     ['kserve-vllmserver', 'python -m vllm.entrypoints.openai.api_server', '镜像 vllm/vllm-openai；无 GPU 请求改 CPU 版'],
     ['kserve-huggingfaceserver', 'vLLM backend', '不支持的模型回退 HF backend'],
-    ['huggingfaceserver-multinode', '多节点变体', '同上，多节点接线'],
+    ['kserve-huggingfaceserver-multinode', '多节点变体', '同上，多节点接线'],
   ];
   rt.forEach(([name, cmd, sub], i) => {
     const y = 104 + i * 56;
@@ -160,7 +162,7 @@ function runtimeBoundary() {
   body.push(dualCard(UID, 'cool', 36, 362, 316, 56, '#aebcd2', 'InferenceService → Ray', 'head pod + workers', '仅 Standard', '无 autoscaling · RWX PVC · 仅 nccl', true));
   body.push(dualCard(UID, 'warm', 368, 362, 316, 56, '#cbb98d', 'LLMInferenceService → LWS', 'spec.worker 触发', 'LLM 主线', 'gang 组编排（5.2/5.3）'));
 
-  return scene(720, 434, body, { label: 'KServe 内置 generative runtime 仅 vLLM 系：config/runtimes v0.21.0 15 个 v0.14.0 10 个均无 sglang；kserve-vllmserver 启动命令与镜像、huggingfaceserver 回退 HF、multinode 变体；SGLang 须自定义 ServingRuntime 或经引擎中立平台；多节点 InferenceService 走 Ray 仅 Standard 无 autoscaling RWX 仅 nccl，LLMInferenceService 走 LWS，两条路径不通用' }).svg();
+  return scene(720, 434, body, { label: 'KServe 内置 generative runtime 仅 vLLM 系：config/runtimes v0.21.0 15 个 v0.14.0 10 个均无 sglang；kserve-vllmserver 启动命令与镜像、kserve-huggingfaceserver 回退 HF、kserve-huggingfaceserver-multinode 多节点变体；SGLang 须自定义 ServingRuntime 或经引擎中立平台；多节点 InferenceService 走 Ray 仅 Standard 无 autoscaling RWX 仅 nccl，LLMInferenceService 走 LWS，两条路径不通用' }).svg();
 }
 
 /* ============================================================
@@ -427,13 +429,13 @@ function breakEven() {
     body.push(cap(140, y + 15, lab, { mono: true, size: 9.5, anchor: 'end' }));
     let x = 150;
     segs.forEach(([w, tone], si) => {
-      const pw = Math.max(2, w * 0.07);
+      const pw = Math.max(6, w * 0.07);
       body.push(growBar(x, y, pw, tone === 'seal' ? 'url(#c5d-seal)' : '#c9c4b8', ri * 0.2 + si * 0.1, 20));
       x += pw + 3;
     });
     body.push(cap(x + 6, y + 15, note, { size: 9, color: hot ? 'var(--seal-deep)' : 'var(--ink-soft)' }));
   });
-  body.push(cap(150, 168, 'P=1 时 1800/1860 = 96.8% 来自 SLO 罚', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(150, 168, 'P=1：1800/1860=96.8% 来自 SLO 罚；小段加宽，值已标注', { size: 9, color: 'var(--seal-deep)' }));
 
   // per-cycle 对比面板
   body.push(gradCard(UID, 'panel', 400, 48, 284, 116, '#cbb98d'));
@@ -455,7 +457,7 @@ function breakEven() {
   // Poisson f(λ) 曲线
   body.push(cap(36, 314, '冷启动频率非单调（命题 2）：f(λ) = 3600·λ·e^(−λ·t_grace)，峰在 λ = 1/t_grace', { size: 9.5 }));
   body.push(`<line class="dia-edge" x1="140" y1="402" x2="560" y2="402"/>`);
-  const curve = 'M140 402 C160 382 165 367 175 365 S230 340 257 340 S300 344 315 346 S450 374 490 377 S545 384 560 386';
+  const curve = 'M140 402 C152 388 162 375 175 365 S220 340 257 340 S300 344 315 346 S455 372 490 377 S545 384 560 386';
   body.push(`<path class="dia-edge strong" d="${curve}"/>`);
   body.push(easePulse(curve, 0.8, 2.6));
   body.push(`<line class="dia-edge dash" x1="257" y1="340" x2="257" y2="402" stroke="var(--seal)"/>`);
@@ -599,22 +601,23 @@ function drainTimeline() {
     body.push(cap(lx, 202, `t=${t}`, { mono: true, size: 8, anchor: an }));
   });
   // readiness lane（上）
-  body.push(`<path class="dia-edge" d="M60 210 V100 H100"/>`);
-  body.push(arrowHead(100, 100, 1, 0));
-  body.push(easePulse('M60 210 V100 H100', 0, 1.4));
+  body.push(`<path class="dia-edge" d="M60 210 V100 H70"/>`);
+  body.push(arrowHead(70, 100, 1, 0));
+  body.push(easePulse('M60 210 V100 H70', 0, 1.4));
   body.push(cap(60, 88, 'readiness 置 False → EndpointSlice 摘除（异步传播）', { size: 9 }));
-  body.push(cap(110, 104, 't≈0+ 传播到位 → 网关停派新请求（与 preStop 并行）', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(84, 104, 't≈0+ 传播到位 → 网关停派新请求（与 preStop 并行）', { size: 9, color: 'var(--seal-deep)' }));
   // preStop lane（中）
   body.push(growBar(60, 132, 50, '#c9c4b8', 0, 16));
   body.push(cap(120, 144, 'preStop sleep 5 s —— 等 endpoint 传播完成（必要段，非可选优化）', { size: 9 }));
-  // in-flight lane（下）
-  body.push(growBar(110, 168, 180, '#cbb98d', 0.2, 16));
-  body.push(easePulse('M110 176 H290', 0.5, 1.6));
-  body.push(cap(300, 180, '在途 decode 收尾 + 引擎 grace：剩余 KV 一次性转发（8.5 式 6，ms 级）', { size: 9 }));
-  // SIGTERM / 退出 / SIGKILL
+  // in-flight lane（下）：SIGTERM 后引擎 ms 级迁移剩余 KV，t≈5+ 在途清空/迁走即退出（与正文围栏时序一致；短条为示意宽度）
+  body.push(growBar(110, 168, 12, '#cbb98d', 0.2, 16));
+  body.push(easePulse('M110 176 H122', 0.5, 1.6));
+  body.push(cap(134, 176, '在途请求继续 decode（长尾）→ 引擎 grace：剩余 KV 一次性转发健康实例（8.5 式 6，ms 级）', { size: 9 }));
+  body.push(cap(134, 192, 't≈5+ 在途清空/迁走 → 进程退出（迁移 ms 级，条宽为示意）', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(`<line class="dia-edge" x1="122" y1="184" x2="122" y2="210"/>`);
+  // SIGTERM / SIGKILL
   body.push(`<line class="dia-edge strong" x1="110" y1="150" x2="110" y2="210"/>`);
   body.push(cap(110, 232, 't=5 SIGTERM', { mono: true, size: 8.5, anchor: 'middle' }));
-  body.push(cap(300, 232, 't≈5+ 在途清空 → 进程退出', { size: 8.5, anchor: 'middle' }));
   body.push(`<line class="dia-edge strong" x1="660" y1="150" x2="660" y2="210" stroke="var(--seal)"/>`);
   body.push(cap(660, 232, 't=60 SIGKILL 强杀上限', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(60, 258, 't=0 删除 pod / HPA scale-down 触发 —— readiness 摘除与 preStop 两路并行启动', { size: 9, color: 'var(--seal-deep)' }));
@@ -753,10 +756,10 @@ function disaggregatedSet() {
   body.push(edge(ds, [526, 138], { nodes, portFrom: ds.bottom, pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: 'd' }));
   body.push(arrowHead(526, 138, 0, 1));
   // KV 交接 NIXL（prefill → decode）
-  body.push(`<path class="dia-edge strong" d="M340 187 H380" stroke="var(--seal)"/>`);
+  body.push(`<path class="dia-edge strong" d="M308 187 H380" stroke="var(--seal)"/>`);
   body.push(arrowHead(380, 187, 1, 0));
-  body.push(easePulse('M340 187 H380', 0.8, 0.9));
-  body.push(cap(360, 178, 'KV 交接', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(easePulse('M308 187 H380', 0.8, 0.9));
+  body.push(cap(344, 178, 'KV 交接', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   const lock = node({ id: 'lock', x: 36, y: 278, w: 648, h: 48, role: 'norm', title: 'lockstep rollout：P:D 比例锁定 + 版本同步推进（revision-aware）', sub: 'rolloutStrategy 默认 maxSurge 0 / maxUnavailable 1 · 2-10 role · KV 交接 prefill ─NIXL─► decode（§5）', titleSize: 11, subSize: 8 });
   nodes.push(lock); body.push(lock.svg);
@@ -796,22 +799,25 @@ function dynamoThreePlanes() {
   body.push(arrowHead(fe.top[0], fe.top[1], 0, 1));
 
   // discovery（worker → frontend，虚线）
-  body.push(`<path class="dia-edge dash" d="M460 140 C360 120 280 150 186 195"/>`);
-  body.push(arrowHead(186, 195, -1, 0.3));
-  body.push(easePulse('M460 140 C360 120 280 150 186 195', 0, 1.8));
+  body.push(`<path class="dia-edge dash" d="M460 140 C360 120 280 150 186 190"/>`);
+  body.push(arrowHead(186, 190, -1, 0.3));
+  body.push(easePulse('M460 140 C360 120 280 150 186 190', 0, 1.8));
   body.push(cap(320, 126, 'discovery：DynamoWorkerMetadata + EndpointSlice', { size: 8.5, anchor: 'middle' }));
   // request（frontend → workers，实线）
-  body.push(`<path class="dia-edge strong" d="M186 215 C300 215 340 148 460 148"/>`);
-  body.push(`<path class="dia-edge strong" d="M186 215 C300 215 340 308 460 308"/>`);
+  body.push(`<path class="dia-edge strong" d="M186 212 C300 212 340 148 460 148"/>`);
+  body.push(`<path class="dia-edge strong" d="M186 212 C300 212 340 308 460 308"/>`);
   body.push(arrowHead(460, 148, 1, 0));
   body.push(arrowHead(460, 308, 1, 0));
-  body.push(easePulse('M186 215 C300 215 340 148 460 148', 0.4, 1.4));
-  body.push(easePulse('M186 215 C300 215 340 308 460 308', 0.7, 1.4));
+  body.push(easePulse('M186 212 C300 212 340 148 460 148', 0.4, 1.4));
+  body.push(easePulse('M186 212 C300 212 340 308 460 308', 0.7, 1.4));
   body.push(cap(320, 212, 'request plane：tcp（默认）/nats', { size: 8.5, anchor: 'middle' }));
-  // event（worker → frontend，虚线）
-  body.push(`<path class="dia-edge dash" d="M460 320 C340 345 270 290 186 235"/>`);
-  body.push(arrowHead(186, 235, -1, -0.3));
-  body.push(easePulse('M460 320 C340 345 270 290 186 235', 0.9, 1.8));
+  // event（两 worker 均 emit → frontend，虚线；prefill 边走 request 下曲线与 decode event 之间的空档）
+  body.push(`<path class="dia-edge dash" d="M460 165 C390 215 300 240 186 232"/>`);
+  body.push(arrowHead(186, 232, -1, -0.07));
+  body.push(easePulse('M460 165 C390 215 300 240 186 232', 1.05, 1.8));
+  body.push(`<path class="dia-edge dash" d="M460 320 C340 345 270 295 186 246"/>`);
+  body.push(arrowHead(186, 246, -1, -0.5));
+  body.push(easePulse('M460 320 C340 345 270 295 186 246', 0.9, 1.8));
   body.push(cap(320, 352, 'event plane：zmq（默认）/nats · KV events/FPM（两 worker 均 emit）', { size: 8.5, anchor: 'middle' }));
   // KV 数据面 NIXL（prefill → decode，竖直，不经三平面）
   body.push(`<path class="dia-edge strong" d="M570 176 V280" stroke="var(--seal)"/>`);
@@ -1182,10 +1188,10 @@ function storageBw() {
     nodes.push(n); body.push(n.svg);
     return n;
   });
-  body.push(edge(routes[0], routes[1], { nodes, pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: 'r1' }));
-  body.push(arrowHead(routes[1].left[0], routes[1].left[1], 1, 0));
-  body.push(edge(routes[1], routes[2], { nodes, pulse: true, dur: 1.2, delay: 0.8, uid: UID, eid: 'r2' }));
-  body.push(arrowHead(routes[2].left[0], routes[2].left[1], 1, 0));
+  // 三条是并列备选路线（按场景选或并用），不是流水线先后 —— 去链间箭头，卡间加「或」
+  body.push(cap(36, 162, '三条备选路线（按场景选，不是流水线先后）：', { size: 9.5, weight: '650' }));
+  body.push(cap(244, 203, '或', { size: 9.5, anchor: 'middle', color: 'var(--ink-soft)' }));
+  body.push(cap(460, 203, '或', { size: 9.5, anchor: 'middle', color: 'var(--ink-soft)' }));
   body.push(cap(36, 250, '共同结构：把权重从远端慢存储提前搬到近端快存储（node NVMe/邻居 HBM），加载走快路径 —— 三条路线抬的都是 BW_eff', { size: 9 }));
 
   body.push(cap(36, 274, 'I/O 块大小与 stripe 旋钮（dd 读）：128 KiB ~228 MB/s · 1 MiB ~854 MB/s · 16 MiB ~1.6 GB/s；stripe1 ~2.0 vs stripe4 ~6.4 GB/s', { size: 9 }));
@@ -1196,7 +1202,7 @@ function storageBw() {
   body.push(callout(36, 348, 648, '多模型集群三者并用：共享 base 走本地缓存（一份权重多 adapter 复用 §5）· 大模型增量走 striping · 弹性扩容走 P2P', { tone: 'ink' }));
   body.push(cap(36, 394, '说明：本节只算加载一段的有效带宽，不是端到端冷启动（调度/镜像/初始化/预热分解在 5.2）；两章同源不重推', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 410, body, { label: '模型加载带宽 t_load 等于 W 除 BW_eff，BW_eff 取存储路径各跳瓶颈；Dynamo fast-model-loading 554 GiB 即 5.949 乘 10 的 11 次方字节，default loader 约 76 分反推约 130 MB/s，runai_streamer 加 Lustre striping 约 5 分反推约 2.0 GB/s，官方披露约 14 倍精确 4575 除 318 等于 14.4 倍，76 除 5 等于 15.2 是整数除法派生比非披露倍数；存储编排三路线缓存命中抬远端带宽 P2P HBM 直传都抬 BW_eff；块大小与 stripe 旋钮；热冷缓存规划三者并用' }).svg();
+  return scene(720, 410, body, { label: '模型加载带宽 t_load 等于 W 除 BW_eff，BW_eff 取存储路径各跳瓶颈；Dynamo fast-model-loading 554 GiB 即 5.949 乘 10 的 11 次方字节，default loader 约 76 分反推约 130 MB/s，runai_streamer 加 Lustre striping 约 5 分反推约 2.0 GB/s，官方披露约 14 倍精确 4575 除 318 等于 14.4 倍，76 除 5 等于 15.2 是整数除法派生比非披露倍数；存储编排三条并列备选路线缓存命中抬远端带宽 P2P HBM 直传按场景选或并用都抬 BW_eff；块大小与 stripe 旋钮；热冷缓存规划三者并用' }).svg();
 }
 
 /* ============ 注册表 ============ */

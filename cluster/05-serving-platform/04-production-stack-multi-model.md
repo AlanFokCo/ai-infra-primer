@@ -19,7 +19,9 @@
 
 **本章设定**：平台版本 production-stack vllm-stack-0.1.14 / AIBrix v0.8.0 / KServe v0.21.0 / Dynamo v1.7.0（fast-model-loading），引擎 vLLM（[A]），均 2026-11-29 核实。数值沿用两套既有设定，随文说明为什么换：多模型显存与成本计算沿用 inference 5.4 的 8B dense bf16 @ H100（ $W_{\mathrm{base}} = 16.1$ GB、r=16 单 adapter $W_{\mathrm{adp}} = 90.2$ MB，便于核对 LoRA 原文）；模型加载带宽计算用 Dynamo fast-model-loading 的披露数字（554 GiB / TP16，便于核对官方实测）。其余数值为教学构造值或官方披露，逐处声明。
 
-符号声明（本书符号约定 §4.3）： $W_{\mathrm{base}}$ = base 权重字节、 $W_{\mathrm{adp}}$ = 单 adapter 权重字节、 $P_{\mathrm{LoRA}}$ = 单 adapter 参数量、 $r$ = LoRA rank（inference 5.4 的记号，本章局部；**与 inference 9.3 的 $r$ = 跨集群广播耗时不同，本章不用那个含义**）； $n_{\mathrm{model}}$ = 模型 / 租户数、 $n_{\mathrm{hot}}$ = GPU 驻留 adapter 数、 $n_{\mathrm{adp}}$ = 批内不同 adapter 数（inference 5.4 已讲）； $M_{\mathrm{full}}$ / $M_{\mathrm{share}}$ = 全副本 / 共享基座方案显存（本章局部）； $W$ = 待加载权重总字节、 $t_{\mathrm{load}}$ = 加载时间、 $`\mathrm{BW}_{\mathrm{eff}}`$ = 存储路径有效带宽（GB/s， $10^9$ B/s）； $c_{\mathrm{GPU}}$ = 教学 USD/GPU-hour（显式教学假设，非官方时价）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率（带下标，不写裸 $u$；inference 9.1 的时价 $u_P/u_D$ 本章不用）；配额写 $q_{\mathrm{quota}}$；goodput 的 $\mathcal{G}$ / $G$ 本章不用；通信模型的 $M$ / $\alpha$ / $\beta$ 本章不用（存储计算用 $`\mathrm{BW}_{\mathrm{eff}}`$）；bytes 直接写文字，不占字母。
+符号声明（本书符号约定 §4.3）： $W_{\mathrm{base}}$ = base 权重字节、 $W_{\mathrm{adp}}$ = 单 adapter 权重字节、 $P_{\mathrm{LoRA}}$ = 单 adapter 参数量、 $r$ = LoRA rank（inference 5.4 的记号，本章局部；**与 inference 9.3 的 $r$ = 跨集群广播耗时是两回事**）； $n_{\mathrm{model}}$ = 模型 / 租户数、 $n_{\mathrm{hot}}$ = GPU 驻留 adapter 数、 $n_{\mathrm{adp}}$ = 批内不同 adapter 数（inference 5.4 已讲）； $M_{\mathrm{full}}$ / $M_{\mathrm{share}}$ = 全副本 / 共享基座方案显存（本章局部）； $W$ = 待加载权重总字节、 $t_{\mathrm{load}}$ = 加载时间、 $`\mathrm{BW}_{\mathrm{eff}}`$ = 存储路径有效带宽（GB/s， $10^9$ B/s）； $c_{\mathrm{GPU}}$ = 教学 USD/GPU-hour（显式教学假设，非官方时价）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率； $q_{\mathrm{quota}}$ = 配额；bytes 一律用文字写出。
+
+符号区分：GPU 利用率 $u_{\mathrm{GPU}}$ 与配额 $q_{\mathrm{quota}}$ 都带下标；时价 $u_P/u_D$ 是 inference 9.1 的记号，本章教学计算用 $c_{\mathrm{GPU}}$； $M_{\mathrm{full}}$ / $M_{\mathrm{share}}$ 表示显存，与通信模型的消息字节 $M$ 不同，存储带宽计算用 $`\mathrm{BW}_{\mathrm{eff}}`$。
 
 LoRA 的 SGMV kernel / 驻留容量 / prefix cache 共享边界 / 热加载 LRU 在 inference 5.4 §5（本章只取结论，**不重推 kernel 数与驻留容量式**）；LoRA 模型侧形式化在 models；KV offload 引擎内部在 inference 2.4；冷启动 break-even 与端到端冷启动官方数字（LocalModelCache 15–20 min→~1 min / Dynamo 76→5 min / llm-d Pod Snapshot 4m37s→18 s / ModelExpress P2P 2.7 s）在 5.2（本章只取存储路径带宽视角，不重推 break-even）；PD 分离部署在 5.3；路由策略命中 / 负载权衡在 6.2；多模型配额 / 成本计量在 6.3。代码只到**配置级**（helm values / CRD / 路由配置片段）。数值全部为官方披露（[C] 标注）或显式教学假设，全部数值计算经独立 Python 重算（本书验证约定 §6.2）；教学配置一律标「教学用，非生产配置」。
 
@@ -52,7 +54,7 @@ AIBrix（ByteDance，vllm-project/aibrix v0.8.0）与 production-stack 的侧重
 
 **adapter 热加载的集群接口**。单 GPU 的热加载 LRU + pin_lora 见 inference 5.4 §5；集群侧要做的是把 adapter 生命周期变成声明式 CRD + 节点侧执行器：
 
-- production-stack **LoraAdapter CRD**（`production-stack.vllm.ai/v1alpha1`）：声明一个 adapter，operator  reconcile 到引擎。
+- production-stack **LoraAdapter CRD**（`production-stack.vllm.ai/v1alpha1`）：声明一个 adapter，operator reconcile 到引擎。
 - AIBrix **ModelAdapter CRD**（`model.aibrix.ai/v1alpha1`）+ AI Engine Runtime sidecar 的 LoRA load-unload：控制面声明 adapter，sidecar 在节点侧执行加载 / 卸载。
 - 引擎侧 API 见 inference 5.4：add_lora / remove_lora / list_loras / pin_lora（钉住不被 LRU 驱逐）。
 
@@ -62,7 +64,7 @@ AIBrix（ByteDance，vllm-project/aibrix v0.8.0）与 production-stack 的侧重
 
 **模型路由与冷加载代价**。多模型集群的请求先按 model name 选模型服务（modelSpec / ModelClaim），再按 adapter 标识选已驻留该 adapter 的 Pod。若目标 Pod 未驻留该 adapter，触发冷加载——从主存 / 远端取 adapter 权重换入 GPU（inference 5.4 的 S-LoRA 按需取），这段延迟进 TTFT。所以 adapter affinity 路由（送已驻留 Pod）与负载均衡（送轻载 Pod）存在权衡：纯 affinity 可能把热点 adapter 的请求全压到少数 Pod，纯负载均衡又频繁冷加载。lora-affinity-scorer 把亲和作为 scoring 一项而非硬约束（6.2 已讲），正是这个取舍的平台实现。集群侧还须按 adapter 热度规划驻留集合：热 adapter 钉住（pin_lora）、冷 adapter 留主存， $n_{\mathrm{hot}}$ 上限由显存计算定（inference 5.4 式 (4)，与 KV 池互斥）。
 
-教学配置片段（教学用，非生产配置；modelSpec 字段沿官方 helm，LoRA 键名为示意，实际以 chart values 为准）：
+教学配置片段（教学用，非生产配置；modelSpec 字段沿用官方 helm，LoRA 键名为示意，实际以 chart values 为准）：
 
 ```yaml
 servingEngineSpec:
@@ -125,7 +127,7 @@ $$\frac{M_{\mathrm{share}}}{M_{\mathrm{full}}} = \frac{1}{n_{\mathrm{model}}} + 
 
 > **提点**：共享基座的收益在权重显存与常驻成本（一份 base 服务 $n_{\mathrm{model}}$ 个 adapter），代价在 kernel 数与调度复杂度（inference 5.4 式 (3) 的 launch 计算）+ prefix cache 按 adapter 分区（命题 3）。判断一个多 LoRA 部署贵不贵，先算式 (1) 的显存节省，再数 launch、再按 adapter 分组算命中率——三个计算各管一面。
 
-集群放置要落地：式 (1) 的节省须靠把 adapter 路由到已驻留它的 Pod（§4 adapter affinity）、把热 adapter 钉住（pin_lora）、把冷 adapter 常驻主存按需取（S-LoRA，inference 5.4）。 $n_{\mathrm{hot}} = 1000$ → 90.2 GB 超单卡 HBM（式 (4)），所以大 $n_{\mathrm{model}}$ 必然主存常驻 + LRU 换入，集群侧经 ModelClaim sleep/wake 与 sidecar load-unload 编排（§4）。
+集群放置要落地：式 (1) 的节省须靠把 adapter 路由到已驻留它的 Pod（§4 adapter affinity）、把热 adapter 钉住（pin_lora）、把冷 adapter 常驻主存按需取（S-LoRA，inference 5.4）。 $n_{\mathrm{hot}} = 1000$ → 90.2 GB 超单卡 HBM（inference 5.4 式 (4)），所以大 $n_{\mathrm{model}}$ 必然主存常驻 + LRU 换入，集群侧经 ModelClaim sleep/wake 与 sidecar load-unload 编排（§4）。
 
 ## 6. 推理服务存储编排：加载带宽由哪段决定
 
@@ -219,4 +221,4 @@ $`\mathrm{BW}_{\mathrm{eff}}`$ 取存储路径各跳（对象存储读 / 网络 
 - [Hu et al., 2024](../references.md)：MemServe，arXiv:2406.17565，[B]（key: memserve，无官方 repo）——elastic memory pool + global prompt tree locality-aware 路由；KV offloading / 分布式缓存学术对照（§3），非生产部署选项
 - [KServe, docs](../references.md)：[C]（key: kserve-docs，官方规格披露·一手权威，v0.21，2026-11-29）——LocalModelCache/LocalModelNamespaceCache（node NVMe 预拉）/ Modelcar OCI IfNotPresent / KernelCache；TrainedModel/InferenceGraph；ModelMesh archived 2026-04-14（历史注）
 - [Dynamo, docs](../references.md)：[C]（key: dynamo-docs，官方规格披露·一手权威，v1.7.0，2026-11-29）——fast-model-loading 554 GiB/TP16 ~76 min→~5 min（runai_streamer + Lustre striping）；default loader ~124 MB/s；dd 块大小读带宽 / stripe1~2.0 vs stripe4~6.4 GB/s（§6 反推）
-- inference 5.4 §5 / 2.4 / 9.1 / 9.3、cluster 5.1 / 5.2 / 5.3 / 6.2 / 6.3（纯文字指引，不挂链接）：LoRA SGMV/驻留容量/prefix cache 分区/热加载（5.4 §5，不重推）、KV offload 分层账（2.4）、容量成本时价 u_P/u_D（9.1）、sleep/wake（9.3）、KServe 双轨 CRD/存储 provider（5.1）、冷启动 break-even 与端到端官方数字（5.2）、PD 分离部署（5.3）、路由策略（6.2）、多模型治理/配额（6.3）
+- inference 5.4 §5 / 2.4 / 9.1 / 9.3、cluster 5.1 / 5.2 / 5.3 / 6.2 / 6.3（纯文字指引，不挂链接）：LoRA SGMV/驻留容量/prefix cache 分区/热加载（5.4 §5，不重推）、KV offload 分层计算（2.4）、容量成本时价 u_P/u_D（9.1）、sleep/wake（9.3）、KServe 双轨 CRD/存储 provider（5.1）、冷启动 break-even 与端到端官方数字（5.2）、PD 分离部署（5.3）、路由策略（6.2）、多模型治理/配额（6.3）

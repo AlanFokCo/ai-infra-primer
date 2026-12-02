@@ -8,7 +8,7 @@ predictive 时代的 API 假设「一个模型 = 一个无状态推理容器」�
 
 **本章设定**：平台版本 KServe **v0.21.0**（release 2026-09-25）/ K8S v1.37 / Gateway API Inference Extension（GIE）**v1.6.2** / llm-d **v1.0.0** / LWS v1.0.0，均 2026-11-29 一手核实。贯穿算例的 workload 取 **Llama-3.1-8B bf16、单节点 H100（1 GPU）**，与 inference 8.5/9.1 的 8B 教学设定同源，5.2 可以接着往下算。canary 算例的错误率/attainment 为**教学构造值**（逐处标注），非实测；凡实测数字一律引官方/厂商披露并标明测量条件。
 
-符号声明（本书符号约定 §4.3）： $w$ = canary 流量比例（新版占总流量的份额，0 到 1）； $e_{\mathrm{old}}/e_{\mathrm{new}}/e_{\max}$ = 旧版/新版/预算上限的每请求错误率； $a$ = SLO attainment（达标请求占比，inference 1.1 已定义）； $\lambda$ = 到达率（req/s）； $t_{\mathrm{grace}}$ = scale-to-zero 空闲窗（**与 inference 8.5 的 grace period 不同——那是请求迁移的 1 min 缓冲，这里指缩容到零前的空闲等待**）； $t_{\mathrm{cold}}$ = 冷启动时间（精确分解见 5.2）。符号区分：GPU 利用率写 $u_{\mathrm{GPU}}$、配额写 $q_{\mathrm{quota}}$，都带下标，不写裸 $u$ 与裸 $q$—— $q$ 在 inference 9.1 是 TTFT 排队分量预算，带下标才不混。参数量 $N$ 与 rank 数 $n$ 在本书另有专属含义，本章提到 fleet 规模时写 $n_{\mathrm{GPU}}$。
+符号声明（本书符号约定 §4.3）： $w$ = canary 流量比例（新版占总流量的份额，0 到 1）； $e_{\mathrm{old}}/e_{\mathrm{new}}/e_{\max}$ = 旧版/新版/预算上限的每请求错误率； $a$ = SLO attainment（达标请求占比，inference 1.1 已定义）； $\lambda$ = 到达率（req/s）； $t_{\mathrm{grace}}$ = scale-to-zero 空闲窗（**与 inference 8.5 的 grace period 不同——那是请求迁移的 1 min 缓冲，这里指缩容到零前的空闲等待**）； $t_{\mathrm{cold}}$ = 冷启动时间（精确分解见 5.2）。符号区分：GPU 利用率写 $u_{\mathrm{GPU}}$、配额写 $q_{\mathrm{quota}}$，都带下标—— $q$ 在 inference 9.1 是 TTFT 排队分量预算，下标把配额 $q_{\mathrm{quota}}$ 与它区分开； $u$ 在 inference 8.5 是 quota 利用率，同理带下标。参数量 $N$ 与 rank 数 $n$ 在本书另有专属含义，本章提到 fleet 规模时写 $n_{\mathrm{GPU}}$。
 
 本章讲 KServe 的 CRD 与部署形态（平台编排层）。引擎内部机制（continuous batching / PagedAttention / 投机解码）在 inference 5–7 章；PD goodput 与 xPyD 配比的数学在 inference 8.2；Dynamo 成本模型在 inference 8.4 §4；Gateway API 的 InferencePool/EPP 路由细节在 6.1/6.2，本章只点到接口，不展开。
 
@@ -24,7 +24,7 @@ InferenceService 也能服务 LLM，但只到「基础单节点」为止。llmis
 
 正例：一个 sklearn 鸢尾花分类器只需 predictor；一个需要图片预处理的视觉模型加 transformer。反例（边界）：给 LLM 配 explainer 没有意义——LLM 的「解释」不是 SHAP 值，这条组件是为 predictive 模型设计的，双轨分工由此也体现在组件语义上。
 
-配套 CRD 还有：**ServingRuntime / ClusterServingRuntime**（声明某类模型用什么容器镜像与启动命令，namespace 级 vs 集群级）、**TrainedModel**（把训练好的模型注册到某个 runtime）、**InferenceGraph**（编排 ensemble/chaining 多模型推理图）。这些是 predictive 生态的件，本章不展开。
+配套 CRD 还有：**ServingRuntime / ClusterServingRuntime**（声明某类模型用什么容器镜像与启动命令，namespace 级 vs 集群级）、**TrainedModel**（把训练好的模型注册到某个 runtime）、**InferenceGraph**（编排 ensemble/chaining 多模型推理图）。这些是 predictive 生态的组件，本章不展开。
 
 runtime 的解析有一层间接，值得单独说清：InferenceService 的 `modelFormat.name`（如 sklearn/xgboost/vLLM）不直接指定镜像，而是由 controller 去匹配一个 ServingRuntime——按 modelFormat 与协议版本选中对应容器。所谓推理协议（inference protocol），是指请求/响应的 wire 格式，KServe 有 V1（REST，predictive 传统）与 V2（gRPC/REST，KServe 原生）两套；runtime 声明自己支持哪套协议，controller 据此接线。这层间接是「模型格式」与「容器实现」解耦的关键：换引擎只需换 runtime，不改 InferenceService。LLM 主线则把这层封装进 llm-d（§3），用户不再手工挑 runtime。
 
@@ -122,7 +122,7 @@ KServe 没有内置 SGLang runtime——这是高频记错点。核实结论（[
 
 **Knative 模式**用 Knative Service/Revision + Istio/Kourier + **KPA scale-to-zero** + 每 pod 一个 queue-proxy + activator（请求排队/激活）。KPA 按**每 pod 平均在途请求数（concurrency）**伸缩（kpa-autoscaler 页，[C]，2026-11-29 核实）：`scaleTarget` 是每 pod 目标并发，`scaleMetric` 默认 concurrency（可选 rps/cpu/memory）。窗口机制逐字：「average concurrency over a 60-second window ... a 6-second panic window ... enter into panic mode if that window reaches 2x target concurrency ... Once the panic conditions are no longer met for 60 seconds ... return to the 60-second stable window.」即 **60 s stable 窗 + 6 s panic 窗、panic 阈值 2× 目标并发**。`containerConcurrency` 是硬上限，超出则缓冲等待。
 
-Knative 的请求路径多两个件，正是冷启动与 queuing 的来源。**queue-proxy** 是每个 pod 里的 sidecar，负责上报并发指标给 KPA、并按 containerConcurrency 做硬限流；**activator** 是集群级组件，当服务缩到零时接管请求——请求先到 activator 缓冲，activator 触发 KPA 把副本从 0 拉到 1，pod 就绪后再把缓冲的请求转发过去。所以零副本期的请求不是被拒绝，而是被 activator 排队等待激活，这段等待 + pod 冷启动就是 Knative 的冷启动延迟。Standard 模式没有 activator/queue-proxy，请求直达常驻 pod，无排队也无冷启动——这是 §5 表里 Queuing 与 Cold Start 两轴差异的机制根源。
+Knative 的请求路径多两个组件，正是冷启动与 queuing 的来源。**queue-proxy** 是每个 pod 里的 sidecar，负责上报并发指标给 KPA、并按 containerConcurrency 做硬限流；**activator** 是集群级组件，当服务缩到零时接管请求——请求先到 activator 缓冲，activator 触发 KPA 把副本从 0 拉到 1，pod 就绪后再把缓冲的请求转发过去。所以零副本期的请求不是被拒绝，而是被 activator 排队等待激活，这段等待 + pod 冷启动就是 Knative 的冷启动延迟。Standard 模式没有 activator/queue-proxy，请求直达常驻 pod，无排队也无冷启动——这是 §5 表里 Queuing 与 Cold Start 两轴差异的机制根源。
 
 **冷启动/伸缩差异的定量形态**。Knative 能缩到零，代价是空闲后第一个请求要付冷启动。设到达为 Poisson（率 $\lambda$）、缩容到零前的空闲窗为 $t_{\mathrm{grace}}$，则一个请求到达时服务已缩到零的概率（即它要付冷启动的比例）为
 
