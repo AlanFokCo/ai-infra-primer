@@ -58,7 +58,7 @@ API server 进程 ──ZMQ+msgpack──► EngineCore 进程
 
 **本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 900 GB/s——1.3 datasheet 参数表，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、 $B$ = 1 权重-only 下界 4.81 ms、prefill $T$ = 4096 计算下界 66.5 ms——三者复用 1.2 / 3.4 的算例，不重推。TP 通信例取 $t$ = 8（NVLink 域内）。
 
-符号区分： $t, p, e, d$ = TP / PP / EP / DP 度（本书符号约定 §4.3）； $B$ = batch 内序列数（decode 每序列 1 token）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（教学值 5 μs，含 launch 与组同步）；bytes 不占字母，一律文字「字节」。§7 换 V4.1-Flash 设定（原因：HiSparse 只服务 DSA/QSA 系稀疏 attention 模型），§8 的 DBO 例复用 3.4 §7 的教学参数。
+符号区分： $t, p, e, d$ = TP / PP / EP / DP 度（本书符号约定 §4.3）； $B$ = batch 内序列数（decode 每序列 1 token）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（教学值 5 μs，含 launch 与组同步）；字节数写「字节」；字母 b 表示 block size（2.1），不作字节数用。§7 换 V4.1-Flash 设定（原因：HiSparse 只服务 DSA/QSA 系稀疏 attention 模型），§8 的 DBO 例复用 3.4 §7 的教学参数。
 
 ## 2. 并行配置面：四个度数落到哪些字段
 
@@ -106,7 +106,7 @@ $$
 
 **符号**： $M_{\mathrm{msg}}$ = 单次 all-reduce 的消息字节数；系数 2 = bf16 每元素字节数（字节量已编码在系数里）； $B$ = batch 内序列数（decode 设定，每序列 1 token）； $d_{\mathrm{model}}$ = hidden 宽。代入 $B$ = 64、 $d_{\mathrm{model}}$ = 4096： $M_{\mathrm{msg}}$ = 524288 字节 = 512 KiB； $B$ = 1 时 8192 字节 = 8 KiB。prefill 设定（ $T$ 个 token 一次前向，换设定的原因：展示消息量随 token 数线性涨）： $T$ = 4096 → 32 MiB，是 decode $B$ = 64 的 64 倍。
 
-每步 TP 通信时间复用 training 4.1 式 (2)(3) 的 ring 计算（每卡收发字节乘 $2(t-1)/t$ 、延迟项 $2(t-1)$ 跳），符号翻译：training 的 $\alpha$ （每跳延迟）在本维度译作 $\tau_{\mathrm{hop}}$ （ $\alpha$ 专归投机接受率）、 $\beta$ （每字节时间）译作 $1/\mathrm{BW}$ ：
+每步 TP 通信时间复用 training 4.1 式 (2)(3) 的 ring 计算（每卡收发字节乘 $2(t-1)/t$ 、延迟项 $2(t-1)$ 跳），符号翻译：training 的 $\alpha$ （每跳延迟）在本维度译作 $\tau_{\mathrm{hop}}$ （ $\alpha$ 在本书表示投机接受率）、 $\beta$ （每字节时间）译作 $1/\mathrm{BW}$ ：
 
 $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (3)
@@ -157,7 +157,7 @@ EP 侧的通信不是 all-reduce 而是 all-to-all（MoE dispatch / combine，�
 
 选择由 all2all_backend（默认 "auto"）经 _resolve_all2all_backend（L128）解析——与 attention backend 的 selector（§5）结构相同：能力与硬件约束下的自动选择，配置面只留一个枚举。
 
-EPLB 的执行件在 `distributed/eplb/`：EplbState（`eplb_state.py` L321）/ EplbModelState L77 + rebalance_execute.py / policy/ / migration_scheduler.py / async_worker.py——vLLM 自有 EPLB 实现，与 SGLang `eplb/`、DeepSeek EPLB 的算法对照归 7.4 / 8.1，本章只列出模块与配置字段（enable_eplb L318 / num_redundant_experts L186）。范围外新模块一句注：`distributed/elastic_ep/`（弹性 EP，→ 8.5）、`distributed/weight_transfer/`（nccl / m2n / modelexpress / ipc / sharded_rdt 五类权重传输 engine，→ 9.3）、`v1/fault_tolerance/engine_core_sentinel.py`（容错，→ 8.5），2026-11-23 核实存在，本章不展开。
+EPLB 的执行件在 `distributed/eplb/`：EplbState（`eplb_state.py` L321）/ EplbModelState L77 + rebalance_execute.py / policy/ / migration_scheduler.py / async_worker.py——vLLM 自有 EPLB 实现，与 SGLang `eplb/`、DeepSeek EPLB 的算法对照归 7.4 / 8.1，本章只列出模块与配置字段（enable_eplb L318 / num_redundant_experts L186）。范围外的新模块（2026-11-23 核实存在）：`distributed/elastic_ep/`（弹性 EP，→ 8.5）、`distributed/weight_transfer/`（nccl / m2n / modelexpress / ipc / sharded_rdt 五类权重传输 engine，→ 9.3）、`v1/fault_tolerance/engine_core_sentinel.py`（容错，→ 8.5）；语义见对应章。
 
 ## 5. attention backends：selector 与接口契约（引擎调用级）
 
@@ -187,7 +187,7 @@ backend 族（`v1/attention/backends/`，2026-11-23）：
 | MLA 子目录 | mla/{flashmla,flashmla_sparse,cutlass_mla,triton_mla,flashinfer_mla,flashinfer_mla_sparse,flashattn_mla,sparse_swa,cpu_mla,amx_mla,indexer,sparse_indexer,index_group,tokenspeed_mla}.py | MLA / DSA 几何专用（含 HiSparseMLAIndexGroup） |
 | 其他 | flex_attention / cpu_attn / flash_attn_diffkv / triton_flash_attn / rocm_* / mamba*_attn / linear_attn / gdn_attn | 平台与模型族分支 |
 
-注册表在 `backends/registry.py`；目录已大幅扩展（b12x / composite / flashinfer_ts / turboquant / ultraquant / zentorch_sdpa 等，2026-11-23 核实），超出本章范围的一句注，不展开。
+注册表在 `backends/registry.py`；目录已大幅扩展（b12x / composite / flashinfer_ts / turboquant / ultraquant / zentorch_sdpa 等，2026-11-23 核实），其余 backend 超出本章范围，名录见 registry.py。
 
 block size 偏好是代码与公式的一个直接接缝。2.1 式 (6)(7) 给出碎片与块表开销权衡下的最优 $b^{\ast}$ ；引擎侧默认 64（`config/cache.py` DEFAULT_BLOCK_SIZE L185），但 backend 侧有两种不同的约束形态：`mla/sparse_swa.py` 的 get_preferred_block_size 返回 256（L166-167，**偏好覆盖**）；`mla/cpu_mla.py` 无 get_preferred_block_size，16 来自 supports_block_size 的硬约束（L71-72：`block_size is None or block_size == 16`）加平台层强制（模块 docstring L25-26 逐字「the platform layer forces block_size=16 for MLA models」）——**只接受 16，不是偏好覆盖**。机制解释：式 (7) 的权衡是**内存侧**的，backend 的偏好或硬约束是**kernel 访存粒度侧**的（一次 gather 的连续字节数、tile 形状）——最终 $b$ 取两者的交集，而不是任一单独最优。
 
@@ -285,7 +285,7 @@ CUDAGraphWrapper L144 ── CUDAGraphEntry L127（捕获 size → 图）
 
 DSA 模型每步主 attention 只读 512 行 KV（3.1 式 (10) 的 20 MiB），全量 131072 行没必要都留在 GPU——这正是 HiSparse 的动机。所谓 HiSparse，是指 DSA / QSA 系模型的**本地** KV offload 方案：GPU 只留 per-request hot buffer，全量 KV 常驻 host，按 attention 的选择结果换入（官方 `docs/design/hisparse.md`，321 行，Status: experimental，2026-11-23 核实；配置类 HiSparseConfig docstring 逐字「Configuration for HiSparse DSA and QSA KV offloading」）。三层存储计算、临界带宽与 SGLang HiSparse 机制 2.4 已经讲过，本节只走读 vLLM 侧实现位置与两个新模块的语义。
 
-三角色分工（doc 描述）：KV cache system 管 GPU 块分配；HiSparseCoordinator 管 host 逻辑块与 residency（驻留状态）；HiSparseConnector + HiSparseWorker + HiSparseRuntime 管 scheduler ↔ worker 的传输与数据面。doc 逐字划清分配权：「Neither worker-side object allocates or frees logical blocks. HMA provides the GPU allocation shared by the resident and hot groups」——worker 侧对象不分配也不释放逻辑块，GPU 分配由 HMA 提供、resident 与 hot 两组共享（HMA 缩写保持 doc 原文，指统一 GPU 分配层）。
+三角色分工（doc 描述）：KV cache system 管 GPU 块分配；HiSparseCoordinator 管 host 逻辑块与 residency（驻留状态）；HiSparseConnector + HiSparseWorker + HiSparseRuntime 管 scheduler ↔ worker 的传输与数据面。doc 逐字划清分配权：「Neither worker-side object allocates or frees logical blocks. HMA provides the GPU allocation shared by the resident and hot groups」——worker 侧对象不分配也不释放逻辑块，GPU 分配由 HMA 提供、resident 与 hot 两组共享（HMA 指统一 GPU 分配层，doc 缩写）。
 
 文件走读（`vllm/v1/hisparse/`，8 文件，2026-11-23）：
 
@@ -308,7 +308,7 @@ $$
 f_{\mathrm{hot}} = \frac{2K}{T}, \qquad M_{\mathrm{hot}} = 2K \thinspace \kappa \thinspace L \thinspace B \qquad (4)
 $$
 
-**符号**： $f_{\mathrm{hot}}$ = GPU 驻留行数占全量 KV 行数的比例（记 $f$ 不记 $\rho$ ： $\rho$ 专归利用率，本书符号约定 §4.3）； $M_{\mathrm{hot}}$ = 全 batch 的 hot buffer 字节数； $K$ = index_topk； $B$ = batch 内请求数。
+**符号**： $f_{\mathrm{hot}}$ = GPU 驻留行数占全量 KV 行数的比例（记 $f$ 不记 $\rho$ ： $\rho$ 在本书表示利用率，本书符号约定 §4.3）； $M_{\mathrm{hot}}$ = 全 batch 的 hot buffer 字节数； $K$ = index_topk； $B$ = batch 内请求数。
 
 换 V4.1-Flash 设定（原因：HiSparse 只服务 DSA/QSA 系模型； $K$ = 512、 $L$ = 40 取自 config [W]， $\kappa$ = 1024 字节为 MLA bf16 教学值，V4.1 共享 KV 向量 512 元素 = 448 latent + 64 rope、见 1.2 §3；生产主 KV 用 per-16 e4m3 低精度、格式计算归 2.3 / 2.4）： $T$ = 131072 时 $f_{\mathrm{hot}}$ = 1024/131072 = **0.78%**；单请求 hot buffer = 1024 × 1024 × 40 = 41.9 MB（40 MiB），全量对照 5.37 GB。
 
@@ -395,7 +395,7 @@ DBO：
 
 PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`distributed/kv_transfer/kv_connector/v1/base.py` 的 KVConnectorBase_V1 L182 / KVConnectorRole L140（scheduler / worker 角色）/ SupportsHMA L102；NIXL 后端 `nixl/connector.py` NixlBaseConnector L79 / **NixlPullConnector L374 / NixlPushConnector L415**（push / pull 双模式，分件 base_scheduler / base_worker / push_* / pull_*）；Mooncake 后端 `mooncake/mooncake_connector.py` MooncakeConnector L798 / MooncakeConnectorScheduler L1023 / MooncakeConnectorWorker L1377；**MultiConnector L142**（`multi_connector.py`）组合多个 connector——HiSparse 的 local connector 与 PD 的 remote connector 共存就靠它（§7）。另有 OffloadingConnector L56 / SimpleCPUOffloadConnector L81（KV offload 侧，5.4 §4 走读）与 hf3fs / lmcache / mooncake_store / moriio / umbp / flexkv 等后端。传输语义、带宽计算与编排对照归 8.3 / 8.4。
 
-对照表的三条论断（可判定，非清单复述）：
+对照表的三条可核对的结构差异：
 
 1. 配置面差异是**显式 vs 派生**——vLLM 把度数当输入字段，SGLang 把度数当 world size 的分解结果，引用两引擎配置时不可互译（§2 坑注）。
 2. 通信路径差异是**多 manager vs 单 dispatcher**——vLLM 的 all2all.py 把八类后端做成平级 manager 由 auto 解析，SGLang 侧以 DeepEP dispatcher 为中心；这不是「谁支持得多」，而是选择权放在配置面还是运行时的结构差。

@@ -285,7 +285,8 @@ function requestFlow() {
   body.push(cap(347, 254, '③ CPU 藏进 ② GPU 前向（式 1）', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(102, 264, 'input_queue 消化', { size: 8, anchor: 'middle' }));
 
-  body.push(zone({ x: 36, y: 300, w: 648, h: 96, label: 'GPU Worker ×N — 共享内存广播 SchedulerOutput（diff）· persistent batch 只应用增量' }));
+  // header 缩短到首条边线（x≈296）之前，长说明移到卡下方空带 —— 边线不再穿字
+  body.push(zone({ x: 36, y: 300, w: 648, h: 96, label: 'GPU Worker ×N — 共享内存广播 diff' }));
   const fw = mk('fw', 240, 330, 180, 48, 'cool', '#aebcd2', 'forward', 'TP all-reduce · hidden states 暂存', false, 12, 8);
   const gs = mk('gs', 460, 330, 180, 48, 'bad', '#cf9d92', 'sample_tokens（GPU）', 'grammar mask → token ids', false, 11.5, 8);
   body.push(edge(s2, [300, 330], { nodes, portFrom: s2.bottom, pulse: true, dur: 1.4, delay: 0.9, uid: UID, eid: 'x1' }));
@@ -300,6 +301,7 @@ function requestFlow() {
   body.push(cap(355, 288, 'Future 回 hidden', { size: 8.5, anchor: 'middle' }));
   body.push(cap(460, 288, '④ mask+采样', { size: 8.5, anchor: 'middle' }));
   body.push(cap(640, 288, 'token ids 回', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(52, 390, 'SchedulerOutput 每步广播一次 · persistent batch 只应用增量（Numpy），不整批重建', { size: 8.5 }));
 
   const outPath = 'M 680 198 H 700 V 444 H 670';
   body.push(`<path class="dia-edge strong" d="${outPath}"/>`);
@@ -409,16 +411,17 @@ function tokenBudget() {
   });
   body.push(cap(36, 184, '随后还有 max_model_len 钳位与 Mamba 块对齐；adaptive 帽保证公平份额 max(threshold, 预算 ÷ 请求数)', { size: 9 }));
 
-  // 算例：预算 2048 = 64 decode + 1984 新请求
+  // 算例：预算 2048 = 64 decode + 1984 新请求 —— 两行统一 px/token，1984 条跨行等长
   body.push(gradCard(UID, 'panel', 36, 200, 648, 110, '#aebcd2'));
   body.push(cap(52, 220, '代入本章设定：预算 2048 · 批内 64 条 decode（各差 1 token）· 一条 8192 prompt 新请求', { size: 9.5, color: 'var(--ink-faint)' }));
-  body.push(`<g class="sig-bar" style="--i:0"><rect x="52" y="232" width="16" height="18" rx="3" fill="url(#${UID}-cool2)" stroke="#9fb0c6" stroke-width="0.8"/></g>`);
-  body.push(`<g class="sig-bar" style="--i:0.2"><rect x="71" y="232" width="493" height="18" rx="3" fill="url(#${UID}-warm)" stroke="#cbb98d" stroke-width="0.8"/></g>`);
+  const PXT = 480 / 8192; // px/token，上下两行同一比例（480px = 8192 token）
+  body.push(`<g class="sig-bar" style="--i:0"><rect x="52" y="232" width="${(64 * PXT).toFixed(2)}" height="18" rx="1.5" fill="url(#${UID}-cool2)" stroke="#9fb0c6" stroke-width="0.8"/></g>`);
+  body.push(`<g class="sig-bar" style="--i:0.2"><rect x="${(55 + 64 * PXT).toFixed(2)}" y="232" width="${(1984 * PXT).toFixed(2)}" height="18" rx="3" fill="url(#${UID}-warm)" stroke="#cbb98d" stroke-width="0.8"/></g>`);
   body.push(cap(60, 228, '64 decode', { size: 8, anchor: 'middle' }));
-  body.push(cap(317, 245, '1984 给新请求（min(8192, 2048−64)）', { size: 9, anchor: 'middle' }));
-  body.push(cap(580, 245, '本步 2048', { mono: true, size: 9 }));
+  body.push(cap(185, 245, '1984 给新请求 = min(8192, 2048−64)，本步共 2048', { size: 9 }));
+  body.push(cap(52, 262, '两行同比例（480 px = 8192 token）：上行 1984 条与下行「步1」条等长', { size: 7.5, color: 'var(--ink-faint)' }));
   // chunk 进程：1984×4 + 256 = 8192，5 步
-  const cw = 1984 / 8192 * 480;
+  const cw = 1984 * PXT;
   for (let i = 0; i < 5; i++) {
     const w = i < 4 ? cw : 256 / 8192 * 480;
     const x = 52 + i * (cw + 3);
@@ -911,10 +914,10 @@ function dboPingPong() {
   body.push(cap(660, 252, 't (ms)', { mono: true, size: 8.5, anchor: 'end' }));
 
   body.push(sunkStrip(268, ['命题 3：加速 = (C+M)/(max+min/2) ≤ 4/3，C=M 取等 —— 两资源对半切的上界低于 NanoFlow 三资源流水的 2×（3.4 式 4，同参数 12/6）']));
-  body.push(sealCallout(302, ['前提失效三条：通信占 SM（DeepEP dispatch/combine 干扰）· 半批 kernel 效率下降（GEMM / padding）· 步间重叠把上界放宽到 (C+M)/max']));
+  body.push(sealCallout(302, ['前提失效三条：通信占 SM（DeepEP dispatch/combine 干扰）· 半批 kernel 效率下降 · 步间重叠放宽上界到 (C+M)/max(C,M)']));
   body.push(cap(36, 346, 'DBO（compute↔comm，ubatching.py UBatchContext L21）≠ AsyncScheduler（CPU↔GPU，5.2 §8）；SGLang TBO/SBO 同族（6.2 §9）', { size: 9.5 }));
 
-  return scene(720, 362, body, { label: 'DBO 时序：串行计算加通信十毫秒，两半批 ping-pong 使半批二计算与半批一通信重叠，总长八毫秒，加速上界四分之三取等于计算通信等长' }).svg();
+  return scene(720, 362, body, { label: 'DBO 时序：串行计算加通信十毫秒，两半批 ping-pong 使半批二计算与半批一通信重叠，总长八毫秒，加速上界三分之四，计算与通信等长时取到' }).svg();
 }
 
 /* ============================================================
@@ -1087,7 +1090,7 @@ function hiSparse() {
   body.push(`<g class="sig-bar" style="--i:0.3"><rect class="dia-bar dia-bar-seal" x="130" y="106" width="2" height="13" rx="1"/></g>`);
   body.push(cap(140, 116, '2K=1024 行 = 40 MiB', { mono: true, size: 8, color: 'var(--seal-deep)' }));
   body.push(cap(52, 140, 'f_hot = 2K/T = 1024/131072 = 0.78%', { mono: true, size: 9 }));
-  body.push(cap(52, 160, '条长 ∝ 容量：0.78% 不足 2px，示意下限', { size: 7.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 160, '本 panel 以 5.37 GB 归一；hot 0.78% 不足 2px，示意下限', { size: 7.5, color: 'var(--ink-faint)' }));
 
   // 右：B=64 合计
   body.push(gradCard(UID, 'panel', 372, 48, 312, 130, '#aebcd2'));
@@ -1100,6 +1103,7 @@ function hiSparse() {
   body.push(cap(476, 116, '2.68 GB', { mono: true, size: 8, color: 'var(--seal-deep)' }));
   body.push(cap(388, 140, 'GPU 侧容量需求降两个数量级', { size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(388, 160, 'decode 不被容量约束的另一条路（2.4 §9）', { size: 8.5 }));
+  body.push(cap(388, 174, '本 panel 以 343.6 GB 归一；hot 条 2px 为示意下限', { size: 7.5, color: 'var(--ink-faint)' }));
 
   // 换入路径
   const sw = [
@@ -1231,6 +1235,7 @@ function sgmvSegments() {
   body.push(cap(52, 367, 'SGMV', { size: 9 }));
   body.push(`<g class="sig-bar" style="--i:0.4"><rect class="dia-bar dia-bar-seal" x="110" y="358" width="5" height="14" rx="2"/></g>`);
   body.push(cap(124, 369, '2·n_site = 448 次 = 2.24 ms —— 差 100×（恰为 n_adp）；已占 15.1 ms 步时 14.8% → 须进 CUDA Graph 或进一步融合', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(110, 386, '条长 ∝ 时间：500 px = 224 ms，SGMV 条同比例 5 px = 2.24 ms（恰 100×）', { size: 7.5, color: 'var(--ink-faint)' }));
 
   body.push(cap(36, 398, '驻留容量（式 4）：n_hot=8 → 0.72 GB · 100 → 9.02 GB · 1000 → 90.2 GB > 单卡 HBM 80 GB —— S-LoRA：adapter 主存常驻、按需取 + Unified Paging', { size: 9.5 }));
   body.push(cap(36, 416, '命题 3：block hash extra keys 含 lora / mm → 不同 adapter 同 prompt 也不共享 prefix cache 块 —— 命中率计算须按 adapter 分组（2.2）', { size: 9.5 }));

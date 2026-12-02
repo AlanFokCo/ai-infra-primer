@@ -246,7 +246,7 @@ token 的生命周期则统一在 scheduler 的计数器里：`num_computed_toke
 
 ## 7. repo 导览与机制 ↔ 文件映射总表
 
-`vllm/v1/` 的模块树如下（2026-11-23 main 骨架，只列本章与 5.2–5.4 走读相关模块，新增模块一句注）：
+`vllm/v1/` 的模块树如下（2026-11-23 main 骨架，只列本章与 5.2–5.4 走读相关模块；范围外新增模块见本节末）：
 
 ```
 vllm/v1/
@@ -275,7 +275,7 @@ vllm/v1/
 
 > **坑**：把 `kv_cache_interface.py` / `kv_cache_layout.py` 锚到 `v1/core/`。触发条件：照「KV 管理都在 core/」的直觉写路径；现象：两文件实际在 `vllm/v1/` **根目录**（2026-11-23 核实），core/ 下找不到。规避：spec 数据类与布局枚举锚 `v1/kv_cache_interface.py` / `v1/kv_cache_layout.py`；块管理四文件才在 `v1/core/`。另：`v1/sample/` 当前只剩 `ops/`，`Sampler` 在 `v1/worker/gpu/sample/sampler.py` L42（语义纠正，5.4 详展）；`v1/watermarking/` 是生成文本水印，不是 KV watermark（5.2 §4 辨）。
 
-第 1–4 章的机制与公式落在哪些文件？下表是本章给出的映射总表：走读章的增量是代码 ↔ 公式对照，各章公式本体这里不再重复，指针到对应走读章。
+第 1–4 章的机制与公式落在哪些文件？下表是代码位置对照总表；公式本体在各自章里，这里不重复。
 
 | 机制章 | 公式 / 机制 | vLLM V1 对应代码（2026-11-23 main） | 走读章 |
 | --- | --- | --- | --- |
@@ -292,7 +292,7 @@ vllm/v1/
 | 4.3 | chunk 预算与 stall 计算 | `schedule()` L829-833 钳位 + `config/scheduler.py` L47 / L104 | 5.2 |
 | 4.4 / 4.5 | 接受率 / 加速比 / draft-verify | `gpu/spec_decode/`（TargetDependentARSpeculator 继承链）+ `rejection_sampler.py` | 5.4 |
 
-范围外新模块一句注（2026-11-23 核实，不展开）：`v1/` 下另有 `hisparse/`（DSA/QSA local KV offload，5.3 语义节）、`kv_hints/`（orchestrator KV hint 协议，5.3）、`fault_tolerance/`、`pool/`（late interaction）、`watermarking/`（文本水印）；`distributed/` 下扩 `elastic_ep/` + `weight_transfer/`（8.5 / 9.3 指针）。这些不在本章走读范围，只列出存在，不展开。
+范围外的新模块（2026-11-23 核实存在）：`v1/` 下另有 `hisparse/`（DSA/QSA local KV offload，5.3 语义节）、`kv_hints/`（orchestrator KV hint 协议，5.3）、`fault_tolerance/`、`pool/`（late interaction）、`watermarking/`（文本水印）；`distributed/` 下扩 `elastic_ep/` + `weight_transfer/`（8.5 / 9.3 指针）。语义见对应章。
 
 ## 总结
 

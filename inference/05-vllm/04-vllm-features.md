@@ -19,7 +19,7 @@
 
 **本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $d_{\mathrm{ff}}$ = 14336、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、80 GB——1.3 datasheet 参数表；PCIe Gen5 单向 ~64 GB/s——2.4 §1 值；[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、权重 16.1 GB——复用 1.2 / 3.4 算例，不重推。
 
-符号区分： $V$ = 词表大小（数值例取 $V$ = 131072 = $2^{17}$ ，教学圆整数便于整除，实际值依模型 tokenizer config）； $r$ = LoRA rank（数值例取 16，教学值）； $n_{\mathrm{adp}}$ = batch 内不同 adapter 数、 $n_{\mathrm{hot}}$ = GPU 驻留 adapter 数（不占 $A$ ：5.1 / 5.3 的 $A$ = API server 数；LoRA 因子记号译名见 §5 符号翻译注）； $n_{\mathrm{site}}$ = 挂 LoRA 的 linear 位点数； $\alpha$ = 接受率、 $\gamma$ = draft 长度（本书符号约定 §4.3）； $b$ = block size；bytes 不占字母。投机例沿用 4.4 / 4.5 设定（ $\alpha$ = 0.8、 $\gamma$ = 4、 $c = 1/32$ ）；§6 的 KV 池 40 GB 是教学部署值（实际由 5.2 的容量规划定）。
+符号区分： $V$ = 词表大小（数值例取 $V$ = 131072 = $2^{17}$ ，教学圆整数便于整除，实际值依模型 tokenizer config）； $r$ = LoRA rank（数值例取 16，教学值）； $n_{\mathrm{adp}}$ = batch 内不同 adapter 数、 $n_{\mathrm{hot}}$ = GPU 驻留 adapter 数（记号避开 $A$ ：5.1 / 5.3 的 $A$ = API server 数；LoRA 因子记号译名见 §5 符号翻译注）； $n_{\mathrm{site}}$ = 挂 LoRA 的 linear 位点数； $\alpha$ = 接受率、 $\gamma$ = draft 长度（本书符号约定 §4.3）； $b$ = block size；字节数写「字节」。投机例沿用 4.4 / 4.5 设定（ $\alpha$ = 0.8、 $\gamma$ = 4、 $c = 1/32$ ）；§6 的 KV 池 40 GB 是教学部署值（实际由 5.2 的容量规划定）。
 
 ## 2. 投机解码：薄壳与继承链
 
@@ -50,7 +50,7 @@
 
 正例：EAGLE 与 MTP 共用同一条 verify / accept 路径（RejectionSampler L152）。边界反例：n-gram 路线不在此链上——NgramGPUSpeculator（ngram/speculator.py L151）自实现 propose（L213），draft 来自 GPU 侧 n-gram 匹配（Triton _ngram_scan_kernel L21，MIN_N / MAX_N 为 constexpr），即 4.5 §4 的查表路线，不消费 target 隐藏态。
 
-> **坑**：只锚 `eagle/speculator.py` / `mtp/speculator.py` 做走读或复核。触发条件：照旧目录说法（「三件均在」）读当前 main；现象：拿到 18 / 63 行薄壳，propose / verify 逻辑全部落空；规避：按 BaseSpeculator → DraftModelSpeculator → AutoRegressiveSpeculator → TargetDependentARSpeculator 链锚定（propose L103），薄壳只作权重加载入口（2026-11-23 核实）。目录已扩展（dspark/ / dflash/ / dflash2/ / dfly/ / suffix/ / standalone_ar/ / multi_module_mtp/ / xpress/ / dspine/ / gemma4/ / lilicorr/ / fly.py），超出 eagle / ngram / mtp 范围的一句注，不展开；dspark/ 是 DSpark 已进 vLLM 的实现，机制与计算归 7.2（见 4.5）。
+> **坑**：只锚 `eagle/speculator.py` / `mtp/speculator.py` 做走读或复核。触发条件：照旧目录说法（「三件均在」）读当前 main；现象：拿到 18 / 63 行薄壳，propose / verify 逻辑全部落空；规避：按 BaseSpeculator → DraftModelSpeculator → AutoRegressiveSpeculator → TargetDependentARSpeculator 链锚定（propose L103），薄壳只作权重加载入口（2026-11-23 核实）。目录已扩展（dspark/ / dflash/ / dflash2/ / dfly/ / suffix/ / standalone_ar/ / multi_module_mtp/ / xpress/ / dspine/ / gemma4/ / lilicorr/ / fly.py）；eagle / ngram / mtp 之外的路线见 4.5，其中 dspark/ 是 DSpark 已进 vLLM 的实现，机制与计算归 7.2。
 
 接受侧与自适应件（同目录，2026-11-23）：rejection_sampler.py RejectionSampler L152（483 行）+ rejection_sampler_utils.py——4.4 命题 1 的拒绝采样 + 残差修正的实现位置（分布保持证明见 4.4，不重推）；acceptance_estimator.py OnlineAcceptanceEstimator L345（在线估计接受率）；adaptive_verification.py AdaptiveVerificationManager L227 / AdmittedDraftCounts L214（动态调 verify 长度）；另有 speculator_config.py / draft_logits.py / extract_hidden_states{,_config}.py。4.5 §6 已立「接受率测量与自适应 $\gamma$ 」的机制与 oracle 上界，本节只给实现件。
 
@@ -95,7 +95,7 @@ grammar → 自动机 → token mask 的原理、三系统（Outlines FSM / XGra
 | xgrammar | backend_xgrammar.py XgrammarBackend L38 / XgrammarGrammar L234（accept_tokens L250 / validate_tokens L272 / rollback L294 / fill_bitmask L299） | CFG / PDA + 自适应 mask 扩展（config 默认 auto，事实默认解析到 xgrammar） |
 | guidance | backend_guidance.py（import llguidance / llguidance.hf / llguidance.torch L28-30） | 经 **llguidance**（Rust 移植）集成，非 guidance Python 库 |
 | outlines | backend_outlines.py | FSM + 预计算状态 → token 集 index |
-| lm-format-enforcer | backend_lm_format_enforcer.py | 另一 backend，一句注不展开 |
+| lm-format-enforcer | backend_lm_format_enforcer.py | 另一 backend，机制见其 repo |
 
 backend 的配置面：`config/structured_outputs.py` 的 backend 字段默认字面值是 "auto"（L22，docstring 逐字「With "auto", we will make opinionated choices」）——xgrammar 是 auto 解析后的**事实默认**，不是配置字面默认（引用「默认 backend」时须区分这两层）。
 
@@ -145,7 +145,7 @@ $$
 
 先复述机制（LoRA 的模型侧形式化归 models 维度，此处只给 serving 用到的形式）：每个 linear 位点的权重增量是低秩分解 $\Delta W = W_{\mathrm{up}} W_{\mathrm{down}}$ （ $W_{\mathrm{up}}$ 为 $d_{\mathrm{out}} \times r$ 、 $W_{\mathrm{down}}$ 为 $r \times d_{\mathrm{in}}$ ），前向 $y = Wx + W_{\mathrm{up}}(W_{\mathrm{down}} x)$ 。所谓 shrink，是指 $W_{\mathrm{down}} x$ 这一步（ $d_{\mathrm{in}} \to r$ 降维）；所谓 expand，是指 $W_{\mathrm{up}}(W_{\mathrm{down}} x)$ 这一步（ $r \to d_{\mathrm{out}}$ 升维）。
 
-> **符号翻译注**（本书符号约定 §4.3）：LoRA 论文记号 $\Delta W = BA$ 的两个因子在本维度译作 $W_{\mathrm{up}}$ （原 B）/ $W_{\mathrm{down}}$ （原 A）—— $B$ 专归 batch（本章式 (1) 的批内请求数）、 $A$ 在 5.1 / 5.3 表示 API server 数，两个因子因此改名避撞。adapter 计数同理用 $n_{\mathrm{adp}}$ （批内不同 adapter 数）与 $n_{\mathrm{hot}}$ （GPU 驻留 adapter 数），避开 $A$ 。
+> **符号翻译注**（本书符号约定 §4.3）：LoRA 论文记号 $\Delta W = BA$ 的两个因子在本维度译作 $W_{\mathrm{up}}$ （原 B）/ $W_{\mathrm{down}}$ （原 A）—— $B$ 在本书表示批内请求数（本章式 (1)）、 $A$ 在 5.1 / 5.3 表示 API server 数，两个因子因此改名避撞。adapter 计数同理用 $n_{\mathrm{adp}}$ （批内不同 adapter 数）与 $n_{\mathrm{hot}}$ （GPU 驻留 adapter 数），避开 $A$ 。
 
 两步的参数量与 FLOPs 都只与 $r$ 线性相关，与 base 权重的 $d_{\mathrm{in}} d_{\mathrm{out}}$ 相比是小量：
 
@@ -333,7 +333,7 @@ metrics 侧（`v1/metrics/`，2026-11-23）：loggers.py（1467 行）StatLogger
 | metrics | PrometheusStatLogger L487 + multiprocess REGISTRY | goodput 须外部按 attainment 算 | §7、1.1 |
 | 多模态 | 预处理 cache + encoder cache（encoder_budget） | image hash 进 block hash extra keys（命题 3 的 mm 分支） | §8、9.4 |
 
-三条选型论断（可判定）：
+三条选型论断：
 
 1. **特性代价的主项各不相同**——投机的代价在 verify 算力（ $B(\gamma+1)$ ）、结构化输出在 CPU mask 填充、LoRA 在 kernel 数（式 (3)）、offload 在取回带宽（2.4 式 (3)）、sleep 在切换与 KV 重建；按主项而非「特性开关」做容量规划。
 2. **两个特性会改变 prefix cache 的共享边界**（LoRA 与 mm，命题 3），命中率计算须按 extra keys 分组。
