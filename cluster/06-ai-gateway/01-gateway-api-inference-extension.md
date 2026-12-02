@@ -177,7 +177,7 @@ A 胜（0.505 $\gt$ 0.410）——命中偏好在这组权重下压过负载差�
 
 **与 Dynamo 成本模型的关系**（取结论，不重推）：inference 8.4 §4.2 的成本模型按 block 当量计、**cost 越低越好**（式 (1)：prefill 项命中信用折减 clamp 0 + decode 项 + 活跃请求项；命题 1 的例子是 A 820 对 B 300，命题 2 零信用退化为纯 LB）；llm-d-router score 是 [0,1] 归一化、**score 越高越好**，加权求和。两套形式不同（cost 对 score、block 当量对归一化），原理相同：**亲和是可被负载压倒的软偏好，不是硬 stickiness**。网关侧把这条原理做成 filter + scorer 权重：prefix-cache-affinity-filter 的 TTFT load gate 在 Filter 阶段直接剔除过载热实例（不必等 Score 反转）；production-stack 用 prefixMinMatchLength 阈值 fallback（6.2 §3）。
 
-Latency Predictor 是 scoring 流水线的 SLO-aware 扩展：online-trained xgboost 回归 sidecar（training-server + prediction-server，与 EPP 同 pod）预测每候选的 TTFT/TPOT，请求带 `x-llm-d-slo-ttft-ms` / `x-llm-d-slo-tpot-ms` header；sheddable（可丢弃）请求（priority $\lt$ 0）若无 server 可满足 SLO 则 admission 拒绝，priority $\ge$ 0 fallback 最小 SLO deficit。资源成本是官方披露：router pod 4 容器（epp/envoy-proxy/training-server/prediction-server）18 vCPU / 24 GiB——**决策层不是免费的**，这是 §5 延迟计算的资源侧证据。
+Latency Predictor 是 scoring 流水线的 SLO-aware 扩展：online-trained xgboost 回归 sidecar（training-server + prediction-server，与 EPP 同 pod）预测每候选的 TTFT/TPOT，请求带 `x-llm-d-slo-ttft-ms` / `x-llm-d-slo-tpot-ms` header；sheddable（可丢弃）请求（priority $\lt$ 0）若无 server 能满足 SLO 就直接拒绝准入；priority $\ge$ 0 的请求不拒绝，退而选 SLO 缺口最小的实例（SLO 缺口指预测延迟超出 SLO 目标的差值，越小越接近达标）。资源成本是官方披露：router pod 4 容器（epp/envoy-proxy/training-server/prediction-server）18 vCPU / 24 GiB——**决策层不是免费的**，这是 §5 延迟计算的资源侧证据。
 
 ## 5. 决策开销值多少命中：t_epp 与 break-even
 
@@ -271,8 +271,11 @@ $$
 ## 练习
 
 1.（计算 · [10]）break-even 命中长度代入（式 (2)，本章设定）：(a) 单实例 prefill 容量 $C_P$ ；(b) $t_{\mathrm{epp}} = 2$ ms 的 $T_{\mathrm{be}}$ ；(c) precise 模式 + 跨 AZ 使 $t_{\mathrm{epp}} = 5$ ms， $T_{\mathrm{be}}$ 变多少，3072 token 历史仍远高于它吗？校验：(a) 32,983 token/s；(b) ≈66 token；(c) ≈165 token，3072/165 ≈ 18.6×。
+
 2.（推导 · [20]）证明命题 2（网关级命中放大）：(a) 写出均匀放置落点概率 $k/n_{\mathrm{inst}}$ 与期望节省式 (4)；(b) prefix-aware 落点概率 ≈1，推增量 $(1-k/n_{\mathrm{inst}})\Delta t_{\mathrm{hit}}$ ；(c) 代入 $k=1$ 、 $n_{\mathrm{inst}}=8$ 、 $\Delta t_{\mathrm{hit}}=98.14$ ms 求增量与净收益（减 2 ms）；(d) 边界： $k=n_{\mathrm{inst}}$ 时增量多少；若引擎驱逐使 prefix-aware 实际落点概率 $p \lt 1$ ，增量公式怎么改？校验：(c) 85.87 / 83.87 ms；(d) $k=n$ 增量 0；驱逐情形增量 $(p - k/n_{\mathrm{inst}})\Delta t_{\mathrm{hit}}$ ， $p \le k/n_{\mathrm{inst}}$ 时智能路由反而负收益。
+
 3.（计算 · [30]）加权 scoring 与 load gate（§4 例）：(a) 教学权重 (0.5/0.3/0.2) 下 A/B 各多少分、谁胜；(b) A 负载升到 $u_{\mathrm{KV}}=0.95$ 、 $D_{\mathrm{queue}}=16$ ，谁胜；(c) 若 prefix-cache-affinity-filter 在 Filter 阶段直接剔除 A，结果与 (b) 有何语义差别（filter vs score）；(d) 权重改 (0.2/0.5/0.3)，(a) 的结果反转吗？先预测 (d) 再算。校验：(a) 0.505/0.410，A；(b) 0.390 $\lt$ 0.410，B；(c) 胜者同为 B，但 filter 是硬约束（A 根本不参与 scoring），score 是软权衡（A 仍可能因权重翻盘）；(d) A 0.35 / B 0.65，B 胜——权重决定亲和的话语权。
+
 4.（代码 · [30]）InferencePool 配置走读（教学 yaml + CRD@v1.6.2）：(a) spec 的两个必填字段；(b) failureMode 默认值与 FailOpen 在 EPP 无响应时的行为；(c) targetPorts 列 9 个端口会发生什么；(d) endpointPickerRef 缺席（v1.5.0+）时谁决定 endpoint；(e) 跨 namespace 的同标签 pod 会被选中吗。校验：(a) selector + targetPorts（CRD required）；(b) FailClose；FailOpen = 网关自选 endpoint（docs 示例逐字）；(c) maxItems 8 校验拒绝；(d) 网关实现自身的路由逻辑（docs「allow usages of InferencePool without user-managed Endpoint Picker deployments」）；(e) 不会，selector 同 namespace（§2 反例）。
 
 ## 参考

@@ -432,7 +432,7 @@ function twoLayerScheduling() {
     b.push(cap(384, y, k, { size: 9, weight: '650' }));
     b.push(cap(444, y, v, { size: 8.5 }));
   });
-  b.push(cap(384, 212, '引擎内调度的数学归这些章，本章不重推', { size: 8, color: 'var(--ink-faint)' }));
+  b.push(cap(384, 212, '引擎内调度的数学见 inference 4.1/4.2/4.3', { size: 8, color: 'var(--ink-faint)' }));
 
   b.push(`<path class="dia-edge strong" d="M 336 102 H 384"/>`);
   b.push(easePulse('M 336 102 H 384', 0, 1.2));
@@ -997,13 +997,13 @@ function priorityBoundary() {
     b.push(`<path class="dia-edge strong" d="${d}"/>`);
     b.push(easePulse(d, delay, 1.1));
   });
-  b.push(cap(52, 268, 'priority ≥ 0 的请求 fallback 到最小 SLO deficit（llm-d latency-predictor well-lit path）', { size: 8.5 }));
+  b.push(cap(52, 268, 'priority ≥ 0 的请求不拒绝，退而选 SLO 缺口最小的实例（llm-d latency-predictor 准入路径）', { size: 8.5 }));
 
   b.push(callout(36, 288, 648, '优先级不借配额：每租户桶独立，高优租户配额耗尽照样 429；要跨租户借容量走公平队列（§4）或配额借用'));
   b.push(cap(36, 330, 'InferenceObjective（llm-d.ai/v1，priority + poolRefs/poolSelector）承接 GIE 已移除的 InferenceModel', { size: 9, color: 'var(--ink-faint)' }));
   b.push(cap(36, 348, 'ResourceQuota 的 PriorityClass scope 限制高优 Pod 创建，防租户滥用抢占（2.2）', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 364, b, { label: '网关优先级是请求准入排序不是 GPU 抢占：请求级对象是无状态可重发的请求、代价是客户端重试一次往返、单请求独立无 gang 搁浅、是延迟工具；Pod 级对象是占 GPU 有 checkpoint 的 Pod、代价是 grace 加重排队加重启加丢进度、须整组抢占才免搁浅、是吞吐公平工具；高优请求在 flowControl 排前过载时低优被 shed，sheddable priority 小于 0 无 server 满足 SLO 直接拒绝，priority 大于等于 0 fallback 最小 SLO deficit；优先级不借配额每租户桶独立' }).svg();
+  return scene(720, 364, b, { label: '网关优先级是请求准入排序不是 GPU 抢占：请求级对象是无状态可重发的请求、代价是客户端重试一次往返、单请求独立无 gang 搁浅、是延迟工具；Pod 级对象是占 GPU 有 checkpoint 的 Pod、代价是 grace 加重排队加重启加丢进度、须整组抢占才免搁浅、是吞吐公平工具；高优请求在 flowControl 排前过载时低优被 shed，sheddable priority 小于 0 无 server 满足 SLO 直接拒绝，priority 大于等于 0 不拒绝退选 SLO 缺口最小的实例；优先级不借配额每租户桶独立' }).svg();
 }
 
 /* ============================================================

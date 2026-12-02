@@ -19,7 +19,7 @@
 
 符号区分（本书符号约定 §4.3；本章同时用到排队、限流、配额、成本四组符号，在此一次说清）：
 
-- **排队**（取 inference 1.3/9.1）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率（req/s）、 $\rho$ = 引擎排队利用率（只用于排队）、 $W_q$ = 纯排队等待、 $W_{\mathrm{soj}}$ = 逗留时间、 $q$ = TTFT 排队分量预算（inference 的含义；本章配额一律带下标，不裸用 $q$ ）、 $\theta$ = attainment 目标、 $c_a^2/c_s^2$ = 到达/服务变异系数平方、 $\mathcal{G}$ = per-GPU goodput（inference 1.1 的含义；本章不用时间占比 $G$ ）。
+- **排队**（取 inference 1.3/9.1）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率（req/s）、 $\rho$ = 引擎排队利用率（只用于排队）、 $W_q$ = 纯排队等待、 $W_{\mathrm{soj}}$ = 逗留时间、 $q$ = TTFT 排队分量预算（inference 的含义；本章配额记 q_quota，裸 $q$ 在 inference 指 TTFT 预算，两者不混）、 $\theta$ = attainment 目标、 $c_a^2/c_s^2$ = 到达/服务变异系数平方、 $\mathcal{G}$ = per-GPU goodput（inference 1.1 的含义；本章不用时间占比 $G$ ）。
 - **限流**： $r$ = token 补充速率（token/s）、 $b$ = 桶容量（token）、 $k$ = 单请求 token 成本、 $\beta$ = 当前桶位（token）、 $d$ = 到达 token 速率（token/s）、 $\tau$ = 窗口长（s）。
 - **配额/公平**（取 2.2/2.4）： $q_{\mathrm{quota}}$ = 配额（带下标以区别于裸字母 $q$ ）、 $s_i$ = 租户 $i$ 主导份额（dominant share）、 $p_{\mathrm{prio}}$ = 优先级。
 - **成本**（取 9.1）： $u_P/u_D$ = 两池 GPU 时价（USD/GPU-hour，保留 9.1 写法）、 $u_{\mathrm{GPU}}$ = GPU 利用率（带下标以区别于裸字母 $u$ ）、 $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $n_P/n_D$ = 两池 GPU 数、 $\dot{T}$ = token 计数速率（tokens/h）。货币一律 USD。
@@ -175,7 +175,7 @@ $$
 
 **批侧抢占（2.2 已讲，指引不重推）**：K8S PriorityClass 32-bit 整数，抢占流程驱逐低优 Pod 腾资源；逐 Pod 抢 gang 作业搁浅 $(k-1)/k$（2.2 式 (4)），整组抢占维持 $a_i \in \lbrace 0, k_i \rbrace$ 无搁浅（2.2 命题 2）；**抢占是吞吐/公平工具，不是延迟工具**（2.2 §4）。ResourceQuota 的 PriorityClass scope 限制高优 Pod 创建，防租户滥用抢占（[Kubernetes, resource-quotas](../references.md)，[C]）。
 
-**网关侧优先级 = 请求准入排序**。llm-d 的 InferenceObjective（`llm-d.ai/v1`，priority + poolRefs/poolSelector）承接 GIE 已移除的 InferenceModel 的 priority/criticality 功能（[llm-d, repo](../references.md)，教学参照 + 官方实现；[GIE, docs](../references.md)，[C]，InferenceModel 已移除）。优先级在准入层起作用：高优请求在 flowControl 队列里排前、过载时低优先被 shed。llm-d 的 SLO-aware 准入把 priority 与 SLO 余量挂钩：sheddable（priority $\lt 0$）请求若无 server 能满足 SLO 则直接拒绝，priority $\ge 0$ 请求 fallback 到最小 SLO deficit（[llm-d, docs](../references.md)，[C]，latency-predictor well-lit path）。
+**网关侧优先级 = 请求准入排序**。llm-d 的 InferenceObjective（`llm-d.ai/v1`，priority + poolRefs/poolSelector）承接 GIE 已移除的 InferenceModel 的 priority/criticality 功能（[llm-d, repo](../references.md)，教学参照 + 官方实现；[GIE, docs](../references.md)，[C]，InferenceModel 已移除）。优先级在准入层起作用：高优请求在 flowControl 队列里排前、过载时低优先被 shed。llm-d 的 SLO-aware 准入把 priority 与 SLO 余量挂钩：sheddable（priority $\lt 0$）请求若无 server 能满足 SLO 则直接拒绝，priority $\ge 0$ 的请求不拒绝，退而选 SLO 缺口最小的实例（[llm-d, docs](../references.md)，[C]，latency-predictor 的 SLO 准入路径）。
 
 **请求级 vs Pod 级：三条边界**。其一，**对象不同**：网关抢占重排/丢弃的是请求（无状态、可重发），批侧抢占驱逐的是 Pod（占 GPU、有 checkpoint 代价）。网关从不驱逐 GPU Pod——那是批侧的事。其二，**代价不同**：请求被 shed 的代价是客户端重试（一次往返），Pod 被抢的代价是 grace 等待 + 重排队 + 重启 + 丢进度（2.2 §4，分钟级）。其三，**粒度不同**：请求级天然无 gang 搁浅问题（单请求独立），批侧须整组抢占才免搁浅（2.2 命题 2）。所以网关优先级是延迟工具（高优请求先准入），批侧抢占是吞吐工具——两者作用方向相反，勿混。
 

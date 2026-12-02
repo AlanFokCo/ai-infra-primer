@@ -37,7 +37,7 @@
 
 符号区分（排队语义在本章开头一次说清）：
 
-- $\rho$ = 排队利用率/负载因子（ $\rho_i = \lambda_i/\mu_{\mathrm{inst}}$ ，见 inference 1.3），不是 GPU 利用率 $u_{\mathrm{GPU}}$ ；收敛比也不用 $\rho$ 表示，另写记号或文字「收敛比」。
+- $\rho$ = 排队利用率/负载因子（ $\rho_i = \lambda_i/\mu_{\mathrm{inst}}$ ，见 inference 1.3），不是 GPU 利用率 $u_{\mathrm{GPU}}$ ；收敛比不用 $\rho$ 表示，而是另用记号或以文字「收敛比」表示，避免与排队利用率混淆。
 - $\lambda$ = 到达率、 $\mu_{\mathrm{inst}}$ = 单实例服务率（SLO 容量教学值）； $W_q$ = 纯排队等待，本章只给指针（6.3/inference 1.3），不重推 M/M/1/Kingman。
 - $f$ = 热前缀请求份额、 $f^{\ast}$ = 临界热份额、 $\rho_{\mathrm{gate}}$ = load gate 阈值（教学值）、 $\rho_{\max}$ = 池内实例最大利用率（表头写 ρ_max）。
 - $K$ = 会话轮数、 $m$ = 每轮新消息 token、 $a$ = 每轮回答 token（ $a$ 本章局部声明，不是通信里的 $\alpha$ ）、 $\Delta_{\mathrm{hist}} = m + a$ = 每轮历史增量、 $H_k = (k-1)\Delta_{\mathrm{hist}}$ = 第 $k$ 轮历史长度。
@@ -249,8 +249,11 @@ K8S 层一句机制（不展开基础）：readinessProbe 失败 → pod 从 End
 ## 练习
 
 1.（计算 · [10]）临界热份额代入（式 (1)，本章设定 λ=40、μ_inst=10、ρ_gate=0.7）：(a) f=0.8 时 ρ_hot；(b) f*；(c) f=0.1 时纯亲和安全吗，ρ_hot 多少？校验：(a) 3.2（≥1 不稳定）；(b) 0.175；(c) 安全，0.4 ≤ 0.7。
+
 2.（推导 · [20]）证明命题 2（session affinity 复用收益）：(a) 理想 sticky 每轮只 prefill m，总 Km；(b) 均匀放置第 k 轮历史 H_k=(k−1)Δ 的期望重算 (1−1/n_inst)H_k；(c) 对 k 求和用等差级数得式 (4)；(d) 代入 K=8、m=256、Δ=768、n_inst=8 验证 2048 vs 20864；(e) 边界 n_inst=1 与驱逐情形各如何。校验：(d) 10.2×、省 570.47 ms（C_P=32983）；(e) n=1 差为零；驱逐使 sticky 也 miss，式 (3) 是理想上界。
+
 3.（计算 · [30]）三策略权衡表重算（§3 教学模型）：(a) RR 的 h 与 ρ_max；(b) gated 亲和实例 1 封顶 req/s、spill req/s、ρ_max；(c) 三策略驻留 KV 份数与 GiB（V_prefix=384 MiB）；(d) spill 份额与「去重收益随 spill 消失」结论。先预测 (c) 中哪种策略 KV 占用最少再算。校验：(a) 0.8 / 0.5；(b) 7 / 25 / 0.8；(c) RR 8 份 3 GiB、纯亲和 2 份 768 MiB、gated 8 份 3 GiB；(d) 25/32 = 78.1%，纯亲和省 6 份 2.25 GiB、gated 省 0。
+
 4.（论证 · [40]）为一个 agent 平台设计路由配置并论证（f=0.9 热 system 前缀 + 多轮会话 + 多网关副本 + PD 分离）：(a) 用 §3 决策规则选策略组合与 gate（f=0.9 时 f* 判据、spill 预期），说明为何不能纯亲和；(b) 多副本 session affinity 一致性方案（Redis vs 一致性哈希）与驱逐边界；(c) EPP 失效 FailOpen/FailClose 选择，用 §5 命中损失与可用性论证；(d) PD 两阶段决策下 retry 的安全窗口与 fallback 语义（§7 decider + 首 token 前）。校验：(a) 与命题 1（f=0.9 > f*）及 §3 决策规则一致；(b) 与 §4 Redis-backed 锚及命题 2 边界一致；(c) 与 §5 failureMode 权衡及 98.14 ms 一致；(d) 与 §7 两阶段 + §5 流式 retry 窗口一致。
 
 ## 参考
