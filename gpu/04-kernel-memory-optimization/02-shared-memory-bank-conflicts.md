@@ -12,17 +12,17 @@ shared 是片上 SRAM，延迟 29.0 cycles（实测 [B]，见 2.2 延迟表）�
 2. padding 与 swizzle 各怎么消除冲突，代价各是什么（§3–§4）。
 3. transpose 这类「行列换向」访问的冲突怎么算到周期（§5）。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0**（与 2.3/4.1 相同）；bank 几何自 CC 5.x 起不变（BP 逐字，§2），结论跨代相同。running example 为 32×32 fp32 tile 的 transpose（§5，教学配置 block 32×32 = 1024 threads）与 BP 官方 C = A·A^T 教学例（§3，V100 实测锚）。
+**本章基准**：**H100 SXM，Compute Capability 9.0**（与 2.3/4.1 相同）；bank 几何自 CC 5.x 起不变（BP 逐字，§2），结论跨代相同。running example 为 32×32 fp32 tile 的 transpose（§5，教学配置 block 32×32 = 1024 threads）与 BP 官方 C = A·A^T 教学例（§3，V100 实测锚）。
 
-shared 峰值 128 B/cycle 的 GB/s 换算按 2.3 §7 的 1.98 GHz（253 GB/s）；服务周期与最坏例的时间换算取 1.83 GHz（与 2.3 §3 相同）——两个 clock 各归其定义，不混用（2.3 章首声明已给出）。延迟 29.0 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)，arXiv:2402.13499），非 H100 官方规格。V100 实测带宽（12.8 / 140.2 / 199.4 GB/s）是 BP 教学例时代数值，机制跨代、绝对值不代入 H100。
+shared 峰值 128 B/cycle 的 GB/s 换算按 2.3 §7 的 1.98 GHz（253 GB/s）；服务周期与最坏例的时间换算取 1.83 GHz（与 2.3 §3 相同）——两个 clock 各归其定义，不混用（2.3 章首已说明）。延迟 29.0 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)，arXiv:2402.13499），非 H100 官方规格。V100 实测带宽（12.8 / 140.2 / 199.4 GB/s）是 BP 教学例时代数值，机制跨代、绝对值不代入 H100。
 
-符号约定： $k$ = bank 冲突重数（见 2.3，服务周期数）； $u_b$ = bank $b$ 内被请求的 distinct 32-bit 字数（同址 broadcast 计 1，§2）； $s$ = stride（以 32-bit 字计，与 4.1 相同；4.1 的 $n_{\mathrm{sec}}$ sector 数本章不占用）； $w$ = shared tile 宽度（以字计，本章局部；裸字母 T 专归序列长、本章不占用，tile 维不用裸 T）； $p$ = 每行 padding 字数（§3）； $a$ = shared 字节地址； $\mathrm{bank}(a)$ = 地址 $a$ 的 bank 号； $\mathrm{off}$ = shared 内字节偏移（§4 swizzle）； $S_{\mathrm{sh}}$ = shared bytes/block（见 2.3）。bytes 不占字母；B/KB 单位豁免（片上 KB = 1024 B，与 1.2 相同）。
+符号约定： $k$ = bank 冲突重数（见 2.3，服务周期数）； $u_b$ = bank $b$ 内被请求的 distinct 32-bit 字数（同址 broadcast 计 1，§2）； $s$ = stride（以 32-bit 字计，与 4.1 相同；本章不用 4.1 的 sector 数符号 $n_{\mathrm{sec}}$）； $w$ = shared tile 宽度（以字计，本章局部；tile 维不用裸字母 T——T 专归序列长）； $p$ = 每行 padding 字数（§3）； $a$ = shared 字节地址； $\mathrm{bank}(a)$ = 地址 $a$ 的 bank 号； $\mathrm{off}$ = shared 内字节偏移（§4 swizzle）； $S_{\mathrm{sh}}$ = shared bytes/block（见 2.3）。B/KB 是容量单位，不是变量符号（片上 KB = 1024 B，与 1.2 相同）。
 
 **本章范围**：本章给出 shared 侧的冲突判定与消除。global 侧 sector 计算归 4.1（两套粒度对照见 §2 末）；tiling 的复用与预算计算归 4.3；TMA/cp.async 的异步搬运与 descriptor 计算归 4.4；CUTLASS swizzle layout 的模块逐行讲解归 5.2（本章只到机制片段级）；occupancy 的 shared 项精确计算归 3.4。代码范围：机制片段级（§3 padding 声明、§5 transpose），不做模块逐行讲解。
 
 ## 2. bank 结构与冲突判定：k 路冲突串行 k 周期
 
-32 个线程同时访问 shared，硬件靠 bank 结构仲裁。bank 结构见 2.3 §3（不重推）：32 个 bank、连续 32-bit 字映射到连续 bank、每 bank 每周期 32 bit（BP §10.2.3.1 逐字「each bank has a bandwidth of 32 bits every clock cycle, and successive 32-bit words are assigned to successive banks. The warp size is 32 threads and the number of banks is also 32」，[NVIDIA, Best Practices](../references.md)，[C]）。地址到 bank 的映射：
+32 个线程同时访问 shared，硬件靠 bank 结构仲裁。bank 结构在 2.3 §3 已给出（推导见该章），本章直接取用：32 个 bank、连续 32-bit 字映射到连续 bank、每 bank 每周期 32 bit（BP §10.2.3.1 逐字「each bank has a bandwidth of 32 bits every clock cycle, and successive 32-bit words are assigned to successive banks. The warp size is 32 threads and the number of banks is also 32」，[NVIDIA, Best Practices](../references.md)，[C]）。地址到 bank 的映射：
 
 $$
 \mathrm{bank}(a) = \lfloor a/4 \rfloor \bmod 32 \qquad (1)
@@ -64,9 +64,9 @@ $$
 
 64-bit 访问的定义：每 lane 8 B 拆成两个 32-bit 字按同规则判，带宽计算用实际有用字节。double 连续访问：lane $i$ 读字 $2i, 2i+1$，每 bank 2 个 distinct 字， $k = 2$——但 256 B 有用字节本来就需要至少 2 拍（128 B/cycle 峰值），2 拍搬 256 B 仍是 128 B/cycle，**这不是冲突损失**；double stride-2（字节 stride 16）：lane $i$ 读字 $4i, 4i+1$，16 个 bank 各 4 字， $k = 4$，256 B 搬 4 拍 = 64 B/cycle，相对 2 拍下界折半。
 
-**计算约定**： $k$ 是服务周期（吞吐定义），冲突损失要看 $k$ 相对「有用字节 ÷ 128 B/cycle（峰值带宽）」这一下界（单位：周期）多出几倍，不是见 $k$ 大于 1 就判冲突； $k$ 与 29-cycle load-to-use 延迟是两个量（2.2 计算约定已给出），服务周期算吞吐、延迟算隐藏并发（1.4），勿混。
+**计算约定**： $k$ 是服务周期（吞吐定义），冲突损失要看 $k$ 相对「有用字节 ÷ 128 B/cycle（峰值带宽）」这一下界（单位：周期）多出几倍，不是见 $k$ 大于 1 就判冲突； $k$ 与 29-cycle load-to-use 延迟是两个量（2.2 计算约定已给出），服务周期算吞吐、延迟算隐藏并发（1.4），不要混淆。
 
-shared 与 global 的两套粒度对照（4.1 §5 末预告的展开）：BP 逐字「Aside from memory bank conflicts, there is no penalty for non-sequential or unaligned accesses by a warp in shared memory.」——shared 没有 sector 粒度、没有 32 B 对齐要求，乱序与不对齐本身不罚，**只罚 bank 冲突**；global 则按 32 B sector 计流量（4.1 式 (1)）。同一个 stride-16：global 侧饱和于 $\eta = 1/8$（32 sector 地板），shared 侧 $k = 16$（16 路冲突，8 B/cycle @1.83 GHz = 14.6 GB/s）——两条定律各自的粒度各自算，勿互搬直觉。
+shared 与 global 的两套粒度对照（4.1 §5 末预告的展开）：BP 逐字「Aside from memory bank conflicts, there is no penalty for non-sequential or unaligned accesses by a warp in shared memory.」——shared 没有 sector 粒度、没有 32 B 对齐要求，乱序与不对齐本身不罚，**只罚 bank 冲突**；global 则按 32 B sector 计流量（4.1 式 (1)）。同一个 stride-16：global 侧饱和于 $\eta = 1/8$（32 sector 地板），shared 侧 $k = 16$（16 路冲突，8 B/cycle @1.83 GHz = 14.6 GB/s）——两条定律各自的粒度各自算，不要把一侧的直觉搬到另一侧。
 
 实测侧读法（[NVIDIA, Nsight Compute](../references.md) ProfilingGuide §2.11.1，[C]）：shared wavefronts 逐字「Number of wavefronts required to service the requested shared memory data. Wavefronts are serialized and processed on different cycles.」——wavefront 即命题 1 的 conflict-free 子请求，wavefronts 对 requests 的比值就是平均 $k$；bank conflict 计数器 `l1tex__data_bank_conflicts_pipe_lsu.sum`（见 2.3 §3）。excessive wavefronts（超出 ideal 的盈余）直接指示冲突损失，drill-down 归 11.2。
 
@@ -150,7 +150,7 @@ __global__ void transpose(const float* in, float* out, int width) {
 - **列读相位**：warp 读 tile[tx][ty]，字地址 tx·32 + ty（naive，stride 32）或 tx·33 + ty（padded，stride 33）。naive： $k = \mathrm{gcd}(32, 32) = 32$，全 warp 落 bank ty；padded： $k = \mathrm{gcd}(33, 32) = 1$，bank 号 (tx + ty) 除 32 的余数取遍 32 bank。
 - **每 tile 合计**（32 warps）：naive $32 \times (1 + 32) = 1056$ 服务周期；padded $32 \times (1 + 1) = 64$ 周期，**16.5 倍**。@1.83 GHz 合 577.0 ns 对 34.97 ns。列读相位的有效带宽：naive 4 B/cycle（7.3 GB/s）对 padded 128 B/cycle。
 
-**计算约定**：1056/64 是 shared 服务周期（吞吐定义，bank 峰值 128 B/cycle），不是 29-cycle load-to-use 延迟——延迟另算（2.2 计算约定已给出），两者勿混。
+**计算约定**：1056/64 是 shared 服务周期（吞吐定义，bank 峰值 128 B/cycle），不是 29-cycle load-to-use 延迟——延迟另算（2.2 计算约定已给出），两者不要混淆。
 
 global 侧两版都 coalesced：行读 in[y·width + x] 与行写 out[y·width + x] 的 warp 内 x 连续，各 4 sector（4.1 式 (1)）。对照不用 shared 的直接 global transpose：列写 stride = width 字（1024），字节 stride 4096 远超 32，每 warp 32 sector、 $\eta = 1/8$（4.1 饱和律）。所以 shared tile 的收益结构是：**把 global 侧 8 倍流量膨胀换成两侧 coalesced，代价是 shared 往返加（naive 版的）bank 冲突；padding 把冲突代价也消掉**。这与 BP 官方 C = A·A^T 例的三级结构相同（§3：12.8 → 140.2 → 199.4 GB/s，V100 时代数值）：第一级收益来自 global 合并，第二级来自 bank 冲突消除，方向与本节计算一致。
 
@@ -158,13 +158,13 @@ global 侧两版都 coalesced：行读 in[y·width + x] 与行写 out[y·width +
 
 ## 6. shared vs register：放置权衡的冲突维度
 
-数据放 shared 还是 register，放置原则见 2.3 §2（不重推）：线程私有热数据放 register，block 共享数据放 shared；根据是「副本数 × 容量」对「一份容量 + 访问延迟」——32 线程各需同一份 128 B 片段，register 要 32 份副本共 4 KB，shared 一份 128 B 加每次访问 29 cycles。本节补冲突维度与第三条路：
+数据放 shared 还是 register，放置原则在 2.3 §2 已给出（推导见该章）：线程私有热数据放 register，block 共享数据放 shared；根据是「副本数 × 容量」对「一份容量 + 访问延迟」——32 线程各需同一份 128 B 片段，register 要 32 份副本共 4 KB，shared 一份 128 B 加每次访问 29 cycles。本节补冲突维度与第三条路：
 
 - **register**：operand 读出在执行管线内（无 load 延迟，2.2），无用户可见的 bank 冲突（register bank/operand collector 是硬件内部机制，2.3 教学模型）；代价是容量按线程切死（每线程上限 255），多占一个 register 就少驻留一个 block（3.4 register 悬崖）。
 - **shared**：一份数据服务全 block，容量 228 KB/SM 远大于单线程 register 预算；代价是 29 cycles 延迟加本章的冲突风险——**冲突不是 shared 的固有属性，是访问模式的属性**，命题 2/3 给了消除工具。
 - **warp shuffle**：warp 内 register 直换，不经 shared、无冲突、不占 shared 容量（3.1 §6 预告，实现归 5.1）——warp 私有交换的第三条路，reduction/scan 的 warp 级阶段用它免 shared 往返。
 
-现代实例（见 1.3，不重推）：Hopper wgmma 的 B 操作数从 shared 经描述符直喂 Tensor Core、跳过 register 中转——shared 成为 MMA 的 operand 源，swizzle 布局（§4）是这条路径无冲突的前提；register 侧省下的容量换 occupancy 或 ILP（3.4 权衡）。
+现代实例（机制见 1.3，本章不重复）：Hopper wgmma 的 B 操作数从 shared 经描述符直喂 Tensor Core、跳过 register 中转——shared 成为 MMA 的 operand 源，swizzle 布局（§4）是这条路径无冲突的前提；register 侧省下的容量换 occupancy 或 ILP（3.4 权衡）。
 
 决策表（冲突维度并入 2.3 §7 放置链）：
 
@@ -192,7 +192,7 @@ shared 容量配置三旋钮（静态 48 KB 上限、动态 opt-in、carveout hi
 | occupancy 精确计算 | 3.4 |
 | profiling drill-down | 11.2 |
 
-本章要点（后面章节会用到）：式 (1) bank 映射 + 命题 1 判定（§2）、命题 2 gcd 定律 + padding 推论（§3）、命题 3 swizzle 双射 + 式 (4)（§4）、transpose 1056 对 64 周期计算（§5）、放置决策表（§6）。4.3 回顾命题 2/3 作 tile 布局的无冲突约束；4.4 回顾 §4 TMA swizzle 模式作 descriptor 计算的起点；5.2 回顾式 (4) 与 `Swizzle<B,M,S>` 作 CuTe layout 逐行讲解的机制侧；6.3 回顾 §5 算法作 FA tile 布局的冲突判定。
+本章要点（后面章节会用到）：式 (1) bank 映射 + 命题 1 判定（§2）、命题 2 gcd 定律 + padding 推论（§3）、命题 3 swizzle 双射 + 式 (4)（§4）、transpose 1056 对 64 周期计算（§5）、放置决策表（§6）。这些工具后面章节会直接用到：4.3 选 tile 布局时会用命题 2/3 作无冲突约束；4.4 的 TMA descriptor 计算从 §4 的硬件 swizzle 模式出发；5.2 逐行讲解 CuTe layout 时会以式 (4) 与 `Swizzle<B,M,S>` 为机制基础；6.3 会用 §5 的逐相位算法判定 FA tile 布局的冲突。
 
 ## 总结
 
@@ -219,7 +219,13 @@ shared 容量配置三旋钮（静态 48 KB 上限、动态 opt-in、carveout hi
 
 ## 练习
 
-1.（计算 · [10]）bank 代入（fp32 warp，峰值 128 B/cycle）：(a) stride-1、stride-2、stride-16、stride-32 的 $k$ 与有效带宽；(b) 全 lane 读同一字走什么机制、几拍；(c) stride-32 的有效带宽 @1.83 GHz 折多少 GB/s，与 HBM 每 SM 份额 25.4 GB/s 比谁大？先预测 (c) 的方向再算。校验：(a) 1/2/16/32 路，128/64/8/4 B/cycle，与 §2 表一致（stride-1/2/32 行见 2.3 §3）；(b) broadcast 一拍；(c) 7.3 GB/s 低于 25.4，与 2.3 §3 一致（公开数值锚）。
+1.（计算 · [10]）bank 代入（fp32 warp，峰值 128 B/cycle）：
+   - (a) stride-1、stride-2、stride-16、stride-32 的 $k$ 与有效带宽；
+   - (b) 全 lane 读同一字走什么机制、几拍；
+   - (c) stride-32 的有效带宽 @1.83 GHz 折多少 GB/s，与 HBM 每 SM 份额 25.4 GB/s 比谁大？先预测 (c) 的方向再算。
+
+   校验：(a) 1/2/16/32 路，128/64/8/4 B/cycle，与 §2 表一致（stride-1/2/32 行见 2.3 §3）；(b) broadcast 一拍；(c) 7.3 GB/s 低于 25.4，与 2.3 §3 一致（公开数值锚）。
+
 2.（计算 · [20]）padding 与 64-bit 计算：(a) 32×33 tile 列读（ty = 0）前 8 个 lane 的 bank 号序列；(b) padding $p = 2$（stride 34）的 $k$；(c) 32×32 fp32 tile padding 后的容量与增量百分比；(d) double 连续访问的 $k$ 与有效带宽，判它是不是冲突损失。校验：(a) bank 0–7 各一（ $33i$ 除 32 余 $i$）；(b) 2（ $\mathrm{gcd}(34, 32) = 2$，命题 2）；(c) 4224 B、+3.125%（§3）；(d) $k = 2$、128 B/cycle，非冲突损失（256 B 下界 2 拍，§2 计算约定）。
 3.（推导 · [30]）补全命题 2 与命题 3 的证明：(a) 证 bank 序列 $si + c$ 除 32 的余数序列像集大小 $32/g$、每像点重数 $g$（ $g = \mathrm{gcd}(s, 32)$），得 $k = g$；(b) 推出 padding 有效条件 $\mathrm{gcd}(w+p, 32) = 1$，构造 $w = 32$、 $p = 2$ 的反例并算 $k$；(c) 证一般 `Swizzle<B,M,S>` 在位段不相交条件下是对合（掩码只依赖不变位段），从而双射；(d) 说明 padding 破坏 float4 对齐而 swizzle 不破坏的位级原因。校验：(b) $p = 2$ 给 $k = 2$，与练习 2(b) 一致；(c) 施加两次还原（式 (4) 穷举验证，§4）；(d) padding 改行距（bit 4 以上全变）、swizzle 只动 bit 4–6（§3/§4）。
 4.（计算 · [30]）transpose 综合计算（§5 教学配置）：(a) naive 与 padded 版每 tile 的 shared 服务周期与比值；(b) 列读相位两版的有效带宽（B/cycle）；(c) 不用 shared 的直接 global transpose（width = 1024 fp32）列写的每 warp sector 数与 $\eta$；(d) BP 官方 V100 锚 140.2 → 199.4 GB/s 的比值，与 (a) 的方向是否一致，为什么绝对值不能直接对比。先预测 (a) 的比值数量级再算。校验：(a) 1056 对 64、16.5×（§5）；(b) 4 对 128 B/cycle；(c) 32 sector、 $\eta = 1/8$（4.1 式 (2) 饱和律）；(d) 1.42×，方向一致（同为 padding 消冲突），绝对值不可比——V100 时代数值且官方例含 global 侧计算（§3/§5 计算约定）。

@@ -91,7 +91,7 @@ function coalescingSectors() {
   body.push(sectorStrip(150, 136, 2, 112, 10, (j) => (j % 2 === 0 ? 'dia-mx-on' : 'dia-mx-warm'), { secLabel: (s) => `sector ${s}` }));
   body.push(pathPulse('M 152 150 H 378', { dur: 1.4, delay: 0.5 }));
   body.push(cap(398, 158, '⋯', { size: 12 }));
-  body.push(cap(430, 158, '8 块 · 搬 256 B · η = 1/2（赭字 = 搬来但用不上）', { size: 9.5 }));
+  body.push(cap(430, 158, '8 块 · 搬 256 B · η = 1/2（浅色字 = 搬来但用不上）', { size: 9.5 }));
   body.push(cap(150, 184, 'lane i 读字 2i，每 sector 8 个字只有 4 个有用——与 BP「stride of 2 → 50%」逐字对上', { size: 9 }));
 
   // s=16：32 distinct sector，每 lane 独占（示前 8 个）
@@ -605,7 +605,7 @@ function tileBudgets() {
   body.push(cap(52, 202, '固定周长，方阵最优（命题 3）', { size: 9.5, weight: '650' }));
   body.push(cap(52, 224, '128×256（周长 384）→ I = 85.33', { mono: true, size: 9 }));
   body.push(cap(52, 244, '192×192（同周长）→ I = 96', { mono: true, size: 9, color: 'var(--ink)' }));
-  body.push(cap(52, 262, '偏斜白付容量，CUTLASS 默认方阵', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 262, '偏斜白白多付容量，CUTLASS 默认方阵', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 256 悬崖
   body.push(gradCard(UID, 'bad', 368, 180, 316, 92, '#cf9d92'));
@@ -741,46 +741,47 @@ function multiStagePipeline() {
   body.push(cap(52, 52, '序章：装 tile 0、tile 1（填满预取份）；首 tile 装载无计算可藏，填充段占 K/T_K = 128 步的约 1/128，可略', { size: 9.5 }));
 
   // 时序（130 px/tile 稳态槽；t_comp 28.2 px、t_lat+t_load 182.7 px）
+  // 装载拆上下两子行：相邻两份错开展示，行内不重叠、描边显边界，跨行竖直重叠区 = 2 份在飞
   body.push(cap(140, 86, '计算', { size: 9, anchor: 'end' }));
-  body.push(cap(140, 138, '装载', { size: 9, anchor: 'end' }));
+  body.push(cap(140, 146, '装载', { size: 9, anchor: 'end' }));
   for (let i = 0; i < 4; i++) {
     const x = 150 + i * 130;
     body.push(cap(x + 14, 68, `tile ${i}`, { mono: true, size: 8, anchor: 'middle' }));
     body.push(`<rect class="dia-bar dia-bar-seal" x="${x}" y="72" width="28.2" height="20" rx="3"/>`);
     if (i < 3) body.push(`<rect x="${x + 28.2}" y="72" width="101.8" height="20" rx="3" fill="none" stroke="rgb(24 27 32 / 0.16)" stroke-dasharray="4 4"/>`);
   }
-  body.push(cap(229, 86, '等下一份 full 缓冲', { size: 7.5, anchor: 'middle' }));
+  body.push(cap(229, 86, '等下一份装好的缓冲', { size: 7.5, anchor: 'middle' }));
   body.push(cap(150, 108, '计算 139.9 ns/tile；稳态槽余量等缓冲——τ 由 t_load 地板封顶', { size: 8.5 }));
-  body.push(cap(150, 122, '算 tile k 之初发射 tile k+2（缓冲 (k−1) mod S 刚释放）', { size: 8.5 }));
-  const loads = [[150, 182.7, 'tile 2'], [280, 182.7, 'tile 3'], [410, 182.7, 'tile 4'], [540, 109.9, 'tile 5…']];
-  loads.forEach(([x, w, lab], i) => {
-    body.push(`<rect class="dia-bar dia-bar-warm" x="${x}" y="124" width="${w}" height="20" rx="3"/>`);
-    if (i === 2) body.push(cap(x + 8, 138, lab, { mono: true, size: 8, color: 'var(--ink)' }));
-    else body.push(cap(x + w / 2, 138, lab, { mono: true, size: 8, anchor: 'middle', color: 'var(--ink)' }));
+  body.push(cap(150, 122, '算 tile k 之初发射 tile k+2（缓冲 (k−1) mod S 刚释放）；相邻两份装载错开到上下两行显示', { size: 8.5 }));
+  const loads = [[150, 182.7, 'tile 2', 124], [410, 182.7, 'tile 4', 124], [280, 182.7, 'tile 3', 144], [540, 109.9, 'tile 5…', 144]];
+  loads.forEach(([x, w, lab, y]) => {
+    body.push(`<rect class="dia-bar dia-bar-warm" x="${x}" y="${y}" width="${w}" height="16" rx="3" stroke="rgb(24 27 32 / 0.30)" stroke-width="1"/>`);
+    body.push(cap(x + 6, y + 11.5, lab, { mono: true, size: 8, color: 'var(--ink)' }));
   });
-  body.push(pathPulse('M 152 134 H 648', { dur: 2.4, delay: 0.3 }));
-  body.push(cap(52, 168, '恒有 2 份装载重叠：2 × 645.2 = 1290.4 ≥ 906.8——不等待条件 (S−1)·τ_S ≥ t_lat + t_load 满足', { size: 9.5, weight: '650' }));
+  body.push(pathPulse('M 152 132 H 590', { dur: 2.4, delay: 0.3 }));
+  body.push(pathPulse('M 282 152 H 648', { dur: 2.4, delay: 0.9 }));
+  body.push(cap(52, 184, '恒有 2 份装载重叠：2 × 645.2 = 1290.4 ≥ 906.8——不等待条件 (S−1)·τ_S ≥ t_lat + t_load 满足', { size: 9.5, weight: '650' }));
 
-  body.push(sunkBand(36, 180, 648, 40, [
+  body.push(sunkBand(36, 196, 648, 40, [
     'τ_S = max(t_comp, t_load, (t_lat+t_load)/(S−1))（式 1）：S=2 → 906.8；S=3 → max(139.9, 645.2, 453.4) = 645.2 ns',
     'S_min = 1 + ⌈906.8/645.2⌉ = 3（式 2）——带宽地板由强度决定（4.3 式 2），流水只能逼近、不能突破；再加 stage 无收益',
   ], { size: 9 }));
 
   // 加速对比条（0.28 px/ns）
-  [['同步版', 1046.7, 'soft', 'ns/tile（基准）'], ['双缓冲 S=2', 906.8, 'warm', '1.154×'], ['3-stage S=3', 645.2, 'seal', '1.622× 对同步']].forEach(([lab, v, tone, note], i) => {
-    const y = 232 + i * 26;
+  [['同步版', 1046.7, 'soft', '每 tile 基准'], ['双缓冲 S=2', 906.8, 'warm', '1.154×'], ['3-stage S=3', 645.2, 'seal', '1.622× 对同步']].forEach(([lab, v, tone, note], i) => {
+    const y = 248 + i * 26;
     body.push(cap(240, y + 12, lab, { mono: true, size: 9, anchor: 'end' }));
     body.push(`<rect class="dia-bar dia-bar-${tone} sig-bar" style="--i:${(i * 0.2).toFixed(1)}" x="250" y="${y}" width="${(v * 0.28).toFixed(1)}" height="16" rx="3"/>`);
     body.push(cap(250 + v * 0.28 + 8, y + 12, `${v} ns · ${note}`, { mono: true, size: 9 }));
   });
 
-  body.push(cap(52, 330, '延迟主导推论：预取 stage 数 × t_comp ≥ t_lat——T_K=32 需 S≥3（261.6/139.9 = 1.87）；T_K=64 需 S≥2（279.8 ≥ 261.6 盖住首字节延迟）', { size: 9.5 }));
-  body.push(cap(52, 348, 'stage 容量：S_sh = S·m_tile = 48 KB（T_K=32，shared 项 4 blocks）/ 96 KB（T_K=64）；register 项 2 更紧 → O=0.25 不变，可加到 shared 触顶', { size: 9 }));
-  body.push(sealCallout(36, 358, 648, 26, [
+  body.push(cap(52, 346, '延迟主导推论：预取 stage 数 × t_comp ≥ t_lat——T_K=32 需 S≥3（261.6/139.9 = 1.87）；T_K=64 需 S≥2（279.8 ≥ 261.6 盖住首字节延迟）', { size: 9.5 }));
+  body.push(cap(52, 364, 'stage 容量：S_sh = S·m_tile = 48 KB（T_K=32，shared 项 4 blocks）/ 96 KB（T_K=64）；register 项 2 更紧 → O=0.25 不变，可加到 shared 触顶', { size: 9 }));
+  body.push(sealCallout(36, 374, 648, 26, [
     '两级 overlap 正交：3.3 stream 级把 H2D 藏进 kernel 执行（copy engine）；本节 tile 级把 HBM 装载藏进 tile 计算（cp.async/TMA）',
   ], { size: 9 }));
 
-  return scene(720, 396, body, { label: '3-stage 流水时序：序章装满两份预取，计算 tile 0 到 3 每槽 645.2 ns，装载 tile 2 起错开发射恒有两份在飞；稳态取计算、带宽、摊薄完成时间三项最大值 645.2 ns，对同步加速 1.622' }).svg();
+  return scene(720, 412, body, { label: '3-stage 流水时序：序章装满两份预取，计算 tile 0 到 3 每槽 645.2 ns，装载 tile 2 起错开发射恒有两份在飞；稳态取计算、带宽、摊薄完成时间三项最大值 645.2 ns，对同步加速 1.622' }).svg();
 }
 
 /* ============================================================
@@ -822,7 +823,7 @@ function tmaMbarrier() {
     body.push(edge(a, b, { nodes, pulse: true, dur: 1.2, delay: dl, uid: UID, eid: `b${i}` }));
     body.push(arrowHead(b.left[0], b.left[1], 1, 0));
   });
-  body.push(cap(52, 296, 'tx-count 本质是字节计数（wp 逐字）——与 4.3 强度计算用的是同一组流量数字；Hopper 等待 sleep 对前代 spin（不烧发射槽）', { size: 9.5 }));
+  body.push(cap(52, 296, 'tx-count 本质是字节计数（whitepaper 逐字）——与 4.3 强度计算用的是同一组流量数字；Hopper 等待 sleep 对前代 spin（不烧发射槽）', { size: 9.5 }));
 
   body.push(sunkBand(36, 306, 648, 24, ['发射：cp.async 1024 条（地址软件）对 TMA 2 条（A/B 各一，地址硬件）——tile 越大差距越大；descriptor 2×128 B 占流量 1.2×10⁻⁷'], { size: 9 }));
   body.push(sealCallout(36, 340, 648, 44, [

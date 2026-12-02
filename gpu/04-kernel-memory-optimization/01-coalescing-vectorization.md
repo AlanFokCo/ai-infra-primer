@@ -12,15 +12,15 @@
 2. strided 访问把有用带宽折到几成，折扣在哪里饱和（§3）。
 3. 向量化、数据布局（AoS/SoA）与对齐各改变哪一项计算（§4–§6）。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0**（与 3.1/3.2 相同）；running example 为向量拷贝 c[i] = a[i]，向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素（与 3.1 的 elementwise 向量基准相同，add 改 copy：流量只计读 + 写两项），launch 65536 blocks × 256 threads。
+**本章基准**：**H100 SXM，Compute Capability 9.0**（与 3.1/3.2 相同）；running example 为向量拷贝 c[i] = a[i]，向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素（与 3.1 的 elementwise 向量基准相同，add 改 copy：流量只计读 + 写两项），launch 65536 blocks × 256 threads。
 
 strided 版本按 Best Practices 的 strideCopy 教学 kernel（§6），buffer 按 stride 扩到 $s \cdot n_{\mathrm{vec}}$ 元素（教学假设， $s = 16$ 时每侧 1 GiB 地址空间，H100 80 GB 装得下）。 $\mathrm{BW} = 3352$ GB/s（2.1 式 (1)，GB/s 按 $10^{9}$ B/s；MiB 按 $2^{20}$ B）。copy 是流式访问、每 sector 只触及一次、无缓存复用，sector 流量即 HBM 流量（教学基准；缓存命中的延迟计算归 2.2，本章不重复）。章内出现的 V100 实测值（790 GB/s、4/5 吞吐）是 BP 官方教学例的时代数值，机制跨代相同、绝对值不代入 H100。
 
-符号约定： $s$ = stride（以 32-bit 字计，fp32 即元素数；**翻译约定**：2.2 的 $s$ = distinct sector 数在本章写作 $n_{\mathrm{sec}}$， $s$ 专归 stride，两章符号不混用）； $n_{\mathrm{sec}}$ = 一条 warp 访问触及的 distinct 32 B sector 数； $a_i$ = lane $i$ 的访问字节地址（ $i = 0, \ldots, 31$ ）； $\eta$ = 有用字节占比（**计算约定**：按 2.2 式 (2) 的带宽定义 = 有用字节 ÷ 下层流量；3.1 式 (3) 的 $\eta$ 是指令槽定义，两者各量一类损失，勿混）； $n_{\mathrm{vec}}$ = 向量元素数（见 3.1）； $\mathrm{bytes}$ = 每元素字节数（fp32 取 4；bytes 不占字母）； $\mathrm{BW}$ = HBM 标称带宽； $t_{\mathrm{copy}}$ = copy 的带宽计算时间（§6）； $n_{\mathrm{v4}}$ = float4 向量个数（§4）。B/KB/MB/GB/MiB 是单位符号豁免。
+符号约定： $s$ = stride（以 32-bit 字计，fp32 即元素数；**翻译约定**：2.2 的 $s$ = distinct sector 数在本章写作 $n_{\mathrm{sec}}$， $s$ 专归 stride，两章符号不混用）； $n_{\mathrm{sec}}$ = 一条 warp 访问触及的 distinct 32 B sector 数； $a_i$ = lane $i$ 的访问字节地址（ $i = 0, \ldots, 31$ ）； $\eta$ = 有用字节占比（**计算约定**：按 2.2 式 (2) 的带宽定义 = 有用字节 ÷ 下层流量；3.1 式 (3) 的 $\eta$ 是指令槽定义，两者各量一类损失，不要混用）； $n_{\mathrm{vec}}$ = 向量元素数（见 3.1）； $\mathrm{bytes}$ = 每元素字节数（fp32 取 4）； $\mathrm{BW}$ = HBM 标称带宽； $t_{\mathrm{copy}}$ = copy 的带宽计算时间（§6）； $n_{\mathrm{v4}}$ = float4 向量个数（§4）。B/KB/MB/GB/MiB 是容量单位，不是变量符号。
 
 **本章范围**：本章给出 global 侧的访问模式计算。shared 侧的 bank conflict 归 4.2（global 按 32 B sector 计流量、shared 按 4 B bank 计冲突，两套粒度两条定律，§5 末对照）；tiling 复用计算归 4.3；cp.async/TMA 归 4.4；L1/L2 命中延迟计算归 2.2；带宽测量方法归 2.4/11.2。代码范围：机制片段级（§4 float4 copy、§6 strideCopy），不做模块逐行讲解。
 
-粒度机制回顾 2.2 §3（不重推）：L1/L2 的 cache line 128 B 是 tag 管理粒度，sector 32 B 是数据搬运粒度，一条 line 含 4 个 sector；miss 按需要的 sector 取数、不搬整条 line；一条 warp load 的下层流量 = 32 B × distinct sector 数（2.2 命题 2）。本节回答 2.2 留下的判定问题：**给定地址模式，distinct sector 数怎么数**。
+粒度机制在 2.2 §3 已讲透（推导见该章），本章直接取用：L1/L2 的 cache line 128 B 是 tag 管理粒度，sector 32 B 是数据搬运粒度，一条 line 含 4 个 sector；miss 按需要的 sector 取数、不搬整条 line；一条 warp load 的下层流量 = 32 B × distinct sector 数（2.2 命题 2）。本节回答 2.2 留下的判定问题：**给定地址模式，distinct sector 数怎么数**。
 
 ## 2. coalescing 判定：transaction 数 = distinct sector 数
 
@@ -99,7 +99,7 @@ $$
 
 一条指令能搬更多字节——向量化加载。PTX 的 ld 支持 `.v2`/`.v4` 向量限定符，上限逐字（[NVIDIA, PTX ISA](../references.md) §9.7.10.8，[C]）：「Vectors cannot exceed 128-bits in length; for example, .v4 .f64 is not allowed.」；访问大小逐字「the access size of ld.v4.b32 is 16 bytes」。CUDA C++ 侧的 float4 是 4 个 fp32 的 built-in 向量类型，16 B 对齐由类型保证（PG 向量类型表），编译器把 float4 读写映射到 128-bit 访存指令。
 
-对齐在这里是**正确性边界**，不是性能提示。PTX 逐字：「The address must be naturally aligned to a multiple of the access size. If an address is not properly aligned, the resulting behavior is undefined.」——16 B 访问必须 16 B 对齐，违反是未定义行为（可能静默掩掉低位地址、可能 fault）。两层对齐勿混：自然对齐（对齐到访问宽度）管正确性，32 B sector 对齐管性能（§5）。分配侧的保障：cudaMalloc 返回地址至少 256 B 对齐（PG 逐字「Any address of a variable residing in global memory or returned by one of the memory allocation routines from the driver or runtime API is always aligned to at least 256 bytes.」），float4 数组基址天然满足；危险来自指针偏移与类型双关（§5 坑注）。
+对齐在这里是**正确性边界**，不是性能提示。PTX 逐字：「The address must be naturally aligned to a multiple of the access size. If an address is not properly aligned, the resulting behavior is undefined.」——16 B 访问必须 16 B 对齐，违反是未定义行为（可能静默掩掉低位地址、可能 fault）。两层对齐不要混淆：自然对齐（对齐到访问宽度）管正确性，32 B sector 对齐管性能（§5）。分配侧的保障：cudaMalloc 返回地址至少 256 B 对齐（PG 逐字「Any address of a variable residing in global memory or returned by one of the memory allocation routines from the driver or runtime API is always aligned to at least 256 bytes.」），float4 数组基址天然满足；危险来自指针偏移与类型双关（§5 坑注）。
 
 向量化省的是 request 数与指令数，不省 sector 流量——对已 coalesced 的模式，两者流量相等。**计算约定**：下面按每线程处理 4 个 fp32、warp 有用 512 B 计算：
 
@@ -140,7 +140,7 @@ misaligned 的代价分两层，正确性与性能必须分开：
 
 两条官方缓解：分配侧 cudaMalloc 的 256 B 对齐（§4）保证基址干净；2D 数组侧 `cudaMallocPitch` 把行距 pad 到对齐要求（PG 逐字「padded to meet the alignment requirements described in Device Memory Accesses」），每行行首保持对齐——宽度不是 32 B 倍数的 2D 数组不要手排紧凑行距，否则每行的 warp 访问都付 5-sector 代价。
 
-> **坑**：把字节偏移指针 reinterpret_cast 成 float4* 做向量化。触发条件：对带 header 或奇数偏移的 buffer 直接 float4 加载；现象：自然对齐违反是未定义行为——可能静默掩掉低位地址读错数据、可能直接 fault，不是「慢一点」；规避：向量化前验偏移是 16 的倍数，否则退回标量或调整布局。性能层的 32 B 对齐缺失（本节第二层）才是「慢但正确」的情形，两层勿混。
+> **坑**：把字节偏移指针 reinterpret_cast 成 float4* 做向量化。触发条件：对带 header 或奇数偏移的 buffer 直接 float4 加载；现象：自然对齐违反是未定义行为——可能静默掩掉低位地址读错数据、可能直接 fault，不是「慢一点」；规避：向量化前验偏移是 16 的倍数，否则退回标量或调整布局。性能层的 32 B 对齐缺失（本节第二层）才是「慢但正确」的情形，两层不要混淆。
 
 两套粒度对照（4.2 预告）：global 侧 stride-16 fp32 饱和于 $\eta = 1/8$（32 sector 地板，式 (2)）；shared 侧 stride-16 字访问却是 16 路 bank conflict（bank 按 4 B 字取模，无 sector 地板，4.2 式 (3)）——同一个 stride 数字，两套粒度两条定律，勿把 global 的饱和直觉搬进 shared。
 
@@ -194,7 +194,7 @@ $$
 | L1/L2 命中延迟与命中率计算 | 2.2 |
 | 实测 profiling 与 drill-down | 11.2 |
 
-本章要点（后面章节会用到）：命题 1 + 式 (1) distinct sector 判定（§2）、命题 2 + 式 (2) 饱和律（§3）、向量化双定义表与 128-bit/对齐边界（§4）、AoS/SoA 与 misaligned 两层计算（§5）、式 (3) copy 带宽计算 + 两代指标（§6）。4.2 回顾 §5 末两套粒度对照作 bank 定律的引入；4.3 回顾式 (1) 作 tiling 装载侧的 coalesced 判定；4.4 回顾 §4 的 16 B 粒度作 cp.async 16 B 拷贝的起点；5.2/6.3 回顾式 (2)(3) 作 global 流量计算的判定工具。
+本章要点（后面章节会用到）：命题 1 + 式 (1) distinct sector 判定（§2）、命题 2 + 式 (2) 饱和律（§3）、向量化双定义表与 128-bit/对齐边界（§4）、AoS/SoA 与 misaligned 两层计算（§5）、式 (3) copy 带宽计算 + 两代指标（§6）。这些工具后面章节会直接用到：4.2 会用 §5 末的两套粒度对照引入 bank 定律；4.3 会用式 (1) 判定 tiling 装载是否 coalesced；4.4 的 cp.async 16 B 拷贝从 §4 的 16 B 向量化粒度出发；5.2 与 6.3 会用式 (2)(3) 计算 GEMM/FA 的 global 侧流量。
 
 ## 总结
 
@@ -219,7 +219,12 @@ $$
 
 ## 练习
 
-1.（计算 · [10]）sector 数代入（对齐 fp32 warp load，128 B 有用）：(a) stride-1、stride-2、stride-16 各自的 $n_{\mathrm{sec}}$、流量与 $\eta$；(b) stride-8 与 stride-16 的有效有用带宽各多少，谁大？先预测 (b) 再算。校验：(a) 4/8/32 sector，128/256/1024 B， $\eta$ = 1、1/2、1/8，与 §3 表一致；(b) 两者同为 419 GB/s（饱和律，命题 2）。
+1.（计算 · [10]）sector 数代入（对齐 fp32 warp load，128 B 有用）：
+   - (a) stride-1、stride-2、stride-16 各自的 $n_{\mathrm{sec}}$、流量与 $\eta$；
+   - (b) stride-8 与 stride-16 的有效有用带宽各多少，谁大？先预测 (b) 再算。
+
+   校验：(a) 4/8/32 sector，128/256/1024 B， $\eta$ = 1、1/2、1/8，与 §3 表一致；(b) 两者同为 419 GB/s（饱和律，命题 2）。
+
 2.（计算 · [20]）跨度反例与 misaligned：(a) stride-16 fp32 的跨度与 $\lceil \text{跨度}/32 \rceil$，对比 distinct sector 数，指出高估还是低估；(b) 连续 fp32 但基址偏移 4 B 的 $n_{\mathrm{sec}}$ 与 $\eta$；(c) float4 连续 warp load（16 B/thread）的 $n_{\mathrm{sec}}$ 与 Sectors/Req；(d) float4 基址偏移 16 B 的 $n_{\mathrm{sec}}$ 与 $\eta$。校验：(a) 1988 B → 63 对 32，高估（§2 反例）；(b) 5 sector、 $\eta = 0.8$，与 BP「4/5th」逐字一致（公开数值锚）；(c) 16，与 NCU 128-bit 最优 16 一致（公开数值锚）；(d) 17、 $\eta = 16/17$（§5）。
 3.（推导 · [30]）补全命题 2 的证明（stride 饱和律）：(a) $s \ge 8$ 情形：证明 sector 号 $\lfloor si/8 \rfloor$ 随 $i$ 严格递增，得 $n_{\mathrm{sec}} = 32$；(b) $1 \le s \le 8$ 情形：证明每步增量至多 1、取遍 0 到 $\lfloor 31s/8 \rfloor$，并证取整恒等式 $\lfloor 31s/8 \rfloor + 1 = 4s$（提示： $4s - 1 \le 31s/8 \lt 4s$ 当且仅当 $1 \le s \le 8$ ）；(c) 推广到 fp64（ $\mathrm{bytes} = 8$ ）：饱和点 $s = 4$，算 $s = 2, 4, 8$ 的 $\eta$；(d) 说明无界 $1/s$ 在 $s = 16$ 处错多少倍、为什么饱和地板来自 lane 数。校验：(b) $s = 8$ 两情形同给 32（边界衔接）；(c) 1/2、1/4、1/4，与 $1/\min(s, 4)$ 一致；(d) 2 倍（ $1/8$ 对 $1/16$ ），与 §3 坑注一致。
 4.（计算 · [30]）copy 综合计算（本章基准， $\mathrm{BW} = 3352$ GB/s）：(a) 用式 (3) 算 $s = 1$ 的 $t_{\mathrm{copy}}$（128 MiB 有用）；(b) $s = 2$ 与 $s = 16$ 的实际流量与时间；(c) AoS 4 字段 struct 跨对象读 x 字段的 $\eta$ 与有效有用带宽；(d) float4 版相对标量版（每线程 4 元素）的每 warp request 数之比与 sector 数之比。先预测 (b) 中 $s = 16$ 对 $s = 8$ 的时间比再算。校验：(a) ≈40.04 μs，与 §6 表一致；(b) 256 MiB/80.08 μs 与 1024 MiB/320.33 μs， $s = 16$ 对 $s = 8$ 时间比 1（饱和）；(c) 1/4、838 GB/s，与 §5 一致；(d) request 比 1/4、sector 比 1（§4 表）。

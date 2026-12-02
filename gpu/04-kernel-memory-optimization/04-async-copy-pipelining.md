@@ -12,13 +12,13 @@
 2. 完成怎么判定（async-group 与 mbarrier 两套语义，为什么 `__syncthreads()` 不够，§2–§3）。
 3. 几个 stage 才能把延迟藏住（命题 1 与 stage 数下界，§4）。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0（sm_90，TMA 可用），bf16 输入、fp32 累加**；cp.async 机制自 sm_80（Ampere）起可用，本章数值例一律取 H100 基准、不代入 A100 绝对值。running example 与 4.3 相同： $M = N = K = 4096$ GEMM（**本章 $M, N, K$ = GEMM 问题维，非消息字节/参数量/序列长**），threadblock tile $T_M = T_N = 128$、 $T_K = 32$（tile 维，非序列长 $T$），256 threads/block，每 tile 装载 $(T_M + T_N) T_K \cdot \mathrm{bytes} = 16384$ B = 16 KB（A/B 各 8 KB）。
+**本章基准**：**H100 SXM，Compute Capability 9.0（sm_90，TMA 可用），bf16 输入、fp32 累加**；cp.async 机制自 sm_80（Ampere）起可用，本章数值例一律取 H100 基准、不代入 A100 绝对值。running example 与 4.3 相同： $M = N = K = 4096$ GEMM（**本章 $M, N, K$ = GEMM 问题维，非消息字节/参数量/序列长**），threadblock tile $T_M = T_N = 128$、 $T_K = 32$（tile 维，非序列长 $T$），256 threads/block，每 tile 装载 $(T_M + T_N) T_K \cdot \mathrm{bytes} = 16384$ B = 16 KB（A/B 各 8 KB）。
 
 时间计算按 4.3 式 (6)： $t_{\mathrm{comp}} = 139.9$ ns、 $t_{\mathrm{load}} = 645.2$ ns、 $t_{\mathrm{lat}} = 261.6$ ns（478.8 cycles @1.83 GHz，H800 微基准实测 [B]，与 4.3 声明相同）； $\mathrm{BW} = 3352$ GB/s、每 SM 份额 25.4 GB/s（2.4 已给出）。片上 KB = 1024 B。
 
-符号约定： $S$ = pipeline stage 数（**含正在计算的 1 份**，预取缓冲 $S - 1$ 份；4.3 的 $n_{\mathrm{stage}}$ 即本章 $S$）； $\tau_S$ = $S$ stage 稳态每 tile 时间； $m_{\mathrm{tile}}$ = 每 tile 装载字节（本章 16384 B；小写 $m$，别于 GEMM 问题维 $M$）； $t_{\mathrm{comp}}, t_{\mathrm{load}}, t_{\mathrm{lat}}$ 与 4.3 §6 相同； $S_{\mathrm{sh}}$ = shared bytes/block； $\mathrm{bytes}$ = 每元素字节（bf16 取 2，bytes 不占字母）；tx-count 为 mbarrier 的字节计数（§3，文字术语不占符号）。B/KB 单位豁免。
+符号约定： $S$ = pipeline stage 数（**含正在计算的 1 份**，预取缓冲 $S - 1$ 份；4.3 的 $n_{\mathrm{stage}}$ 即本章 $S$）； $\tau_S$ = $S$ stage 稳态每 tile 时间； $m_{\mathrm{tile}}$ = 每 tile 装载字节（本章 16384 B；小写 $m$，别于 GEMM 问题维 $M$）； $t_{\mathrm{comp}}, t_{\mathrm{load}}, t_{\mathrm{lat}}$ 与 4.3 §6 相同； $S_{\mathrm{sh}}$ = shared bytes/block； $\mathrm{bytes}$ = 每元素字节（bf16 取 2）；tx-count 为 mbarrier 的字节计数（§3），是文字术语、不是数学符号。B/KB 是容量单位，不是变量符号。
 
-**本章范围**：本章给出 kernel 内 tile 级的异步搬运与流水。stream 级（kernel 之间、copy engine、H2D/D2H）overlap 归 3.3（§4 末两级对照）；wgmma 指令语义与累加器几何归 1.3；CUTLASS mainloop 模块全量逐行讲解（CuTe layout、mma atom、epilogue、利用率计算）归 5.2——**本章代码范围为机制片段级**（§2/§3 装载骨架、§5 pipeline 同步骨架），5.2 重访本章片段一律回顾 + 指引；cluster 与 DSMEM 的 kernel 用法（TMA multicast 流量计算）归 5.2（本章只到 multicast 机制一句）；FA3 的 warp specialization 指令级逐行讲解归 6.3。
+**本章范围**：本章给出 kernel 内 tile 级的异步搬运与流水。stream 级（kernel 之间、copy engine、H2D/D2H）overlap 归 3.3（§4 末两级对照）；wgmma 指令语义与累加器几何归 1.3；CUTLASS mainloop 模块全量逐行讲解（CuTe layout、mma atom、epilogue、利用率计算）归 5.2——**本章代码范围为机制片段级**（§2/§3 装载骨架、§5 pipeline 同步骨架）；cluster 与 DSMEM 的 kernel 用法（TMA multicast 流量计算）归 5.2（本章只到 multicast 机制一句）；FA3 的 warp specialization 指令级逐行讲解归 6.3。
 
 ## 2. cp.async：global→shared 免中间 register
 
@@ -123,7 +123,7 @@ stage 的容量代价（4.3 式 (5) 已给出）： $S_{\mathrm{sh}} = S \cdot m
 
 **producer-consumer warp specialization**。上面默认同一批线程既装载又计算；Hopper 的异步原语允许把两个角色拆给不同 warp：producer warp（elected 单线程发 TMA）专管搬运，consumer warp-group 专管 wgmma 计算（1.3 异步语义已给出），两者用 full/empty 两类 barrier 交接缓冲——full barrier 记「数据就绪」（tx-count 达期望），empty barrier 记「缓冲释放」（consumer 用毕）。CUTLASS 文档对角色的定义逐字（pipeline.md）：「Some are 'producers' that load data or perform computations to satisfy other threads' input data dependencies. The same or different threads may be 'consumers' that do other work with those input data dependencies, once they are satisfied.」收益是三条管线并行：TMA 搬运、Tensor Core wgmma、CUDA Core 辅助工作（地址/softmax 等）互不占发射槽——wgmma 发射后立即返回（1.3），consumer 无需 stall 等 MMA 结果。FA3 的 warp specialization + pingpong 是这条结构的注意力侧实例（指令级逐行讲解归 6.3）。
 
-两级 overlap 对照（3.3 已给出，不重推）：
+两级 overlap 对照（3.3 已给出，推导见该章）：
 
 | 维度 | 3.3 stream 级 | 本章 tile 级 |
 | --- | --- | --- |
@@ -138,7 +138,7 @@ stage 的容量代价（4.3 式 (5) 已给出）： $S_{\mathrm{sh}} = S \cdot m
 
 ## 5. CUTLASS mainloop pipeline 片段（机制片段级）
 
-工业实现把这套同步封装成 pipeline 类。CUTLASS 把 producer/consumer 流水封装成 pipeline 类（[NVIDIA, CUTLASS](../references.md) `include/cutlass/pipeline/sm90_pipeline.hpp`，教学参照 + 官方实现，版本锚 4.9.0）：`PipelineState`（index/phase/count 三个字段，count 辅助计数；stage 索引循环、phase 翻转）、`PipelineTmaAsync<Stages, ClusterTransactionBarrier>`（TMA producer 专用），内部持 `full_barrier_[Stages]` 与 `empty_barrier_[Stages]` 两组 mbarrier——正是 §4 的两类 barrier。方法名与语义逐一对应：`producer_acquire`（等 empty barrier，阻塞到 consumer 释放该 stage）、`producer_expect_transaction`（mbarrier expect_tx 记字节）、`producer_commit`、`consumer_wait`（等 full barrier）、`consumer_release`（empty barrier arrive）。结构骨架（机制片段级，非完整 mainloop）：
+CUTLASS 把这套 producer/consumer 同步封装成 pipeline 类（[NVIDIA, CUTLASS](../references.md) `include/cutlass/pipeline/sm90_pipeline.hpp`，教学参照 + 官方实现，版本锚 4.9.0）：`PipelineState`（index/phase/count 三个字段，count 辅助计数；stage 索引循环、phase 翻转）、`PipelineTmaAsync<Stages, ClusterTransactionBarrier>`（TMA producer 专用），内部持 `full_barrier_[Stages]` 与 `empty_barrier_[Stages]` 两组 mbarrier——正是 §4 的两类 barrier。方法名与语义逐一对应：`producer_acquire`（等 empty barrier，阻塞到 consumer 释放该 stage）、`producer_expect_transaction`（mbarrier expect_tx 记字节）、`producer_commit`、`consumer_wait`（等 full barrier）、`consumer_release`（empty barrier arrive）。结构骨架（机制片段级，非完整 mainloop）：
 
 ```cpp
 // 机制片段：PipelineTmaAsync producer/consumer 同步骨架（对应 sm90_pipeline.hpp）
@@ -163,7 +163,7 @@ for (int k = 0; k < K_tiles; ++k) {
 }
 ```
 
-`producer_commit` 在 TMA 场景可能是 No-Op，官方文档逐字（pipeline.md）：「This API may result in a No-Op in some cases, if the producer instructions also update the barrier stage associated automatically (e.g., TMA_based producer threads using the PipelineTmaAsync class).」——TMA 硬件完成时自动 complete_tx，软件无需再补一步；cp.async 路径则须软件 commit（§2）。**签名注**：`PipelineTmaAsync` 的 `producer_commit` 实际带第二参（`bytes` 或 user-defined arrive-op 两个重载，sm90_pipeline.hpp）；单参 `producer_commit(state)` 属 `PipelineTmaStore`，勿混读——骨架取 bytes 形 `(state, m_tile)`。**范围声明**：本片段只展示 pipeline 同步骨架，mainloop 全量（CuTe layout/tile、collective mainloop、mma atom、epilogue、利用率计算）归 5.2 模块逐行讲解，5.2 回顾本片段作同步侧机制。
+`producer_commit` 在 TMA 场景可能是 No-Op，官方文档逐字（pipeline.md）：「This API may result in a No-Op in some cases, if the producer instructions also update the barrier stage associated automatically (e.g., TMA_based producer threads using the PipelineTmaAsync class).」——TMA 硬件完成时自动 complete_tx，软件无需再补一步；cp.async 路径则须软件 commit（§2）。**签名注**：`PipelineTmaAsync` 的 `producer_commit` 实际带第二参（`bytes` 或 user-defined arrive-op 两个重载，sm90_pipeline.hpp）；单参 `producer_commit(state)` 属 `PipelineTmaStore`，不要混读——骨架取 bytes 形 `(state, m_tile)`。**范围声明**：本片段只展示 pipeline 同步骨架，mainloop 全量（CuTe layout/tile、collective mainloop、mma atom、epilogue、利用率计算）归 5.2 模块逐行讲解。
 
 > **坑**：按旧版类名读当前 CUTLASS。触发条件：拿 FA3 时代（CUTLASS 3.x）文章里的 `PipelineTmaUmmaAsync` 去当前 main 找；现象：该类不在当前 sm90_pipeline.hpp（4.9.0 核实），warp-specialized UMMA 流水的类组织已变；规避：引 pipeline 类名以当前版本清单为准（PipelineTmaAsync / PipelineTmaStore / PipelineTransactionAsync / PipelineAsync），跨版本阅读先对 CHANGELOG。
 
@@ -198,7 +198,7 @@ for (int k = 0; k < K_tiles; ++k) {
 | occupancy 精确计算 | 3.4 |
 | 实测 drill-down | 11.2 |
 
-本章要点（后面章节会用到）：cp.async group 语义与免 register（§2）、TMA descriptor + tx-count（§3）、命题 1 + 式 (1)(2)（§4）、pipeline 同步骨架（§5）、适用对照表（§6）。5.2 回顾命题 1 作 mainloop pipeline 效率计算的理论侧、回顾 §5 骨架作 collective mainloop 逐行讲解的同步侧；6.3 回顾 §4 warp specialization 作 FA3 的机制原型。
+本章要点（后面章节会用到）：cp.async group 语义与免 register（§2）、TMA descriptor + tx-count（§3）、命题 1 + 式 (1)(2)（§4）、pipeline 同步骨架（§5）、适用对照表（§6）。这些结果后面章节会直接用到：5.2 会用命题 1 计算 mainloop pipeline 效率，并从 §5 的同步骨架出发逐行讲解 collective mainloop；6.3 的 FA3 warp specialization 以 §4 的 producer/consumer 结构为机制原型。
 
 ## 总结
 
@@ -225,7 +225,14 @@ cp.async 与 TMA 是两条异步路径。cp.async 免中间 register、每线程
 
 ## 练习
 
-1.（计算 · [10]）发射与计数代入（本章基准）：(a) 16 KB tile 按 16 B 粒度的 cp.async 条数与 256 线程的人均条数；(b) TMA 发射条数；(c) 每 stage mbarrier expect_tx 的字节值（A/B tile 分列）；(d) 两个 tensor-map 的 descriptor 总字节。校验：(a) 1024/4（§2）；(b) 2（A/B 两个张量各一条，§3）；(c) 8192 + 8192 = 16384 B（§3）；(d) 256 B（§3）。
+1.（计算 · [10]）发射与计数代入（本章基准）：
+   - (a) 16 KB tile 按 16 B 粒度的 cp.async 条数与 256 线程的人均条数；
+   - (b) TMA 发射条数；
+   - (c) 每 stage mbarrier expect_tx 的字节值（A/B tile 分列）；
+   - (d) 两个 tensor-map 的 descriptor 总字节。
+
+   校验：(a) 1024/4（§2）；(b) 2（A/B 两个张量各一条，§3）；(c) 8192 + 8192 = 16384 B（§3）；(d) 256 B（§3）。
+
 2.（计算 · [20]）stage 数计算（4.3 时间计算： $t_{\mathrm{comp}} = 139.9$、 $t_{\mathrm{load}} = 645.2$、 $t_{\mathrm{lat}} = 261.6$ ns）：(a) $S = 2, 3, 4$ 的 $\tau_S$（式 (1) 三项逐一代入）；(b) $S_{\min}$ 与 shared 字节、shared 项 blocks（ $S_{\mathrm{alloc}}$ 含 1 KB 预留）；(c) 对同步版 1046.7 ns 的加速比；(d) 延迟主导推论下 $T_K = 64$（ $t_{\mathrm{comp}} = 279.8$ ns）的最小 $S$。先预测 (a) 中 $S = 4$ 对 $S = 3$ 的方向再算。校验：(a) 906.8/645.2/645.2 ns（§4 表）；(b) 3、48 KB、4 blocks；(c) 1.622；(d) $S \ge 2$（ $279.8 \ge 261.6$，与 4.3 §6 一致）。
 3.（推导 · [30]）补全命题 1 的证明：(a) 证发射时序：consumer 开始 tile $k$ 时缓冲 $(k-1) \bmod S$ 释放、producer 发射 tile $k+S-1$，该装载被消费前经历 $(S-1)\tau_S$；(b) 证式 (1) 三项各为下界（计算串行、带宽服务率、 $S-1$ 份在飞摊完成时间），并说明贪心调度可达；(c) 验证 $S = 2$ 退化为 4.3 命题 4 的 $\max(t_{\mathrm{comp}}, t_{\mathrm{lat}}+t_{\mathrm{load}})$；(d) 求 $S \to \infty$ 极限并解释为什么流水不能突破带宽地板。校验：(c) 与 4.3 式 (7) 逐项一致；(d) $\max(t_{\mathrm{comp}}, t_{\mathrm{load}}) = 645.2$ ns（§4）。
 4.（代码 · [30]）cuda-samples `cpp/3_CUDA_Features/globalToShmemAsyncCopy` 逐行阅读：(a) 找出拷贝完成同步用的原语（arrive-wait barrier），说明它对应本章哪套完成机制；(b) 解释为什么不能用 `__syncthreads()` 替代该原语（引 PTX 逐字）；(c) 若把该 sample 的 cp.async 装载换成 TMA，列出须替换的三个部件（descriptor 创建、发射方式、完成计数）；(d) 先预测该 sample 对同步版的方向（快/慢/不变）再对照 README 描述验证。校验：(a) mbarrier 路径（§3，README「arrive-wait barrier」逐字，公开文档锚）；(b)「No other synchronization mechanism guarantees the completion of the asynchronous copy operations」（§2 PTX 逐字）；(c) cuTensorMapEncodeTiled / elected 单线程 / expect_tx（§3）；(d) README 逐字「uses asynchronous copy ... when on compute capability 8.0 or higher」（方向与 §4 加速计算一致）。

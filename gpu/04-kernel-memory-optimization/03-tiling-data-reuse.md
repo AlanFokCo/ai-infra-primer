@@ -14,15 +14,15 @@
 
 本 Part 前三章各管一项正交的计算：4.1 问「一次 warp 搬运浪费几个 sector」（地址模式），4.2 问「一次 shared 访问串行几拍」（bank 模式），本章问「同一份数据从 HBM 搬几次」（复用结构）。三者可以独立优化：coalescing 不改复用次数，消 bank conflict 不改流量，tiling 也不改单次访问的地址模式。tiling 的收益之所以最大——开场 128 倍的流量差是 sector 级与周期级优化都给不出的量级——是因为它动的是「搬几次」这个乘数，而不是「每次搬多宽」或「每拍服务几个」。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0，bf16 输入、fp32 累加**（与 2.4/3.4 相同）；running example 为方阵 GEMM $M = N = K = 4096$，threadblock tile $T_M = T_N = 128$、 $T_K = 32$（§6 对比 $T_K = 64$，换基准原因：展示 $T_K$ 对延迟计算而非强度计算的影响），256 threads/block，每线程 register tile $r_M \times r_N = 8 \times 8$。
+**本章基准**：**H100 SXM，Compute Capability 9.0，bf16 输入、fp32 累加**（与 2.4/3.4 相同）；running example 为方阵 GEMM $M = N = K = 4096$，threadblock tile $T_M = T_N = 128$、 $T_K = 32$（§6 对比 $T_K = 64$，换基准原因：展示 $T_K$ 对延迟计算而非强度计算的影响），256 threads/block，每线程 register tile $r_M \times r_N = 8 \times 8$。
 
-$\mathrm{BW} = 3352$ GB/s、 $F_{\mathrm{peak}} = 989.5$ TFLOPS、ridge $R \approx 295$ FLOP/byte（2.4 §3 已给出，datasheet dense 定义）；每 SM 份额 $`\mathrm{BW}_{\mathrm{SM}} = 25.4`$ GB/s、 $F_{\mathrm{SM}} = 7.496$ TFLOPS（2.4 式 (4) 归一化）。周期↔时间换算取 TC-boost 1.83 GHz，shared 峰值 GB/s 换算按 2.3 的 1.98 GHz（253 GB/s）——两个 clock 各归其定义（2.3 章首声明已给出）。HBM 延迟 478.8 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)），非 H100 官方规格。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.3 定义）。
+$\mathrm{BW} = 3352$ GB/s、 $F_{\mathrm{peak}} = 989.5$ TFLOPS、ridge $R \approx 295$ FLOP/byte（2.4 §3 已给出，datasheet dense 定义）；每 SM 份额 $`\mathrm{BW}_{\mathrm{SM}} = 25.4`$ GB/s、 $F_{\mathrm{SM}} = 7.496$ TFLOPS（2.4 式 (4) 归一化）。周期↔时间换算取 TC-boost 1.83 GHz，shared 峰值 GB/s 换算按 2.3 的 1.98 GHz（253 GB/s）——两个 clock 各归其定义（2.3 章首已说明）。HBM 延迟 478.8 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)），非 H100 官方规格。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.3 定义）。
 
-符号约定：**本章 $M, N, K$ = GEMM 问题维（行/列/归约维），非消息字节/参数量/序列长**（kernel 章局部声明，通信章按通信语义）； $T_M, T_N, T_K$ = threadblock tile 三维、 $T_{\mathrm{tile}}$ = 方阵 tile 边长（**tile 维，非序列长 $T$；禁裸 $T$ 表 tile**）； $r_M, r_N$ = 每线程 register tile 维（§4 局部；方阵 register tile 简写 $r = r_M = r_N$，§4 起延续）； $I$ = 算术强度（FLOP/byte，与 models/inference 相同）；符号区分： $R$ = ridge， $R_{\mathrm{th}}$ = registers/thread（3.4 回顾出现时同章区分）； $\mathrm{bytes}$ = 每元素字节数（bf16 取 2；bytes 不占字母， $B$ 专归 batch 不表 tile）； $S_{\mathrm{sh}}$ = shared bytes/block； $n_{\mathrm{stage}}$ = shared 缓冲份数（§5，单缓冲 1、双缓冲 2）； $t_{\mathrm{comp}}, t_{\mathrm{load}}, t_{\mathrm{lat}}$ = 每 tile 计算/装载服务/首字节延迟时间， $\tau$ = 稳态每 tile 时间（§6）； $b_{\mathrm{act}}$ = resident blocks/SM（3.4 式 (1)）。B/KB/MB/GB 是单位符号豁免。
+符号约定：**本章 $M, N, K$ = GEMM 问题维（行/列/归约维），非消息字节/参数量/序列长**（此约定限 kernel 章；通信章里这些字母按通信语义）； $T_M, T_N, T_K$ = threadblock tile 三维、 $T_{\mathrm{tile}}$ = 方阵 tile 边长（**tile 维，非序列长 $T$；tile 边长不写裸 $T$**）； $r_M, r_N$ = 每线程 register tile 维（§4 局部；方阵 register tile 简写 $r = r_M = r_N$，§4 起延续）； $I$ = 算术强度（FLOP/byte，与 models/inference 相同）；符号区分： $R$ = ridge， $R_{\mathrm{th}}$ = registers/thread（与 3.4 的 register 数同章出现时按下标区分）； $\mathrm{bytes}$ = 每元素字节数（bf16 取 2； $B$ 只表 batch，不表 tile）； $S_{\mathrm{sh}}$ = shared bytes/block； $n_{\mathrm{stage}}$ = shared 缓冲份数（§5，单缓冲 1、双缓冲 2）； $t_{\mathrm{comp}}, t_{\mathrm{load}}, t_{\mathrm{lat}}$ = 每 tile 计算/装载服务/首字节延迟时间， $\tau$ = 稳态每 tile 时间（§6）； $b_{\mathrm{act}}$ = resident blocks/SM（3.4 式 (1)）。B/KB/MB/GB 是容量单位，不是变量符号。
 
-**本章范围**：本章给出 tiling 的复用与强度理论计算。装载侧 coalescing 判定归 4.1（本章装载一律按 coalesced 模式设计）；shared 侧 bank conflict 判定与消除归 4.2（本章强度计算按无冲突峰值计——冲突乘服务周期、不改流量，两个量勿混）；异步搬运 cp.async/TMA 与 multi-stage 流水归 4.4；occupancy 精确计算归 3.4（本章只代式 (1)）。
+**本章范围**：本章给出 tiling 的复用与强度理论计算。装载侧 coalescing 判定归 4.1（本章装载一律按 coalesced 模式设计）；shared 侧 bank conflict 判定与消除归 4.2（本章强度计算按无冲突峰值计——冲突乘服务周期、不改流量，两个量不要混淆）；异步搬运 cp.async/TMA 与 multi-stage 流水归 4.4；occupancy 精确计算归 3.4（本章只代式 (1)）。
 
-**两层讲解约定（4.3↔5.2）**：本章代码范围为机制片段级（§7 教学 GEMM），CUTLASS/cuBLAS 模块全量逐行讲解 + 公式逐行对照归 5.2；5.2 重访本章片段一律回顾 + 指引，本章不提前展开讲解内容。L2 跨 block 复用与 block 调度（rasterization）的流量修正归 5.2 逐行讲解核对（§3 假设说明）；FA 的 tile↔shared/register 预算约束归 6.3（本章 §5 方法是它的 GEMM 侧原型）。
+**本章与 5.2 的讲解分工**：本章代码范围为机制片段级（§7 教学 GEMM），CUTLASS/cuBLAS 模块全量逐行讲解与公式逐行对照见 5.2。L2 跨 block 复用与 block 调度（rasterization）的流量修正归 5.2 逐行讲解核对（§3 假设说明）；FA 的 tile↔shared/register 预算约束归 6.3（本章 §5 方法是它的 GEMM 侧原型）。
 
 ## 2. naive GEMM：O(1) 复用限定 O(1) 强度
 
@@ -90,7 +90,7 @@ $$
 
 **假设说明**（定义固定）：式 (3) 假设**每 tile 从 HBM 读、无跨 block L2 复用**，C 写 $O(MN)$ 低阶略。代入 $T_M = T_N = 128$： $4096^{3} \times (2/128) \times 2 = 2.147$ GB；C 写回 $4096^{2} \times 2 = 33.55$ MB，占 1.56%，确为低阶。按带宽算时间 640.7 μs 为算力上限 138.9 μs 的 4.61 倍（加 C 写 650.7 μs 为 4.68 倍）——**per-block 定义下 $I = 64 \lt R = 295$，tiling 之后依然 memory-bound**。
 
-这不是 tiling 失效：式 (2) 要抬到 ridge 需 $T_{\mathrm{tile}} \ge 590$（bf16），远超 shared 预算（§5）；真实 GEMM 靠 **L2 跨 block 复用**补上缺口——同一 B tile 被多个行 block 消费、同一 A tile 被多个列 block 消费，L2 命中把实际 HBM 流量压到式 (3) 之下，kernel 进 compute-bound 区。L2 命中率与 block 调度（rasterization）的修正计算归 5.2 逐行讲解核对，本章不提前展开。几何解读（2.4 §7 已给出）：tiling 把 roofline 上的点从 $I = 0.5$ 右移到 $I = 64$，按斜线爬升 128 倍；L2 复用再右移进平台区。
+这不是 tiling 失效：式 (2) 要抬到 ridge 需 $T_{\mathrm{tile}} \ge 590$（bf16），远超 shared 预算（§5）；真实 GEMM 靠 **L2 跨 block 复用**补上缺口——同一 B tile 被多个行 block 消费、同一 A tile 被多个列 block 消费，L2 命中把实际 HBM 流量压到式 (3) 之下，kernel 进 compute-bound 区。L2 命中率与 block 调度（rasterization）的修正计算归 5.2 逐行讲解核对，本章不展开。几何解读（2.4 §7 已给出）：tiling 把 roofline 上的点从 $I = 0.5$ 右移到 $I = 64$，按斜线爬升 128 倍；L2 复用再右移进平台区。
 
 官方教学锚（BP §10.2.3.2，V100 时代数值）：naive 119.9 GB/s → A tile 进 shared 144.4 GB/s（1.204×）→ A/B tile 都进 shared 195.5 GB/s（1.354×），合计 1.631×。BP 把收益结构一句话讲清（逐字）：「the performance improvement is not due to improved coalescing in either case, but to avoiding redundant transfers from global memory」——**收益来自消除冗余搬运（复用），不是来自合并**。这与 4.1 的边界一致：coalescing 治「一次搬运浪费几个 sector」，tiling 治「同一数据搬几次」，两项计算正交。官方例的 shared 读侧用 broadcast（「a value in shared memory is broadcast to all threads in a warp」），bank 冲突计算归 4.2。
 
@@ -138,11 +138,11 @@ $$
 
 **register 预算**。累加器是主项： $r_M r_N$ 个 fp32 输出 = $r_M r_N$ 个 register（本章 64 个），加操作数片段与地址变量（教学假设合计 $R_{\mathrm{th}} = 128$）。约束两条：每线程 $R_{\mathrm{th}} \le 255$（1.2 Table 4）；block 总量 $`R_{\mathrm{th}} \cdot \mathrm{threads}_{\mathrm{block}} \cdot b_{\mathrm{act}} \le R_{\mathrm{file}} = 65536`$（3.4 式 (1) register 项）。
 
-**occupancy 回代**（3.4 式 (1) 已给出，不重推）。双缓冲 $T_K = 32$ 配置： $S_{\mathrm{sh}} = 32$ KB → $S_{\mathrm{alloc}} = 33792$ B → shared 项 $\lfloor 233472/33792 \rfloor = 6$；register 项 $\lfloor 65536/(128 \times 256) \rfloor = 2$；warp 项 $\lfloor 64/8 \rfloor = 8$；block slots 32。四项取 min = **2 blocks，register 绑定**， $W_{\mathrm{active}} = 16$， $\mathcal{O} = 0.25$。compute-bound GEMM 低 occupancy 可接受（3.4 命题 2 已给出：FP32 依赖链 16 warps 即满吞吐，Tensor Core kernel 靠 ILP 与异步流水补并发），但延迟隐藏必须达标——双缓冲与 multi-stage 正是用流水并发替代 warp 并发（§6/4.4）。
+**occupancy 回代**（3.4 式 (1) 已给出，推导见该章）。双缓冲 $T_K = 32$ 配置： $S_{\mathrm{sh}} = 32$ KB → $S_{\mathrm{alloc}} = 33792$ B → shared 项 $\lfloor 233472/33792 \rfloor = 6$；register 项 $\lfloor 65536/(128 \times 256) \rfloor = 2$；warp 项 $\lfloor 64/8 \rfloor = 8$；block slots 32。四项取 min = **2 blocks，register 绑定**， $W_{\mathrm{active}} = 16$， $\mathcal{O} = 0.25$。compute-bound GEMM 低 occupancy 可接受（3.4 命题 2 已给出：FP32 依赖链 16 warps 即满吞吐，Tensor Core kernel 靠 ILP 与异步流水补并发），但延迟隐藏必须达标——双缓冲与 multi-stage 正是用流水并发替代 warp 并发（§6/4.4）。
 
 三个预算并不独立： $`T_M T_N = \mathrm{threads}_{\mathrm{block}} \cdot r_M r_N`$ 把 tile 几何与 launch 配置耦合——加大 tile 要么加大 register tile（累加器 register 按平方涨），要么加线程（block register 总量按线性涨），两条路都挤 register 项；加大 $T_K$ 不改强度却线性吃 shared 项。所以 tile 选型是一个小约束优化：目标函数是式 (2)，约束是式 (5)、register 两条不等式与 3.4 式 (1) 四约束，可行域通常只剩少数几个配置。CUTLASS 把候选 tile 做成模板参数枚举、选择交给 heuristic 与 autotune（cuBLASLt 的 algo 选择机制归 5.2），本章给目标函数与约束，不给求解器。
 
-**命题 3**（固定周长方阵 tile 最优）。shared 预算固定（即 $T_M + T_N$ 固定、 $T_K$ 固定）时， $I_{\mathrm{blk}}$ 在 $T_M = T_N$ 处取最大。**证明留作练习 3(a)**（提示：式 (2) 分子 $T_M T_N$ 在和固定时相等取最大，分母不变）。∎ 这解释了 CUTLASS 教学文档的默认取向：threadblock tile 以方阵为基准（`ThreadblockShape::{kM, kN, kK}`，[NVIDIA, CUTLASS docs](../references.md) efficient_gemm.md，教学参照），矩形 tile 只在问题形状偏斜时启用。代入反例： $T_M = 128, T_N = 256$（周长 384 对 方阵 192×2=384 同预算）给 $I = 2 \times 128 \times 256/(384 \times 2) = 85.33$，低于同周长方阵 192 的 $192/2 = 96$——偏斜白付容量。
+**命题 3**（固定周长方阵 tile 最优）。shared 预算固定（即 $T_M + T_N$ 固定、 $T_K$ 固定）时， $I_{\mathrm{blk}}$ 在 $T_M = T_N$ 处取最大。**证明留作练习 3(a)**（提示：式 (2) 分子 $T_M T_N$ 在和固定时相等取最大，分母不变）。∎ 这解释了 CUTLASS 教学文档的默认取向：threadblock tile 以方阵为基准（`ThreadblockShape::{kM, kN, kK}`，[NVIDIA, CUTLASS docs](../references.md) efficient_gemm.md，教学参照），矩形 tile 只在问题形状偏斜时启用。代入反例： $T_M = 128, T_N = 256$（周长 384 对 方阵 192×2=384 同预算）给 $I = 2 \times 128 \times 256/(384 \times 2) = 85.33$，低于同周长方阵 192 的 $192/2 = 96$——偏斜白白多付容量。
 
 大 tile 的 register 悬崖（ $T_{\mathrm{tile}} = 256$ 的两条路都死）：保 256 线程则 $r = 16$，累加器 $16 \times 16 = 256$ regs 超每线程上限 255，spill 到 local（HBM backing，2.3 §6 代价计算）；保 $r = 8$ 则需 $256 \times 256/64 = 1024$ 线程（恰撞 block 上限），block register 总量 $128 \times 1024 = 131072 > 65536$，一个 block 都装不下、launch 失败。**所以大 tile 不是「多开线程」能解决的**——它要求 warp 级 MMA 几何把累加器摊到 warp-group（wgmma m64nNk16 的 $64 \times N$ 累加器摊 128 线程，1.3 式 (4) 已给出），这条路的 tile 选型归 5.2。CUTLASS 文档对大 tile 的取舍逐字（efficient_gemm.md）：「A larger threadblock means fewer fetches from global memory, thereby ensuring that DRAM bandwidth does not become a bottleneck.」——收益方向与式 (2) 一致；同节也给出大 tile 的形状失配代价（M/N 小时线程空转、block 数不足喂不满 SM），split-K 修正归 5.2。
 
@@ -261,7 +261,7 @@ __global__ void gemm_tiled(const __nv_bfloat16* A, const __nv_bfloat16* B,
 
 逐相位讲解（tiled 版）：相位一协作装载，256 线程各搬 32 个元素（A tile 4096 + B tile 4096 = 8192 元素 ÷ 256），global 侧 k/n 最快保合并；相位二 `__syncthreads()` 后全 block 可见（3.2 同步语义已给出）；相位三每线程按 k 做 32 步外积，每步读 8+8 个 shared 值、算 64 次乘加，累加器全程驻留 register；相位四再同步后换下一 K 步，末步写回 64 个 fp32。两个 `__syncthreads()` 各挡一次「写后读」与「读后写」依赖——少了第二个，下一 K 步的装载会覆盖还在被读的 tile（正确性边界，不是性能提示）。
 
-装载侧判定（4.1 式 (1) 已给出）：tiled 版 A tile 装载 k 最快、B tile 装载 n 最快，warp 内连续地址 → 各 2 sector/64 B（bf16 定义：32 lane × 2 B = 64 B 连续，64/32 = 2 sector；4 sector/128 B 是 fp32 定义，勿误代入）， $\eta = 1$；naive 版 B 读 coalesced、A 读 warp 内同址 broadcast（§2）。
+装载侧判定（4.1 式 (1) 已给出）：tiled 版 A tile 装载 k 最快、B tile 装载 n 最快，warp 内连续地址 → 各 2 sector/64 B（bf16 定义：32 lane × 2 B = 64 B 连续，64/32 = 2 sector；4 sector/128 B 是 fp32 定义，不要误代入）， $\eta = 1$；naive 版 B 读 coalesced、A 读 warp 内同址 broadcast（§2）。
 
 shared 侧冲突计算（4.2 命题 1/2 已给出）：**教学片段朴素布局的 A/B 读各带 2 路冲突**——As 读：warp 内两个 ty 行相距 8 行、行距 16 字， $8 \times 16 = 128$ 字恰为 32 的倍数，两 ty 落同 bank 不同字（同 ty 16 线程同址走 broadcast，不增重数）；Bs 读：lane tx 的字偏移含 $4tx$ 项，tx 与 tx+8 同 bank 不同字（练习 4(e) 逐 lane 验证）。冲突使服务周期乘 2、流量不变，故强度表不受影响（吞吐计算与流量计算分离，4.2 定义）；消除用 swizzle（4.2 §4，行距保 128 B 倍数）或改布局，向量化/Tensor Core 路径的完整布局逐行讲解归 5.2。官方教学例对照：cuda-samples `cpp/0_Introduction/matrixMul`（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）与 BP §10.2.3.2 三级例同结构，可与本节计算对跑。
 
@@ -278,7 +278,7 @@ shared 侧冲突计算（4.2 命题 1/2 已给出）：**教学片段朴素布�
 | occupancy 精确计算 | 3.4 |
 | 实测 drill-down | 11.2 |
 
-本章要点（后面章节会用到）：命题 1/2 + 式 (1)-(3)（§2/§3）、式 (4) 层级计算（§4）、式 (5) + 命题 3 预算约束（§5）、命题 4 + 式 (6)-(8) 双缓冲（§6）。4.4 回顾命题 4 作 multi-stage 的 $n_{\mathrm{stage}} = 2$ 基线、回顾式 (5) 作 stage 数预算；5.2 回顾命题 2 与式 (3) 作 tile 层级流量计算的理论侧、回顾 §4 层级计算作 CuTe 层级的机制侧；6.3 回顾 §5 三预算方法作 FA tile 约束的原型。
+本章要点（后面章节会用到）：命题 1/2 + 式 (1)-(3)（§2/§3）、式 (4) 层级计算（§4）、式 (5) + 命题 3 预算约束（§5）、命题 4 + 式 (6)-(8) 双缓冲（§6）。这些结果后面章节会直接用到：4.4 把命题 4 当作 multi-stage 在 $n_{\mathrm{stage}} = 2$ 时的特例，并用式 (5) 计算 shared 容量能容几个 stage；5.2 的 tile 层级流量计算以命题 2 与式 (3) 为理论基础，CuTe 层级逐行讲解对应 §4 的三级层级计算；6.3 把 §5 的三预算方法用作 FA tile 约束的原型。
 
 ## 总结
 
@@ -304,7 +304,13 @@ shared 侧冲突计算（4.2 命题 1/2 已给出）：**教学片段朴素布�
 
 ## 练习
 
-1.（计算 · [10]）强度代入（式 (1)(2)）：(a) bf16 方阵 tile $T_{\mathrm{tile}} = 32, 64, 128, 256$ 的 $I_{\mathrm{blk}}$；(b) naive 的 $I$；(c) fp32（ $\mathrm{bytes} = 4$） $T_{\mathrm{tile}} = 128$ 的 $I_{\mathrm{blk}}$，与 bf16 同 tile 比谁大。先预测 (c) 的方向再算。校验：(a) 16/32/64/128 FLOP/byte，与 §3 表一致；(b) 0.5；(c) 32，bf16 的一半（强度反比于 bytes，式 (2)）。
+1.（计算 · [10]）强度代入（式 (1)(2)）：
+   - (a) bf16 方阵 tile $T_{\mathrm{tile}} = 32, 64, 128, 256$ 的 $I_{\mathrm{blk}}$；
+   - (b) naive 的 $I$；
+   - (c) fp32（ $\mathrm{bytes} = 4$） $T_{\mathrm{tile}} = 128$ 的 $I_{\mathrm{blk}}$，与 bf16 同 tile 比谁大。先预测 (c) 的方向再算。
+
+   校验：(a) 16/32/64/128 FLOP/byte，与 §3 表一致；(b) 0.5；(c) 32，bf16 的一半（强度反比于 bytes，式 (2)）。
+
 2.（计算 · [20]）流量与时间计算（本章基准 $M=N=K=4096$， $\mathrm{BW} = 3352$ GB/s）：(a) naive 与 tiled-128 的 HBM 流量与按带宽算时间；(b) C 写回字节与占 tiled 流量的百分比；(c) 流量比与强度比各多少，两者什么关系；(d) tiled-128 时间对算力上限 138.9 μs 的比值，用 $R/I$ 核对。先预测 (c) 再算。校验：(a) 274.88 GB/82.00 ms 对 2.147 GB/640.7 μs（§2/§3）；(b) 33.55 MB、1.56%；(c) 同为 128（流量比 = 强度反比）；(d) 4.61 ≈ 295/64（roofline 斜线区，2.4 已给出）。
 3.（推导 · [30]）强度公式补全与推广：(a) 证命题 3（固定 $T_M + T_N$ 时方阵 tile 强度最大），并构造 $T_M = 128, T_N = 256$ 对同周长方阵 192 的数值反例；(b) 把式 (2) 写成调和平均形 $I = \frac{2}{1/T_M + 1/T_N} \cdot \frac{1}{\mathrm{bytes}}$ 并验证与式 (2) 恒等；(c) 推导式 (4)（register 级强度），说明 $T_K$ 为何在两级强度式里都约去；(d) 推导式 (3)（block 数求和），并给出线程数闭合约束 $`\mathrm{threads}_{\mathrm{block}} \cdot r_M r_N = T_M T_N`$，验证本章配置。校验：(a) 85.33 低于 96（§5）；(b) 代入 128/256 两形同给 85.33；(c) $r = 8$ bf16 给 4，与 §4 一致；(d) 2.147 GB 与 §3 表一致、 $256 \times 64 = 16384$。
 4.（计算 · [30]）预算与双缓冲综合计算（ $T_M = T_N = 128$、256 线程、 $R_{\mathrm{th}} = 128$ 教学假设）：(a) $T_K = 64$ 双缓冲的 $S_{\mathrm{sh}}$、 $S_{\mathrm{alloc}}$（128 B 取整 + 1 KB 预留）与 shared 项 blocks；(b) 四约束取 min 的 $b_{\mathrm{act}}$ 与 $\mathcal{O}$，指出绑定约束；(c) $T_K = 64$ 的 $t_{\mathrm{comp}}$、 $t_{\mathrm{load}}$、 $\tau_{\mathrm{db}}$ 与加速比；(d) $T_{\mathrm{tile}} = 256$ 两条路（ $r = 16$ 保 256 线程 / $r = 8$ 保线程数）各撞哪个上限；(e) tiled 片段 shared 读冲突计算：As 读（固定 `m = 0, k = 0`，warp 内两 ty）的两个字号与 bank 号、Bs 读（`n = 0`、tx = 0..15）前 8 个 tx 的 bank 号序列，各判冲突重数。先预测 (c) 加速比对 $T_K = 32$ 的方向再算。校验：(a) 64 KB、66560 B、3 blocks（3.4 式 (1) 定义）；(b) 2 blocks、0.25、register 绑定（§5）；(c) 279.8/1290.4/1552.0 ns、1.180（§6 表）；(d) 256 超 255 与 131072 超 65536（§5）；(e) As 字号 0 与 128 同落 bank 0、2 路；Bs bank 号 $4tx \bmod 32$ = 0,4,8,...,28 循环、2 路（4.2 命题 1/2）。
