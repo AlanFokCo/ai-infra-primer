@@ -132,7 +132,7 @@ function induction() {
   p.push(`<path class='sig-diag' d='M 401 82 C 370 148, 250 148, 205 82' fill='none' stroke='var(--seal)' stroke-width='2'/>`);
   p.push(`<text ${CJK_S} x='320' y='126' fill='var(--seal-deep)'>②</text>`);
   // ③ copy 弧：i+1 的 value 搬到 t
-  p.push(`<path class='sig-dashflow' d='M 226 86 C 310 220, 430 220, 476 86' fill='none' stroke='var(--seal)' stroke-width='1.3'/>`);
+  p.push(`<path class='sig-dashflow' d='M 226 86 C 300 220, 370 220, 401 86' fill='none' stroke='var(--seal)' stroke-width='1.3'/>`);
   p.push(`<text ${CJK_S} x='351' y='200' fill='var(--ink-soft)' text-anchor='middle'>③</text>`);
   // 右：经 W_U 的 logit 抬升
   p.push(`<text ${MONO_S} x='560' y='36' fill='var(--ink-faint)'>经 W_U 读出（位置 t）</text>`);
