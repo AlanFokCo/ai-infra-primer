@@ -160,25 +160,40 @@ function unifiedThreeRoutes() {
   return p.join('');
 }
 
-/* ============ 9.1 §1 — video VAE 时空压缩账 ============ */
+/* ============ Part09 升级专用：渐变 defs + 软阴影（与 part09.mjs 同一 ramp） ============ */
+const P9_GRADS = {
+  warm: ['#f7edde', '#f0e1c8', '#cbb98d'],
+  mid: ['#f4f0e3', '#ece4d0', '#c6c0af'],
+  cool: ['#eef1f4', '#e2e7ec', '#aebcd2'],
+  seal: ['#f8ebe6', '#f1d8cf', '#cf9d92'],
+  hot: ['#c4503f', '#a83228', '#a83228'],
+  panel: ['#fbf7ef', '#f4ecdd', '#cbb98d'],
+};
+function p9Defs(uid) {
+  const g = Object.entries(P9_GRADS).map(([k, [a, b]]) => `<linearGradient id='${uid}-${k}' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='${a}'/><stop offset='1' stop-color='${b}'/></linearGradient>`).join('');
+  return `<defs>${g}<filter id='${uid}-sh' x='-20%' y='-20%' width='140%' height='140%'><feDropShadow dx='0' dy='1.5' stdDeviation='2.2' flood-color='#181b20' flood-opacity='0.10'/></filter></defs>`;
+}
+const p9Card = (uid, role, x, y, w, h, rx = 8) =>
+  `<g filter='url(#${uid}-sh)'><rect x='${x}' y='${y}' width='${w}' height='${h}' rx='${rx}' fill='url(#${uid}-${role})' stroke='${P9_GRADS[role][2]}' stroke-width='1.1'/></g>`;
+
+/* ============ 9.1 §1 — video VAE 时空压缩：三个维度各压各的 ============ */
 function videoVaeCompression() {
-  const p = [open(300, 'Video VAE：T×H×W×3 → t×h×w×c 的时空压缩账（τ,s,s,c)=(4,8,8,16)')];
-  p.push(`<text ${CJK_S} x='24' y='28' fill='var(--ink-soft)'>通用档 (τ, s, s, c) = (4, 8, 8, 16)：三个维度各付各的压缩率，token 账与体积账分开结</text>`);
-  // 大立方体（前视 + 顶面 + 侧面）
+  const UID = 'm9a';
+  const p = [open(356, 'Video VAE：T×H×W×3 压成 t×h×w×c，通用档 (τ,s,s,c)=(4,8,8,16)，数值体积缩约 48 倍'), p9Defs(UID)];
+  p.push(`<text ${CJK_S} x='36' y='28' fill='var(--ink-soft)'>通用档 (τ, s, s, c) = (4, 8, 8, 16)：三个维度各压各的，token 数与数值体积分开算</text>`);
+  // 大立方体（前视 + 顶面 + 侧面），首帧切片朱砂
   const bx = 44, by = 96, bw = 150, bh = 104, dx = 26, dy = -22;
   p.push(`<polygon points='${bx},${by} ${bx + dx},${by + dy} ${bx + bw + dx},${by + dy} ${bx + bw},${by}' fill='var(--paper-sunk)' stroke='var(--rule)'/>`);
   p.push(`<polygon points='${bx + bw},${by} ${bx + bw + dx},${by + dy} ${bx + bw + dx},${by + dy + bh} ${bx + bw},${by + bh}' fill='var(--paper-sunk)' stroke='var(--rule)'/>`);
-  p.push(`<rect x='${bx}' y='${by}' width='${bw}' height='${bh}' fill='var(--paper-raised)' stroke='var(--ink-soft)' stroke-width='1.2'/>`);
-  // 首帧切片
+  p.push(`<g filter='url(#${UID}-sh)'><rect x='${bx}' y='${by}' width='${bw}' height='${bh}' fill='url(#${UID}-warm)' stroke='#cbb98d' stroke-width='1.2'/></g>`);
   p.push(`<rect x='${bx}' y='${by}' width='14' height='${bh}' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1'/>`);
   p.push(`<text ${MONO_S} x='${bx + 7}' y='${by + bh + 14}' fill='var(--seal)' text-anchor='middle'>首帧</text>`);
-  // 正面网格线（帧）
   for (let i = 1; i < 6; i++) p.push(`<line x1='${bx + 14 + i * 22}' y1='${by}' x2='${bx + 14 + i * 22}' y2='${by + bh}' stroke='var(--rule-soft)'/>`);
   for (let i = 1; i < 4; i++) p.push(`<line x1='${bx}' y1='${by + i * 26}' x2='${bx + bw}' y2='${by + i * 26}' stroke='var(--rule-soft)'/>`);
   p.push(`<text ${MONO} x='${bx}' y='${by + bh + 34}' fill='var(--ink)'>V ∈ T×H×W×3</text>`);
   p.push(`<text ${MONO_S} x='${bx}' y='${by + bh + 52}' fill='var(--ink-soft)'>120×720×1280×3 ≈ 3.32×10⁸</text>`);
   p.push(`<text ${MONO_S} x='${bx}' y='${by + bh + 68}' fill='var(--ink-faint)'>uint8 ≈ 332 MB</text>`);
-  // 三条压缩箭头
+  // 三条压缩箭头（缓动流光）
   const arrows = [
     { y: 100, label: '时间 ÷ τ=4（首帧独占 1 格）' },
     { label: '空间 ÷8 × ÷8', y: 140 },
@@ -189,33 +204,42 @@ function videoVaeCompression() {
     p.push(`<path d='M ${bx + bw + dx + 8} ${y} L 462 ${y}' fill='none' stroke='#a9a498' stroke-width='1.2'/>`);
     p.push(`<polygon points='462,${y} 454,${y - 3.5} 454,${y + 3.5}' fill='var(--ink-soft)'/>`);
     p.push(`<text ${MONO_S} x='${bx + bw + dx + 14}' y='${y - 7}' fill='var(--ink-soft)'>${a.label}</text>`);
-    p.push(flow(`M ${bx + bw + dx + 8} ${y} L 462 ${y}`, 2.2, i * 0.45));
+    p.push(flowE(`M ${bx + bw + dx + 8} ${y} L 462 ${y}`, 2.2, i * 0.45));
   });
-  // 小立方体 latent
+  // 小立方体 latent（朱砂主角）
   const sx = 470, sy = 116, sw = 64, sh = 48, sd = 14, sdy = -12;
   p.push(`<polygon points='${sx},${sy} ${sx + sd},${sy + sdy} ${sx + sw + sd},${sy + sdy} ${sx + sw},${sy}' fill='var(--paper-sunk)' stroke='var(--rule)'/>`);
   p.push(`<polygon points='${sx + sw},${sy} ${sx + sw + sd},${sy + sdy} ${sx + sw + sd},${sy + sdy + sh} ${sx + sw},${sy + sh}' fill='var(--paper-sunk)' stroke='var(--rule)'/>`);
-  p.push(`<rect x='${sx}' y='${sy}' width='${sw}' height='${sh}' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.2'/>`);
+  p.push(`<g filter='url(#${UID}-sh)'><rect x='${sx}' y='${sy}' width='${sw}' height='${sh}' fill='url(#${UID}-seal)' stroke='#cf9d92' stroke-width='1.2'/></g>`);
   for (let r = 0; r < 2; r++) for (let c = 0; c < 2; c++) {
     p.push(`<rect class='sig-cell' style='--i:${(c + r * 2) * 0.3}' x='${sx + 6 + c * 28}' y='${sy + 6 + r * 20}' width='24' height='16' rx='2' fill='var(--paper-raised)' stroke='var(--seal)' stroke-width='0.8'/>`);
   }
   p.push(`<text ${MONO} x='${sx}' y='${sy + sh + 34}' fill='var(--ink)'>z ∈ t×h×w×c</text>`);
   p.push(`<text ${MONO_S} x='${sx}' y='${sy + sh + 52}' fill='var(--ink-soft)'>31×90×160×16</text>`);
   p.push(`<text ${MONO_S} x='${sx}' y='${sy + sh + 68}' fill='var(--ink-faint)'>bf16 ≈ 14.3 MB</text>`);
-  // 两本账
-  p.push(`<text ${MONO_S} x='250' y='252' fill='var(--ink-soft)'>token 账：N = 31·90·160 = 446,400；N² ≈ 1.99×10¹¹ ≈ 399 GB bf16/层</text>`);
-  p.push(`<text ${MONO_S} x='250' y='272' fill='var(--ink-soft)'>体积账：R ≈ 3τs²/c = 3·4·64/16 = 48×（首帧 +1 ⇒ 实测 46.5×）</text>`);
-  p.push(`<text ${CJK_S} x='44' y='290' fill='var(--ink-faint)'>首帧只做空间压缩 → latent 帧 0 独占</text>`);
+  p.push(`<text ${CJK_S} x='560' y='${sy + sh + 34}' fill='var(--ink-faint)'>首帧只做空间压缩</text>`);
+  p.push(`<text ${CJK_S} x='560' y='${sy + sh + 52}' fill='var(--ink-faint)'>⇒ latent 帧 0 独占</text>`);
+  // 两个量：左名右值双栏
+  p.push(p9Card(UID, 'panel', 36, 282, 648, 62));
+  p.push(`<text ${CJK_S} x='52' y='304' fill='var(--ink-soft)'>attention 看 token 数：N = 31·90·160 = 446,400</text>`);
+  p.push(`<text ${MONO_S} x='668' y='304' fill='var(--ink)' text-anchor='end'>N² ≈ 1.99×10¹¹ ≈ 399 GB bf16/层</text>`);
+  p.push(`<text ${CJK_S} x='52' y='328' fill='var(--ink-soft)'>存储与带宽看数值体积：R ≈ 3τs²/c = 3·4·64/16</text>`);
+  p.push(`<text ${MONO_S} x='668' y='328' fill='var(--seal-deep)' text-anchor='end'>48×（首帧 +1 ⇒ 实测 46.5×）</text>`);
   p.push('</svg>');
   return p.join('');
 }
 
-/* ============ 9.2 §2 — full 3D vs factorized 注意力范围 ============ */
+/* ============ 9.2 §2 — full 3D vs factorized：可达范围与成本 ============ */
 function attentionTopology() {
-  const p = [open(330, 'full 3D attention 与 factorized attention 的可达范围对照')];
-  const R = 5, C = 9, cell = 21, gap = 3, pitch = cell + 3;
+  const UID = 'm9b';
+  const p = [open(354, 'full 3D 与 factorized attention 的可达范围对照：后者砍掉 95.2% 的直接边，Wan 几何单层二次项省 21 倍'), p9Defs(UID)];
+  const R = 5, C = 9, cell = 21, pitch = cell + 3;
+  p.push(`<text ${CJK} x='36' y='30' fill='var(--ink)'>full 3D：每个 token 看全部 N 个</text>`);
+  p.push(`<text ${CJK} x='384' y='30' fill='var(--ink)'>factorized：只看同帧 + 同位</text>`);
+  p.push(p9Card(UID, 'panel', 36, 44, 320, 176, 10));
+  p.push(p9Card(UID, 'panel', 384, 44, 300, 176, 10));
   const draw = (x0, mode) => {
-    const y0 = 50;
+    const y0 = 76;
     for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
       const x = x0 + c * pitch, y = y0 + r * pitch;
       const isQ = r === 2 && c === 4;
@@ -230,35 +254,32 @@ function attentionTopology() {
         }
       }
     }
-    // 轴标注
     p.push(`<text ${MONO_S} x='${x0 - 8}' y='${y0 + 14}' fill='var(--ink-faint)' text-anchor='end'>t0</text>`);
     p.push(`<text ${MONO_S} x='${x0 - 8}' y='${y0 + 4 * pitch + 14}' fill='var(--ink-faint)' text-anchor='end'>t4</text>`);
     p.push(`<text ${MONO_S} x='${x0 + 2}' y='${y0 - 8}' fill='var(--ink-faint)'>p0</text>`);
-    p.push(`<text ${MONO_S} x='${x0 + 8 * pitch}' y='${y0 - 6}' fill='var(--ink-faint)'>p8</text>`);
+    p.push(`<text ${MONO_S} x='${x0 + 8 * pitch}' y='${y0 - 8}' fill='var(--ink-faint)'>p8</text>`);
     return y0;
   };
-  // 左：full
-  p.push(`<text ${CJK} x='40' y='30' fill='var(--ink)'>full 3D：每个 token 看全部 N 个</text>`);
-  draw(40, 'full');
-  p.push(`<text ${MONO_S} x='40' y='202' fill='var(--ink-soft)'>二次项 4N²d — Wan 几何 1.87 PFLOPs/层</text>`);
-  p.push(`<text ${CJK_S} x='40' y='220' fill='var(--ink-faint)'>省不下，但时空耦合全部留给权重去学</text>`);
-  // 右：factorized
-  const fx = 400;
-  p.push(`<text ${CJK} x='${fx}' y='30' fill='var(--ink)'>factorized：空间层内 + 时间层间</text>`);
+  draw(56, 'full');
+  const fx = 404;
   const y0 = draw(fx, 'fact');
-  // 两跳中继虚线：(2,4)→(2,7)→(4,7) 与 (2,4)→(4,4)→(4,7)
+  // 两跳中继：query (2,4) 到目标 (4,7) 没有直接边，只能经 (2,7) 或 (4,4)
   const cc = (r, c) => [fx + c * pitch + cell / 2, y0 + r * pitch + cell / 2];
   const [q1, q2] = cc(2, 4), [a1, a2] = cc(2, 7), [b1, b2] = cc(4, 4), [t1, t2] = cc(4, 7);
   p.push(`<path class='sig-dashflow' d='M ${q1} ${q2} L ${a1} ${a2} L ${t1} ${t2}' fill='none' stroke='var(--ink-soft)' stroke-width='1.2'/>`);
   p.push(`<path class='sig-dashflow' d='M ${q1} ${q2} L ${b1} ${b2} L ${t1} ${t2}' fill='none' stroke='var(--ink-soft)' stroke-width='1.2'/>`);
-  p.push(`<line x1='${t1 - 5}' y1='${t2 - 5}' x2='${t1 + 5}' y2='${t2 + 5}' stroke='var(--ink-faint)' stroke-width='1.4'/>`);
-  p.push(`<line x1='${t1 - 5}' y1='${t2 + 5}' x2='${t1 + 5}' y2='${t2 - 5}' stroke='var(--ink-faint)' stroke-width='1.4'/>`);
-  p.push(`<text ${MONO_S} x='${fx}' y='202' fill='var(--ink-soft)'>二次项 4Nd(S+t) — 省幅 tS/(t+S) ≈ 21×（Wan 几何）</text>`);
-  p.push(`<text ${CJK_S} x='${fx}' y='220' fill='var(--ink-faint)'>95.2% token 对无直接边，跨帧跨位靠两跳中继（虚线）</text>`);
-  p.push(`<text ${CJK_S} x='${fx}' y='238' fill='var(--ink-faint)'>t≪S 时省幅趋近 t —— 拉长时长几乎不省</text>`);
-  // 底注
-  p.push(`<text ${CJK_S} x='40' y='272' fill='var(--ink-soft)'>行 = 帧 t，列 = 空间位 p；朱砂 = query。factorized 的 attention 图是 full N² 的稀疏子图：</text>`);
-  p.push(`<text ${CJK_S} x='40' y='290' fill='var(--ink-faint)'>硬编码邻域省下 FLOPs，花掉的是表达力预算（§2.4）</text>`);
+  p.push(`<text ${MONO_S} x='${fx}' y='212' fill='var(--ink-faint)'>虚线 = 两跳中继（跨帧跨位无直接边）</text>`);
+  p.push(`<text ${MONO_S} x='56' y='212' fill='var(--ink-faint)'>时空耦合全部留给 attention 权重去学</text>`);
+  // 成本对照（条长按 FLOPs 等比，满刻度 300px = 1.87 PFLOPs）
+  p.push(p9Card(UID, 'panel', 36, 236, 648, 64, 10));
+  p.push(`<text ${CJK_S} x='52' y='262' fill='var(--ink-soft)'>full 3D 二次项/层</text>`);
+  p.push(`<rect class='sig-bar' style='--i:0' x='200' y='252' width='300' height='12' rx='3' fill='var(--seal)'/>`);
+  p.push(`<text ${MONO_S} x='668' y='262' fill='var(--seal-deep)' text-anchor='end'>1.87 PFLOPs</text>`);
+  p.push(`<text ${CJK_S} x='52' y='286' fill='var(--ink-soft)'>factorized 二次项/层</text>`);
+  p.push(`<rect class='sig-bar' style='--i:0.2' x='200' y='276' width='14.3' height='12' rx='3' fill='#aebcd2'/>`);
+  p.push(`<text ${MONO_S} x='668' y='286' fill='var(--ink)' text-anchor='end'>89.3 TFLOPs（省 21.0×）</text>`);
+  p.push(`<text ${CJK_S} x='36' y='322' fill='var(--ink-soft)'>行 = 帧 t，列 = 空间位 p；朱砂 = query。Wan 几何 t=21、S=14,400：95.2% 的 token 对没有直接边</text>`);
+  p.push(`<text ${CJK_S} x='36' y='340' fill='var(--ink-faint)'>硬编码邻域省下 FLOPs，花掉的是表达力预算；t ≪ S 时省幅趋近 t —— 拉长时长几乎不省（§2.4）</text>`);
   p.push('</svg>');
   return p.join('');
 }
@@ -465,13 +486,13 @@ export const FIGURES = [
   },
   {
     slug: '09-video-generation/01-video-vae',
-    afterHeading: /^## 1\. 视频数据账/,
-    title: '时空压缩账：332 MB → 14.3 MB',
+    afterHeading: /^## 1\. 一段视频有多少数据/,
+    title: '时空压缩：332 MB → 14.3 MB，两个量分开算',
     svg: videoVaeCompression,
   },
   {
     slug: '09-video-generation/02-spatiotemporal-dit',
-    afterHeading: /^## 2\. Attention 拓扑账/,
+    afterHeading: /^## 2\. Attention 拓扑/,
     title: 'full 3D vs factorized：95.2% 的边被砍掉',
     svg: attentionTopology,
   },
