@@ -694,6 +694,7 @@ function whenToDisaggregate() {
 /* ============================================================
  * 8.3 §1（block 0）— serialized vs layer-wise：暴露 85.9 → 2.68 ms（÷L=32）
  * t_P=1.060 s、t_xfer=85.9 ms（4.295 GB @50 GB/s）、τ_c=33.1 τ_x=2.68；
+ * NIC 实际占用 32×2.68=85.9ms（与 serialized 同总量），按同比例分散为 32 短划（≈1.09px/划），非连续满条（S2 修）；
  * 命题 1 r_L=τ_c+τ_x+(L−1)max；BW=1 GB/s 反例 3.27 s；Splitwise <512 切换；首 token aux
  * ============================================================ */
 function layerwisePipeline() {
@@ -723,12 +724,16 @@ function layerwisePipeline() {
   body.push(cap(116, 188, 'L0', { size: 8, mono: true }));
   body.push(cap(110 + 31 * pitch + cw / 2, 188, 'L31', { size: 8, anchor: 'middle', mono: true }));
   body.push(cap(52, 231, 'RDMA NIC', { size: 8.5 }));
-  body.push(`<rect class="dia-bar dia-bar-seal" x="124" y="222" width="418" height="10" rx="3"/>`);
-  body.push(easePulse('M 124 227 H 542', 0.3, 2.8));
+  // NIC 每层只忙 τ_x=2.68ms，按 430px=1.060s 同比例 ≈1.09px/划，分散为 32 短划（总占用 85.9ms，与 serialized 同总量），非连续满条
+  const nicW = 2.68 * 430 / 1060;
+  for (let i = 0; i < 32; i++) {
+    body.push(`<rect class="dia-bar dia-bar-seal" x="${(110 + cw + i * pitch).toFixed(2)}" y="222" width="${nicW.toFixed(2)}" height="10" rx="0.5"/>`);
+  }
+  body.push(easePulse('M 122 227 H 540', 0.3, 2.8));
   body.push(`<line x1="543" y1="192" x2="543" y2="232" stroke="var(--seal)" stroke-width="1.2" stroke-dasharray="3 3"/>`);
   body.push(cap(548, 207, '末层到齐 → DECODE', { size: 8 }));
   body.push(cap(325, 254, '暴露仅末层尾巴 2.68 ms（= τ_x = 85.9/32）—— serialized 的 1/32', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push(cap(325, 272, '每层传输 2.68 ms ≪ 每层计算 33.1 ms → 藏进计算（NIC 条细、SM 格宽；格宽按时间比例）', { size: 8.5, anchor: 'middle' }));
+  body.push(cap(325, 272, '每层计算 33.1 ms ≫ 传输 2.68 ms：NIC 每层只占一短划，实际占用 32×2.68 = 85.9 ms（与 serialized 同总量，非全程饱和）', { size: 8.5, anchor: 'middle' }));
 
   const mk = (id, x, y, w, h, role, title, sub, ts = 10, ss = 8) => {
     const n = node({ id, x, y, w, h, role, title, sub, titleSize: ts, subSize: ss });
@@ -743,7 +748,7 @@ function layerwisePipeline() {
   body.push(cap(36, 396, 'Splitwise 裁定：H100 <512 tok serialized / 大 prompt layer-wise；第二 token 开销 64% → 16.5%（3.9×），E2E 3% → 0.8%', { size: 9.5 }));
   body.push(cap(36, 414, '实测尾巴近似常数（A100 ~8 / H100 ~5 ms）= 同步 + 启动 + 对齐固定开销 —— 勿反推拟合 τ_x（坑）；结构计算用命题 1', { size: 9.5 }));
   body.push(cap(36, 432, '首 token 在 prefill 侧采样，id/logprobs 经 aux 通道随 KV 传；decode PREBUILT 只填 metadata，第一次真实 forward = 第二 token 的 DECODE 步', { size: 9.5 }));
-  return scene(720, 450, body, { label: 'P2D 两种时序：serialized 全部算完再传暴露八十五点九毫秒；layer-wise 逐层流式 NIC 细条藏在 SM 宽格计算下，暴露只剩末层二点六八毫秒恰为层数三十二分之一；计算主导与传输主导两情形分界即带宽阈值' }).svg();
+  return scene(720, 450, body, { label: 'P2D 两种时序：serialized 全部算完再传暴露八十五点九毫秒；layer-wise 逐层流式 NIC 每层一短划藏在 SM 宽格计算下（实际占用三十二乘二点六八等于八十五点九毫秒与 serialized 同总量非全程饱和），暴露只剩末层二点六八毫秒恰为层数三十二分之一；计算主导与传输主导两情形分界即带宽阈值' }).svg();
 }
 
 /* ============================================================
@@ -865,7 +870,7 @@ function mooncakeTopology() {
 /* ============================================================
  * 8.3 §6.3（block 3）— 跨 DC P/D：压缩使可行、可靠性付代价
  * doc L97 ~400 Gbps/8 GPU、每 GPU 6.25 GB/s；V4.1 FP4 377.5 MB→60.4 ms（余量 3.31×）；
- * bf16 214.7 / V3 FP8 184.2 / 8B GQA 687.2 ms 超预算；压缩比 3.56×；BW* 的 16.6×；相邻 DC
+ * bf16 214.7 / 8B GQA 687.2 ms 超预算；V3 FP8 184.2 ms < 200 ms 预算 → 达标（余量 1.09×；章表 judgment 原误标「超」，图按算术同步，S2 修）；压缩比 3.56×；BW* 的 16.6×；相邻 DC
  * ============================================================ */
 function crossDC() {
   const UID = 'i8l';
@@ -893,7 +898,7 @@ function crossDC() {
   body.push(zone({ x: 36, y: 164, w: 648, h: 140, label: 'T=32768 · 每 GPU 6.25 GB/s · TTFT 传输预算 0.2 s（条按比例 0.72 px/ms）' }));
   body.push(`<line x1="324" y1="204" x2="324" y2="290" stroke="var(--seal)" stroke-width="1.2" stroke-dasharray="4 4"/>`);
   body.push(cap(324, 300, '预算 200 ms', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  [['V4.1 FP4（生产）', 60.4, 'var(--seal)', '60.4 ms ✓ 余量 3.31×', 202], ['V4.1 bf16（反事实）', 214.7, '#c9c4b8', '214.7 ms 超', 226], ['V3 系 FP8（对照）', 184.2, '#cbb98d', '184.2 ms 超', 250], ['8B GQA bf16（本章参数）', 687.2, '#c9c4b8', '687.2 ms 超', 274]].forEach(([lab, v, fill, val, y], i) => {
+  [['V4.1 FP4（生产）', 60.4, 'var(--seal)', '60.4 ms ✓ 余量 3.31×', 202], ['V4.1 bf16（反事实）', 214.7, '#c9c4b8', '214.7 ms 超', 226], ['V3 系 FP8（对照）', 184.2, '#cbb98d', '184.2 ms ✓ 余量 1.09×', 250], ['8B GQA bf16（本章参数）', 687.2, '#c9c4b8', '687.2 ms 超', 274]].forEach(([lab, v, fill, val, y], i) => {
     body.push(cap(52, y + 11, lab, { size: 8.5 }));
     const w = v * 0.72;
     body.push(hbar(180, y, w, 14, fill, 0.2 + i * 0.2));
@@ -907,7 +912,7 @@ function crossDC() {
 
   body.push(cap(36, 386, 'doc L97 逐字："compresses the KV cache substantially → splitting P and D across data centers is technically feasible (at some cost in reliability)"', { size: 9 }));
   body.push(cap(36, 404, 'DeepSeek 推理节点部署在不同但相邻的 DC（缩短光纤路径）；layer-wise 重叠 + 压缩共同压低暴露 —— 带宽计算与可靠性代价并列（8.5 容错）', { size: 9.5 }));
-  return scene(720, 422, body, { label: '跨数据中心 PD：DC-A prefill 经约四百 Gbps 每八 GPU 的相邻 DC 光纤把 FP4 压缩 KV 送到 DC-B decode，每 GPU 六点二五 GB/s；四设定传输时间条对照二百毫秒预算，只有 FP4 六十点四毫秒达标余量三点三倍；压缩比三点五六倍，可靠性代价光纤易断' }).svg();
+  return scene(720, 422, body, { label: '跨数据中心 PD：DC-A prefill 经约四百 Gbps 每八 GPU 的相邻 DC 光纤把 FP4 压缩 KV 送到 DC-B decode，每 GPU 六点二五 GB/s；四设定传输时间条对照二百毫秒预算，FP4 六十点四毫秒达标余量三点三倍、V3 FP8 一百八十四点二毫秒也在预算内余量一点零九倍，bf16 反事实与 8B GQA 超预算；压缩比三点五六倍，可靠性代价光纤易断' }).svg();
 }
 
 /* ============================================================
@@ -1051,7 +1056,7 @@ function dynamoFlow() {
   body.push(cap(52, 294, 'B：cache-cold 但轻载', { size: 8.5 }));
   body.push(hbar(52, 300, 84, 12, 'var(--seal)', 0.5));
   body.push(cap(142, 310, '300 ✓ B 胜出', { size: 8.5, mono: true, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 330, '命中信用 80 只折 prefill 项，被活跃负载 620 压倒（条宽 ∝ cost）', { size: 8 }));
+  body.push(cap(52, 330, '命中信用 80 只折 prefill 项，被活跃负载 220+600=820 压倒（条宽 ∝ cost）', { size: 8 }));
 
   body.push(zone({ x: 372, y: 210, w: 312, h: 130, label: 'runtime-reconfigurable xPyD + backend 握手' }));
   body.push(cap(388, 244, '加入：register discovery + 发布 RuntimeConfig（KV capacity）', { size: 8.5 }));
@@ -1085,7 +1090,7 @@ function pdSystemsCompare() {
     nodes.push(n); body.push(n.svg);
     return n;
   };
-  body.push(zone({ x: 36, y: 44, w: 648, h: 104, label: '点对点直传 —— 适用 8.3 egress/ingress 计算 + 命题 1 暴露时间' }));
+  body.push(zone({ x: 36, y: 44, w: 648, h: 120, label: '点对点直传 —— 适用 8.3 egress/ingress 计算 + 命题 1 暴露时间' }));
   const direct = [
     ['vLLM', 'NIXL push/pull + MultiConnector', 'connector 插件 + 外部编排', '引擎+connector 全 [A]'],
     ['SGLang', 'mooncake/nixl 引擎内置', '内置 bootstrap 纯控制面', '引擎+disagg 全 [A]'],
@@ -1095,24 +1100,24 @@ function pdSystemsCompare() {
   direct.forEach(([name, path, orch, rel], i) => {
     const x = 52 + i * 160;
     mk(`d${i}`, x, 72, 148, 60, 'proj', name, path, 12, 8);
-    body.push(cap(x + 74, 126, rel, { size: 8, anchor: 'middle' }));
-    body.push(cap(x + 74, 140, orch, { size: 8, anchor: 'middle', color: 'var(--ink-faint)' }));
+    body.push(cap(x + 74, 146, rel, { size: 8, anchor: 'middle' }));
+    body.push(cap(x + 74, 160, orch, { size: 8, anchor: 'middle', color: 'var(--ink-faint)' }));
   });
 
-  body.push(zone({ x: 36, y: 164, w: 648, h: 84, label: '存储中转 —— 适用 2.4 offload 取回计算（无计算可重叠）+ 三段流水' }));
-  mk('di', 52, 192, 300, 44, 'cache', 'DeepInfer — 3FS kvcache-store 中转', '3FS 读 → host shm → GDR H2D · 引擎侧在 release / 编排外', 9.5, 8);
-  mk('ve', 372, 192, 296, 44, 'plain', 'VE / PE / CE 三角色 + 专用存储', '任何机命中任何前缀 · 存储计算 autoscaling 解耦 · 故障域隔离', 9.5, 8);
+  body.push(zone({ x: 36, y: 180, w: 648, h: 84, label: '存储中转 —— 适用 2.4 offload 取回计算（无计算可重叠）+ 三段流水' }));
+  mk('di', 52, 208, 300, 44, 'cache', 'DeepInfer — 3FS kvcache-store 中转', '3FS 读 → host shm → GDR H2D · 引擎侧在 release / 编排外', 9.5, 8);
+  mk('ve', 372, 208, 296, 44, 'plain', 'VE / PE / CE 三角色 + 专用存储', '任何机命中任何前缀 · 存储计算 autoscaling 解耦 · 故障域隔离', 9.5, 8);
 
-  body.push(zone({ x: 36, y: 264, w: 648, h: 76, label: 'pool 统一传输 —— layer-by-layer 与直传同构但经 pool 分配' }));
-  mk('ms', 52, 292, 300, 40, 'data', 'MemServe — MemPool（NCCL/socket）', 'allocation → transmission → insertion · 无官方 repo [B]', 9.5, 8);
-  mk('gt', 372, 292, 296, 40, 'plain', 'global prompt tree locality 路由', '与 Dynamo KV-aware 同目标不同实现（论文树 vs 生产 index）', 9.5, 8);
+  body.push(zone({ x: 36, y: 280, w: 648, h: 76, label: 'pool 统一传输 —— layer-by-layer 与直传同构但经 pool 分配' }));
+  mk('ms', 52, 308, 300, 40, 'data', 'MemServe — MemPool（NCCL/socket）', 'allocation → transmission → insertion · 无官方 repo [B]', 9.5, 8);
+  mk('gt', 372, 308, 296, 40, 'plain', 'global prompt tree locality 路由', '与 Dynamo KV-aware 同目标不同实现（论文树 vs 生产 index）', 9.5, 8);
 
-  body.push(zone({ x: 36, y: 356, w: 648, h: 72, label: '选型：两种「不全」不可混为一谈', tone: 'seal' }));
-  body.push(cap(52, 390, 'DeepInfer：引擎侧在 release、编排侧仅 doc → 「自建编排」决策（成本已知）', { size: 9.5 }));
-  body.push(cap(52, 408, 'MemServe：无官方 repo → 「是否值得复现论文」决策（机制参照，非生产部署选项）', { size: 9.5 }));
+  body.push(zone({ x: 36, y: 372, w: 648, h: 72, label: '选型：两种「不全」不可混为一谈', tone: 'seal' }));
+  body.push(cap(52, 406, 'DeepInfer：引擎侧在 release、编排侧仅 doc → 「自建编排」决策（成本已知）', { size: 9.5 }));
+  body.push(cap(52, 424, 'MemServe：无官方 repo → 「是否值得复现论文」决策（机制参照，非生产部署选项）', { size: 9.5 }));
 
-  body.push(cap(36, 446, '选型主轴 = KV 路径（延迟跳数）+ 开源完整度（自建成本）；弹性：Dynamo runtime xPyD / SGLang ScaleCohort / DeepInfer grace + EP failover（8.5）', { size: 9.5 }));
-  return scene(720, 464, body, { label: '六系统按 KV 路径分三型：vLLM SGLang Dynamo TRT-LLM 点对点直传适用 egress ingress 计算，DeepInfer 三FS 存储中转适用 offload 取回计算，MemServe MemPool 统一传输；编排分内置插件外部三型；DeepInfer 引擎在编排外与 MemServe 无 repo 是两种不同的不全' }).svg();
+  body.push(cap(36, 462, '选型主轴 = KV 路径（延迟跳数）+ 开源完整度（自建成本）；弹性：Dynamo runtime xPyD / SGLang ScaleCohort / DeepInfer grace + EP failover（8.5）', { size: 9.5 }));
+  return scene(720, 480, body, { label: '六系统按 KV 路径分三型：vLLM SGLang Dynamo TRT-LLM 点对点直传适用 egress ingress 计算，DeepInfer 三FS 存储中转适用 offload 取回计算，MemServe MemPool 统一传输；编排分内置插件外部三型；DeepInfer 引擎在编排外与 MemServe 无 repo 是两种不同的不全' }).svg();
 }
 
 /* ============================================================

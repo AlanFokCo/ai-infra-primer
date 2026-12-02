@@ -6,7 +6,7 @@
 
 两处换设定均声明原因：§2 的 goodput 数值用 DistServe 论文的 13B / A100 设定（接 1.1 §3 先例，为核对论文原文）；§5 的传输 vs 重算换 V3 MLA FP8 KV @ H100 FP8（原因：MLA + 量化 KV 是跨 DC 传输的生产形态，且与 DeepInfer 官方披露直接可比）。
 
-**符号区分**：**本章 $\lambda$ = 到达率（req/s），非 training GAE 的 $\lambda$ 参数**； $n_P / n_D$ = P / D 两池的 GPU 数（全章统一；实例数 = GPU 数 ÷ 每实例 GPU 数，§2 声明 $a_P / a_D$ ）； $\beta$ = 每 GPU HBM 带宽（接 1.3 符号）；bytes 不占字母，一律文字「字节」或 $\mathrm{bytes}$ ；batch 用文字或并发数 $C$ 表达，本章不用字母 $B$ 。
+**符号区分**：**本章 $\lambda$ = 到达率（req/s），非 training GAE 的 $\lambda$ 参数**； $n_P / n_D$ = P / D 两池的 GPU 数（全章统一；实例数 = GPU 数 ÷ 每实例 GPU 数，§2 声明 $a_P / a_D$ ）； $\beta$ = 每 GPU HBM 带宽（接 1.3 符号）；字节一律写文字「字节」或 $\mathrm{bytes}$ ；batch 用文字或并发数 $C$ 表达， $B$ 留给 8.1 的 batch 记号。
 
 ## 1. 干扰：为什么一张卡伺候不了两个 SLO
 
@@ -98,7 +98,7 @@ placement 算法按集群带宽分两版。**Algorithm 1（高节点亲和）**�
 
 运行时还有两个配套设计（§4.3）：KV 用 **pull** 语义——decode 实例按需取 KV，prefill 实例的 HBM 当排队缓冲，burst 到达时不会压垮 decode 侧显存（push/pull 的传输语义与实现归 8.3）；workload 漂移触发 replan，重跑 placement 算法秒级、权重重载分钟级，远快于小时级的负载变化。
 
-边界声明：DistServe 有官方实现 LLMServe/DistServe（[A]，SwiftTransformer C++ backend，论文脚注自链）；本章只讲论文算法与计算，不展开引擎代码。各引擎的 PD 实现对照（vLLM KV connector / SGLang disaggregation / Dynamo / TRT-LLM / DeepInfer VE-P-D）归 8.4；SGLang 的 bootstrap 与 KV 传输实现已在 6.3 展开、DeepInfer 生产形态已在 7.4 展开，本章只给指引不重复。
+边界声明：DistServe 有官方实现 LLMServe/DistServe（[A]，SwiftTransformer C++ backend，论文脚注自链）；本章只讲论文算法与计算，不展开引擎代码。各引擎的 PD 实现对照（vLLM KV connector / SGLang disaggregation / Dynamo / TRT-LLM / DeepInfer VE-P-D）归 8.4；SGLang 的 bootstrap 与 KV 传输实现见 6.3，DeepInfer 生产形态见 7.4。
 
 ## 3. Splitwise 与 Mooncake：phase splitting 与 KVCache-centric
 

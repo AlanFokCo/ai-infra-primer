@@ -8,7 +8,7 @@
 
 **本章统一参数**：数值算例接 1.3 / 4.2 的 8B/H100 设定，以便与 4.2 的迁移成本直接核对——Llama-3.1-8B 几何（ $L = 32$ 、 $\kappa L = 128$ KiB/token、matmul 计数 $N = 7.50 \times 10^{9}$ ），H100 SXM（ $F_{\mathrm{eff}} = 494.75$ TFLOPS = 50% × 989.5、每 GPU 可供 KV 的 HBM 预算取 60 GiB 教学值），单机 8 GPU；工作负载 $\lambda = 1000$ req/s、 $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、prefix 命中率 $h = 0.5$ 、TPOT SLO 上限 $\tau = 20$ ms（本章 $\tau$ = TPOT SLO，与 1.4 采样温度 $\tau$ 不同章不同义； $\lambda$ = 到达率，非 GAE 参数）。
 
-DeepInfer 生产规则与生产数字（EP64、64P+64D、grace 1 min、quota 0.8、400 Gbps/8 GPU、重启分钟级）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**；换设定处一句话声明。bytes 不占数学字母，一律文字「字节」或 $\mathrm{bytes}$ ；实例计数写 $n_P / n_D$ （8.2 约定），P / D 单独出现时指阶段名。
+DeepInfer 生产规则与生产数字（EP64、64P+64D、grace 1 min、quota 0.8、400 Gbps/8 GPU、重启分钟级）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**；换设定处一句话声明。字节一律写文字「字节」或 $\mathrm{bytes}$ ；实例计数写 $n_P / n_D$ （8.2 约定），P / D 单独出现时指阶段名。
 
 边界：本章讲 serving 侧弹性与容错的系统设计；RDMA / NVLink 硬件与网络拓扑归 gpu 7.1 / 9.1 / 10.1，训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2，KV 传输带宽计算详 8.3。
 
@@ -123,7 +123,7 @@ $$
 u = \frac{n_{\mathrm{demand}}}{n_{\mathrm{online}}}, \qquad u > u_{\max} = 0.8 \Rightarrow \text{scale-in forbidden} \qquad (7)
 $$
 
-**符号**： $u$ = quota 利用率（计算需求占在线容量的比例，非 GPU 占用率；quota 按机数计，一台 prefill/decode 机为一个计数单位，大 EP decode 实例内部的 GPU 组成与 failover 见 §6，机数与 GPU 数两层粒度不混）； $u_{\max} = 0.8$ = 禁 scale-in 阈值（doc L257）。在线容量 $n_{\mathrm{online}} = n_{\mathrm{demand}} / u \ge n_{\mathrm{demand}} / 0.8 = 1.25 \thinspace n_{\mathrm{demand}}$ ，即至少多备 25%（相对需求）的余量。这笔余量买两件事：流量上摆时不用等冷启动（ready 机池即时顶上），实例故障时有落点接住 rerouting（§6）。
+**符号**： $u$ = quota 利用率（计算需求占在线容量的比例，非 GPU 占用率；quota 按机数计，一台 prefill/decode 机为一个计数单位，大 EP decode 实例内部的 GPU 组成与 failover 见 §6，机数与 GPU 数两层粒度不混）； $u_{\max} = 0.8$ = 禁 scale-in 阈值（doc L257）。在线容量 $n_{\mathrm{online}} = n_{\mathrm{demand}} / u \ge n_{\mathrm{demand}} / 0.8 = 1.25 \thinspace n_{\mathrm{demand}}$ ，即至少多备 25%（相对需求）的余量。这份余量买两件事：流量上摆时不用等冷启动（ready 机池即时顶上），实例故障时有落点接住 rerouting（§6）。
 
 **命题 4**（利用率上界 = 容错余量下界）：设集群可吸收的实例故障比例上界为 $f_{\max}$ （故障后仍能服务需求的最大故障比例）。若在线容量利用率 $u \le u_{\max}$ ，则 $f_{\max} = 1 - u \ge 1 - u_{\max}$ ——冗余 quota 保证**至少**可吸收 $1 - u_{\max}$ 比例的实例故障，最坏情形 $u = u_{\max}$ 时取等； $u_{\max} = 0.8$ 时 $f_{\max} \ge 0.2$ 。**证明留作练习 3**（路线提示：故障后剩余容量 $(1-f) n_{\mathrm{online}} \ge n_{\mathrm{demand}}$ 解出 $f \le 1 - u$ ，即 $f_{\max} = 1 - u$ ；再由 $u \le u_{\max}$ 得 $1 - u \ge 1 - u_{\max}$ ）。代入： $n_{\mathrm{online}} = 100$ 、 $n_{\mathrm{demand}} = 80$ 、 $u = 0.8$ （最坏情形）， $f_{\max} = 0.2$ ；故障 $f = 0.2$ （20 台）后剩 80 台 = 需求仍可服务，故障 21 台（ $f = 0.21 > f_{\max}$ ）后剩 79 < 80 出现缺口。若冗余更多（ $u = 0.5$ 、需求 50 台）， $f_{\max} = 0.5 > 0.2$ ，可吸收 $f = 0.3$ 的故障——可吸收比例随冗余增大，故 0.8 阈值保证的是**下界** 0.2 而非上界。所以 0.8 阈值把「至少 20% 在线容量是 spare」变成硬约束——这 20% 既是伸缩缓冲，也是故障落点，正是 §1「同一份冗余」的定量兑现。
 
@@ -143,7 +143,7 @@ $$
 
 **符号**： $w(e)$ = EP 度 $e$ 下的每卡 MoE 权重流量； $e$ = 原 EP 度； $e'$ = failover 后实收 EP 度； $E$ = routed expert 总数（与 $e$ 严格区分大小写）。代入 V4.1-Flash（ $E = 384$ ，config [W]）：EP64 每卡 $384/64 = 6$ 个 expert，缩到 EP56 每卡 $384/56 \approx 6.857$ 个，每卡流量 $\times 64/56 \approx 1.143$ （+14.3%）。代价是每卡负载升、整实例聚合吞吐降（卡少了）；收益是实例**仍可用**——健康 GPU 继续服务，而非整机停摆等齐 64 张。EP 重定 size 须重排 expert（EPLB 见 7.4，不重推），这是重启分钟级的一部分。说明：式 (8) 是每卡权重流量的结构性比例（ $\propto E/e$ ），非实测吞吐比；吞吐还受通信 / 同步与 EP 拐点影响（7.4 EP>32 递减讲过）。
 
-**引擎侧 elastic EP（复述 6.3 + 指引）。** 上面的 EP failover 是 DeepInfer 平台层的说法（doc L265 披露、release 外，靠重启重定 size）；开源引擎另把 EP 伸缩做成引擎侧运行时状态机、不靠重启：SGLang `elastic_ep/elastic_ep.py` 的 ScaleCohort L30（一起扩缩的 rank 组）/ ElasticEPStateManager L132 / update_dp_attention_for_elastic_ep L77（扩缩后同步 attention DP 宽度）+ expert 权重备份（新 rank 从备份取 expert、不重读 checkpoint），模块展开见 6.3 §3；vLLM 对照件 `distributed/elastic_ep/`（elastic_execute / elastic_state / standby_state，5.3 注）。两层分工：引擎侧状态机管「EP 组运行时怎么扩缩与同步」（6.3），平台层 failover 管「故障后实例收几张 GPU、何时重启」（本章 doc 披露）；本章重点是触发计算与容错哲学，引擎侧状态机不重展开。
+**引擎侧 elastic EP（复述 6.3 + 指引）。** 上面的 EP failover 是 DeepInfer 平台层的说法（doc L265 披露、release 外，靠重启重定 size）；开源引擎另把 EP 伸缩做成引擎侧运行时状态机、不靠重启：SGLang `elastic_ep/elastic_ep.py` 的 ScaleCohort L30（一起扩缩的 rank 组）/ ElasticEPStateManager L132 / update_dp_attention_for_elastic_ep L77（扩缩后同步 attention DP 宽度）+ expert 权重备份（新 rank 从备份取 expert、不重读 checkpoint），模块展开见 6.3 §3；vLLM 对照件 `distributed/elastic_ep/`（elastic_execute / elastic_state / standby_state，5.3 注）。两层分工：引擎侧状态机管「EP 组运行时怎么扩缩与同步」（见 6.3），平台层 failover 管「故障后实例收几张 GPU、何时重启」（本章 doc 披露）。
 
 **容错哲学：不缩短重启，靠冗余 + rerouting。** doc L261 逐字（官方披露）：「Restarts are on the order of minutes. Fault tolerance comes from PE (prefill engine) / CE quota redundancy plus request-level rerouting, rather than from shortening the restart time of a single engine.」重启是分钟级；容错来自 PE/CE quota 冗余加请求级 rerouting，而非缩短单引擎重启时间。为什么不走「把重启做快」这条路？算一下量纲对比就清楚。
 
@@ -159,7 +159,7 @@ $$
 | --- | --- | --- | --- |
 | crash（崩溃） | GPU 掉卡 / 进程退出 / NCCL 通信域断裂 | 健康检查 / heartbeat 失联 | 标记实例 down → rerouting（§6） |
 | hang（挂起） | NCCL 集合通信卡死 / 死锁，进程活着但不产出 | watchdog 超时（步时无进展） | 超时判故障 → rerouting |
-| SDC（静默数据损坏） | 硬件状态正常、输出错，无日志预警 | 健康检查不可检；间接统计判据 | 一句指引 → training 7.3 |
+| SDC（静默数据损坏） | 硬件状态正常、输出错，无日志预警 | 健康检查不可检；间接统计判据 | 见 training 7.3 |
 
 健康检查的公开实现锚：Llumnix 用 Ray actor liveness + heartbeat 检故障实例、故障 instance 的请求 abort 后由 Ray 重启 actor（论文 §5）；MemServe 的 cluster manager 用 heartbeat 检故障、广播 cluster info、释放故障 instance 占的 memory block 防泄漏（§4.4，[B] 讲论文不推测代码）；Dynamo 用 worker register/deregister + discovery 做 readiness（runtime xPyD，worker 运行时加入 / 移除，8.4 讲过）。三者共同点：检测面是「实例是否还在正常产出」，检出后把请求从故障实例摘走——这正是 §6 rerouting 的触发端。SDC（silent data corruption，静默数据损坏）是唯一健康检查检不出的通道：计算结果错而硬件状态正常，须走间接统计判据 + 定点硬件测试，其故障统计设定与检出方法归 training 7.3（纯文字指引，本章不展开）。
 

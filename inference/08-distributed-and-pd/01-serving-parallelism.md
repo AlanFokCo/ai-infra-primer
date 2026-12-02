@@ -1,6 +1,6 @@
 # 8.1 Serving 侧并行策略与通信计算（Serving-Side Parallelism: Strategies and Accounting）
 
-> training 5.1 算过每层 4 次 all-reduce——serving 只跑前向，这 4 次变成几次、消息缩到多大、为什么延迟项反而成了主项？MLA 只有一个 KV head，TP 切不动它，DP attention 凭什么消掉复制？LoongServe 的弹性序列并行、DeepInfer release 的 balanced CP、训练侧的 ring CP，三个「CP」各是什么？本章把 training P5 的五维并行计算翻译到 serving 侧，重推 TP decode 延迟与 DP attention 通信，落到一张模型规模 × 上下文 × SLO × 拓扑的组合决策表 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（ $\kappa$ 、decode 强度与 Wide-EP 入口）、1.3（scale-up domain 与硬件参数表）、3.3（EP dispatch/combine 语义与字节计算）、4.3（chunked prefill）、5.3 / 6.3（vLLM / SGLang 分布式执行结构）、7.4（Wide-EP 生产参数与 EPLB）；training 5.1 / 5.2 / 5.3 / 5.4 / 5.5 只复述结论 + 指引，不重推训练计算 | 锚点：LoongServe（[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现）、DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、SGLang v0.4 blog（[SGLang Team, 2024](../references.md)，[C] 开放技术博客、非闭源）、vLLM / SGLang repo（[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、NVIDIA datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）
+> training 5.1 算过每层 4 次 all-reduce——serving 只跑前向，这 4 次变成几次、消息缩到多大、为什么延迟项反而成了主项？MLA 只有一个 KV head，TP 切不动它，DP attention 凭什么消掉复制？LoongServe 的弹性序列并行、DeepInfer release 的 balanced CP、训练侧的 ring CP，三个「CP」各是什么？本章把 training 5.1–5.5 的五维并行计算翻译到 serving 侧，重推 TP decode 延迟与 DP attention 通信，落到一张模型规模 × 上下文 × SLO × 拓扑的组合决策表 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（ $\kappa$ 、decode 强度与 Wide-EP 入口）、1.3（scale-up domain 与硬件参数表）、3.3（EP dispatch/combine 语义与字节计算）、4.3（chunked prefill）、5.3 / 6.3（vLLM / SGLang 分布式执行结构）、7.4（Wide-EP 生产参数与 EPLB）；training 5.1 / 5.2 / 5.3 / 5.4 / 5.5 只复述结论 + 指引，不重推训练计算 | 锚点：LoongServe（[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现）、DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、SGLang v0.4 blog（[SGLang Team, 2024](../references.md)，[C] 开放技术博客、非闭源）、vLLM / SGLang repo（[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、NVIDIA datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）
 
 ## 1. 从训练到 serving：无 backward 改变了什么
 
@@ -8,9 +8,9 @@ serving 为什么不能直接搬训练侧的并行配置？因为推理只执行
 
 通信次数减半、消息缩几个量级，两件事叠加，把训练侧「带宽主导」的通信开销翻成 serving 侧「延迟主导」。并行度的取舍随之改变：训练里 TP 压关键路径换显存，serving 里 TP 的每层归约可能根本不值得付。
 
-training P5 五个维度的结论与 serving 侧的变化对照如下（训练计算只复述结论、给指引，不重推导）：
+training 5.1–5.5 五个维度的结论与 serving 侧的变化对照如下（训练计算只复述结论、给指引，不重推导）：
 
-| 维度 | training P5 结论（复述） | serving 侧变化（本章） | 指引 |
+| 维度 | training 5.1–5.5 结论（复述） | serving 侧变化（本章） | 指引 |
 | --- | --- | --- | --- |
 | TP | 每层 4 次 all-reduce（前向 g×2 + 反向 f×2），消息 $2bsh$ bytes，通信-计算比 $\propto (t-1)$ | 无 backward → 每层 2 次前向 × $L$ ；decode 消息 $2B d_{\mathrm{model}}$ ，延迟项主导 | training 5.1 §6 式 (9)-(11)；本章 §2 |
 | PP | GPipe / 1F1B 气泡占比 $(p-1)/(m+p-1)$ ， $t_b \approx 2t_f$ ，峰值激活 $\le p$ 份 | 前向-only 气泡结构相同、绝对时长减；decode token 级流水，TPOT 加 $(p-1)\tau_{\mathrm{p2p}}$ | training 5.3 §2-3；本章 §3 |
@@ -20,7 +20,7 @@ training P5 五个维度的结论与 serving 侧的变化对照如下（训练�
 
 **符号区分**（本书符号约定 §4.3）：training 5.1 通信计算里的 $b$ 是 micro-batch 序列数、 $s$ 是序列长、 $h$ 是 hidden 宽；复述到本维度一律译作 $B$ （batch 内 token 数，decode 时每序列 1 token，故 $B$ = 序列数）、 $s \to 1$ 、 $h \to d_{\mathrm{model}}$ 。training 4.1 式 (3) 的 $\alpha$ （每跳延迟）译作 $\tau_{\mathrm{hop}}$ 、 $\beta$ （每字节时间）译作 $1/\mathrm{BW}$ 。
 
-本维度的 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度，与其他维度同名字母的含义区分开。models 4.5 / training 5.4 的 $d$ （hidden 维）译作 $d_{\mathrm{model}}$ （本维度 $d$ 留给 DP 度，与 $d_{\mathrm{model}}$ 严格区分）；training 5.1 的 $a_{kv}$ （KV head 数）译作 $H_{kv}$ 。bytes 不占数学字母，一律写文字「字节」或 $\mathrm{bytes}$ ； $b$ 在本维度留给 block size（2.1），本章不用。
+本维度的 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度，与其他维度同名字母的含义区分开。models 4.5 / training 5.4 的 $d$ （hidden 维）译作 $d_{\mathrm{model}}$ （本维度 $d$ 留给 DP 度，与 $d_{\mathrm{model}}$ 严格区分）；training 5.1 的 $a_{kv}$ （KV head 数）译作 $H_{kv}$ 。字节一律写文字「字节」或 $\mathrm{bytes}$ ； $b$ 留给 block size，见 2.1。
 
 **本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 900 GB/s（H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
 
@@ -32,7 +32,7 @@ TP 延迟计算取 $t$ = 8、 $B$ = 60；DP attention 与 PP 例题取 $B$ = 64�
 
 training 5.1 §6 的每层 4 次 all-reduce，到 serving 剩几次？答案是 2 次——不是 1 次，也不是 4 次。这一节把次数、消息量、每步时间三项从头推到数（本书推导约定 §6.3），再落到 TPOT 占比与 NVLink 域边界。
 
-5.3 §3 已在 vLLM 引擎层面给出「次数减半 + 延迟项主导」两条结构结论与代码位置；本节把留给 8.1 的完整计算（度数选择、TPOT 占比、域边界）补齐，推导自包含。
+5.3 §3 已在 vLLM 引擎层面给出「次数减半 + 延迟项主导」两条结构结论与代码位置；本节补齐完整计算（度数选择、TPOT 占比、域边界），推导自包含。
 
 先复述 training 5.1 的 f/g 共轭（不重推）：f = 前向恒等 / 反向 all-reduce，g = 前向 all-reduce / 反向恒等。一层 transformer 的 attention 块与 MLP 块各贴一对 f/g：前向通信在两处 g（attention 的 out 投影、MLP 的 down 投影，都是行切），反向通信在两处 f。训练前向反向都跑，每层 4 次；消息量 $2bsh$ bytes（training 5.1 式 (9)，其 $b$ = micro-batch 序列数）。
 
@@ -93,7 +93,7 @@ TPOT 占比与关键路径。1.30 ms 对生产 decode 操作点是什么份额�
 
 NVLink 域内边界。把带宽换成跨节点数值（training 5.1 §6 的 IB 每卡 50 GB/s）：带宽项 $= 1.75 \times 614400 / (5 \times 10^{10}) = 21.5$ μs，已超延迟项 15 μs，每步下界 2.92 ms——且跨节点跳的固定延迟高于 NVLink 跳（RDMA 往返与协议开销，硬件测量归 gpu 7.2 / 9.1），实际更差。
 
-decode 小消息在域内靠延迟项撑住，跨域后带宽项与延迟项双涨。**TP 留在 scale-up domain 内、 $t$ 不超过域内卡数**（1.3 §3：H100/H200 典型 8 卡 HGX，GB200 NVL72 为 72 卡单域），是这笔除法的结果，不是经验习惯。
+decode 小消息在域内靠延迟项撑住，跨域后带宽项与延迟项双涨。**TP 留在 scale-up domain 内、 $t$ 不超过域内卡数**（1.3 §3：H100/H200 典型 8 卡 HGX，GB200 NVL72 为 72 卡单域），是这条带宽/延迟除法算出来的结果，不是经验习惯。
 
 DeepInfer 不用 TP 的官方理由（doc L69 逐字，官方披露，2026-11-23 核实）：「Tensor parallelism (TP) has high communication overhead. We do not use it when the model fits in memory and the latency SLA can be met without it.」拆成两条：
 
@@ -170,7 +170,7 @@ MoE 的 expert 切到 $e$ 张卡后，token 按路由流动——serving 侧的 
 
 - training 5.4 §1-2——dispatch/combine 两次 all-to-all，无归约语义（combine 的加权求和在接收后本地），每 token 每层 $2k d_{\mathrm{model}}$ 元素上界（bf16 合 $4k d_{\mathrm{model}}$ bytes，models 4.5 §7 原式 $2kd$ 的 $d$ = hidden，译作 $d_{\mathrm{model}}$）。
 - 3.3 §6 式 (6)——serving 字节计算 $`\mathrm{bytes}_{\mathrm{dispatch}} = Bk\thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}`$ （FP8 dispatch 每元素 1 字节，scale 另计），decode 逐 peer KB 级 → 延迟主导 → low-latency kernel 存在的定量依据。
-- 7.4 §2——Wide-EP（大 $e$ 的 EP 部署，decode EP64–128 量级，定义见 1.2 §6 / 7.4 §1）每卡权重流量 $\propto E/e$ 、每步 $\propto 1/e$ 至通信/同步主导（EP>32 递减，doc L293-297）。
+- 7.4 §2——Wide-EP（大 $e$ 的 EP 部署，decode EP64–128 量级，定义见 1.2 §6 / 7.4 §1）每卡权重流量 $\propto E/e$ ，每步通信量 $\propto 1/e$ ，随度数增大下降，直到通信/同步成为主导（EP>32 递减，doc L293-297）。
 
 每步暴露延迟。每 MoE 层 dispatch + combine 两次 all-to-all， $L_{\mathrm{moe}}$ 个 MoE 层每步共 $2L_{\mathrm{moe}}$ 次。每次 all-to-all 的时间同为「固定延迟 + 带宽项」结构，带宽项按**每 rank 共享出口链路**计算（一 rank 的全部发送字节过自己的 NIC / NVLink 端口；逐 peer 交换在交换 fabric 上并行，聚合时间不串行累加 $e-1$ 份）： $`\tau_{\mathrm{a2a}} + \frac{e-1}{e}\cdot \frac{(B/d)\thinspace k\thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}}{\mathrm{BW}}`$ （每 rank 发送 $(B/d)k\thinspace d_{\mathrm{model}}$ 个元素、其中 $(e-1)/e$ 发往他卡； $\tau_{\mathrm{a2a}}$ 为 all-to-all 固定延迟，教学值与 $\tau_{\mathrm{lat}}$ 同量级 10–20 μs，launch + 组同步开销，实测归 gpu 8.1 / 10.3）。
 

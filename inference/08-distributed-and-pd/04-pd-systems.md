@@ -1,6 +1,6 @@
 # 8.4 PD 分离系统实现对照（PD Disaggregation Systems: A Comparative Walkthrough）
 
-> 同样叫「PD 分离」，vLLM 的 connector、SGLang 的 bootstrap、Dynamo 的 router、TRT-LLM 的 transceiver、DeepInfer 的存储中转、MemServe 的 memory pool——它们到底差在哪？本章按六轴（KV 传输路径 / 调度编排 / 弹性 / 开源完整度 / 硬件支持 / 适用规模）对照六个系统，本章重点是对照表与选型论断；各系统实现要点只复述结论 + 指引（6.3 / 7.4 已展开的内容不重复） | 前置：8.2（PD 原理：goodput / xPyD 配比 / 传输 vs 重算阈值）、8.3（KV 传输语义与带宽计算）、6.3（SGLang disaggregation 实现）、7.1 / 7.4（DeepInfer 架构与部署）、5.3 / 5.4（vLLM connector）；training P5 只复述 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）、Dynamo（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照 + 官方实现，c41b6dfc）、TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）、NIXL / Mooncake（教学参照 / [A]）；代码锚点 2026-11-23 核实
+> 同样叫「PD 分离」，vLLM 的 connector、SGLang 的 bootstrap、Dynamo 的 router、TRT-LLM 的 transceiver、DeepInfer 的存储中转、MemServe 的 memory pool——它们到底差在哪？本章按六轴（KV 传输路径 / 调度编排 / 弹性 / 开源完整度 / 硬件支持 / 适用规模）对照六个系统，本章重点是对照表与选型论断；各系统实现要点只复述结论 + 指引（6.3 / 7.4 已展开的内容不重复） | 前置：8.2（PD 原理：goodput / xPyD 配比 / 传输 vs 重算阈值）、8.3（KV 传输语义与带宽计算）、6.3（SGLang disaggregation 实现）、7.1 / 7.4（DeepInfer 架构与部署）、5.3 / 5.4（vLLM connector）；训练侧并行计算只复述 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）、Dynamo（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照 + 官方实现，c41b6dfc）、TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）、NIXL / Mooncake（教学参照 / [A]）；代码锚点 2026-11-23 核实
 
 ## 1. 对照框架：原理一层，实现一层
 
@@ -17,7 +17,7 @@
 | 硬件支持 | 哪些 GPU / 互联 / 传输 backend？ | 决定部署栈约束 |
 | 适用规模 | 单节点 / 集群内 / 跨 DC？ | 决定拓扑与可靠性预算 |
 
-**与其他章节的分工**：6.3（SGLang 实现）/ 7.4（DeepInfer VE-P-D）/ 5.3 / 5.4（vLLM connector）已完整展开模块代码，本章重访只复述结论、给指引；对照表与选型论断是本章的重点。9.2 的其他引擎对照只给选型定位，细节以本章为准。
+**模块实现指引**：SGLang 实现见 6.3，DeepInfer VE-P-D 见 7.4，vLLM connector 见 5.3 / 5.4；本章给对照表与选型论断。9.2 的其他引擎对照只给选型定位，细节以本章为准。
 
 ## 2. vLLM：connector 抽象与角色分件
 
@@ -37,7 +37,7 @@ SGLang 的 PD 为什么不是插件？因为 sender/receiver 在同一个 schedu
 
 接口基线（2026-11-23 tarball）：`disaggregation/base/conn.py` 四抽象 + 一组状态——`KVArgs` L62（注册描述符：ptr/len/item_len/layer/dtype/layout + TP 切片 + PP 层范围）/ `KVPoll` L142（Failed/Bootstrapping/WaitingForInput/Transferring/Success 五态）/ `BaseKVManager` L150 / `BaseKVSender` L191（send L209 / poll L240）/ `BaseKVReceiver` L266（send_metadata L299）/ `BaseKVBootstrapServer` L339；公共实现 `common/conn.py`，backend mooncake（`MooncakeKVManager` L364）/ nixl（`NixlKVManager` L531）同构。
 
-bootstrap 时序复述（6.3 §4 图，不重绘）：decode 注册 → bootstrap server 按 room 撮合端点 → prefill `send_kvcache` RDMA 直写 → decode poll 到 Success → PREBUILT forward。关键语义：**bootstrap 是纯控制面**（只撮合端点，KV 数据不经它）；地址协商 pull 式（decode 经 `send_metadata` 指定槽位）、数据面 push 式（prefill RDMA WRITE）；chunk 流水把暴露压到末 chunk + aux（6.3 命题 2：总字节 $\kappa L (T - T_{\mathrm{hit}})$ 与 chunk 数无关）。
+bootstrap 时序复述（见 6.3 §4 图）：decode 注册 → bootstrap server 按 room 撮合端点 → prefill `send_kvcache` RDMA 直写 → decode poll 到 Success → PREBUILT forward。关键语义：**bootstrap 是纯控制面**（只撮合端点，KV 数据不经它）；地址协商 pull 式（decode 经 `send_metadata` 指定槽位）、数据面 push 式（prefill RDMA WRITE）；chunk 流水把暴露压到末 chunk + aux（6.3 命题 2：总字节 $\kappa L (T - T_{\mathrm{hit}})$ 与 chunk 数无关）。
 
 Dynamo 视角的时序描述（disagg-serving.md L58）：SGLang 用 `bootstrap_info`（host, port, room_id），prefill 可作 background task、**decode 侧立即开始（预分配 + poll）而 KV 传输并行**。注意区分：「decode 立即开始」指控制面准入与预分配立即启动，生成仍须 KV 到齐才进 DECODE（PREBUILT 不跑 forward，6.3 §4）——与 vLLM「decode 等 prefill 完」的差异在控制面时序，不在数据面正确性。
 
@@ -100,7 +100,7 @@ planner（components/src/dynamo/planner/README.md + planner-design.md）是 SLA-
 
 ## 5. TensorRT-LLM：Python transceiver V2 + NIXL（当前形态）
 
-TRT-LLM 的 disagg 是 C++ executor + MPI/UCX 吗？**不是**——这是本章最大的漂移坑。当前 main 默认 = **Python transceiver（`KvCacheTransceiverV2`）+ backend: NIXL + KV cache manager V2**（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，docs/source/features/disagg-serving.md，2026-11-23 contents API 核实）。
+TRT-LLM 的 disagg 是 C++ executor + MPI/UCX 吗？**不是**——这是本章最大的版本漂移陷阱。当前 main 默认 = **Python transceiver（`KvCacheTransceiverV2`）+ backend: NIXL + KV cache manager V2**（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，docs/source/features/disagg-serving.md，2026-11-23 contents API 核实）。
 
 > **坑**：按 legacy 文档写 TRT-LLM disagg 形态。触发条件：读 legacy/advanced/disaggregated-service.md 或 blog05 的「MPI/UCX/NIXL 多 backend + C++ executor/transceiver」；现象：把已弃用路线当当前默认。事实（disagg-serving.md L169 逐字）：「The C++ cache transceiver (`transceiver_runtime: CPP`, or `null`) is deprecated as of TensorRT-LLM 1.4 (2026-11) and will be removed after the 3-month migration period. Use the Python transceiver, the default, with `backend: NIXL` and KV cache manager V2 on both the context and the generation worker.」规避：当前形态写 Python V2 + NIXL + KV manager V2；C++ 路线历史化（cpp cache_transmission/ 下的 mpi / ucx / nixl / mooncake utils 仍在树，但非默认）。
 
@@ -157,7 +157,7 @@ context caching + disagg 首次结合（§5）：四步——distributed API 复
 | --- | --- | --- | --- |
 | 集群内 P/D 低延迟交接 + 通用生态 | vLLM connector 或 SGLang 内置 | 直传适用 egress/ingress 计算；SGLang 若已用 radix/结构化程序栈则内置协议省一层 | §2/§3、8.3 §6 |
 | 多引擎混合 fleet + KV 复用 + SLA 弹性 | Dynamo 编排层 | 不替换引擎；成本模型非无条件亲和（命题 1）；runtime xPyD + planner | §4、命题 1/2 |
-| NVIDIA 编译路线 + 生产 disagg 性能 | TRT-LLM（Python V2 + NIXL） | 1.4–2.5× 官方披露；勿按 legacy C++ 文档（漂移坑） | §5 |
+| NVIDIA 编译路线 + 生产 disagg 性能 | TRT-LLM（Python V2 + NIXL） | 1.4–2.5× 官方披露；勿按 legacy C++ 文档（版本漂移的坑） | §5 |
 | DeepSeek 专用 + 跨集群前缀共享 + 存储计算解耦 | DeepInfer 存储为中心 | 任何机命中任何前缀；代价：编排层不在 release、多一跳 + 独立存储硬件 | §6、7.1 命题 1 |
 | 跨 DC P/D | 压缩 KV + 400 Gbps/8 GPU 预算 | V4.1 FP4 60.4 ms 达标余量 3.31×；可靠性代价（光纤易断、相邻 DC） | 8.3 §6.3、§6 |
 | 弹性内存池 / context caching 机制研究 | MemServe 论文 | 无 repo 不可直接部署；JCT 42%/29% 是论文原型数字 | §7 |
@@ -176,7 +176,7 @@ context caching + disagg 首次结合（§5）：四步——distributed API 复
 | DeepInfer = 存储为中心 VE/P/D，引擎侧在 release、编排侧仅 doc | README L38-42；Entrypoint CHECK hash-chain；3FS→shm→GDR 三段 | §6、7.1 命题 1 |
 | MemServe = MemPool 三 API + transfer 三步 + global prompt tree；无 repo [B] | 5.6K+1.6K SLOC；JCT 42%/29%；指定 dst addr 跳 allocation → layer-by-layer | §7 |
 | 传输路径三型：直传（egress/ingress 计算）/ 存储中转（offload 计算）/ pool 统一传输 | 8.3 式 (6)(7) vs 2.4 式 (3)；编排三型：内置/插件/外部 | §8、8.3 |
-| 其他引擎对照的入口在 9.2：只给选型定位，实现细节以本章为准 | §1 内容分工 | §1、§5 |
+| 其他引擎对照的入口在 9.2：只给选型定位，实现细节以本章为准 | §1 模块实现指引 | §1、§5 |
 
 ## 练习
 
@@ -186,7 +186,7 @@ context caching + disagg 首次结合（§5）：四步——distributed API 复
 
 3.（代码 · [30]）TRT-LLM disagg 配置核对（docs/source/features/disagg-serving.md，2026-11-23 contents API）：(a) 当前默认 transceiver / backend / KV manager 各是什么；(b) backend unset 时 worker 行为；(c) bounce buffer 默认启用条件，判断 2048 descriptor × 8 KiB 是否启用；(d) C++ transceiver 弃用版本与迁移期。校验：(a) Python KvCacheTransceiverV2 / NIXL / KV manager V2；(b) 启动但不起 transceiver、拒 disagg 请求（L162）；(c) ≥1024 ∧ 平均 ≤16 KiB → 启用（L182）；(d) 1.4（2026-11）、3 个月（L169）；先预测 (c) 再对条件。
 
-4.（论证 · [30]）六轴选型（§8 表）：给三个场景各选系统并给论断依据——(a) 多引擎混合 fleet、要 KV 复用 + SLA 弹性；(b) DeepSeek 专用、跨集群前缀共享、团队能自建编排；(c) NVIDIA 栈、要生产 disagg 性能、文档读到 C++ MPI/UCX 路线。校验：(a) Dynamo（命题 1 + runtime xPyD + planner）；(b) DeepInfer（存储为中心 + release 边界代价）；(c) TRT-LLM 但须按当前 Python V2 + NIXL 形态、C++ 路线已弃用（漂移坑）；每行回指 §8 表与对应节。
+4.（论证 · [30]）六轴选型（§8 表）：给三个场景各选系统并给论断依据——(a) 多引擎混合 fleet、要 KV 复用 + SLA 弹性；(b) DeepSeek 专用、跨集群前缀共享、团队能自建编排；(c) NVIDIA 栈、要生产 disagg 性能、文档读到 C++ MPI/UCX 路线。校验：(a) Dynamo（命题 1 + runtime xPyD + planner）；(b) DeepInfer（存储为中心 + release 边界代价）；(c) TRT-LLM 但须按当前 Python V2 + NIXL 形态、C++ 路线已弃用（版本漂移的坑）；每行回指 §8 表与对应节。
 
 ## 参考
 

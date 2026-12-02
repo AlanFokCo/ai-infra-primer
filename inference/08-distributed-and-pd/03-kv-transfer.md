@@ -8,7 +8,7 @@
 
 **本章统一参数**：主设定 = Llama-3.1-8B GQA（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16，与 2.4 一致）， $\kappa$ = 4096 B/token/层、 $\kappa L$ = 131072 B/token = 128 KiB；硬件 H100 SXM（bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA, 官方 datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 989.5 = 494.75 TFLOPS（教学假设，接 2.4 §2）；prompt $T$ = 32768（与 6.3 传输设定一致）。
 
-传输设定：400 Gbps = 50 GB/s（单 NIC，按 $10^9$ 计）；跨 DC 每 8 GPU 共享 400 Gbps → 每 GPU 6.25 GB/s（DeepInfer doc L97 官方披露）。生产披露设定 = DeepInfer V4.1-Flash（ $L$ = 40、主 KV per-16 FP4 $\kappa$ = 288 B/token/层，[W] + doc，7.3 §4 格式计算复述），换设定的原因：跨 DC 生产数字只存在于该设定。MLA 对照设定 = DeepSeek-V3 系（FP8 KV $\kappa$ = 576 B/token/层、 $L$ = 61、 $N_{\mathrm{act}}$ = 37B，8.2 数值锚复述），仅用于 $\mathrm{BW}^{\ast}$ 对照表。
+传输设定：400 Gbps = 50 GB/s（单 NIC，按 $10^9$ 计）；跨 DC 每 8 GPU 共享 400 Gbps → 每 GPU 6.25 GB/s（DeepInfer doc L97 官方披露）。生产披露设定 = DeepInfer V4.1-Flash（ $L$ = 40、主 KV per-16 FP4 $\kappa$ = 288 B/token/层，[W] + doc，7.3 §4 格式计算复述），换设定的原因：跨 DC 生产数字只存在于该设定。MLA 对照设定 = DeepSeek-V3 系（FP8 KV $\kappa$ = 576 B/token/层、 $L$ = 61、 $N_{\mathrm{act}}$ = 37B，复述 8.2 的数值设定），仅用于 $\mathrm{BW}^{\ast}$ 对照表。
 
 所谓 P2D 传输（prefill-to-decode KV transfer），是指 prefill 实例算出的 KV cache 经网络送到 decode 实例、供其继续生成的数据面搬运。它有三个正交自由度：
 
@@ -32,7 +32,7 @@ decode                                                  ↑ 末层到齐 → DEC
              传输藏进计算，暴露的只有末层尾巴
 ```
 
-Splitwise 对这三种组合给了生产级裁定（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，§IV-C / §VI-A）：serialized 传输「starts only after the prompt phase has finished and the first token is generated」且须在下一个输出 token 前完成——直接顶高 max TBT 与端到端延迟；layer-wise 在每层末尾触发异步传输、prompt 计算继续下一层，附带两个收益：token 相更早启动、prompt 机 KV 内存更早释放。
+Splitwise 对这两种组合给了生产级裁定（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，§IV-C / §VI-A）：serialized 传输「starts only after the prompt phase has finished and the first token is generated」且须在下一个输出 token 前完成——直接顶高 max TBT 与端到端延迟；layer-wise 在每层末尾触发异步传输、prompt 计算继续下一层，附带两个收益：token 相更早启动、prompt 机 KV 内存更早释放。
 
 代价是逐层细粒度同步，小 prompt 上同步开销可能反增 TTFT——所以 Splitwise 按 prompt 大小切换：H100 上 < 512 token 用 serialized，更大用 layer-wise（token 数启动时已知）。实测数字：layer-wise 把第二 token 延迟开销从 serialized 的 64% 压到 16.5%（3.9× 改善），端到端开销从 3% 压到 0.8%；非重叠尾巴近似常数（A100 ~8 ms / H100 ~5 ms，200 vs 400 Gbps）。
 
@@ -143,7 +143,7 @@ while (A.getXferStatus(req) != NIXL_SUCCESS) { /* poll */ }
 
 > **坑**：把 GDR 当成 NIXL 的独立 backend。触发条件：按「UCX / GDR / RDMA」并列读旧文档；现象：在插件列表里找 GDR 找不到。事实：GDR（GPUDirect RDMA）是 UCX backend 下的 GPU 直写路径，不是独立插件；核心 backend 是 UCX + GDS（GPUDirect Storage，面向 NVMe）。规避：backend 看 src/plugins/ 目录，GDR 看 UCX 的 GPU 内存注册路径（§5）。
 
-引擎集成（2026-11-23 核实，复述 5.3 / 6.3）：vLLM `NixlPullConnector` L374（READ）/ `NixlPushConnector` L415（WRITE）；SGLang `disaggregation/nixl/conn.py` `NixlKVManager` L531。push/pull 双模即 `NIXL_WRITE` / `NIXL_READ` 的引擎侧封装（§7 映射表）。Python 绑定一句注：Python `_api.py` 已核（2026-11-23），本章以 C++ agent/descriptor 语义为主。
+引擎集成（2026-11-23 核实，复述 5.3 / 6.3）：vLLM `NixlPullConnector` L374（READ）/ `NixlPushConnector` L415（WRITE）；SGLang `disaggregation/nixl/conn.py` `NixlKVManager` L531。push/pull 双模即 `NIXL_WRITE` / `NIXL_READ` 的引擎侧封装（§7 映射表）。Python 绑定见 `_api.py`，本章以 C++ agent/descriptor 语义为主。
 
 ## 4. Mooncake transfer engine：Segment、BatchTransfer 与拓扑感知
 
@@ -195,7 +195,7 @@ $$
 
 endpoint 管理（index.md L75-88）：按需建连、endpoint pooling（cap 活跃连接数）、**SIEVE 驱逐**、`waiting_list_` 异步回收（~1 Hz `monitorWorker` heartbeat）。fault handling（L90-98）：NIC 暂不可用 → 自动选替代路径重提交；检测 RDMA context / CQ 问题暂避至恢复。
 
-> **说明**：版本漂移注（2026-11-23 HEAD）：transfer engine 新增 congestion API（`getTaskCongestionState`）/ Ascend Direct Transport / `disconnect_all_peers`；index.md 已扩至 678 行。核心 Segment / BatchTransfer / topology 语义不变，本章锚定核心接口，新增件只列一句。
+> **说明**：版本漂移注（2026-11-23 HEAD）：transfer engine 新增 congestion API（`getTaskCongestionState`）/ Ascend Direct Transport / `disconnect_all_peers`；index.md 已扩至 678 行。核心 Segment / BatchTransfer / topology 语义不变，本章锚定核心接口。
 
 NIXL × Mooncake 对照：NIXL 的 mooncake 插件把 Mooncake TE 接成一个 backend——上层引擎调 NIXL 统一接口，底层可走 UCX 也可走 Mooncake TE。选型不是「NIXL 还是 Mooncake」，而是「引擎接口层用谁、传输底座用谁」两层决策（8.4 对照表）。
 
@@ -289,10 +289,10 @@ DeepInfer 官方披露（doc L97 逐字）：
 | --- | --- | --- | --- | --- |
 | V4.1 per-16 FP4（生产） | 11520 | 377.5 MB | 60.4 ms | 达标，余量 3.31× |
 | V4.1 bf16（反事实） | 40960 | 1.342 GB | 214.7 ms | 超预算 |
-| V3 系 FP8（对照） | 35136 | 1.151 GB | 184.2 ms | 超预算（full） |
+| V3 系 FP8（对照） | 35136 | 1.151 GB | 184.2 ms | 达标（full） |
 | 8B GQA bf16（本章参数） | 131072 | 4.295 GB | 687.2 ms | 超预算（full） |
 
-压缩把跨 DC 传输从「超预算」翻成「达标且余量 3.3×」——这就是 doc「compresses substantially → technically feasible」的数字依据。再对 $\mathrm{BW}^{\ast}$ ：V3 系 MLA FP8 的 $\mathrm{BW}^{\ast} = \kappa L F_{\mathrm{eff}} / (2 N_{\mathrm{act}}) = 35136 \times (1979 \times 10^{12} \times 0.4) / (2 \times 37 \times 10^9) = 0.376$ GB/s ≈ 3 Gbps（8.2 数值锚复述，H100 FP8）；跨 DC 每 GPU 6.25 GB/s = 50 Gbps ≫ 3 Gbps（16.6×）→ 传输远优于重算，与 doc L97 自洽。V4.1 $\kappa L$ 更小（11520 vs 35136，3.05×）， $\mathrm{BW}^{\ast}$ 同向更低、余量更大。
+压缩把跨 DC 传输从「超预算」翻成「达标且余量 3.3×」——这就是 doc「compresses substantially → technically feasible」的数字依据。再对 $\mathrm{BW}^{\ast}$ ：V3 系 MLA FP8 的 $\mathrm{BW}^{\ast} = \kappa L F_{\mathrm{eff}} / (2 N_{\mathrm{act}}) = 35136 \times (1979 \times 10^{12} \times 0.4) / (2 \times 37 \times 10^9) = 0.376$ GB/s ≈ 3 Gbps（复述 8.2 的数值设定，H100 FP8）；跨 DC 每 GPU 6.25 GB/s = 50 Gbps ≫ 3 Gbps（16.6×）→ 传输远优于重算，与 doc L97 自洽。V4.1 $\kappa L$ 更小（11520 vs 35136，3.05×）， $\mathrm{BW}^{\ast}$ 同向更低、余量更大。
 
 > **坑**：把「跨 DC 可行」读成「跨 DC 无代价」。触发条件：只引带宽计算忽略 doc 同句的可靠性括注；现象：以为压缩解决了全部问题。事实：doc 明说可靠性代价——DC 间光纤易被施工挖断，所以 DeepSeek 部署在**不同但相邻**的 DC（缩短光纤路径、降低单点故障概率），且 layer-wise 重叠 + 压缩共同压低暴露时间。规避：带宽计算与可靠性代价并列，跨 DC 选型须同时评估（8.5 容错）。
 
@@ -310,7 +310,7 @@ DC-A（prefill）                相邻 DC 间光纤                DC-B（decod
 
 vLLM（复述 5.3 §9 / 5.4）：`distributed/kv_transfer/kv_connector/v1/base.py` `KVConnectorBase_V1` L182 + `KVConnectorRole` L140（scheduler / worker 角色分件）；connector 族：nixl/（`NixlPullConnector` L374 = READ / `NixlPushConnector` L415 = WRITE）、mooncake/（`MooncakeConnector` L798）、mooncake_store/、lmcache_connector.py、hf3fs/、multi_connector.py（`MultiConnector` L142，组合多后端）、hisparse/、offloading_connector.py。实例编排经 `kv_role` + `kv_transfer_config`。Dynamo 视角：vLLM 用 `kv_transfer_params`（block IDs + remote worker 连接信息），prefill 同步、decode 等 prefill 完（8.4 §4）。
 
-SGLang（复述 6.3 §4-6）：`disaggregation/base/conn.py` 四抽象——`KVArgs` L62（注册描述符）/ `KVPoll` L142（五态状态机）/ `BaseKVManager` L150 / `BaseKVSender` L191（send L209 / poll L240）/ `BaseKVReceiver` L266 / `BaseKVBootstrapServer` L339；backend mooncake / nixl 同构。bootstrap 时序复述：decode 注册 → bootstrap 撮合 room → prefill `send_kvcache` RDMA → decode poll → PREBUILT forward（6.3 §4 图，不重绘）。
+SGLang（复述 6.3 §4-6）：`disaggregation/base/conn.py` 四抽象——`KVArgs` L62（注册描述符）/ `KVPoll` L142（五态状态机）/ `BaseKVManager` L150 / `BaseKVSender` L191（send L209 / poll L240）/ `BaseKVReceiver` L266 / `BaseKVBootstrapServer` L339；backend mooncake / nixl 同构。bootstrap 时序复述：decode 注册 → bootstrap 撮合 room → prefill `send_kvcache` RDMA → decode poll → PREBUILT forward（见 6.3 §4 图）。
 
 传输语义 ↔ 接口映射表（本章整理）：
 
