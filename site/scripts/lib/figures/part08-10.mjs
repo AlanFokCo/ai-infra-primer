@@ -89,9 +89,11 @@ function vlmAccessPoints() {
       p.push(`<text ${MONO_S} x='${x0 + 12}' y='154' fill='var(--ink-faint)'>K/V 注入</text>`);
       p.push(`<text ${MONO_S} x='${x0 + 12}' y='168' fill='var(--ink-faint)'>α=0 ⇒ 恒等</text>`);
     } else {
-      const path = `M ${x0 + 92} 121 C ${x0 + 108} 121, ${x0 + 104} 200, ${lx + 30} 244`;
+      const path = `M ${x0 + 92} 121 C ${x0 + 102} 121, ${x0 + 102} 180, ${x0 + 102} 244 L ${lx + 30} 244`;
       p.push(`<path d='${path}' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
       p.push(flowE(path, 2.4, 0.3));
+      p.push(`<line x1='${lx + 44}' y1='246' x2='${lx + 44}' y2='236' stroke='#a9a498' stroke-width='1.2'/>`);
+      p.push(`<path d='M ${lx + 44} 233 l -3 5 l 6 0 Z' fill='#a9a498'/>`);
     }
     p.push(`<text ${CJK_S} x='${x0 + 12}' y='284' fill='var(--ink-soft)'>${q.note1}</text>`);
     p.push(`<text ${CJK_S} x='${x0 + 12}' y='301' fill='var(--ink-faint)'>${q.note2}</text>`);
