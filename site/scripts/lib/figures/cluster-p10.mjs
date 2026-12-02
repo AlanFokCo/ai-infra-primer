@@ -439,7 +439,7 @@ function serialBottleneck() {
 
   body.push(zone({ x: 36, y: 326, w: 316, h: 98, label: '三个数不矛盾（不同环 / 不同侧）' }));
   body.push(cap(52, 360, '7s = JobSet 创建侧下界（2048/290，3.4）', { size: 8.5 }));
-  body.push(cap(52, 378, '29.3s = 绑定环下界（2048/70，本章新算）', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 378, '29.3s = 绑定环下界（2048/70）', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(52, 396, 'R_replace=120s 教学值已含备机调度+容器启动', { size: 8.5 }));
   body.push(cap(52, 414, 'agent-sandbox sustained 70-85/s/pool 同受此 qps 限（9.2）', { size: 8 }));
   body.push(zone({ x: 368, y: 326, w: 316, h: 98, label: '命题 1 证明路线' }));
@@ -634,7 +634,7 @@ function trainCluster() {
   body.push(`<rect class="sig-bar" style="--i:0" x="36" y="270" width="461" height="18" rx="3" fill="url(#${UID}-ink)"/>`);
   body.push(`<rect class="sig-bar" style="--i:0.2" x="497" y="270" width="29" height="18" rx="3" fill="url(#${UID}-seal)"/>`);
   body.push(`<rect class="sig-bar" style="--i:0.35" x="526" y="270" width="29" height="18" rx="3" fill="url(#${UID}-warm)"/>`);
-  body.push(cap(36, 304, 'train 128（2×64 gang）；条宽 ∝ GPU 数（3.2 px/GPU）', { size: 8.5 }));
+  body.push(cap(36, 304, 'train 128（2×64 gang）；条宽 ∝ GPU 数（3.6 px/GPU）', { size: 8.5 }));
   body.push(cap(562, 284, 'spare 8 / headroom 8', { size: 8 }));
 
   body.push(zone({ x: 36, y: 318, w: 316, h: 88, label: '部署路径延迟（另一组预算）' }));
@@ -642,7 +642,7 @@ function trainCluster() {
   body.push(cap(52, 370, '+ 镜像拉取 + checkpoint 加载（秒–分钟级）', { size: 8.5 }));
   body.push(cap(52, 388, '故障恢复 R≈295s 决定 spare/headroom（8.2）', { size: 8.5 }));
   body.push(cap(52, 402, '不是请求路径，不进 TTFT（§6）', { size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(zone({ x: 368, y: 318, w: 316, h: 88, label: '选型判断句 + 坑' }));
+  body.push(zone({ x: 368, y: 318, w: 316, h: 88, label: '选型要点 + 坑' }));
   body.push(cap(384, 352, '四件套各管一段，不是把四个调度器叠起来', { size: 8.5 }));
   body.push(cap(384, 370, 'Kueue 配额 vs Volcano 放置 = 2.2/2.1 两层', { size: 8.5 }));
   body.push(cap(384, 388, 'kube-scheduler 逐 Pod → 64-GPU gang 部分分配互等死锁', { size: 8 }));
@@ -872,9 +872,9 @@ function verifyChecklist() {
     items.forEach((t, i) => body.push(cap(x + 16, 100 + i * 18, t, { size: 8 })));
   });
 
-  body.push(zone({ x: 36, y: 222, w: 648, h: 64, label: '三套共同项 + 验证纪律' }));
-  body.push(cap(52, 254, '控制面成本占比 <2%（§5 表重算）；凡前面已给数字只代入不重推，重算用 8.3/4.4 精确值（舍入注见 8.3 §3）', { size: 8.5 }));
-  body.push(cap(52, 272, '教学配置标「教学用，非生产配置」，结构核对对照已核 CRD schema（3.1/4.1/5.1）；真实部署须 kubectl dry-run + 监控核对', { size: 8.5 }));
+  body.push(zone({ x: 36, y: 222, w: 648, h: 64, label: '三套共同项' }));
+  body.push(cap(52, 254, '控制面成本占比 <2%（§5 表重算）；前面已给数字直接代入，重算用 8.3/4.4 精确值（舍入注见 8.3 §3）', { size: 8.5 }));
+  body.push(cap(52, 272, '教学配置均已标「教学用，非生产配置」，结构核对对照已核 CRD schema（3.1/4.1/5.1）；真实部署须 kubectl dry-run + 监控核对', { size: 8.5 }));
   body.push(cap(36, 308, '教学配置的验证方式 = Python 重算数值 + yaml 结构核对（不要求真实集群部署）', { size: 9 }));
   return scene(720, 324, body, { label: '验证清单三套架构各一张可重算清单：训练 T 分池守恒 128 加 8 加 8 等于 144 式 1、gang 量子化 8 上取整 n 除 8 减 n、checkpoint 存储 W 小于等于 τ 3.3、goodput G 大于等于 0.95 杠杆 8.2；RL R 两层 gang Kueue 加 PG 4.1、沙箱并发 n_sbx 远小于 256 闸 4.4、weight sync 带宽下界 4.3；serving S 撞穿概率 0.41% 2.97% 8.3、SLO 闭合 Σ 等于 500ms 式 2 3、break-even 0.8446 8.3；三套共同控制面成本占比小于 2% §5 表重算，前面已给数字只代入不重推用 8.3 4.4 精确值，教学配置标教学用非生产配置结构核对已核 CRD schema，真实部署 kubectl dry-run 加监控核对；教学验证 Python 重算加 yaml 核对' }).svg();
 }
@@ -923,7 +923,7 @@ function layerBoundary() {
   body.push(cap(36, 414, '选型最常见的错误：把「K8S vs Ray」当一个决策 —— 它是两个独立决策：先定载体（团队技能与规模），再定运行时（workload）', { size: 9 }));
   body.push(cap(36, 430, 'HPC/MPI 团队选 Slurm 迁移成本低，云原生团队选 K8S；Python-native RL 选 Ray，传统分布式训练选 torchrun/MPI（两层不互相绑定）', { size: 9 }));
   body.push(cap(36, 446, 'Ray 逻辑资源边界反例：两个 actor 各报 0.5 GPU 却都打满整卡互相干扰（7.2）—— 分数 GPU num_gpus_per_actor=0.25 只能是逻辑计数（4.2）', { size: 9 }));
-  body.push(cap(36, 462, 'Slurm「gang」专指 timeslice 超卖，heterogeneous 作业被排除在外；写选型表时「gang」一词必须带平台限定（§1 坑注）', { size: 9 }));
+  body.push(cap(36, 462, 'Slurm「gang」专指 timeslice 超卖，heterogeneous 作业被排除在外；选型表中的「gang」需带平台限定（§1 坑注）', { size: 9 }));
   return scene(720, 472, body, { label: '三平台层边界 K8S Ray Slurm 不在同一层：workload 层训练 torchrun RL verl driver serving vLLM；分布式运行时层可选 Ray task actor PG Python-native 逻辑资源或 torchrun MPI 不经 Ray，逻辑资源不限制物理用量官方逐字 num_cpus 1 只是准入计数隔离靠载体；资源容器编排层载体三选一 K8S Volcano Kueue Pod CRD gang quota、Slurm job TRES fairshare 承诺减已用、云 API 裸金属 Ray autoscaler；两层正交可组合 KubeRay Ray on K8S srun pyxis Ray on Slurm OpenRLHF SkyPilot Ray on 云 API verl，K8S 可跑 torchrun 不经 Ray；Slurm gang 是 timeslice 超卖交替 suspend 不等于 K8S all-or-nothing 同启，fairshare 承诺减已用 usage-based 不等于 DRF 主导份额 max-min；选型两个独立决策先定载体团队技能规模再定运行时 workload；Ray 逻辑资源反例两 actor 各报 0.5 打满整卡干扰，分数 GPU 0.25 只能逻辑计数' }).svg();
 }
 
@@ -1018,7 +1018,7 @@ function evolutionTrends() {
 
   body.push(sealBox(36, 368, 648, 26));
   body.push(cap(48, 385, '坑：把 beta/alpha 特性当 GA 押注 —— DRA GA 但抢占缺失致批作业无法让路；MultiKueue 默认开 ≠ GA（beta v0.9）；InferencePoolImport alpha', { size: 9.5, color: 'var(--seal-deep)' }));
-  body.push(cap(36, 410, '押注前逐条对官方 feature-gate 表：分清「API GA」与「特性 GA」；版本状态是选型的硬锚（10.2 平台版本 pin tag 同纪律）', { size: 9 }));
+  body.push(cap(36, 410, '押注前逐条对官方 feature-gate 表：分清「API GA」与「特性 GA」；版本状态是选型的硬锚（10.2 平台版本同样 pin tag）', { size: 9 }));
   return scene(720, 424, body, { label: '四条演进线官方版本锚分清 API GA 与特性 GA：①DRA 替代 device plugin GA 1.34 v1.35 起 gate 固定为开四 kinds 结构化分配 DRAExtendedResource GA 1.37 桥接 nvidia.com/gpu，押注新集群评估 DRA 轨，等 DRA 抢占缺失 DynamicMIG MPS 仍 alpha 双轨互斥批抢占依赖重暂留 device-plugin；②Gateway API 标准化 InferencePool v1 GA since v1.0.0 迁移 API conformance 到 Gateway API repo EPP scoring 到 llm-d-router，押注路由 API 标准，等 EPP 实现可换 lwepp 仅 round-robin 参考；③sandbox 标准化 agent-sandbox v1.0.12 API v1beta1 四 CRD first-class orchestrator 非隔离 RuntimeClass 委托，押注生命周期接口，等 Auto Suspend Resume Planned PSS 无统一 sandboxed profile；④原生 gang 上游化 Workload PodGroup beta v1.37 gate 默认关 CompositePodGroup alpha，押注 gang 进原生，等配额 DRF MultiKueue 批调度器护城河；坑 beta alpha 当 GA 押注 DRA 抢占缺失 MultiKueue beta v0.9 InferencePoolImport alpha，逐条对 feature-gate 表' }).svg();
 }
 

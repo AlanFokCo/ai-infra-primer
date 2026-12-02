@@ -12,11 +12,11 @@
 2. **联动案例**——故障 / 弹性 / RL 三条跨组件闭环各走哪些接口（§4）；
 3. **闭环时延与故障传播**——联动闭环要多久（3.4 的 R 六环加上跨组件传播）、组件依赖图里故障怎么传、控制面凭什么最终一致（§5-6）。
 
-**本章设定**：平台版本 K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0 / NPD v1.37.0 / KEDA v2.21.1 / verl v0.9.1（与前九 Part 各章一致）。fleet 数值照 3.4 的教学设定： $n_{\mathrm{GPU}} = 16384$、 $n_{\mathrm{node}} = 2048$（每节点 8 卡）、 $\mathrm{MTBF} \approx 10^{4}$ s、 $R = 295$ s（教学六环）。控制面吞吐取官方披露：kube-scheduler 默认 `--kube-api-qps=50` → 绑定约 70 pods/s（agent-sandbox docs 同一测量条件披露）、JobSet 故障恢复调度吞吐 290 pods/s @ 15k 节点（[JobSet, repo](../references.md)）。凡实测数字一律引官方披露；教学构造值（跨组件传播 hop 的 watch lag / reconcile 周期）逐处标注。
+**本章设定**：平台版本 K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0 / NPD v1.37.0 / KEDA v2.21.1 / verl v0.9.1（与前九 Part 各章一致）。fleet 数值照 3.4 的教学设定： $n_{\mathrm{GPU}} = 16384$、 $n_{\mathrm{node}} = 2048$（每节点 8 卡）、 $\mathrm{MTBF} \approx 10^{4}$ s、 $R = 295$ s（教学六环）。控制面吞吐取官方披露：kube-scheduler 默认 `--kube-api-qps=50` → 绑定约 70 pods/s（agent-sandbox docs 同一测量条件披露）、JobSet 故障恢复调度吞吐 290 pods/s @ 15k 节点（[JobSet, repo](../references.md)）。本章实测数字均引官方披露；跨组件传播 hop 的 watch lag / reconcile 周期为教学构造值，表中已注明。
 
-**符号区分**（本书符号约定 §4.3）： $R$ = 恢复总成本、 $R_{\mathrm{detect}} \ldots R_{\mathrm{rebuild}}$ = 六个恢复环（3.4 式 (2) 已推导，这里直接用）； $\mathrm{MTBF}$ = 平均故障间隔、 $T^{\ast}$ = 最优存档间隔（training 7.4 已讲）； $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet 的 GPU / 节点数（全书 $n$ 表示 rank 数，fleet 规模一律带下标，不写裸 $n$）； $u_{\mathrm{GPU}}$ = GPU 利用率（带下标，不写裸 $u$）； $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐不同）； $p_{\mathrm{fail}} / \lambda_{\mathrm{fail}}$ = 作业故障率 / 故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）； $\lambda$ = 到达率、 $\rho$ = 排队利用率（inference 1.3/9.1 已讲，这里是排队语义，M/M/1 不重推）；容量写 $C_{\mathrm{cap}}$、配额写 $q_{\mathrm{quota}}$，都带下标，不写裸 $C$ 与裸 $q$。
+**符号区分**（本书符号约定 §4.3）： $R$ = 恢复总成本、 $R_{\mathrm{detect}} \ldots R_{\mathrm{rebuild}}$ = 六个恢复环（3.4 式 (2) 已推导，这里直接用）； $\mathrm{MTBF}$ = 平均故障间隔、 $T^{\ast}$ = 最优存档间隔（training 7.4 已讲）； $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet 的 GPU / 节点数（全书 $n$ 表示 rank 数，fleet 规模加下标，与裸 $n$ 区分）； $u_{\mathrm{GPU}}$ = GPU 利用率（加下标，与裸 $u$ 区分）； $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐不同）； $p_{\mathrm{fail}} / \lambda_{\mathrm{fail}}$ = 作业故障率 / 故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）； $\lambda$ = 到达率、 $\rho$ = 排队利用率（inference 1.3/9.1 已讲，这里是排队语义，M/M/1 不重推）；容量写 $C_{\mathrm{cap}}$、配额写 $q_{\mathrm{quota}}$，加下标，与裸 $C$、裸 $q$ 区分。
 
-本章另用几个局部符号： $n_{\mathrm{comp}}$ = 控制面组件数； $N$ 在本书专归参数量，本章不作数学符号用——「HPA 1↔N」里的 N 只是 K8S 副本区间的记法； $r_i$ = 第 $i$ 个控制面组件的处理率； $T_{\mathrm{loop}}$ = 联动闭环总时延； $T_{\mathrm{wire}}$ = 跨组件传播附加时延； $L$ = watch lag； $p_{\mathrm{rec}}$ = reconcile 周期； $a$ = 单 hop 动作时间。
+本章另用几个局部符号： $n_{\mathrm{comp}}$ = 控制面组件数；本书 $N$ 表示参数量，「HPA 1↔N」里的 N 是 K8S 副本区间的记法，不是数学符号； $r_i$ = 第 $i$ 个控制面组件的处理率； $T_{\mathrm{loop}}$ = 联动闭环总时延； $T_{\mathrm{wire}}$ = 跨组件传播附加时延； $L$ = watch lag； $p_{\mathrm{rec}}$ = reconcile 周期； $a$ = 单 hop 动作时间。
 
 前九 Part 的组件接口与公式前面都已讲过，本章只接线、不重新推导：device plugin allocatable（1.1）、gang all-or-nothing（2.1）、Kueue 配额准入（2.2）、JobSet failurePolicy（3.1）、rendezvous membership change（3.2）、checkpoint 加载（3.3）、R 六环（3.4 式 (2)）、KubeRay 四 CRD（4.1）、weight sync 编排（4.3）、RL 数据管线 min 吞吐（4.4 §6）、KServe 双轨 CRD（5.1）、KEDA 0↔1 / HPA 1↔N（5.2）、GIE EPP ext_proc（6.1）、混部 reclaim（7.1）、DCGM 观测流水线（8.1）、fleet goodput 聚合（8.2）、warm pool（9.2）、RL 沙箱吞吐（9.3）。本章要算的是接线全景、接口数据流闭环、三条跨组件联动案例，以及闭环时延的串联瓶颈、跨组件传播、依赖图故障传播与控制面最终一致收敛。
 
@@ -57,7 +57,7 @@
 
 ## 3. 五段接口接成一个闭环
 
-闭环各段走什么接口？把 §2 的纵向链拆成五段，逐段钉住接口形态（机制各章已讲，这里不重推）：
+闭环各段走什么接口？把 §2 的纵向链拆成五段，逐段钉住接口形态（来源章见表）：
 
 | 段 | 上游→下游 | 接口形态 | 载荷 | 来源章 |
 | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@
 
 ## 4. 三条闭环：故障、弹性、RL
 
-三条闭环各走哪些组件？故障、弹性、RL——分别接着用 3.4、5.2 + 3.2、4.4 + 9.3 + 4.3 的结论，本章只把它们接成跨组件时序，不重推各章机制。
+三条闭环各走哪些组件？故障、弹性、RL——分别接着用 3.4、5.2 + 3.2、4.4 + 9.3 + 4.3 的结论，本章只把它们接成跨组件时序。
 
 ### 4.1 故障闭环：从坏卡信号到作业重启
 
@@ -252,4 +252,4 @@ watch lag 不是零：agent-sandbox 的 watch-lag 公式（9.2 已讲）effectiv
 - [PyTorch, elastic](../references.md)：PyTorch elastic / torchrun 官方 docs（key: pytorch-elastic-docs，[C] 官方规格披露·一手权威）——membership change 全 worker 停止 / 新 WorkerGroup / 新 RANK/WORLD_SIZE、rendezvous 五性质（§4.2）
 - [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo，教学参照）——AgentLoop wake/sleep 触发权重同步、RewardManager、TransferQueue 数据面（§4.3）
 - [agent-sandbox, docs](../references.md)：K8S Agent Sandbox docs（key: agent-sandbox-docs，[C] 官方规格披露·一手权威，9.2 已讲）——sustained ~70–85/s/pool（kube-scheduler qps 50 上限）、watch-lag 公式 refill≈min(rate,batchSize)/L、每 Sandbox ~10 KB（§5-6）
-- 纯文字指引（不挂链接，前九 Part 接口前面已讲）：1.1（device plugin allocatable / Allocate gRPC / CDI）、1.4（GPU Operator / DCGM exporter）、2.1（gang all-or-nothing）、2.2（Kueue 配额准入）、3.1（JobSet failurePolicy）、3.2（rendezvous membership change）、3.3（checkpoint 加载）、3.4 式 (2)(3)（R 六环 / R 主导）、4.1（KubeRay 四 CRD）、4.3（weight sync 编排）、4.4 §6（RL 数据管线 min 吞吐 / 背压）、5.1（KServe 双轨 CRD）、5.2（KEDA 0↔1 / HPA 1↔N / stabilizationWindow）、6.1（GIE EPP ext_proc / header 一致）、7.1（混部 reclaim）、8.1（DCGM 观测流水线）、8.2（fleet goodput 聚合）、9.2（warm pool / watch-lag）、9.3 式 (1) / 命题 1（RL 沙箱吞吐 / 瓶颈判据）；training 7.4（MTBF / T*）；inference 1.3/9.1（排队语义 ρ/λ）；gpu 11.3（XID 硬件诊断）；10.2（端到端集群构建）、10.3（选型与演进）
+- 纯文字指引（无独立链接的交叉引用，前九 Part 接口前面已讲）：1.1（device plugin allocatable / Allocate gRPC / CDI）、1.4（GPU Operator / DCGM exporter）、2.1（gang all-or-nothing）、2.2（Kueue 配额准入）、3.1（JobSet failurePolicy）、3.2（rendezvous membership change）、3.3（checkpoint 加载）、3.4 式 (2)(3)（R 六环 / R 主导）、4.1（KubeRay 四 CRD）、4.3（weight sync 编排）、4.4 §6（RL 数据管线 min 吞吐 / 背压）、5.1（KServe 双轨 CRD）、5.2（KEDA 0↔1 / HPA 1↔N / stabilizationWindow）、6.1（GIE EPP ext_proc / header 一致）、7.1（混部 reclaim）、8.1（DCGM 观测流水线）、8.2（fleet goodput 聚合）、9.2（warm pool / watch-lag）、9.3 式 (1) / 命题 1（RL 沙箱吞吐 / 瓶颈判据）；training 7.4（MTBF / T*）；inference 1.3/9.1（排队语义 ρ/λ）；gpu 11.3（XID 硬件诊断）；10.2（端到端集群构建）、10.3（选型与演进）

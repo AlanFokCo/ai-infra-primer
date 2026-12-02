@@ -6,7 +6,7 @@
 
 K8S 和 Ray 不是竞争关系。K8S 管「容器放在哪台机器」，Ray 管「Python 函数怎么分布到多台机器」——一个管资源载体，一个管计算运行时。把两者摆成二选一，就像问「该用 Kubernetes 还是该用 Python」。本节把层边界划清，后面的选型计算才有意义。
 
-**层边界判断句**：所谓资源编排层（载体），是指决定「Pod/进程/作业落到哪台机器、拿多少资源」的系统——K8S、Slurm、云 API/裸金属属此层。所谓分布式运行时层，是指决定「一个计算如何拆成 task/actor 分布执行」的系统——Ray、torchrun、MPI 属此层。**两层正交，可组合**：KubeRay = Ray on K8S，srun+pyxis = Ray on Slurm（OpenRLHF 官方多节点路径），SkyPilot = Ray on 云 API（verl 路径）。
+所谓资源编排层（载体），是指决定「Pod/进程/作业落到哪台机器、拿多少资源」的系统——K8S、Slurm、云 API/裸金属属此层。所谓分布式运行时层，是指决定「一个计算如何拆成 task/actor 分布执行」的系统——Ray、torchrun、MPI 属此层。**两层正交，可组合**：KubeRay = Ray on K8S，srun+pyxis = Ray on Slurm（OpenRLHF 官方多节点路径），SkyPilot = Ray on 云 API（verl 路径）。
 
 ```text
                   workload 层
@@ -43,9 +43,9 @@ K8S 和 Ray 不是竞争关系。K8S 管「容器放在哪台机器」，Ray 管
 
 **Slurm fairshare 与 DRF 不同算法**：Slurm multifactor 的 fairshare 因子逐字是「the difference between the portion of the computing resource that has been promised and the amount of resources that has been consumed」（承诺份额 − 已用份额，usage-based），按 association 历史用量调优先级；DRF 是主导份额 max-min（2.4 已讲）。**同叫「公平」，算法不同**——Slurm 惩罚历史多用者，DRF 均衡当前主导份额。Slurm 优先级评估序：可抢占作业 → 高级预留 → partition PriorityTier → 作业优先级 → 提交时间 → job ID（multifactor 页逐字）。
 
-> **坑**：把 Slurm 的「gang scheduling」当成 K8S 的 all-or-nothing gang。触发条件：跨平台迁移时照搬 gang 语义；现象：Slurm gang 实为 **timeslice 超卖**——两个作业分到同一资源、交替 suspend 让一方独占一个 SchedulerTimeslice（官方 docs 逐字），与 K8S「凑齐整组才同启」完全不同。规避：Slurm 作业默认等资源全部分配才启动（批语义，这才是 all-or-nothing），其「gang」特性专指 timeslice 超卖； heterogeneous 作业还被排除在 gang 外。写选型表时「gang」一词必须带平台限定。
+> **坑**：把 Slurm 的「gang scheduling」当成 K8S 的 all-or-nothing gang。触发条件：跨平台迁移时照搬 gang 语义；现象：Slurm gang 实为 **timeslice 超卖**——两个作业分到同一资源、交替 suspend 让一方独占一个 SchedulerTimeslice（官方 docs 逐字），与 K8S「凑齐整组才同启」完全不同。规避：Slurm 作业默认等资源全部分配才启动（批语义，这才是 all-or-nothing），其「gang」特性专指 timeslice 超卖； heterogeneous 作业还被排除在 gang 外。选型表中的「gang」需带平台限定。
 
-**符号区分**（本书符号约定 §4.3）： $n_{\mathrm{GPU}}$ = fleet GPU 总数（全书 $n$ 表示 rank 数）； $\lambda$ = 沙箱 claim 到达率（req/s，本章局部）； $\alpha$ = 每消息延迟（ $\alpha\text{-}\beta$ 通信模型，gpu 8.1 已讲，**非 inference 接受率**）； $M_1$ = 单卡等效故障间隔（GPU·s，8.2 已讲）。本章局部： $f_i$ = worker 集群 $i$ 空闲 GPU、 $k$ = gang 作业 GPU 需求、 $U(k)$ = 跨集群可用容量（式 (1)）。配额写 $q_{\mathrm{quota}}$（不写裸 $q$）、GPU 利用率 $u_{\mathrm{GPU}}$（不写裸 $u$）、集群容量 $C_{\mathrm{cap}}$（不写裸 $C$）。
+**符号区分**（本书符号约定 §4.3）： $n_{\mathrm{GPU}}$ = fleet GPU 总数（全书 $n$ 表示 rank 数）； $\lambda$ = 沙箱 claim 到达率（req/s，本章局部）； $\alpha$ = 每消息延迟（ $\alpha\text{-}\beta$ 通信模型，gpu 8.1 已讲，**非 inference 接受率**）； $M_1$ = 单卡等效故障间隔（GPU·s，8.2 已讲）。本章局部： $f_i$ = worker 集群 $i$ 空闲 GPU、 $k$ = gang 作业 GPU 需求、 $U(k)$ = 跨集群可用容量（式 (1)）。配额写 $q_{\mathrm{quota}}$（加下标，与裸 $q$ 区分）、GPU 利用率 $u_{\mathrm{GPU}}$（与裸 $u$ 区分）、集群容量 $C_{\mathrm{cap}}$（与裸 $C$ 区分）。
 
 ## 2. 多集群联邦：整作业派发与 gang 碎片
 
@@ -83,7 +83,7 @@ $$
 
 **读数**：gang 越大，联邦碎片损失越重—— $k=32$ 时 B/C 的 32 GPU 完全用不上。**这与 8.3 统计复用是两种相反的力**：统计复用（8.3 命题 1，方差合并 $\sigma_{\mathrm{tot}}=\sqrt{\sum\sigma_i^2}$）让独立需求错峰、聚合省容量；gang 不可分性却让大作业无法利用分散的空闲。联邦的净收益 = 统计复用红利 − gang 碎片损失，须按作业 gang 尺寸分布估，不能只算前者。
 
-**跨 DC 边界**（机制接着用前面结论，不引入新数值）：gang 作业的集合通信走 $\alpha\text{-}\beta$ 模型（gpu 8.1/training 4.1 已讲），跨 DC 使每消息延迟 $\alpha$ 从同 DC 的亚毫秒跳到数十毫秒量级（教学量级），ring all-reduce 时间随之膨胀——所以 **gang 作业须单 DC 放置**，MultiKueue 整作业派发天然满足。serving 跨集群路由走 GIE `InferencePoolImport`（**alpha since v1.1.0**，实验组），但跨 DC RTT 进 TTFT 的 $t_{\mathrm{gw}}$ 预算（10.2 命题 2），故只适合 failover/overflow，不适合延迟敏感主路径。RL weight sync 跨 DC 带宽骤降撞穿 staleness 预算（10.2 §3 的提醒在这里兑现）——weight_update 服务也须单 DC。
+**跨 DC 边界**：gang 作业的集合通信走 $\alpha\text{-}\beta$ 模型（gpu 8.1/training 4.1 已讲），跨 DC 使每消息延迟 $\alpha$ 从同 DC 的亚毫秒跳到数十毫秒量级（教学量级），ring all-reduce 时间随之膨胀——所以 **gang 作业须单 DC 放置**，MultiKueue 整作业派发天然满足。serving 跨集群路由走 GIE `InferencePoolImport`（**alpha since v1.1.0**，实验组），但跨 DC RTT 进 TTFT 的 $t_{\mathrm{gw}}$ 预算（10.2 命题 2），故只适合 failover/overflow，不适合延迟敏感主路径。RL weight sync 跨 DC 带宽骤降撞穿 staleness 预算（10.2 §3 提到的跨 DC 带宽问题在这里同样出现）——weight_update 服务也须单 DC。
 
 > **提点**：联邦不是「把资源池变大」，而是「把作业派到合适的池」。MultiKueue 的价值在跨集群配额借用与故障切换，不在把一个大 gang 摊到多个集群——后者物理上做不到（集合通信跨 DC 不可行）。
 
@@ -103,7 +103,7 @@ $$
 
 ## 4. 选型两步：硬需求先筛，再加权打分
 
-选型不是拍脑袋，是两步决策：先用 workload 硬需求做 0-1 筛（不满足直接出局），再对幸存者用四轴加权打分。本节给可执行的决策表。**权重与打分为教学设定**（显式标注），锚点来自前文机制。
+选型不是拍脑袋，是两步决策：先用 workload 硬需求做 0-1 筛（不满足直接出局），再对幸存者用四轴加权打分。本节给可执行的决策表。**权重与打分为教学设定**，锚点来自前文机制。
 
 **第一步：硬需求 0-1 筛**。以 agent sandbox workload 为例（不可信代码、claim 率 100/s、boot 预算 ≤200 ms）：
 
@@ -173,4 +173,4 @@ $$
 - [Kubernetes SIGs, agent-sandbox-docs](../references.md)：K8S Agent Sandbox 官方 docs（key: agent-sandbox-docs），[C]，v1.0.12，2026-11-29 核实——warm p50 92 ms、sustained 70–85/s/pool、分片经验律、roadmap Auto Suspend/Resume Planned（§3/§4）
 - [Kubernetes, k8s-pod-security](../references.md)：K8S Pod Security Standards / Admission / seccomp docs（key: k8s-pod-security），[C]，2026-11-29 核实——PSS FAQ「无 API 标准定义 sandboxed runtime、无单一推荐 profile」逐字（§3 趋势三）
 - [Kubernetes, k8s-native-gang](../references.md)：K8S 原生 gang/PodGroup docs（key: k8s-native-gang），[C]，beta v1.37，2026-11-29 核实——Workload/PodGroup beta 默认关、CompositePodGroup alpha（§3）
-- 纯文字指引（不挂链接）：cluster 10.2（三参考架构/SLO 分解/控制面成本）、1.3（DRA 结构化分配）、1.4（GPU Operator 双轨）、2.1（gang all-or-nothing）、2.4（DRF 主导份额）、3.2（弹性训练编排/Ray Train resize 决策周期）、4.1（KubeRay 两层 gang）、4.2（verl 放置/OpenRLHF 分数 GPU）、4.3（weight sync staleness）、5.2（弹性接线/KEDA）、6.1（GIE/EPP 收敛）、7.2（干扰隔离）、7.3（潮汐）、8.2（$`\mathrm{MTBF}_{\mathrm{fleet}}`$ 规模律）、8.3（统计复用命题 1）、9.1（隔离强度谱系/cgroup 减面不减内核）、9.2（warm pool/分片）；gpu 8.1（ $\alpha\text{-}\beta$ 通信模型）、training 4.1（ring all-reduce）；OpenRLHF/AReaL/verl 载体路径见 cluster/references.md 对应条目——本章只接着用 + 应用，不重推前面已推导的公式
+- 纯文字指引（无独立链接的交叉引用）：cluster 10.2（三参考架构/SLO 分解/控制面成本）、1.3（DRA 结构化分配）、1.4（GPU Operator 双轨）、2.1（gang all-or-nothing）、2.4（DRF 主导份额）、3.2（弹性训练编排/Ray Train resize 决策周期）、4.1（KubeRay 两层 gang）、4.2（verl 放置/OpenRLHF 分数 GPU）、4.3（weight sync staleness）、5.2（弹性接线/KEDA）、6.1（GIE/EPP 收敛）、7.2（干扰隔离）、7.3（潮汐）、8.2（$`\mathrm{MTBF}_{\mathrm{fleet}}`$ 规模律）、8.3（统计复用命题 1）、9.1（隔离强度谱系/cgroup 减面不减内核）、9.2（warm pool/分片）；gpu 8.1（ $\alpha\text{-}\beta$ 通信模型）、training 4.1（ring all-reduce）；OpenRLHF/AReaL/verl 载体路径见 cluster/references.md 对应条目

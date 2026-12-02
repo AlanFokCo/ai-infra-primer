@@ -6,7 +6,7 @@
 
 组件清单能背下来，不等于集群能跑起来。一个 144 卡的训练集群、一个 128 卡的 RL 集群、一个 192 卡的 serving 集群，各自要把调度器、operator、网关、观测栈装进同一个控制面，再让 GPU 数据面按 workload 分池。这一节先固定三套架构的几何与版本，后面所有计算都落在这组设定上。
 
-**本章设定**：三套参考架构均取 **HGX H100 8-GPU 节点**（gpu 11.1 的几何），K8S **v1.37**。节点几何与单位成本照 8.3 的设定，**本章不重推 TCO 五项与容量聚合**，只把结果应用到三套架构：
+**本章设定**：三套参考架构均取 **HGX H100 8-GPU 节点**（gpu 11.1 的几何），K8S **v1.37**。节点几何与单位成本照 8.3 的设定，本章把 TCO 五项与容量聚合的结果直接应用到三套架构：
 
 | 参考架构 | $n_{\mathrm{node}}$ | $n_{\mathrm{GPU}}$ | GPU 分池 | workload |
 | --- | --- | --- | --- | --- |
@@ -14,13 +14,13 @@
 | RL R | 16 | 128 | rollout 64 + train 48 + spare 16 | verl separate_async，RLVR 代码 reward |
 | serving S | 24 | 192 | online 176 + spare 16 | 照 8.3 的设定，两租户 PD 分离 |
 
-单位成本照 8.3： $c_{\mathrm{TCO}}=13564.5$ USD/年/GPU（式 (3) 五项分解）、 $u_{\mathrm{eff}}=1.5485$ USD/GPU-hour（式 (4)）。**CPU 节点年成本 $c_{\mathrm{cpu}}=4000$ USD/年为教学假设**（购置 12000 USD 折旧 4 年 + 电力运维分摊，非市场报价），用于控制面成本计算（§5）。凡实测数字一律引官方/论文并标明测量条件。
+单位成本照 8.3： $c_{\mathrm{TCO}}=13564.5$ USD/年/GPU（式 (3) 五项分解）、 $u_{\mathrm{eff}}=1.5485$ USD/GPU-hour（式 (4)）。**CPU 节点年成本 $c_{\mathrm{cpu}}=4000$ USD/年为教学假设**（购置 12000 USD 折旧 4 年 + 电力运维分摊，非市场报价），用于控制面成本计算（§5）。本章实测数字均引官方/论文并标明测量条件。
 
 平台版本（全部 2026-11-29 一手核实，引用 pin tag）：Volcano **v1.16.1** / Kueue **v0.20.8** / Kubeflow Trainer **v2.4.0**（v1.9.4 legacy）/ JobSet **v0.13.1** / KubeRay **v1.8.0** / Ray **2.60.1** / verl **v0.9.1** / KServe **v0.21.0** / llm-d **v1.0.0** / GIE **v1.6.2** / KEDA **v2.21.1** / NVSentinel **v1.33.0** / GPU Operator **v26.7.3** / agent-sandbox **v1.0.12**。
 
-符号区分（本书符号约定 §4.3；本章同时用到容量、成本、排队几种语义，逐个带下标区分）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（不写裸 $C$——inference 9.1 的 $C$ 是并发；**跨章重名提醒**：7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章义不同，跨章不可互代）； $u_{\mathrm{GPU}}$ = GPU 利用率（不写裸 $u$）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（8.3/inference 9.1 已讲）； $G$ = goodput 时间占比（8.2 已讲，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（配额不写裸 $q$）； $\rho$ = 排队利用率（inference 1.3 已讲）。
+符号区分（本书符号约定 §4.3；本章同时用到容量、成本、排队几种语义，逐个带下标区分）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（裸 $C$ 易混：inference 9.1 的 $C$ 指并发；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章集群总容量含义不同）； $u_{\mathrm{GPU}}$ = GPU 利用率（加下标，与裸 $u$ 区分）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（8.3/inference 9.1）； $G$ = goodput 时间占比（8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（配额加下标，与裸 $q$ 区分）； $\rho$ = 排队利用率（inference 1.3）。
 
-本章另用几个局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 的 $C$ 在这里译作这个记号，照 9.3 的写法）。
+本章另用几个局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 中同一量记作 $C$）。
 
 前九 Part 的接口前面都已讲过，本章只接着用、不重新推导：
 
@@ -36,7 +36,7 @@
 | 9.2/9.3 | warm pool、沙箱 reward 吞吐 | §3 sandbox 池 |
 | inference 9.1 | TTFT SLO 0.5 s、排队预算 $q=0.2$ s、USD/M | §6 SLO 分解 |
 
-本章要算的是三套架构的组件接线与部署清单、组件级资源预算（控制面/数据面分开算）、端到端 SLO 逐跳分解。TCO、容量聚合、checkpoint 带宽、weight sync、PD goodput 等前面已推导的公式一律代入，不重推。
+本章要算的是三套架构的组件接线与部署清单、组件级资源预算（控制面/数据面分开算）、端到端 SLO 逐跳分解。TCO、容量聚合、checkpoint 带宽、weight sync、PD goodput 等公式直接代入前面结果。
 
 ## 2. 训练集群：准入、编排、容错、观测四件套
 
@@ -61,7 +61,7 @@
         └── 每节点 DaemonSet（0.4 CPU/节点，§5）
 ```
 
-准入链（2.2/3.1 已讲）：Kueue 按 $q_{\mathrm{quota}}$ 准入整作业（Workload 粒度天然 gang 一致），Volcano 负责 Pod 级 gang 放置与拓扑（2.3）。Trainer v2 把 TrainJob 调谐成 JobSet + LWS，JobSet 的 failurePolicy 管重启预算（3.1 已讲）。checkpoint 走异步 staging（3.3 已讲：GPU→pinned host→并行文件系统， $\delta_0\ll\delta_1$），故障检测走 NVSentinel（DCGM poll→cordon→drain→GPUReset/reboot，3.4 已讲）。
+准入链（2.2/3.1 已讲）：Kueue 按 $q_{\mathrm{quota}}$ 准入整作业（Workload 粒度天然 gang 一致），Volcano 负责 Pod 级 gang 放置与拓扑（2.3）。Trainer v2 把 TrainJob 调谐成 JobSet + LWS，JobSet 的 failurePolicy 管重启预算。checkpoint 走异步 staging（3.3 已讲：GPU→pinned host→并行文件系统， $\delta_0\ll\delta_1$），故障检测走 NVSentinel（DCGM poll→cordon→drain→GPUReset/reboot，3.4 已讲）。
 
 **部署清单**（配置级，**教学用，非生产配置**；TrainJob schema 见 3.1 已核）：
 
@@ -92,7 +92,7 @@ spec:
     command: ["torchrun", "train.py"]
 ```
 
-**选型判断句**：所谓训练集群控制面，是指「Kueue 管准入、Volcano 管 gang 放置、Trainer/JobSet 管作业生命周期、NVSentinel 管故障」的四件套，而不是把四个调度器叠起来。正例：Kueue + Volcano 分工（配额 vs 放置）是 2.2/2.1 的两层。边界反例：若只用 kube-scheduler 逐 Pod 调度，64-GPU gang 会部分分配互等死锁（2.1 已讲），所以批调度器不可省。
+所谓训练集群控制面，是指「Kueue 管准入、Volcano 管 gang 放置、Trainer/JobSet 管作业生命周期、NVSentinel 管故障」的四件套，而不是把四个调度器叠起来。正例：Kueue + Volcano 分工（配额 vs 放置）是 2.2/2.1 的两层。边界反例：若只用 kube-scheduler 逐 Pod 调度，64-GPU gang 会部分分配互等死锁（2.1），所以批调度器不可省。
 
 **部署路径延迟是另一组预算**：TrainJob 提交到真正开训 = Kueue 准入 + Volcano gang 放置 + 镜像拉取 + checkpoint 加载，这是秒–分钟级的部署路径，不是请求路径。故障恢复延迟照 3.4 六环 $R\approx 295$ s（教学值），它决定 spare 与 headroom 预算（8.2 已讲），不进 TTFT。checkpoint 存储带宽见 3.3：405B@16384 卡 $T^{\ast}\approx 77.5$ s、73.2 GB/s；本架构 70B@64 卡规模小得多，存储远未撞瓶颈（练习 4 重算）。**两组预算分开管**：部署路径靠 spare/headroom 与快速加载兜底，请求路径靠 §6 的逐跳预算兜底。
 
@@ -117,11 +117,11 @@ RL 集群 R（16 GPU 节点 / 128 GPU + CPU 沙箱池）
         Kueue 准入整集群资源 → Ray PG 原子预留 bundle（4.1 两层 gang recap）
 ```
 
-两层 gang（4.1 已讲）：Kueue 准入整个 RayCluster 的资源，Ray placement group 再原子预留 bundle——两层都 all-or-nothing，缺一层就会部分分配。verl 放置（4.2 已讲）：`RayResourcePool` + `ray.util.placement_group`（STRICT_PACK 默认，每节点一 PG），rollout/train 分池走 separate_async（官方基准 sync 22.79 h → separate_async 14.10 h，4.2 已讲，不重推）。
+两层 gang（4.1 已讲）：Kueue 准入整个 RayCluster 的资源，Ray placement group 再原子预留 bundle——两层都 all-or-nothing，缺一层就会部分分配。verl 放置（4.2 已讲）：`RayResourcePool` + `ray.util.placement_group`（STRICT_PACK 默认，每节点一 PG），rollout/train 分池走 separate_async（官方基准 sync 22.79 h → separate_async 14.10 h）。
 
-**reward 选型**（4.4 的三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（4.4 已讲：规则/沙箱路径省 11 卡）。沙箱并发计算见 4.4 式 (5)： $n_{\mathrm{sbx}}=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$（4.4 的并发 $C$ 译 $n_{\mathrm{sbx}}$，照 9.3，避与容量 $C_{\mathrm{cap}}$ 混），教学设定 $n_{\mathrm{sbx}}=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3 已讲）；warm pool 预启动摊薄启动开销（9.2 已讲：warm p50 92 ms（kops 1.35.6）vs cold 42–50 s（GKE 1.36.2），跨环境量级示意）。
+**reward 选型**（4.4 的三路径）：RM GPU scoring / 规则 CPU / 沙箱 CPU。本参考架构取 **RLVR 代码 reward → 沙箱 CPU 池**，省掉 RM 的 GPU（规则/沙箱路径省 11 卡）。沙箱并发计算见 4.4 式 (5)： $n_{\mathrm{sbx}}=\lambda_{\mathrm{code}}\cdot t_{\mathrm{exec}}$（4.4 把这个并发量记作 $C$，这里写成 $n_{\mathrm{sbx}}$，免得与容量 $C_{\mathrm{cap}}$ 混淆），教学设定 $n_{\mathrm{sbx}}=6.1\ll 256$ 闸（max_concurrent），吞吐上界 = 闸/ $t_{\mathrm{exec}}$。**沙箱池用 CPU 节点而非 GPU**，因为 code execution 不吃 GPU（9.3）；warm pool 预启动摊薄启动开销（9.2：warm p50 92 ms（kops 1.35.6）vs cold 42–50 s（GKE 1.36.2），跨环境量级示意）。
 
-**weight sync wiring**（4.3 已讲）：train 池每步把新权重广播给 rollout 池，走 NCCL group（verl checkpoint_engine）。7B bf16 权重 $2N_a=14$ GB/步，节点间带宽 25 GB/s 下界 0.56 s（training 8.5 式 (2) 已讲，不重推）。separate_async 模式 weight sync 与 rollout 重叠，版本 staleness 预算见 4.3（verl V1 threshold 8）。**这决定 rollout/train 池须同 DC 放置**——跨 DC 带宽骤降使 sync 时间膨胀、撞穿 staleness 预算（10.3 多集群边界会接着讲）。
+**weight sync wiring**（4.3 已讲）：train 池每步把新权重广播给 rollout 池，走 NCCL group（verl checkpoint_engine）。7B bf16 权重 $2N_a=14$ GB/步，节点间带宽 25 GB/s 下界 0.56 s（training 8.5 式 (2)）。separate_async 模式 weight sync 与 rollout 重叠，版本 staleness 预算见 4.3（verl V1 threshold 8）。**这决定 rollout/train 池须同 DC 放置**——跨 DC 带宽骤降使 sync 时间膨胀、撞穿 staleness 预算（10.3 多集群边界会接着讲）。
 
 **部署清单**（配置级，**教学用，非生产配置**；RayJob schema 见 4.1 已核）：
 
@@ -162,7 +162,7 @@ spec:
 
 ## 4. serving 集群：标准 API，差异化路由与弹性
 
-serving 集群的组件最多，但骨架是「标准 API + 差异化 EPP/autoscaler」（6.1 已讲）。为什么 KServe、production-stack、llm-d 三套平台最后都落到同一个 InferencePool + EPP？因为 GIE 把路由 API 标准化了，平台差异收敛到 scoring 插件与 autoscaler（6.1 已讲）。
+serving 集群的组件最多，但骨架是「标准 API + 差异化 EPP/autoscaler」（6.1 已讲）。为什么 KServe、production-stack、llm-d 三套平台最后都落到同一个 InferencePool + EPP？因为 GIE 把路由 API 标准化了，平台差异收敛到 scoring 插件与 autoscaler。
 
 **wiring**（接口见 5.1/5.3/6.1/5.2）：
 
@@ -202,11 +202,11 @@ spec:
   scaling: {}           # KEDA/EPP autoscaling
 ```
 
-弹性接线（5.2 已讲）：EPP metrics（inflight/queue/saturation）→ Prometheus → KEDA Prometheus scaler → KEDA-owned HPA → Deployment/LWS。KEDA 默认 pollingInterval 30 s、cooldownPeriod 300 s（仅 scale-to-0），0↔1 归 activation、1↔N 归 HPA（5.2 已讲）。
+弹性接线（5.2 已讲）：EPP metrics（inflight/queue/saturation）→ Prometheus → KEDA Prometheus scaler → KEDA-owned HPA → Deployment/LWS。KEDA 默认 pollingInterval 30 s、cooldownPeriod 300 s（仅 scale-to-0），0↔1 归 activation、1↔N 归 HPA。
 
 ## 5. 资源与成本：分池守恒、控制面占比、利用率杠杆
 
-组件装好了，钱花在哪？这一节把三套架构的资源预算与成本算清。先给分池守恒命题，再算控制面开销，最后把 8.3 的 TCO 应用到每套架构。**TCO 五项分解与容量聚合见 8.3，不重推**。
+组件装好了，钱花在哪？这一节把三套架构的资源预算与成本算清。先给分池守恒命题，再算控制面开销，最后把 8.3 的 TCO 应用到每套架构。**TCO 五项分解与容量聚合见 8.3**。
 
 **路线**（三步）：先证 GPU 分池守恒（命题 1），确定每套架构的 GPU 预算；再算控制面 CPU/内存开销与成本占比；最后代入 $c_{\mathrm{TCO}}$ 得年成本。关键一步是**把控制面（CPU 侧）与数据面（GPU 侧）分开算**——控制面不吃 GPU，它的成本是 CPU 节点，占比很小。
 
@@ -243,7 +243,7 @@ $$
 
 **读数**：三套架构控制面成本占比都 **<2%**，RL 最高（1.36%）只因沙箱池用了 4 个 CPU 节点。**所以 TCO 的主杠杆是 GPU 利用率，不是控制面优化**——8.3 命题 4 的反比律：固定成本下 USD/M $\propto 1/u_{\mathrm{GPU}}$，利用率从 0.8 掉到 0.4 单位成本涨 2.0 倍（ $=0.8/0.4$；1.0→0.4 才是 2.5 倍），远超控制面那 1% 的优化空间。serving 架构的 break-even 利用率见 8.3 式 (10)：按 fleet 算 0.8446（含备机/headroom overhead 1.0909），只算 GPU 0.7742——自建须把利用率推到 84.5% 以上才比教学租金 2 USD/GPU-hour 划算。
 
-**容量验证**（8.3 命题 2 双约束，不重推）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$。serving 设定 $q_{\mathrm{quota},A}=100,q_{\mathrm{quota},B}=80$， $\sum q_{\mathrm{quota}}=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%（8.3 已讲）。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
+**容量验证**（8.3 命题 2 双约束）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$。serving 设定 $q_{\mathrm{quota},A}=100,q_{\mathrm{quota},B}=80$， $\sum q_{\mathrm{quota}}=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
 
 ## 6. 把 500 ms 的 TTFT 分给每个组件
 
@@ -304,7 +304,7 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 | serving S | break-even 利用率 0.8446 | 前面结论 | 8.3 式 (10) |
 | 三套 | 控制面成本占比 <2% | §5 表重算 | §5 |
 
-**验证纪律**：凡前面已给的数字（TCO、撞穿概率、break-even、沙箱并发）只代入不重推，重算时用 8.3/4.4 的精确值（舍入注见 8.3 §3）；凡教学配置（yaml/helm values）标「教学用，非生产配置」，结构核对对照已核 CRD schema（3.1/4.1/5.1）。
+前面已给的数字（TCO、撞穿概率、break-even、沙箱并发）直接代入即可，重算时用 8.3/4.4 的精确值（舍入注见 8.3 §3）；教学配置均已标「教学用，非生产配置」，结构核对对照已核 CRD schema（3.1/4.1/5.1）。
 
 ## 总结
 
@@ -324,7 +324,7 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 | prefill 涨到 300 ms → $q_{\mathrm{budget}}=144$ ms，反馈容量 sizing | §6 读数 | §6 |
 | 部署路径 vs 请求路径两组预算不可混（Kueue 等待不进 TTFT） | §6 坑注 | §6 |
 | EPP 每请求非逐 token，网关开销进 TTFT 不进 TPOT；ITL 50 ms 引擎侧保障 | §6 TPOT 段 | §6 |
-| RL reward 取 RLVR 沙箱 CPU 省 GPU；沙箱并发 $n_{\mathrm{sbx}}=6.1\ll 256$（见 4.4，译 $n_{\mathrm{sbx}}$） | §3 | §3 |
+| RL reward 取 RLVR 沙箱 CPU 省 GPU；沙箱并发 $n_{\mathrm{sbx}}=6.1\ll 256$（4.4 中记作 $C$） | §3 | §3 |
 
 ## 练习
 
@@ -334,7 +334,7 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 
 3.（推导 · [30]）SLO 排队预算残差（式 (2)(3)，命题 2）。(a) 证明命题 2（残差公式 + 可行充要条件 + 1:1 转移）；(b) 若 EPP 升级到 precise prefix index 使 $t_{\mathrm{epp}}$ 从 2 ms 涨到 10 ms，求新 $q_{\mathrm{budget}}$，并给出一个保持 500 ms 闭合的预算再分配；(c) 反例：若把 Kueue 准入等待 2 s 算进 TTFT 预算，式 (3) 给出什么，说明为何荒谬。校验：(a) $q_{\mathrm{budget}}\ge 0$ 充要、偏导 $-1$；(b) $q_{\mathrm{budget}}=500-(4+10+250+50)=186$ ms，再分配如 prefill 250→242 ms 保持闭合；(c) $q_{\mathrm{budget}}=500-2000-\Sigma_{\mathrm{fixed}}<0$，不可行——Kueue 等待在部署路径非请求路径（§6 坑注）。
 
-4.（计算 · [30]）训练集群容量验证（3.3/8.2/8.3 已讲，不重推）。70B dense（ $N=7\times 10^{10}$）、2 个 64-GPU gang 作业、异步 $\delta_0=0.3$ s、存储可持续 2 TB/s（3.3 Tectonic 测量条件）、 $M_1\approx 1.64\times 10^{8}$ GPU·s（8.2 已讲）。(a) 算 $B_{\mathrm{ckpt}}=14N$；(b) 用 $`\mathrm{MTBF}_{\mathrm{job}}=M_1/n_{\mathrm{GPU}}`$ 与 $T^{\ast}=\sqrt{2\delta_0\thinspace\mathrm{MTBF}}$（training 7.4 式 (4)）算单作业最优间隔；(c) 算单作业带宽需求与 2 作业并发争用窗口 $`W=\sum B/\mathrm{BW}_{\mathrm{store}}`$，判断 $W\le T^{\ast}$；(d) 若 $q_{\mathrm{quota}}$ 总和扩到 160（超过 train 池 128），用 8.3 命题 2 判断哪条约束绑定、超卖多少。校验：(a) $9.8\times 10^{11}$ B = 980 GB；(b) $\mathrm{MTBF}=2.5625\times 10^{6}$ s、 $T^{\ast}\approx 1240$ s；(c) 单作业 0.79 GB/s、 $W=0.98$ s $\ll 1240$ s 可持续；(d) 物理约束绑定（ $160>128$ ）、超卖 32 GPU。
+4.（计算 · [30]）训练集群容量验证（3.3/8.2/8.3）。70B dense（ $N=7\times 10^{10}$）、2 个 64-GPU gang 作业、异步 $\delta_0=0.3$ s、存储可持续 2 TB/s（3.3 Tectonic 测量条件）、 $M_1\approx 1.64\times 10^{8}$ GPU·s（8.2）。(a) 算 $B_{\mathrm{ckpt}}=14N$；(b) 用 $`\mathrm{MTBF}_{\mathrm{job}}=M_1/n_{\mathrm{GPU}}`$ 与 $T^{\ast}=\sqrt{2\delta_0\thinspace\mathrm{MTBF}}$（training 7.4 式 (4)）算单作业最优间隔；(c) 算单作业带宽需求与 2 作业并发争用窗口 $`W=\sum B/\mathrm{BW}_{\mathrm{store}}`$，判断 $W\le T^{\ast}$；(d) 若 $q_{\mathrm{quota}}$ 总和扩到 160（超过 train 池 128），用 8.3 命题 2 判断哪条约束绑定、超卖多少。校验：(a) $9.8\times 10^{11}$ B = 980 GB；(b) $\mathrm{MTBF}=2.5625\times 10^{6}$ s、 $T^{\ast}\approx 1240$ s；(c) 单作业 0.79 GB/s、 $W=0.98$ s $\ll 1240$ s 可持续；(d) 物理约束绑定（ $160>128$ ）、超卖 32 GPU。
 
 ## 参考
 
@@ -349,4 +349,4 @@ $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队�
 - [KEDA, keda-docs](../references.md)：KEDA 官方 docs（key: keda-docs），[C]，v2.21.1，2026-11-29 核实——ScaledObject pollingInterval/cooldownPeriod、0↔1 activation（§4，见 5.2）
 - [NVIDIA, nvsentinel-repo](../references.md)：NVIDIA/NVSentinel v1.33.0（key: nvsentinel-repo），教学参照，2026-11-29 核实——DCGM poll→cordon→drain→remediation、Helm 渐进开启（§2，见 3.4）
 - [Kubernetes SIGs, agent-sandbox-repo](../references.md)：kubernetes-sigs/agent-sandbox v1.0.12（key: agent-sandbox-repo），教学参照，2026-11-29 核实——SandboxWarmPool CRD、RuntimeClass 委托（§3，见 9.2）
-- 纯文字指引（不挂链接）：cluster 10.1（组件联动全景）、1.1（extended resources/CPU allocatable）、1.4（GPU Operator 双轨/依赖拓扑序）、2.1（gang 死锁）、2.2（cohort 守恒）、2.3（拓扑放置）、3.1（TrainJob→JobSet）、3.3（checkpoint 存储带宽/并发争用）、3.4（故障检测→恢复）、4.1（KubeRay 两层 gang）、4.2（verl 放置/separate_async）、4.3（weight sync 带宽）、4.4（reward 三路径/沙箱并发）、5.1（KServe 双轨）、5.2（autoscaling 接线/冷启动）、5.3（PD 四形态/RDMA）、6.1（InferencePool/EPP）、6.3（token 限流）、7.1（reclaim）、7.2（干扰隔离）、8.2（goodput 分解/备机）、8.3（TCO 五项/容量聚合/双约束/break-even/反比律）、9.1（隔离强度谱系）、9.2（warm pool）、9.3（RLVR 沙箱）；inference 9.1（TTFT SLO 0.5 s/排队预算 $q=0.2$ s/USD/M）、inference 1.3（ $W_q$ 排队）、training 7.4（ $T^{\ast}$ 式 (4)）、gpu 11.1（H100 节点几何）——本章只接着用 + 应用，不重推前面已推导的公式
+- 纯文字指引（无独立链接的交叉引用）：cluster 10.1（组件联动全景）、1.1（extended resources/CPU allocatable）、1.4（GPU Operator 双轨/依赖拓扑序）、2.1（gang 死锁）、2.2（cohort 守恒）、2.3（拓扑放置）、3.1（TrainJob→JobSet）、3.3（checkpoint 存储带宽/并发争用）、3.4（故障检测→恢复）、4.1（KubeRay 两层 gang）、4.2（verl 放置/separate_async）、4.3（weight sync 带宽）、4.4（reward 三路径/沙箱并发）、5.1（KServe 双轨）、5.2（autoscaling 接线/冷启动）、5.3（PD 四形态/RDMA）、6.1（InferencePool/EPP）、6.3（token 限流）、7.1（reclaim）、7.2（干扰隔离）、8.2（goodput 分解/备机）、8.3（TCO 五项/容量聚合/双约束/break-even/反比律）、9.1（隔离强度谱系）、9.2（warm pool）、9.3（RLVR 沙箱）；inference 9.1（TTFT SLO 0.5 s/排队预算 $q=0.2$ s/USD/M）、inference 1.3（ $W_q$ 排队）、training 7.4（ $T^{\ast}$ 式 (4)）、gpu 11.1（H100 节点几何）
