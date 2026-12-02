@@ -35,7 +35,7 @@ DeepInfer 是 DeepSeek 生产推理引擎的开源 release（README L3 逐字 "t
 
 README 明说三项不在 release，但 PE/CE 角色（§3）、StateBlock 落盘（7.2）、EPLB（7.4）的引擎侧代码又确实在 repo 里——边界到底画在哪？README L38-42 逐字列三项（"Required for a complete inference service (not included in this release)"）：其一，A KV cache system；其二，VE/Prefill/Decode disaggregation，括注逐字 "most required engine functionality is already implemented"；其三，Load balancing across data-parallel replicas for both prefill and decode。
 
-> **坑**：把 release 边界的耦合原因归到 README。触发条件：引「与内部 infra 耦合所以未开源」时标 README 出处；现象：README 只列三项清单，原因与架构指针在 doc L21——逐字 "tightly coupled to our internal infrastructure, so that code is not yet fully open-sourced"，官方知乎架构长文 URL 也在 doc L21（正文 403 bot 拦截未读；doc 自述 "This Q&A builds on that blog post"，以 doc 为一手即足）。规避：清单归 README L38-42，原因 + 知乎指针归 doc L21，两处不混。
+> **坑**：把 release 边界的耦合原因归到 README。触发条件：引「与内部 infra 耦合所以未开源」时标 README 出处；现象：README 只列三项清单，原因与架构指针在 doc L21——逐字 "tightly coupled to our internal infrastructure, so that code is not yet fully open-sourced"，官方知乎架构长文 URL 也在 doc L21（知乎原文未公开读取；doc 自述 "This Q&A builds on that blog post"，以 doc 为一手即足）。规避：清单归 README L38-42，原因 + 知乎指针归 doc L21，两处不混。
 
 缩写先行：VE = vision encoder（视觉编码器）；EPLB = expert parallelism load balancer（专家并行负载均衡器，7.4 详展）；PE / CE = prefill / completion engine（§3 精确定义）；StateBlock 是引擎侧 SWA 状态落盘结构（7.2 详展）。
 
@@ -152,11 +152,11 @@ DeepInfer/
 
 **IPC 与分布式**：distributed/shm_broadcast.py 的 ShmRingBuffer（L33）/ MessageQueue（L162）做 executor ↔ worker 共享内存广播——与 vLLM 的 `distributed/device_communicators/shm_broadcast.py` 同名组件同 lineage（5.1 §5），每步高频小消息走共享内存环不走网络。parallel_utils/ 的 ParallelProcessGroup（L51）/ init_parallel_groups（L196）管 EP/DP/CP 进程组，CPManager（cp.py L9）对应 README L12 的 balanced CP（CP 取舍的官方 rationale 归 8.1）。
 
-**双平台**：platform.py 的 PlatformEnum（L14）/ Platform 抽象（L19）/ PlatformGPU（L55）/ PlatformNPU（L86）/ get_platform（L223，读 `DEEPINFER_ACCELERATOR`）把硬件差异收敛到 pin_host_memory、get_distributed_options 等接口；npu_ops/ 是 Ascend 算子补丁（deep_select.py topk L21，缺 native 实现时 _torch_topk fallback L7；vit_attn.py / patch_imports.py）；tilelang_ops/ 分 cuda/ 与 asc/ 双目录。一句注：DeepGEMM-Ascend / DeepEP-Ascend 另立 repo（同 API），FlashMLA / TileKernels / DeepSelect 的 Ascend 支持在主 repo 内（7.3 分列）。
+**双平台**：platform.py 的 PlatformEnum（L14）/ Platform 抽象（L19）/ PlatformGPU（L55）/ PlatformNPU（L86）/ get_platform（L223，读 `DEEPINFER_ACCELERATOR`）把硬件差异收敛到 pin_host_memory、get_distributed_options 等接口；npu_ops/ 是 Ascend 算子补丁（deep_select.py topk L21，缺 native 实现时 _torch_topk fallback L7；vit_attn.py / patch_imports.py）；tilelang_ops/ 分 cuda/ 与 asc/ 双目录。另注：DeepGEMM-Ascend / DeepEP-Ascend 另立 repo（同 API），FlashMLA / TileKernels / DeepSelect 的 Ascend 支持在主 repo 内（7.3 分列）。
 
 **结构化输出**：structure_output/ 的 XGrammarCompiler（compiler.py L14）编译 grammar，mask.py 的 allocate_vocab_mask（L10）/ XGrammarUtils（L23）产 token mask，SOMatcherBuilder（so_matcher_builder.py build L58）支持 replay_tokens 恢复 matcher 状态——抢占恢复后 grammar 状态不丢。SO 的生产形态（专用机异步编译、请求入引擎前取编译结果）是 doc L344-348 披露，归 9.4；引擎侧 SO 在 release。
 
-范围外一句注（2026-11-23 核实，不展开）：deep_cluster/（硬件拓扑绑定）与 vendor/（六个 kernel submodule）为大纲外新增目录。**benchmark 方法学**：examples/benchmark.py（588 行）默认参数 --decode_num_requests 64 / --context_length 32768 / --prefill_batch_size 32768，_trace.py 的 dump_trace 产 kernel usage trace（doc L281 一手，7.3 详展）；sweep/run_sweep.sh 复现 README L83 的 Pareto 图（4 SM100 prefill / 64 decode，各单 scale-up domain）。MFU 的算法值得单独说清：FlopsEstimator（csrc/engine/flops_estimator.hpp L28）按 FP8 等效 FLOPs 计（flops_coef FP4=1 / FP8=2 / BF16=4 / TF32=8），注释逐字排除 draft / padding / replicas——MFU 度量的是 target 模型吞吐，DFlash 加速用的额外计算不计入（L22-27）。读 DeepInfer 的 MFU 数字时先对齐这个算法，否则会与含 draft 的算法混比。
+deep_cluster/（硬件拓扑绑定）与 vendor/（六个 kernel submodule）是 repo 新增目录，本章不展开（2026-11-23 核实）。**benchmark 方法学**：examples/benchmark.py（588 行）默认参数 --decode_num_requests 64 / --context_length 32768 / --prefill_batch_size 32768，_trace.py 的 dump_trace 产 kernel usage trace（doc L281 一手，7.3 详展）；sweep/run_sweep.sh 复现 README L83 的 Pareto 图（4 SM100 prefill / 64 decode，各单 scale-up domain）。MFU 的算法值得单独说清：FlopsEstimator（csrc/engine/flops_estimator.hpp L28）按 FP8 等效 FLOPs 计（flops_coef FP4=1 / FP8=2 / BF16=4 / TF32=8），注释逐字排除 draft / padding / replicas——MFU 度量的是 target 模型吞吐，DFlash 加速用的额外计算不计入（L22-27）。读 DeepInfer 的 MFU 数字时先对齐这个算法，否则会与含 draft 的算法混比。
 
 ## 4. step() 循环：C++ 调度器、步型投票与 ZOS
 
@@ -224,9 +224,9 @@ $$
 K_{\mathrm{keep}} \ge W_{\mathrm{swa}} + \delta = 128 + 6 = 134 \qquad (1)
 $$
 
-**符号**： $K_{\mathrm{keep}}$ = DEEPINFER_YOCO_PREFILL_KEEP_TOKENS（保留末尾 query token 数）； $W_{\mathrm{swa}}$ = sliding_window（config [W] = 128）； $\delta$ = DEEPINFER_MAX_BACKTRACKING_TOKENS = max(v, nextn + 1)，nextn = USE_NEXTN_DECODE = 5 时为 6（environ.py L139；最大回溯深度，与 7.2 同符号）。约束双重 enforce：csrc prepare_tensor_input_v4.cpp L355-357 与 worker/model_runner.py L108-112。代入 README L25 默认值： $K_{\mathrm{keep}}$ = 140 ≥ 134，余量 6 token——140 是配置保留后缀，覆盖 134 有余量，与 doc 的 134 不矛盾（ring +6 与回溯 6 的两义、replay 机制本体归 7.2）。若把 nextn 调到 7，则 $\delta$ = 8、下界 136，140 仍合法。YOCO 是模型侧架构名（[Sun et al., 2024](../references.md)，arXiv:2405.05254，[A]），env 族用其名；形式化归 models 维度（V4.1 部分后续补充），7.2 只走读引擎侧 replay。
+**符号**： $K_{\mathrm{keep}}$ = DEEPINFER_YOCO_PREFILL_KEEP_TOKENS（保留末尾 query token 数）； $W_{\mathrm{swa}}$ = sliding_window（config [W] = 128）； $\delta$ = DEEPINFER_MAX_BACKTRACKING_TOKENS = max(v, nextn + 1)，nextn = USE_NEXTN_DECODE = 5 时为 6（environ.py L139；最大回溯深度，与 7.2 同符号）。约束双重 enforce：csrc prepare_tensor_input_v4.cpp L355-357 与 worker/model_runner.py L108-112。代入 README L25 默认值： $K_{\mathrm{keep}}$ = 140 ≥ 134，余量 6 token——140 是配置保留后缀，覆盖 134 有余量，与 doc 的 134 不矛盾（ring 的 +6 与回溯 6 同值不同义，区分与 replay 机制本体见 7.2）。若把 nextn 调到 7，则 $\delta$ = 8、下界 136，140 仍合法。YOCO 是模型侧架构名（[Sun et al., 2024](../references.md)，arXiv:2405.05254，[A]），env 族用其名；形式化归 models 维度，7.2 只走读引擎侧 replay。
 
-**V4.1-Flash serving 相关 config**（[W]，hf-mirror 2026-11-23 第四次重取全字段一致）。一句话概括：V4.1-Flash 是 40 层 backbone + 3 层 nextn 的混合注意力 MoE——384 routed + 1 shared expert top-6 路由，MLA 变体单 KV head，叠加滑窗 / 压缩 / indexer 稀疏路径与 Engram n-gram 记忆；模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构、compress_ratios、hyper-connections）归 models 维度（V4.1 部分后续补充），本章只列 serving 决策相关字段：
+**V4.1-Flash serving 相关 config**（[W]，hf-mirror 2026-11-23 第四次重取全字段一致）。一句话概括：V4.1-Flash 是 40 层 backbone + 3 层 nextn 的混合注意力 MoE——384 routed + 1 shared expert top-6 路由，MLA 变体单 KV head，叠加滑窗 / 压缩 / indexer 稀疏路径与 Engram n-gram 记忆；模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构、compress_ratios、hyper-connections）归 models 维度，本章只列 serving 决策相关字段：
 
 | 字段（config.json） | 值 | serving 含义（一句） |
 | --- | --- | --- |
@@ -240,12 +240,12 @@ $$
 | index_topk / index_n_heads / index_head_dim | 512 / 32 / 128 | indexer 稀疏路径（见 3.1 DeepSelect） |
 | engram_layer_ids / engram_vocab_size | [1,14] / 16000000 | Engram n-gram 记忆：ENP vocab 分片 + host RDMA（7.4） |
 | dspark_block_size / dspark_target_layer_ids / dspark_markov_rank / dspark_n_routed_experts / dspark_num_experts_per_tok | 5 / [37,38,39] / 256 / 128 / 3 | DSpark draft 几何（7.2；引擎名 dflash，见坑注） |
-| hc_mult / hc_sinkhorn_iters | 4 / 20 | hyper-connections 残差流宽度倍数（模型侧背景一句，下） |
+| hc_mult / hc_sinkhorn_iters | 4 / 20 | hyper-connections 残差流宽度倍数（模型侧背景，见下） |
 | quantization_config | fp8 / weight_block_size [32,32] / scale_fmt ue8m0 / expert_dtype fp4 | 权重量化格式（见 3.2；routed expert MXFP4） |
 | max_position_embeddings / rope_scaling | 1048576 / YaRN ×16（from 65536） | 1M 上下文设定（1.2 长上下文计算） |
 | vision_config.patch_size | 14 | VE patch 计算 (w/14)(h/14)（7.4 VE LB / 9.4） |
 
-hc_* 字段族的模型侧背景一句：hyper-connections 是残差流宽度扩展技术（[Zhu et al., 2024](../references.md)，arXiv:2409.19606，[B]），形式化归 models（V4.1 部分后续补充）；引擎侧位置 v4_modules/hc.py / hc_blocks.py / mhc_ops.py + TileKernels 的 mHC Sinkhorn kernel（7.3）。
+hc_* 字段族的模型侧背景：hyper-connections 是残差流宽度扩展技术（[Zhu et al., 2024](../references.md)，arXiv:2409.19606，[B]），形式化归 models；引擎侧位置 v4_modules/hc.py / hc_blocks.py / mhc_ops.py + TileKernels 的 mHC Sinkhorn kernel（7.3）。
 
 **HF→engine 映射**（hugging_face/config.py，2026-11-23 核实）把上表字段翻译成引擎配置，五处读法是走读关键：
 
@@ -307,7 +307,7 @@ $$
 | step() 七段：C++ schedule → clone/zero → post_schedule → SO 簿记 → copy_state（decode KV 落盘，doc L183）→ mm fetch → 非阻塞发射；ZOS decode 返回上一步输出，flush_inflight_reqs 收尾 | §4 |
 | ZOS = GPU forward(N)/sample(N) 与 CPU schedule(N+1)/post-process(N−1) 重叠（doc L334，仿 SGLang / NanoFlow，见 6.2）；NORMAL 步型 ALL/ANY 投票（70/100 步） | §4 |
 | KEEP_TOKENS ≥ 128 + 6 = 134，README 默认 140 余量 6（式 (1)，双重 enforce）；USE_NEXTN_DECODE 是 int 上限非 bool | 式 (1)、§5 坑注 |
-| V4.1 config [W]：40L+3 nextn / 384+1 top-6 / MLA 变体 kv_heads 1 head_dim 512（含 rope；512 元素 = 448 latent + 64 rope，κ = 512·bytes）/ sliding_window 128；len(ratios)=43=40+3、_n_prefill_layer=20（式 (2)）；模型侧归 models（V4.1 部分后续补充） | §5 表、坑注 |
+| V4.1 config [W]：40L+3 nextn / 384+1 top-6 / MLA 变体 kv_heads 1 head_dim 512（含 rope；512 元素 = 448 latent + 64 rope，κ = 512·bytes）/ sliding_window 128；len(ratios)=43=40+3、_n_prefill_layer=20（式 (2)）；模型侧归 models | §5 表、坑注 |
 | DSpark（config dspark_*）↔ DFlash（引擎实现 dflash_cfg / DFlash L82 / ConfidenceHead L46）；_assert_supported 硬门 = V4.1-Flash only 的代码含义 | §5 坑注 |
 | 对照三论断：调度 = CPU 税三解法（C++ 热路径 + ZOS）；KV = 开源完整度最大缺口；专用化换深度 | §6 |
 
@@ -325,12 +325,12 @@ $$
 
 - [DeepInfer repo](../references.md)：deepseek-ai/DeepInfer，教学参照 + 官方实现（key: deepinfer-repo）——README L3 / L7 / L11-18 / L23-29 / L35-42 / L48-52 / L61 / L67-69 / L79-83 / L91 / L95 一手事实 + deepinfer/ 模块树与 csrc/ file:line 锚（main@a679bb86，2026-11-23 fresh tarball 核实）
 - [DeepInfer doc](../references.md)：doc/inference_deployment_qa.md v0.2（372 行），教学参照 + 官方实现（key: deepinfer-doc，官方披露：不升 [A]、不降 [C]，核实 2026-11-23）——L17 生产规模与收入定义 / L21 耦合原因 + 知乎指针 / L33 四 LB + KVCache Storage / L39 架构图 / L47-53 并行取值 / L137-161 三 LB / L165-169 三层存储表 / L183 decode 落盘 / L191 Entrypoint / L249-265 弹性 / L330-334 async scheduling
-- [V4.1-Flash config](../references.md)：DeepSeek-V4.1-Flash-1017 config.json，[W]（key: v41-flash-config，hf-mirror 传输核实）——§5 serving 字段表与引擎读法锚；模型侧形式化归 models 维度（V4.1 部分后续补充）
+- [V4.1-Flash config](../references.md)：DeepSeek-V4.1-Flash-1017 config.json，[W]（key: v41-flash-config，hf-mirror 传输核实）——§5 serving 字段表与引擎读法锚；模型侧形式化归 models 维度
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——对照基线（5.1 / 5.2 已走读；shm_broadcast 同名组件 lineage）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——对照基线（6.1 / 6.2 已走读；event_loop_overlap + FutureMap）
 - [Zhu et al., 2024](../references.md)：NanoFlow: Towards Optimal Large Language Model Serving Throughput，arXiv:2408.12757，[A]（key: nanoflow）——async scheduling lineage（doc L334 自认仿 SGLang / NanoFlow；见 6.2）
 - [Sun et al., 2024](../references.md)：You Only Cache Once: Decoder-Decoder Architectures for Language Models，arXiv:2405.05254，[A]（key: yoco）——YOCO env 族命名的模型侧源头指针（7.2 详展，不推导）
-- [Zhu et al., 2024](../references.md)：Hyper-Connections，arXiv:2409.19606，[B]（key: hyper-connections）——hc_* 字段模型侧背景一句（形式化归 models，V4.1 部分后续补充）
+- [Zhu et al., 2024](../references.md)：Hyper-Connections，arXiv:2409.19606，[B]（key: hyper-connections）——hc_* 字段模型侧背景（形式化归 models）
 - [3FS](../references.md)：deepseek-ai/3FS，教学参照（key: 3fs）——kvcache-store 底层文件系统（另开源；存储编排层不在 release，命题 1）
 - [deepseek-recipe](../references.md)：deepseek-ai/deepseek-recipe，教学参照（key: deepseek-recipe）——Recipe 协议层（另开源，7.4 详展）
-- 跨维度指引（纯文字）：models 2.4（KV cache 容量）、models 维度 V4.1 谱系后续补充；inference 1.1（在线 / 离线分界）、1.2（MLA κ 定义）、1.4（采样与确定性）、2.1（块管理）、2.4（分层存储与 offload）、3.1（indexer / DeepSelect）、3.2（量化格式）、3.4（batch-invariant / TileLang）、4.1（迭代级调度）、4.2（抢占策略）、5.1 / 5.2（vLLM 架构与调度 KV）、6.1 / 6.2（SGLang 架构与 overlap）、7.2（DSpark / SWA replay / StateBlock）、7.3（kernel 栈与 benchmark）、7.4（EPLB / 三 LB / Engram ENP / Recipe）、8.1（DP / CP 取舍）、8.4（PD 系统对照）、8.5（弹性容错）、9.2（引擎选型）、9.4（SO 生产形态 / VE）
+- 跨维度指引（纯文字）：models 2.4（KV cache 容量）、models 维度（V4.1 谱系形式化）；inference 1.1（在线 / 离线分界）、1.2（MLA κ 定义）、1.4（采样与确定性）、2.1（块管理）、2.4（分层存储与 offload）、3.1（indexer / DeepSelect）、3.2（量化格式）、3.4（batch-invariant / TileLang）、4.1（迭代级调度）、4.2（抢占策略）、5.1 / 5.2（vLLM 架构与调度 KV）、6.1 / 6.2（SGLang 架构与 overlap）、7.2（DSpark / SWA replay / StateBlock）、7.3（kernel 栈与 benchmark）、7.4（EPLB / 三 LB / Engram ENP / Recipe）、8.1（DP / CP 取舍）、8.4（PD 系统对照）、8.5（弹性容错）、9.2（引擎选型）、9.4（SO 生产形态 / VE）

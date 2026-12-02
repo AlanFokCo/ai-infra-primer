@@ -23,13 +23,13 @@ V4.1-Flash forward（model_executor/models/deepseek.py DeepseekForCausalLM L251�
 硬件：NVIDIA SM100 / SM103 + Ascend 950（vendor/ 六 submodule）
 ```
 
-两条目录事实先列出（7.1 详展，此处一句）。其一，`vendor/` 含 DeepEP / DeepEP-Ascend / DeepGEMM / DeepGEMM-Ascend / DeepSelect / FlashMLA 六个 submodule——kernel 栈以 submodule 形式固定进引擎树（2026-11-23 tarball 核实）。其二，`deep_cluster/`（topology/bind + hardware/{nvidia,ascend}）是硬件拓扑绑定，属大纲外新增，本章不展开。Ascend 变体的分列方式：DeepGEMM-Ascend / DeepEP-Ascend 另立 repo（2026.09.30 发布、同 API），FlashMLA / TileKernels / DeepSelect 的 Ascend 支持在主 repo 内（双后端运行时选择）——§3 / §5 / §6 / §7 按此分列。
+两条目录事实先列出（7.1 详展）。其一，`vendor/` 含 DeepEP / DeepEP-Ascend / DeepGEMM / DeepGEMM-Ascend / DeepSelect / FlashMLA 六个 submodule——kernel 栈以 submodule 形式固定进引擎树（2026-11-23 tarball 核实）。其二，`deep_cluster/`（topology/bind + hardware/{nvidia,ascend}）是硬件拓扑绑定，是 repo 新增目录，本章不展开。Ascend 变体的分列方式：DeepGEMM-Ascend / DeepEP-Ascend 另立 repo（2026.09.30 发布、同 API），FlashMLA / TileKernels / DeepSelect 的 Ascend 支持在主 repo 内（双后端运行时选择）——§3 / §5 / §6 / §7 按此分列。
 
-**本章设定**：模型几何取 V4.1-Flash config（[W]： $H_{kv}$=1、共享 KV 向量 512 维 = kv_lora_rank 448 + rope 64（config `head_dim` 512 **含** rope，引擎导出 kv_lora_rank=448，读法见 §3）、index_head_dim 128、index_topk 512、40 层 + 3 nextn、384 routed + 1 shared top-6）；硬件取 SM100（B200）与 Ascend 950 双平台；性能数字一律 README / doc 官方数字，生产数字标「官方披露」+ doc 行号 + 核实日期 2026-11-23。边界声明：本章讲算子的算法、tiling / 分裂策略、IO 与算力计算、引擎调用接口；warp / tensor core / SASS 指令级实现归 gpu 6.3 / 6.4，RDMA / NVLink 硬件层归 gpu 7.1 / 9.1。V4.1-Flash 模型侧形式化（CED / Engram / DSpark draft / compress_ratios）归 models 维度（V4.1 部分后续补充），本章只引 config 字段做 serving 计算。
+**本章设定**：模型几何取 V4.1-Flash config（[W]： $H_{kv}$=1、共享 KV 向量 512 维 = kv_lora_rank 448 + rope 64（config `head_dim` 512 **含** rope，引擎导出 kv_lora_rank=448，读法见 §3）、index_head_dim 128、index_topk 512、40 层 + 3 nextn、384 routed + 1 shared top-6）；硬件取 SM100（B200）与 Ascend 950 双平台；性能数字一律 README / doc 官方数字，生产数字均注明官方披露与 doc 行号（核实 2026-11-23）。本章范围：算子的算法、tiling / 分裂策略、IO 与算力计算、引擎调用接口；warp / tensor core / SASS 指令级实现归 gpu 6.3 / 6.4，RDMA / NVLink 硬件层归 gpu 7.1 / 9.1。V4.1-Flash 模型侧形式化（CED / Engram / DSpark draft / compress_ratios）归 models 维度，本章只引 config 字段做 serving 计算。
 
 ## 2. 3.x 公式 ↔ repo 映射总表
 
-3.1–3.4 四章已推导算子的算法级计算，本章不重推——映射怎么读？维度内两层走读分工（本书约定 §4.2）：3.x 是算法级（公式推导 + 机制例证片段），7.3 是映射级（每条公式对回 repo 文件 / 函数 + 版本说明 + 双平台位置）。重访 3.x 已展示的片段一律一句带过 + 指引，新增内容限定为「落在哪、版本是什么、开源版差多少」。下表是本章的主线：
+3.1–3.4 四章已推导算子的算法级计算，本章不重推——映射怎么读？3.x 讲算法推导（公式 + 机制例证），本章把每条公式对回 repo 文件 / 函数、版本说明与双平台位置（两层分工见本书约定 §4.2）；已讲机制只给指引不重推，本章讲「落在哪、版本是什么、开源版差多少」。下表是本章的主线：
 
 | 3.x 锚（算法级） | 已讲机制一句 | repo 对应（映射级） | 本章展开 |
 | --- | --- | --- | --- |
@@ -49,7 +49,7 @@ V4.1-Flash forward（model_executor/models/deepseek.py DeepseekForCausalLM L251�
 
 ## 3. FlashMLA：V4.1 sparse / fused 与 Hopper 双锚
 
-2026.09.30 之后 clone FlashMLA main 找 V3 的 bf16 MLA decode kernel，会全部落空——代码已移除。README breaking notice 逐字（2026-11-23 核实）：该 release 移除 Hopper 架构与 V3 / V3.2 / V4.0 支持、改 FP8 / FP4 KV 格式，与前版不兼容；要跑旧模型或旧 KV 格式须切到旧 commit `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`（[DeepSeek-AI, FlashMLA](../references.md)，教学参照）。所以 FlashMLA 走读必须双锚：当前 main 面向 V4.1（B200 + Ascend 950）的 sparse / fused kernel，Hopper 时代 MLA decode 机制锚 ba89a34 + `docs/20250422-new-kernel-deep-dive.md`（两版 repo 均在，本轮旧 commit tarball 重取核实）。
+2026.09.30 之后 clone FlashMLA main 找 V3 的 bf16 MLA decode kernel，会全部落空——代码已移除。README breaking notice 逐字（2026-11-23 核实）：该 release 移除 Hopper 架构与 V3 / V3.2 / V4.0 支持、改 FP8 / FP4 KV 格式，与前版不兼容；要跑旧模型或旧 KV 格式须切到旧 commit `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`（[DeepSeek-AI, FlashMLA](../references.md)，教学参照）。所以 FlashMLA 走读必须双锚：当前 main 面向 V4.1（B200 + Ascend 950）的 sparse / fused kernel，Hopper 时代 MLA decode 机制锚 ba89a34 + `docs/20250422-new-kernel-deep-dive.md`（两版 repo 均在，2026-11-23 旧 commit tarball 重取核实）。
 
 > **坑**：把 FlashMLA 当前 main 当 Hopper MLA decode 读。触发条件：2026.09.30 之后按旧文档找 V3 bf16 decode kernel；现象：代码已移除，只剩 V4.1 FP8/FP4 sparse 与 fused kernel，接口与 KV 格式全对不上；规避：Hopper 机制锚 ba89a34（3.1 §5 已走读），V4.1 内容锚 main（本节），两处版本分开标注。
 
@@ -107,7 +107,7 @@ deep_gemm.fp8_fp4_mega_moe(y, l1, l2, buffer)          # 执行 mega-kernel
 
 symmetric memory（对称内存：各 rank 以相同布局分配、可被远端直接访问的 buffer）须多进程 launch、PyTorch ≥ 2.9——这是 Mega MoE 把 NVLink 通信融进 kernel 的前提（通信对端 buffer 地址已知，才能在一个 kernel 内重叠搬运与计算）。`localize` 对应 locality domain（#462），把权重变换到本地域布局。官方论断（doc L285 逐字，官方披露，2026-11-23 核实）：「Mega MoE is the general solution within a scale-up domain: regardless of EP size or batch size, Mega MoE is significantly faster than unfused MoE」——限定词「within a scale-up domain」的计算（域内带宽高、 $\tau_{\mathrm{comm}}$ 藏得进计算；跨域 RDMA 延迟藏不住）归 3.3 §5。EP > 32 递减（doc L293-297：带宽不再瓶颈后通信 / 同步主导 + 超节点多 job NVLink 干扰、整超节点单 EP 组避免）的生产计算与 EPLB 配套归 7.4，本章只列出接口与论断。
 
-组件另两件：indexer MQA logits（`fp8_fp4_mqa_logits` non-paged / `fp8_fp4_paged_mqa_logits` paged，weighted ReLU MQA，DSA 打分侧，3.1 §7 选择链的上游）；HyperConnection（HC，V4.1 hc_* 字段的算子侧，模型侧形式化归 models 维度 V4.1 部分后续补充）。DeepGEMM-Ascend 另立 repo（2026.09.30 发布、同 API），与主 repo 的 CUDA 路径分列。warp specialization / TMA / SASS 级优化归 gpu 4.4 / 6.3。
+组件另两件：indexer MQA logits（`fp8_fp4_mqa_logits` non-paged / `fp8_fp4_paged_mqa_logits` paged，weighted ReLU MQA，DSA 打分侧，3.1 §7 选择链的上游）；HyperConnection（HC，V4.1 hc_* 字段的算子侧，模型侧形式化归 models 维度）。DeepGEMM-Ascend 另立 repo（2026.09.30 发布、同 API），与主 repo 的 CUDA 路径分列。warp specialization / TMA / SASS 级优化归 gpu 4.4 / 6.3。
 
 ## 6. DeepEP：V2.5 统一接口与负载均衡原语
 
@@ -123,7 +123,7 @@ SM 占用（V2.5 README Notes 逐字）：「EP dispatch and combine require GPU
 
 TileLang 是 DSL、TileKernels 是算子库、DeepSelect 是 TopK kernel——三者分工是什么？TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）是 tile 抽象的 DSL：把调度空间（thread binding、layout、tensorize、pipeline）与数据流解耦，用户写数据流、编译器负责其余优化，多硬件后端（NVIDIA + Ascend）（3.4 §5 已走读）。DSL 实例（7.2 已完整走读算法，此处只看形式）：DeepInfer `tilelang_ops/schedule_mtp_varlen.py` 的 `compute_seqlens_q_by_confidence_rates` L11 → `cuda/schedule_mtp_varlen.py` 用 `@tilelang.jit`（L7）+ `T.prim_func`（L18）+ 两个 `T.Kernel`（L27 / L40）+ `T.alloc_reducer`（L46）写 DSpark 的 cumprod + 全局 top-k + fused remap scatter——声明式数据流、调度交给编译器，这是 3.4 §5 「TileLang 实例」的生产兑现（算法正确性归 7.2，不重推）。
 
-TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照，README 2026-11-23 核实）是这条路线的算子库实证：数十个 TileLang 优化算子，七族——MoE Routing（top-k / scoring）、Quantization（per-token / per-block / per-channel FP8/FP4 cast/dequant + fused SwiGLU+quant）、Engram（gating fused RMSNorm）、mHC（Sinkhorn）、Transform（RoPE）、Rand、Modeling；多数接近硬件算力或带宽极限、已用于内部训推；2026-09-30 起 NVIDIA + Ascend 双后端运行时自动选择。requirements：PyTorch 2.13+ / TileLang 0.1.15+ / CUDA 13.1+ / CANN 9.2.0+（版本号本轮补齐复核）。§4 的 KV cast/dequant、§5 的 SwiGLU+quant 融合在此都有算子对应；Engram / mHC 的模型侧形式化归 models 维度（V4.1 部分后续补充），本章只列算子名。
+TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照，README 2026-11-23 核实）是这条路线的算子库实证：数十个 TileLang 优化算子，七族——MoE Routing（top-k / scoring）、Quantization（per-token / per-block / per-channel FP8/FP4 cast/dequant + fused SwiGLU+quant）、Engram（gating fused RMSNorm）、mHC（Sinkhorn）、Transform（RoPE）、Rand、Modeling；多数接近硬件算力或带宽极限、已用于内部训推；2026-09-30 起 NVIDIA + Ascend 双后端运行时自动选择。requirements：PyTorch 2.13+ / TileLang 0.1.15+ / CUDA 13.1+ / CANN 9.2.0+（版本号 2026-11-23 补齐复核）。§4 的 KV cast/dequant、§5 的 SwiGLU+quant 融合在此都有算子对应；Engram / mHC 的模型侧形式化归 models 维度，本章只列算子名。
 
 DeepSelect（[DeepSeek-AI, DeepSelect](../references.md)，教学参照，README + deep-dive 2026-11-23 核实）是 DSA lightning indexer 与 sampler 的 TopK kernel，对 `torch.topk` 2–20×。两场景：indexer bf16 / topk ≤ 4096 / 主优化 topk = 512（= V4.1 config index_topk [W]）；sampling fp32 / vocab ~128K（benchmark vocab_size 129280，与 config 同值）。算法（deep-dive 说法，3.1 式 (9) 期望界已推导）：维护当前第 K 大阈值，Scan / Filter / Compact 三步循环，每输入元素恰读一遍（带宽最优），额外空间 $O(K + b_s + b_2)$ 驻留 shared memory。性能度量是**有效内存带宽**（说明：TopK 无浮点运算，FLOP rate 无意义——README 逐字）。工程开关：`sorted_index` 非必要不开（耗性能）、`return_value=False` 跳过值输出更快（README 建议）。
 
@@ -187,4 +187,4 @@ MFU 的算法（核对时最容易错的一处）。`csrc/engine/flops_estimator
 - [Wang et al., 2025](../references.md)：TileLang，arXiv:2504.17577，[A]（key: tilelang）——tile 抽象 DSL、调度与数据流解耦、多硬件后端；schedule_mtp_varlen 实例（7.2 走读）
 - [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——README L23 kernel 链接、vendor/ 六 submodule、tilelang_ops（cuda/asc）、cache_engine.py KVCache docstring、flops_estimator.hpp、examples/benchmark.py + _trace.py + run_sweep.sh；main@a679bb86 fresh tarball 2026-11-23
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：key: deepinfer-doc，教学参照 + 官方实现（官方披露，核实 2026-11-23）——低精度三格式（L271/L273/L275）、Mega MoE 通用解（L285）、open vs internal（L289/L291）、EP>32 递减（L293-297）、benchmark trace（L281）
-- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]——MLA 几何 / index_topk 512 / index_head_dim 128 / quantization_config（weight_block_size [32,32]、scale_fmt ue8m0、expert_dtype fp4）；模型侧形式化归 models（V4.1 部分后续补充）
+- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]——MLA 几何 / index_topk 512 / index_head_dim 128 / quantization_config（weight_block_size [32,32]、scale_fmt ue8m0、expert_dtype fp4）；模型侧形式化归 models

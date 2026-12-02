@@ -6,7 +6,7 @@
 
 fixed-5 投机解码每步给每个请求验 5 个 draft token，平均只接受 3.29 个——浪费比例 $1 - 3.29/5 = 0.342$（34.2%，DeepInfer 官方披露增益表，doc L309-316，核实 2026-11-23；accepted 指被接受 draft 数 $E[K]$，4.4 §3 定义）。单请求下这 34.2% 浪费的是闲置算力，不花钱（4.4 §1：verify 计算只占步时 1.7%）；大 batch 短上下文下 verify 进入 compute-bound，每个被浪费的 token 都真实拉长墙钟（4.4 §6 已算 71.5% 浪费）。DSpark 的变长 verify 正是冲这项浪费来的：按每个 draft token 的预测接受率排序，把 verify 预算分给边际收益最高的前缀子集，而非统一 $\gamma$。
 
-第二项浪费在 KV 侧。V4.1-Flash 的滑动窗口注意力（sliding window attention，SWA）只保留最近 128 个 token 的窗口态（config `sliding_window` = 128 [W]）；窗口态不进 paged block，住在 state cache 的固定 slot 里（doc L217）。前缀缓存命中后若窗口态 miss，朴素做法是把命中前缀重算一遍重建窗口——重算量随上下文长 $T$ 涨；CED（模型侧架构名，形式化归 models 维度，V4.1 部分后续补充）架构下 decoder 层的精确重建还要把依赖锥逐层展开，20 层要末 2,560 个 token（doc L241）。SWA bounded replay 把重算固定在末 128 个 token：截断注意力窗到重算段内，成本与 $T$ 和层数无关（doc L237）。
+第二项浪费在 KV 侧。V4.1-Flash 的滑动窗口注意力（sliding window attention，SWA）只保留最近 128 个 token 的窗口态（config `sliding_window` = 128 [W]）；窗口态不进 paged block，住在 state cache 的固定 slot 里（doc L217）。前缀缓存命中后若窗口态 miss，朴素做法是把命中前缀重算一遍重建窗口——重算量随上下文长 $T$ 涨；CED（模型侧架构名，形式化归 models 维度）架构下 decoder 层的精确重建还要把依赖锥逐层展开，20 层要末 2,560 个 token（doc L241）。SWA bounded replay 把重算固定在末 128 个 token：截断注意力窗到重算段内，成本与 $T$ 和层数无关（doc L237）。
 
 **本章数值设定**（全章例题复用）：模型 = V4.1-Flash（40 层 + 3 nextn，encoder 20 层 / YOCO（You Only Cache Once）consumer 20 层， $d_{\mathrm{model}}$ = 5120，SWA 窗 $w$ = 128，落盘粒度 $b$ = 128，最大回溯 $\delta$ = 6，KEEP_TOKENS = 140）；DSpark 生产 draft $\gamma$ = 5（`dspark_block_size` = 5 [W]，`DEEPINFER_USE_NEXTN_DECODE` 默认 5）。§4 变长 verify 算例用教学批 $B$ = 2、nextn 5 与一条声明的教学成本曲线（非实测）；§6 生产增益表用官方 EP64/DP64 benchmark（SM100，官方披露）；§7-§9 用 $w$ = 128、 $L_{\mathrm{enc}} = L_{\mathrm{dec}}$ = 20、528 B/token。换设定处逐节说明。
 
@@ -16,7 +16,7 @@ fixed-5 投机解码每步给每个请求验 5 个 draft token，平均只接受
 
 ## 2. DSpark draft 侧：dspark_* config 与 DFlash 实现
 
-draft 模型长什么样？模型侧结构形式化归 models 维度（V4.1 部分后续补充），本节只列 config 字段 [W] 与引擎读法，不推导 draft 的训练目标或网络结构。V4.1-Flash 的 `text_config` 里 DSpark 字段族（[DeepSeek-AI, V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实，2026-11-23 第四次重取）：
+draft 模型长什么样？模型侧结构形式化归 models 维度，本节只列 config 字段 [W] 与引擎读法，不推导 draft 的训练目标或网络结构。V4.1-Flash 的 `text_config` 里 DSpark 字段族（[DeepSeek-AI, V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实，2026-11-23 第四次重取）：
 
 | config 字段 | 值 | 引擎读法（serving 侧） |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ draft 是一个 128 expert top-3 的小 MoE（主模型 384 top-6 的约 1/3 宽
 - **块并行 draft**：`_embed_draft_init_tokens` L230 把 block 5 个位置全填 `noise_token_id` 128799、位置 0 放 golden token（上一步已确认的 token），一次 forward 并行算出 5 个位置的 hidden；采样仍逐 step 进行（Markov 修正消费上一步采出的 token）。这是引擎实现的「块并行 draft」——draft 层前向一次打 5 位置，而非串行 5 次前向。
 - **Confidence Head**：`ConfidenceHead` L46，docstring 逐字「Predict the acceptance probability of each draft token」。结构 = ReplicatedLinear( $d_{\mathrm{model}} + \mathrm{markov\_rank} \to 1$ )，前向是融合 TileLang op `confidence_head_fused`（`tilelang_ops/dflash.py` L10），语义逐字：`sigmoid(cat([hidden, markov_emb], -1) @ weight / temperature)`。temperature 逐 step 可配（env `DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE`，标量或 nextn 元组，environ.py L141-148）。输出 $r_{i,j} \in (0,1)$ 是**逐位置独立的接受概率估计**——尚未 cumprod（§3）。
 
-`sample_drafts` L279 逐 step 采样 + 调 confidence head，产出 `MTPPredictInfo(token_ids, confidence_rates)` 经 `mtp_info_pool.store` L339 交给调度器。draft 侧 CUDA Graph 捕获走 `worker/dflash_cuda_graph_runner.py`（`capture_dflash_model` L532）。模型侧 draft 结构（小 MoE 路由、Markov 修正的训练目标、noise token 的语义）归 models 维度（V4.1 部分后续补充），本章只走读引擎接口。
+`sample_drafts` L279 逐 step 采样 + 调 confidence head，产出 `MTPPredictInfo(token_ids, confidence_rates)` 经 `mtp_info_pool.store` L339 交给调度器。draft 侧 CUDA Graph 捕获走 `worker/dflash_cuda_graph_runner.py`（`capture_dflash_model` L532）。模型侧 draft 结构（小 MoE 路由、Markov 修正的训练目标、noise token 的语义）归 models 维度，本章只走读引擎接口。
 
 > **说明**：Confidence Head 与 EAGLE-2 的 confidence 是同一思路的两个实现面。EAGLE-2 用 draft 概率之积近似路径接受率、剪枝动态 tree（4.5 命题 1）；DSpark 用一个专门的 sigmoid 头预测逐位置接受率、排序选线性前缀子集。两者都在「把 verify 算力花在边际收益最高的 token 上」，差别只在 draft 是树还是链、confidence 是概率积还是学习头。
 
@@ -64,7 +64,7 @@ $$
 
 **命题 1**（top-m 前缀可行性）。把全部 $B \times \gamma$ 个 $a_{i,j}$ 全局降序排序（同值按 flat index 升序，即请求序优先、位置靠前优先），取前 $m$ 个。则被选集合逐请求前缀封闭：若 $(i,j)$ 入选，则 $(i,1), \ldots, (i,j-1)$ 全入选。
 
-**证明**（路线：cumprod 单调不增 + 阈值论证，两步）。其一，因 $r_{i,j} \le 1$，式 (1) 给 $a_{i,j+1} = a_{i,j} \cdot r_{i,j+1} \le a_{i,j}$——同一请求内 $a$ 沿位置单调不增。其二，取前 $m$ 等价于设阈值 $\tau$ = 第 $m$ 大的 $a$（此 $\tau$ 是证明内局部阈值记号，与 3.3 步时 $\tau(e)$、wide_ep 图 τ=3.25 无关），保留 $a \ge \tau$ 者（同值按 flat index 升序打破平局）。若 $(i,j)$ 入选（ $a_{i,j} \ge \tau$ ），则对 $u \lt j$ 有 $a_{i,u} \ge a_{i,j} \ge \tau$；同值时 $(i,u)$ 的 flat index 更小、排序更靠前，故 $(i,u)$ 必入选。逐位上推得前缀封闭。证毕。
+**证明**（路线：cumprod 单调不增 + 阈值论证，两步）。其一，因 $r_{i,j} \le 1$，式 (1) 给 $a_{i,j+1} = a_{i,j} \cdot r_{i,j+1} \le a_{i,j}$——同一请求内 $a$ 沿位置单调不增。其二，取前 $m$ 等价于设阈值 $\tau$ = 第 $m$ 大的 $a$（此 $\tau$ 是证明内局部阈值记号，与 3.3 步时 $\tau(e)$、wide_ep 图自有设定 τ=3.25 无关），保留 $a \ge \tau$ 者（同值按 flat index 升序打破平局）。若 $(i,j)$ 入选（ $a_{i,j} \ge \tau$ ），则对 $u \lt j$ 有 $a_{i,u} \ge a_{i,j} \ge \tau$；同值时 $(i,u)$ 的 flat index 更小、排序更靠前，故 $(i,u)$ 必入选。逐位上推得前缀封闭。证毕。
 
 边界反例（排序对象不可换成 raw confidence）：若按 $r$ 而非 $a$ 排序，前缀封闭破坏。取 seq0 $r$ = [0.30, 0.95]（ $a$ = [0.30, 0.285]）、seq1 $r$ = [0.50, 0.50]（ $a$ = [0.50, 0.25]）， $m$ = 2：按 $r$ 取 top-2 = 0.95（seq0 位 2）与 0.50（seq1 位 1）——seq0 位 2 入选而位 1 落选，不可行（位 2 无法脱离位 1 被验）；按 $a$ 取 top-2 = 0.50（seq1 位 1）与 0.30（seq0 位 1），可行，期望接受 0.80，高于 raw 选择的真实期望 0.785（seq0 位 2 须位 1 先接受，贡献 0.285 而非 0.95）。这正是 `mtp_varlen.hpp` L160 注释「需要保证 confidence_{i+1,...,nextn} 不影响 draft_token_i 是否被验证」的正确性要件：排序必须用 cumprod 后的 $a$，后续位置的概率不能把前面位置挤出预算。对照 4.5 命题 1（EAGLE-2 树版前缀封闭）：那里 confidence 沿树路径单调不增，这里沿链位置单调不增，同一阈值论证。
 
@@ -173,17 +173,17 @@ sched(N+1) 时：confidence(N) 还在 GPU → CPU 只定 total_q（N−2 轮 a�
 
 读表前先把定义说清：verified = 每步实际送验的 draft 数（= seqlens_q − 1，fixed 恒 5）；accepted = 被接受 draft 数 $E[K]$（4.4 §3 定义，**不含** bonus 位，勿与 $E[N_{\mathrm{tok}}]$ 混）；「3.29 vs 3.20」是**表均值**——fixed accepted 均值 3.293、dynamic 均值 3.192（doc 取 3.20），非单行值（python 复核：六行均值 3.2933 / 3.1917）。gain 列由 tok/s 列复算全中（4816/4891−1 = −1.53%、14466/13730−1 = +5.36%、18660/16817−1 = +10.96%，doc 取一位小数）。dynamic verified 六行均值 3.68（较 5 降 26.4%），doc「about 30%」是其概述说法，表内逐行 3.24-4.44。
 
-**conc16 负增益必须给**：dynamic 非普适赢。机制解读（本书解读，非 doc 断言）：低并发下 decode 步偏 memory-bound（4.4 §1），verify 计算藏在带宽下界里，砍 verified 几乎不省墙钟；而 accepted 从 3.32 跌到 3.24（−2.4%），产出实打实少了，净效果 −1.5%。随并发升高，verify 进入 compute-bound（4.4 §6），砍低概率尾部省的墙钟超过 accepted 损失，增益从 +1.6%（32）一路涨到 +11.0%（96）。另一个读表事实：dynamic verified 本身随并发递减（conc16 4.44 → conc96 3.24）——低并发成本曲线平，argmax 留更多 draft；高并发成本随 $Q$ 陡涨，argmax 砍得更狠。这正是命题 2 的预算扫描随成本曲线形状自适应的体现，而非固定砍 30%。生产操作点 ~60 并发/rank 落在 +5.4%（60 档）/ +6.7%（72 档），doc 概述 +4–7%。doc L320 另注：internal draft 略新、差异小（「The internal one is somewhat newer, but the performance difference is small」）。
+**conc16 的负增益同样要读**：dynamic 并非普适赢。机制解读（本书解读，非 doc 断言）：低并发下 decode 步偏 memory-bound（4.4 §1），verify 计算藏在带宽下界里，砍 verified 几乎不省墙钟；而 accepted 从 3.32 跌到 3.24（−2.4%），产出实打实少了，净效果 −1.5%。随并发升高，verify 进入 compute-bound（4.4 §6），砍低概率尾部省的墙钟超过 accepted 损失，增益从 +1.6%（32）一路涨到 +11.0%（96）。另一个读表事实：dynamic verified 本身随并发递减（conc16 4.44 → conc96 3.24）——低并发成本曲线平，argmax 留更多 draft；高并发成本随 $Q$ 陡涨，argmax 砍得更狠。这正是命题 2 的预算扫描随成本曲线形状自适应的体现，而非固定砍 30%。生产操作点 ~60 并发/rank 落在 +5.4%（60 档）/ +6.7%（72 档），doc 概述 +4–7%。doc L320 另注：internal draft 略新、差异小（「The internal one is somewhat newer, but the performance difference is small」）。
 
 > **说明**：这张表是「投机解码收益依赖负载操作点」的生产实证。4.4 §4 的加速比定理假设 verify 不增墙钟（memory-bound），单请求成立；batch compute-bound 区须按真实 verify 成本重算（4.4 §6）。DSpark 的变长预算把「验多少」从固定参数变成逐操作点最优决策——低并发少砍（甚至不砍，conc16 仍验 4.44）、高并发多砍，增益曲线随之从负转正。读任何投机加速数字前先问操作点并发与 bound 区。
 
 ## 7. SWA bounded replay：恒定成本重建
 
-窗口态 miss 后重算多少 token 才够？先说清 CED 架构的 serving 含义，再给 replay 机制与恒定成本命题。模型侧形式化归 models 维度（V4.1 部分后续补充），本节只引 config [W] 与 doc 官方披露。
+窗口态 miss 后重算多少 token 才够？先说清 CED 架构的 serving 含义，再给 replay 机制与恒定成本命题。模型侧形式化归 models 维度，本节只引 config [W] 与 doc 官方披露。
 
 **CED serving 含义**。V4.1-Flash 40 层分两侧：encoder（prefill）20 层 + YOCO consumer（decoder）20 层。引擎读法 `hugging_face/config.py` `_n_prefill_layer` L158 = `compress_ratios` 首个 ratio==1 的索引 = 20（config `compress_ratios` 43 项 = [0, 0, 2×18, 1×20, 0, 0, 0]，前 20 层 encoder、后 20 层 consumer、末 3 项 nextn [W]；`_build_attn_module_list` L146 断言 ratios 长度 = n_layer + nextn）。decoder 层 block KV 的来源，doc L241 逐字（官方披露）：「In the CED architecture the decoder layers' block KV cache is projected from the last encoder layer's hidden state」——decoder block KV 由末 encoder 层 hidden 投影而来，故 prefill 的 block KV 计算只发生在 encoder 层，decoder 层每层只需算自己的 SWA KV。config `kv_source_layer_ids` = [2, 8, 14, 20] 原样列出 [W]；引擎 `_source_map` L62 把每层映射到不大于它的最近源层（`layer_kv_map`）。
 
-> **坑**：拿 doc「末 encoder 层 hidden 投影」与 config `kv_source_layer_ids` = [2, 8, 14, 20] 做模型侧调和。触发条件：试图从四个源层 id 反推「末层」到底是哪层、或推导投影的模型侧语义；现象：两源表述存在张力（doc 单数「last encoder layer」vs config 四个源层 id），强行调和会越界做模型侧推导。规避：维持说明——doc 标官方披露、config 字段原样 [W]，两源并列不调和；形式化归 models（V4.1 部分后续补充）。引擎实现可引 `v4_modules/yoco.py` `yoco_shared_hidden_required` L24 docstring：consumer SWA 的 `kv_swa` 由 shared hidden（首个 consumer 层的 attn-norm hidden）投影——这是引擎读法，非模型侧推导。
+> **坑**：拿 doc「末 encoder 层 hidden 投影」与 config `kv_source_layer_ids` = [2, 8, 14, 20] 做模型侧调和。触发条件：试图从四个源层 id 反推「末层」到底是哪层、或推导投影的模型侧语义；现象：两源表述存在张力（doc 单数「last encoder layer」vs config 四个源层 id），强行调和会越界做模型侧推导。规避：维持说明——doc 标官方披露、config 字段原样 [W]，两源并列不调和；形式化归 models。引擎实现可引 `v4_modules/yoco.py` `yoco_shared_hidden_required` L24 docstring：consumer SWA 的 `kv_swa` 由 shared hidden（首个 consumer 层的 attn-norm hidden）投影——这是引擎读法，非模型侧推导。
 
 **replay 机制**。doc L237 逐字（官方披露）：「SWA bounded replay recomputes only the most recent 128 tokens and truncates the attention window to within the replayed segment: replaying from position s, the query at position i is computed only against keys in the range max(s, i−127) to i, which yields an approximate SWA KV cache. The cost of recomputation is thereby reduced to a constant, independent of context length and layer count.」即重算段从位置 $s$ 起，query $i$ 的可见 key 截断为：
 
@@ -237,7 +237,7 @@ $$
 
 ## 9. StateBlock：slot 布局与落盘字节
 
-每序列的窗口态占多少字节、哪些落盘？2.4 §8 已算过字节（20 × 134 × 528 = 1,415,040 B ≈ 1.35 MiB），本节新增的是代码级布局与 stored / dropped 分区。StateBlock（`worker/cache_engine.py` L221，release 内可走读）docstring 逐字同 doc L217：「分区原则：需要落盘的 state 全部放在前面的 stored region，不需要落盘但运行时仍需保留的 state 放在后面的 dropped region。PE→CE 传输两部分；to disk 只取 inference 布局的前 state_size_to_disk 字节，按长度截断即可排除整个 dropped region。」布局（低地址到高地址）：
+每序列的窗口态占多少字节、哪些落盘？2.4 §8 已算过字节（20 × 134 × 528 = 1,415,040 B ≈ 1.35 MiB），本节看代码级布局与 stored / dropped 分区。StateBlock（`worker/cache_engine.py` L221，release 内可走读）docstring 逐字同 doc L217：「分区原则：需要落盘的 state 全部放在前面的 stored region，不需要落盘但运行时仍需保留的 state 放在后面的 dropped region。PE→CE 传输两部分；to disk 只取 inference 布局的前 state_size_to_disk 字节，按长度截断即可排除整个 dropped region。」布局（低地址到高地址）：
 
 ```
 StateBlock slot（每序列一个固定 slot）：
@@ -263,7 +263,7 @@ $$
 
 元素数（引擎读法，一手权威）：`kv_lora_rank = head_dim − qk_rope_head_dim` = 512 − 64 = 448（`hugging_face/config.py` L289，L288 注释逐字「HF's shared KV vector includes RoPE; the internal rank excludes it.」），加 rope 64 共 512 个元素（`V41_FORMAT.quantized_elements` = 512，含 64 RoPE 维全量化、无 bf16 部分）。此 512 元素读法由四方一手互证确认：config.py L289 引擎导出 + `V41_FORMAT` L109（quantized_elements 512）+ FlashMLA main README（V4.1 `head_dim` 512，528 = 前 512 B e4m3「covering all 512 dimensions」、64 RoPE 维也量化，[DeepSeek-AI, FlashMLA](../references.md)，教学参照）+ doc L223 官方 528 B/token。
 
-**前 1.2 / 2.3 曾写 V4.1「576 元素 / 主 KV 324 B」，系事实错误**（把 config `head_dim` 512 误当 kv_lora_rank 再加 rope 64，重复计 rope，V3 几何误套 V4.1），已修正为 512 元素 / 288 B，以本章引擎读法为准。kernel 栈侧格式细节（528 / 288 B 的 kernel 消费与双平台）见 7.3。MXFP8 per-32 格式计算见 2.3 §4 式 (4)，不重推。同格式族：主 KV FP4（`V41_FP4_FORMAT`）= 512/2 + 512/16 = 288 B（e2m1 + per-16 e4m3 scale），indexer FP4 = 128/2 + 128/32 = 68 B（`_get_qk_topk_bytes` L73）。
+576 元素是 V3 几何（kv_lora_rank 512 + rope 64）；V4.1 的 config `head_dim` 512 已含 rope，按本章引擎读法为 512 元素（448 latent + 64 rope）、主 KV FP4 288 B——把 head_dim 当 kv_lora_rank 再加 rope 会重复计 rope、误得 576。kernel 栈侧格式细节（528 / 288 B 的 kernel 消费与双平台）见 7.3。MXFP8 per-32 格式计算见 2.3 §4 式 (4)，不重推。同格式族：主 KV FP4（`V41_FP4_FORMAT`）= 512/2 + 512/16 = 288 B（e2m1 + per-16 e4m3 scale），indexer FP4 = 128/2 + 128/32 = 68 B（`_get_qk_topk_bytes` L73）。
 
 **落盘字节**。`state_size_to_disk = swa_store_total_bytes_inference_pad` L306 = stored 层数 × 每层 inference 窗字节（32B 对齐）：
 
@@ -313,8 +313,8 @@ $$
 
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：DeepInfer 官方部署 QA，教学参照 + 官方披露（key: deepinfer-doc，2026-11-23 全文重核，doc v0.2 / 372 行）——L303 Confidence Head 变长 verify、L307-316 增益全表（conc16 −1.5% / 3.29 vs 3.20 按均值）、L320 internal draft、L324 ZOS GPU 重算 pinned、L334 async pipeline；L217 StateBlock stored/dropped、L219 128 粒度 + ring +6、L223 state_size_to_disk 1,415,040 B MXFP8、L227 P-to-D 共享路径、L231 跨机 400G VLAN、L237 replay 恒定成本、L239 encoder replay、L241 decoder replay 2,560 / 近乎减半、L245 hit policy L−134
 - [DeepInfer repo](../references.md)：deepseek-ai/DeepInfer，教学参照 + 官方实现（key: deepinfer-repo，main@a679bb86，2026-11-23 fresh tarball file:line 核实）——models/mtp/dflash.py DFlash L82 / ConfidenceHead L46 / _embed_draft_init_tokens L230 / sample_drafts L279 / projection L148 / markov L166-175 / mtp_info_pool.store L339；csrc/engine/scheduler.hpp process_MTPInfo L1196（cumprod L1247-1248）；csrc/engine/mtp_varlen.hpp MTPVarlen L133 / schedule L150 / ForwardRuntimeEstimator L48 / SamplerRuntimeEstimator L20 / N−2 注释 L161-168；worker/worker.py _correct_seqlens_qk L191 / L219 / pinned 回写 L228-234 / 消费 L148-149；worker/cache_engine.py StateBlock L221 / get_inference_swa_block_size L88 / get_kvstore_swa_block_size L101 / _is_dropped_swa_layer L113 / get_inference_compress_block_size L131 / get_num_state_slots L201 / KVCache docstring L206-219 / state_size_to_disk L306 / select_state_slice_to_store L763 / load_state_from_store_to_prefill_cache L821；tilelang_ops/schedule_mtp_varlen.py L11 / ref L35-98 / pytest L139 + cuda/schedule_mtp_varlen.py L14；tilelang_ops/dflash.py confidence_head_fused L10；tilelang_ops/cache_common.py V41_FORMAT L109；tilelang_ops/compute_seqlens_k_zos.py L10；hugging_face/config.py _source_map L62 / _n_prefill_layer L158 / _build_dflash_cfg L177 / kv_lora_rank L289；v4_modules/yoco.py L14 / L19 / L24 / L55 / L93；input_metadata/yoco.py YocoMetadataMixin L32；environ.py L139 / L141-148 / L195-201；csrc/engine/input_metadata/prepare_tensor_input_v4.cpp L355-357；worker/model_runner.py L108-112 / profile_decode_perf L562 / capture_dflash_model L532；engine/llm_engine.py post_process L984 / update_mtp_runtime L997
-- [DeepSeek-AI, V4.1-Flash config](../references.md)：config.json，[W]（key: v41-flash-config，hf-mirror 传输核实，2026-11-23 第四次重取）——dspark_block_size 5 / dspark_noise_token_id 128799 / dspark_target_layer_ids [37,38,39] / dspark_markov_rank 256 / dspark_n_routed_experts 128 / dspark_num_experts_per_tok 3、sliding_window 128、kv_source_layer_ids [2,8,14,20]、compress_ratios 43 项、num_hidden_layers 40 / num_nextn_predict_layers 3、head_dim 512 / qk_rope_head_dim 64（模型侧形式化归 models，V4.1 部分后续补充）
+- [DeepSeek-AI, V4.1-Flash config](../references.md)：config.json，[W]（key: v41-flash-config，hf-mirror 传输核实，2026-11-23 第四次重取）——dspark_block_size 5 / dspark_noise_token_id 128799 / dspark_target_layer_ids [37,38,39] / dspark_markov_rank 256 / dspark_n_routed_experts 128 / dspark_num_experts_per_tok 3、sliding_window 128、kv_source_layer_ids [2,8,14,20]、compress_ratios 43 项、num_hidden_layers 40 / num_nextn_predict_layers 3、head_dim 512 / qk_rope_head_dim 64（模型侧形式化归 models）
 - [Sun et al., 2024](../references.md)：You Only Cache Once: Decoder-Decoder Architectures for Language Models，arXiv:2405.05254，[A]（key: yoco，microsoft/unilm YOCO 目录）——YOCO 模型侧源头（§7 指引不展开，CED / consumer 形式化归 models）
 - [Wang et al., 2025](../references.md)：TileLang: A Composable Tiled Programming Model for AI Systems，arXiv:2504.17577，[A]（key: tilelang，tile-ai/tilelang）——schedule_mtp_varlen 的 @tilelang.jit + T.Kernel DSL（§5，见 3.4 §5 + 7.3 指引）
 - [DeepSeek-AI, FlashMLA](../references.md)：deepseek-ai/FlashMLA，教学参照（key: flashmla）——528 B/token = 512 B e4m3 + 16 B e8m0 per-32 格式，与 cache_engine KVCache docstring / doc L223 三方互证（§9）
-- 跨维度指引（纯文字）：models 2.4（前缀不可变命题，block KV 复用精确的依据）、models 维度 V4.1 部分后续补充（CED / DSpark draft / compress_ratios 模型侧形式化）；inference 4.4（接受规则 / E[K] 定义 / batch 浪费计算，对应本章 §6）、4.5（EAGLE-2 confidence 剪枝前缀封闭，命题 1 对照）、6.2（overlap 数据依赖分类与 ZOS 同源，§5 已讲）、2.2（前缀命中）、2.3 §4（MXFP8 格式计算式 (4)）、2.4 §1 / §8（StateBlock 字节与三层放置）、3.4 §5（TileLang DSL）、7.1（release 边界 / config 概要 / async scheduling）、7.3（kernel 栈与格式计算核对）
+- 跨维度指引（纯文字）：models 2.4（前缀不可变命题，block KV 复用精确的依据）、models 维度（CED / DSpark draft / compress_ratios 模型侧形式化）；inference 4.4（接受规则 / E[K] 定义 / batch 浪费计算，对应本章 §6）、4.5（EAGLE-2 confidence 剪枝前缀封闭，命题 1 对照）、6.2（overlap 数据依赖分类与 ZOS 同源，§5 已讲）、2.2（前缀命中）、2.3 §4（MXFP8 格式计算式 (4)）、2.4 §1 / §8（StateBlock 字节与三层放置）、3.4 §5（TileLang DSL）、7.1（release 边界 / config 概要 / async scheduling）、7.3（kernel 栈与格式计算核对）

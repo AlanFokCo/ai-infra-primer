@@ -19,7 +19,7 @@ Request → Recipe（多协议 → 统一对话，§9）→ Entrypoint（CHECK �
    KVCache Storage（3FS kvcache-store 专用集群，任何机命中任何前缀，release 外；2.4）
 ```
 
-**本章设定**：模型几何取 V4.1-Flash config（[W]： $E$ = 384 routed + 1 shared、 $k$ = 6、 $d_{\mathrm{model}}$ = 5120、moe_intermediate_size 2304、expert MXFP4）；并行度记 $e$（EP）/ $d$（DP）， $B$ 为全局 batch（ $B = d\cdot B_{\mathrm{local}}$， $B_{\mathrm{local}}$ 单 DP 组本地 batch，1.2 §5 记号已讲）；带宽换算用 1.3 参数表的 B200 HBM 数字 7.7 TB/s（官方规格 [C]，参数表出处见 1.3，本章不另引 datasheet）。生产数字标「官方披露」+ doc 行号 + 核实日期 2026-11-23。边界：本章讲 serving 侧 EP 部署与负载均衡算法；RDMA / NVLink 硬件与网络拓扑归 gpu 7.1 / 9.1 / 10.1，serving 并行组合（TP/PP/CP）归 8.1，弹性容错详展归 8.5。V4.1-Flash 模型侧（Engram / DSpark draft / CED）形式化归 models 维度（V4.1 部分后续补充），本章只引 config 字段做 serving 计算。
+**本章设定**：模型几何取 V4.1-Flash config（[W]： $E$ = 384 routed + 1 shared、 $k$ = 6、 $d_{\mathrm{model}}$ = 5120、moe_intermediate_size 2304、expert MXFP4）；并行度记 $e$（EP）/ $d$（DP）， $B$ 为全局 batch（ $B = d\cdot B_{\mathrm{local}}$， $B_{\mathrm{local}}$ 单 DP 组本地 batch，1.2 §5 记号已讲）；带宽换算用 1.3 参数表的 B200 HBM 数字 7.7 TB/s（官方规格 [C]，参数表出处见 1.3，datasheet 数字以该表为准）。生产数字均注明官方披露与 doc 行号（核实 2026-11-23）。边界：本章讲 serving 侧 EP 部署与负载均衡算法；RDMA / NVLink 硬件与网络拓扑归 gpu 7.1 / 9.1 / 10.1，serving 并行组合（TP/PP/CP）归 8.1，弹性容错详展归 8.5。V4.1-Flash 模型侧（Engram / DSpark draft / CED）形式化归 models 维度，本章只引 config 字段做 serving 计算。
 
 ## 2. Wide-EP 计算兑现：从 $\propto 1/e$ 到生产数字
 
@@ -38,7 +38,7 @@ Request → Recipe（多协议 → 统一对话，§9）→ Entrypoint（CHECK �
 
 官方 benchmark 图（doc L63 wide_ep_decode_pareto.png，一手读取）：EP64DP64「384+64 experts」vs EP8DP8「384+32 experts」，context 131,072，点标 = decode_num_requests/rank（256…8）。读图近似（**图读近似**，非逐字数值）：约 100 tok/s/user 处 EP64 ≈ 26.2k vs EP8 ≈ 24.8k tok/s/GPU（256 req/rank 点）；约 180–200 tok/s/user 处 EP64 ≈ 22.8k（128 点）vs EP8 ≈ 12.7k（64 点）≈ 1.8×——EP64 曲线全程压制 EP8。
 
-> **坑**：把图副标题的 τ=3.25 与 4.4 几何级数混算。触发条件：见 wide_ep 图「nextn=3 fixed | per-token acceptance 75% → τ=3.25」就代入 4.4 式 (5)；现象：τ=3.25 是该图自有设定（逐位置独立接受近似，1 + 3×0.75 = 3.25），而 4.4 式 (5) 的前缀接受几何级数 $E[N_{\mathrm{tok}}] = (1-\alpha^{\gamma+1})/(1-\alpha)$ 在 $\alpha$ = 0.75、 $\gamma$ = 3 时 = 2.734——两数不同源（图是 benchmark 假设设定，run_sweep.sh decode 模式位置参数 nextn / draft_acceptance 即此假设）；规避：引图照抄图设定 + 一句「图为 benchmark 假设设定」，勿与 4.4 公式混算，也别与 3.3 步时 $\tau(e)$ 混记号。
+> **坑**：把图副标题的 τ=3.25 与 4.4 几何级数混算。触发条件：见 wide_ep 图「nextn=3 fixed | per-token acceptance 75% → τ=3.25」就代入 4.4 式 (5)；现象：τ=3.25 是该图自有设定（逐位置独立接受近似，1 + 3×0.75 = 3.25），而 4.4 式 (5) 的前缀接受几何级数 $E[N_{\mathrm{tok}}] = (1-\alpha^{\gamma+1})/(1-\alpha)$ 在 $\alpha$ = 0.75、 $\gamma$ = 3 时 = 2.734——两数不同源（图是 benchmark 假设设定，run_sweep.sh decode 模式位置参数 nextn / draft_acceptance 即此假设）；规避：引该图时保留其自有设定（nextn=3、acceptance 75%），勿与 4.4 公式混算，也别与 3.3 步时 $\tau(e)$ 混记号。
 
 EP > 32 递减（doc L293-297，官方披露，3.3 命题 3 的生产数字已讲）：「Increasing EP raises arithmetic intensity to avoid being memory-bound. Once memory bandwidth is no longer the bottleneck, a larger EP size introduces additional communication and synchronization overhead.」（L295）+「Different jobs sharing NVLink within a supernode can interfere with one another and slow down. Using the whole supernode for a single EP group avoids that interference.」（L297）。两项代价：通信/同步随 $e$ 涨（ $g(e)$），超节点内多 job 共享 NVLink 互相干扰——整超节点作单 EP 组把干扰内部化。Mega MoE 把 $g(e)$ 重叠进计算、拐点外推（7.3 §5），但推不到无穷。另一项 Wide-EP 代价是容错：大 EP 单通信域，单 GPU 故障 → 整实例不可用，重启从健康 GPU 重定 EP size（doc L249-265 官方披露，弹性/容错详展归 8.5，本章只记指针）。
 
@@ -75,7 +75,7 @@ $$
 
 training 5.4 §4 负载不均衡已讲（不重推）：一层 MoE 墙上时间由最慢卡决定，偏斜度 $\max_j R_j/\bar{R}$ 乘性进层时长（木桶命题）；模型侧读数 router $\max_i f_i$ 与分布熵、系统侧读数 $\max_j R_j$ 是同一偏斜两端。V3 aux-loss-free 偏置控制器（步长 $\gamma = 10^{-3}$、seq 级 aux $\alpha = 10^{-4}$，training 5.4 记号已讲）把均衡写进路由控制回路；推理侧的系统兜底就是 EPLB 冗余副本——训练靠路由控制、推理靠容量复制。
 
-分工说明：serving 侧 EPLB（冗余副本、统计窗、重分配、moe_lb）归本章（8.1 已讲），网络拓扑归 gpu 10.1，EPLB 的通信影响归 gpu 10.3；training 5.4 §4 与 models 4.5 §7 的指针已同步指向 inference 7.4。
+EPLB 的通信原语层见 7.3 §6，网络拓扑与通信影响见 gpu 10.1 / 10.3；训练侧负载不均衡见 training 5.4 §4，模型侧路由见 models 4.5 §7。
 
 ## 4. EPLB 两套算法走读：repo 计划算法 ≠ release 引擎算法
 
@@ -106,7 +106,7 @@ Prefill LB 均衡什么、为什么用 pull 不用 dispatch？先声明 release 
 
 compute-quota 求解（4.3 §4 式 (7)(8) 已讲，不重推）：每 prefill 步给时间预算 `compute_quota_limit`（ns），拟合二次成本模型 $\mathrm{cost}(q, c)$（ $q$ = chunk token 数、 $c$ = 已算前缀长，按 doc 原记号、与 CP 度 $c$ 区分），解二次取最大 $q$ 不超 32,768-token 预算且恰耗尽剩余时间，预算再经 DP 组 all-reduce MIN 缩减。4.3 已给二次形来源（参数 GEMM 线性 + 前缀 attention 双线性 + 自 attention 二次）与正根求解，本章只列出生产取值。
 
-> **坑**：compute-quota 两种算法混写。触发条件：把 DualPath paper 与 DeepInfer doc 的求解方式当同一个；现象：DualPath paper §6.2（arXiv:2602.21548，[B]）= FIFO 加请求至 compute quota（attention 层预测时长上限）、超限**对 bsz 二分搜索**切 chunked prefill，(cached, bsz) 对 + profiling 拟合层时长；DeepInfer doc L143 生产算法 = 拟合二次 $\mathrm{cost}(q,c)$ **解二次**取最大 $q$ ≤ 32,768 + all-reduce MIN——两种算法求解方式不同（二分 vs 解二次）；规避：两种算法都给 + 漂移注（paper 2026-02 → doc v0.2 2026-11 生产细化；doc 引 DualPath 但实现算法不同），生产参数（32,768 / all-reduce MIN / 4 档）只以 doc 为准（paper 无这些数）。
+> **坑**：compute-quota 两种算法混写。触发条件：把 DualPath paper 与 DeepInfer doc 的求解方式当同一个；现象：DualPath paper §6.2（arXiv:2602.21548，[B]）= FIFO 加请求至 compute quota（attention 层预测时长上限）、超限**对 bsz 二分搜索**切 chunked prefill，(cached, bsz) 对 + profiling 拟合层时长；DeepInfer doc L143 生产算法 = 拟合二次 $\mathrm{cost}(q,c)$ **解二次**取最大 $q$ ≤ 32,768 + all-reduce MIN——两种算法求解方式不同（二分 vs 解二次）；规避：两算法分开读，并注意版本漂移（paper 2026-02 → doc v0.2 2026-11 生产细化；doc 引 DualPath 但实现算法不同），生产参数（32,768 / all-reduce MIN / 4 档）只以 doc 为准（paper 无这些数）。
 
 pull 的调度语义（doc L159，官方披露）：prefill 引擎用当前步剩余时间决定何时拉新请求——剩余时间刚好够备批时拉一批，fetch/准备与当前步计算重叠，步结束时批已就绪，最小化 TTFT 同时保持引擎满利用。这是「控输出（步时）」而非「控输入（token 数）」的参数化（4.3 §4 末段已讲）：quota 是每步消耗品，解出的 $q$ 让时间成本贴预算走。pull vs dispatch 的结构性 rationale 见 §6 命题 3。
 
@@ -126,13 +126,13 @@ dispatch 制（doc L161，官方披露）：请求一经调度留在原 decode �
 
 VE LB 怎么在不跑 encoder 的前提下估负载？doc L151（官方披露，2026-11-23 核实）：图像按 machine 粒度路由——prefill 机随机选一台「每 GPU 一个 vision encoder」的机器，机内把图像交给当前处理 patch 最少的 GPU；patch 数直接由尺寸算（宽 / patch_size × 高 / patch_size，doc 原式）。代入 V4.1 vision_config patch_size = 14（[W]）：448×448 图 → $(448/14)^2 = 32^2 = 1024$ patches；896×448 → $64\times 32 = 2048$ patches（python 复核）。fewest-patches 用尺寸直算负载、无需先跑 encoder——这是 VE LB 区别于 decode LB（须收集运行时 KV 状态）的轻量处。VE 单 GPU 部署、推荐便宜 GPU（doc L51），多模态 serving 详展归 9.4（image patch 计算 + downsample + encoder cache 复用），本章只列出 LB 算法。
 
-在线 vs 离线均衡（doc L155，官方披露）：「we reach roughly 80% of a perfectly balanced offline benchmark」——在线生产吞吐约为完全均衡离线基准的 80%。1.1 §3 已讲：离线 benchmark（固定 batch、无到达过程、无 SLO）测产能上界，在线 goodput 受排队、负载不均与 attainment 约束；拿离线数字直接承诺在线产能会系统性高估约两成（容量规划折扣归 9.1）。两个数分开（再强调）：80% 是端到端在线/离线比，moe_lb（§3）是 MoE 部分 EP rank 间残差偏斜——前者含后者但远不止后者，两数不可互推。四个 LB 合起来把在线推向离线，但到达动态与 SLO 操作点保守化留下 ~20% 缺口。
+在线 vs 离线均衡（doc L155，官方披露）：「we reach roughly 80% of a perfectly balanced offline benchmark」——在线生产吞吐约为完全均衡离线基准的 80%。1.1 §3 已讲：离线 benchmark（固定 batch、无到达过程、无 SLO）测产能上界，在线 goodput 受排队、负载不均与 attainment 约束；拿离线数字直接承诺在线产能会系统性高估约两成（容量规划折扣归 9.1）。两个数分开：80% 是端到端在线/离线比，moe_lb（§3）是 MoE 部分 EP rank 间残差偏斜——前者含后者但远不止后者，两数不可互推。四个 LB 合起来把在线推向离线，但到达动态与 SLO 操作点保守化留下 ~20% 缺口。
 
 ## 8. Engram ENP：vocab 维分片与 one-sided RDMA read
 
 Engram 的 embedding 表大到单卡放不下，怎么分片又不让取数成为步时瓶颈？官方 doc L83-87（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，官方披露，2026-11-23 核实）：Engram 用独立并行组 ENP（Engram parallelism），沿 vocabulary 维分片；prefill 用 ENP8，decode 用 ENP size = DP/EP size（L83）。GPU 侧 vocabulary 存 local host memory，每 rank 只持 1/ENP shard、该内存注册 RDMA read；forward 开始时一个 kernel 发 **one-sided RDMA read**，NIC 在后台把数据从 host memory 搬进 GPU memory；scales 足够小留 GPU memory、经 NVLink 传（L85）。NPU 侧 CPU offload 尚不支持，全部 Engram 数据留 NPU memory（L87）。
 
-config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num_embeddings [384006168, 384016682]、engram_vocab_size 16,000,000、engram_max_ngram_size 4、engram_n_heads 8、engram_head_dim 256、engram_compressed_vocab_size 99092、engram_pad_token_id 2。分片算术（serving 计算）：ENP8 时每 rank 持 engram_num_embeddings[0]/8 = 384,006,168/8 = 48,000,771 条（python 复核，整除）；decode ENP = DP/EP（如 64）时按 1/ENP 分片（doc 说法，非整除时由引擎处理，本章不虚构每 rank 精确条数）。模型侧 Engram（n-gram 记忆机制、compressed tokenizer 数学）归 models 维度（V4.1 部分后续补充），本章只讲 serving 分片与取数。
+config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num_embeddings [384006168, 384016682]、engram_vocab_size 16,000,000、engram_max_ngram_size 4、engram_n_heads 8、engram_head_dim 256、engram_compressed_vocab_size 99092、engram_pad_token_id 2。分片算术（serving 计算）：ENP8 时每 rank 持 engram_num_embeddings[0]/8 = 384,006,168/8 = 48,000,771 条（python 复核，整除）；decode ENP = DP/EP（如 64）时按 1/ENP 分片（doc 说法，非整除时由引擎处理，本章不虚构每 rank 精确条数）。模型侧 Engram（n-gram 记忆机制、compressed tokenizer 数学）归 models 维度，本章只讲 serving 分片与取数。
 
 机制的三个为什么。其一，为什么 host memory + RDMA 而非全留 HBM：embedding 表条数亿级（384M），全留 HBM 挤占 KV cache 与权重；host memory 容量大、RDMA 注册后 NIC 直取，one-sided read 不占对端 CPU（发起方单方读，语义归 gpu 9.1）。其二，为什么 scales 留 GPU 经 NVLink：scales 小（相对 embedding 数据），留 GPU 避免每次取数都走 host→GPU，NVLink 域内传 scale 延迟低。其三，为什么 forward 开始即发 read：取数与计算重叠（NIC 后台搬），kernel 发起后不阻塞——与 2.4 GDR swap-in（RDMA NIC 直写 HBM 不占 SM）同思路，但 Engram 是 host→GPU 读、KV swap-in 是存储→GPU，方向与源不同。NPU 无 offload 的代码互证：environ.py L154 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE = EnvVar(lambda v: _bool(v) or envs.DEEPINFER_ACCELERATOR == "ascend")`——Ascend 强制全留 NPU memory，与 doc L87 一致。
 
@@ -186,4 +186,4 @@ config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num
 - [DeepSeek-AI, DeepEP](../references.md)：key: deepep，教学参照 + 官方实现——EPBuffer.lb_prefetch_weights / lb_reduce_grads（L330-380）= EPLB shuffle 原语；EngramBuffer（L382+）= ENP 库层；2026-11-23 tarball 核实
 - [DeepSeek-AI, deepseek-recipe](../references.md)：key: deepseek-recipe，教学参照 + 官方实现——Rust crates + special_ranges（docs/tokenizer.md L65-76）+ output_parser.rs（State L376 / kmp_table L706 / DSML marker L391-393）+ max_tokens 默认；2026-11-23 tarball 核实
 - [Wu et al., 2026](../references.md)：DualPath，arXiv:2602.21548，[B]（key: dualpath，无官方 repo）——§6.2 Intra-Engine Scheduling = doc L147 compute-quota 源头（FIFO + bsz 二分，与 doc 解二次两种算法）；摘要 1.87×/1.96×、NIC 1.53→1.18、attention Max/Avg 1.06；2026-11-23 abs+HTML 核实
-- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]——E 384/k 6/d_model 5120/moe_intermediate_size 2304/expert fp4；engram_* 字段族；vision patch_size 14；模型侧形式化归 models（V4.1 部分后续补充）
+- [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]——E 384/k 6/d_model 5120/moe_intermediate_size 2304/expert fp4；engram_* 字段族；vision patch_size 14；模型侧形式化归 models

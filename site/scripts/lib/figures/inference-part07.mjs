@@ -219,20 +219,19 @@ function zosTimeline() {
   const c1 = mkc('c1', 120, 90, 'schedule(N+1)');
   const c2 = mkc('c2', 216, 96, 'launch_fwd(N+1)');
   const c3 = mkc('c3', 318, 84, 'post(N−1)');
-  const c4 = mkc('c4', 408, 72, 'launch_spl');
+  const c4 = mkc('c4', 408, 96, 'launch_sample(N+1)');
   [[c1, c2], [c2, c3], [c3, c4]].forEach(([a, b], i) => {
     body.push(`<path class="dia-edge" d="M ${a.x + a.w} 131 H ${b.x}"/>`);
     body.push(arrowHead(b.x, 131, 1, 0));
   });
-  body.push(pathPulse('M 120 131 H 480', { dur: 2.2, delay: 0.6 }));
-  body.push(cap(488, 135, 'launch_sample(N+1)', { size: 7, mono: true }));
+  body.push(pathPulse('M 120 131 H 504', { dur: 2.2, delay: 0.6 }));
 
   // launch → GPU 执行 的虚线因果
   body.push(`<path class="dia-edge dash" d="M 264 120 C 264 100, 550 104, 550 84"/>`);
   body.push(arrowHead(550, 84, 0, -1));
-  body.push(`<path class="dia-edge dash" d="M 444 120 C 444 102, 650 104, 650 84"/>`);
+  body.push(`<path class="dia-edge dash" d="M 456 120 C 456 102, 650 104, 650 84"/>`);
   body.push(arrowHead(650, 84, 0, -1));
-  body.push(`<path d="M 120 150 V 156 H 480 V 150" fill="none" stroke="var(--seal)" stroke-width="1.2"/>`);
+  body.push(`<path d="M 120 150 V 156 H 504 V 150" fill="none" stroke="var(--seal)" stroke-width="1.2"/>`);
   body.push(cap(300, 172, '全部藏进 GPU forward(N)/sample(N) 时间内 —— GPU 全程无 idle', { size: 9, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(36, 192, '虚线 = launch 因果：launch_fwd(N+1) / launch_sample(N+1) 在 N 步内发射，GPU 到 N 步结束后才执行', { size: 8.5 }));
 
@@ -499,18 +498,25 @@ function zosGpuCorrect() {
     if (hot) body.push(`<rect x="${x}" y="122" width="${w}" height="26" rx="12" fill="none" stroke="var(--seal)" stroke-width="1.4"/>`);
     return n;
   };
-  const c0 = mkc('c0', 70, 62, 'sched(N)');
-  const c1 = mkc('c1', 138, 76, 'launch fwd(N)');
-  const c2 = mkc('c2', 220, 62, 'post(N−1)');
-  const c3 = mkc('c3', 288, 70, 'sched(N+1)', true);
-  const c4 = mkc('c4', 364, 84, 'launch fwd(N+1)');
-  const c5 = mkc('c5', 454, 56, 'post(N)');
-  [[c0, c1], [c1, c2], [c2, c3], [c3, c4], [c4, c5]].forEach(([a, b], i) => {
+  // CPU 每拍全序（doc L334）：sched(K+1) → launch fwd(K+1) → post(K−1) → launch spl(K+1)。
+  // post(K−1) 依赖 sample(K−1) 输出，必落在拍 K（GPU forward(K)+sample(K) 窗内），不能跨回拍 K−1。
+  // 每拍画前三步，launch spl(K+1) 统一注记省略（拍宽 200px 容不下四节点全名）。
+  const c0 = mkc('c0', 70, 56, 'sched(N)');
+  const c1 = mkc('c1', 132, 72, 'launch fwd(N)');
+  const c2 = mkc('c2', 210, 52, 'post(N−2)');
+  const c3 = mkc('c3', 270, 58, 'sched(N+1)', true);
+  const c4 = mkc('c4', 334, 76, 'launch fwd(N+1)');
+  const c5 = mkc('c5', 416, 48, 'post(N−1)');
+  const c6 = mkc('c6', 470, 56, 'sched(N+2)');
+  const c7 = mkc('c7', 532, 74, 'launch fwd(N+2)');
+  const c8 = mkc('c8', 612, 46, 'post(N)');
+  [[c0, c1], [c1, c2], [c2, c3], [c3, c4], [c4, c5], [c5, c6], [c6, c7], [c7, c8]].forEach(([a, b], i) => {
     body.push(`<path class="dia-edge" d="M ${a.x + a.w} 135 H ${b.x}"/>`);
     body.push(arrowHead(b.x, 135, 1, 0));
   });
-  body.push(pathPulse('M 70 135 H 510', { dur: 2.6, delay: 0.5 }));
+  body.push(pathPulse('M 70 135 H 658', { dur: 2.6, delay: 0.5 }));
   body.push(cap(365, 160, 'confidence(N) 还在 GPU → CPU 只定 total_q', { size: 7.6, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(365, 174, '每拍 post(K−1) 之后还有 launch_sample(K+1)（图中省略）；完整四步顺序见正文 §5 的 doc L334 引文', { size: 6.8, anchor: 'middle' }));
 
   // GPU 重算流
   body.push(zone({ x: 36, y: 182, w: 648, h: 96, label: 'GPU TileLang kernel 重算 per-request 长度（_correct_seqlens_qk L191）', tone: 'seal' }));
@@ -583,9 +589,13 @@ function stateBlockSlot() {
   body.push(`<rect x="90" y="196" width="220" height="34" rx="10" fill="var(--paper-raised)" stroke="var(--seal)" stroke-width="1.2"/>`);
   body.push(cap(200, 210, 'to disk：只取前 state_size_to_disk 字节', { size: 8.5, anchor: 'middle', weight: '650', color: 'var(--seal-deep)' }));
   body.push(cap(200, 224, '长度截断即可排除整个 dropped region', { size: 7.5, anchor: 'middle' }));
+  // PE→CE 从整 slot 条取数：stored 分支（250）+ dropped 主线（510）汇合后入盒，呼应「两部分都传」
   const pc = 'M 510 160 V 196';
+  const pcBranch = 'M 250 160 V 176 H 510';
   body.push(`<path class="dia-edge strong" d="${pc}"/>`);
+  body.push(`<path class="dia-edge strong" d="${pcBranch}"/>`);
   body.push(pathPulse(pc, { dur: 1.2, delay: 0.7 }));
+  body.push(pathPulse(pcBranch, { dur: 1.2, delay: 0.9 }));
   body.push(arrowHead(510, 196, 0, 1));
   body.push(`<rect x="400" y="196" width="220" height="34" rx="10" fill="var(--paper-raised)" stroke="rgb(24 27 32 / 0.3)" stroke-width="1.2"/>`);
   body.push(cap(510, 210, 'PE→CE 传输：两部分都传', { size: 8.5, anchor: 'middle', weight: '650' }));
@@ -693,7 +703,7 @@ function hitPolicy() {
 
   body.push(cap(36, 24, 'hit policy（命题 4）：H ≤ T−134 —— block KV 定 H₁，SWA 定是否回退一块；suffix ≥ 134 保证回溯 6 的窗无洞', { size: 12, color: 'var(--ink-soft)' }));
 
-  body.push(zone({ x: 36, y: 40, w: 648, h: 160, label: '全数字算例 T=10000：cap = 10000−134 = 9866，block 命中 H₁ = 9856（77×128，≤ cap）' }));
+  body.push(zone({ x: 36, y: 40, w: 648, h: 160, label: '全数字算例 T=10000（示意，非比例轴）：cap = 10000−134 = 9866，block 命中 H₁ = 9856（77×128，≤ cap）' }));
   body.push(`<rect class="dia-bar dia-bar-soft" x="60" y="88" width="170" height="32" rx="6"/>`);
   body.push(cap(145, 108, '0 … 9600（前缀）', { size: 8, anchor: 'middle' }));
   body.push(`<path class="dia-edge dash" d="M 230 104 H 240"/>`);
@@ -776,10 +786,15 @@ function kernelStackMap() {
     body.push(edge(f, t, { nodes, portFrom: f.bottom, portTo: t.top, pulse: true, dur: 1, delay: dl, uid: UID, eid: `v${i}` }));
     body.push(arrowHead(t.top[0], t.top[1], 0, 1));
   });
-  [[a1, 0], [b1, 0.2], [c1, 0.4]].forEach(([t, dl], i) => {
+  [[a1, 0], [b1, 0.2]].forEach(([t, dl], i) => {
     body.push(edge(fw, t, { nodes, portFrom: fw.bottom, portTo: t.top, pulse: true, dur: 1.2, delay: dl, uid: UID, eid: `f${i}` }));
     body.push(arrowHead(t.top[0], t.top[1], 0, 1));
   });
+  // fw → Sampler：先走「采样路径」zone 标签上方再落入 c1.top，避免斜边压标签字带
+  const fc1 = 'M 360 84 C 430 84, 590 96, 590 136';
+  body.push(`<path class="dia-edge" d="${fc1}"/>`);
+  body.push(pathPulse(fc1, { dur: 1.2, delay: 0.4 }));
+  body.push(arrowHead(590, 136, 0, 1));
   body.push(cap(143, 318, 'DSA：indices 页地址已 bake · block_table 传 None', { size: 7, anchor: 'middle' }));
   body.push(cap(373, 318, 'Mega MoE：dispatch+linear1/2+SwiGLU+combine', { size: 7, anchor: 'middle' }));
   body.push(cap(590, 318, '有效内存带宽度量（TopK 无 FLOPs）', { size: 7, anchor: 'middle' }));
@@ -835,7 +850,7 @@ function formatBytes() {
   });
 
   body.push(cap(36, 318, '四方一手互证：config.py L289 引擎导出 + V41_FORMAT L109（512 元素）+ FlashMLA main README（528 覆盖全 512 维）+ doc L223 官方 528 B/token', { size: 9.5 }));
-  body.push(cap(36, 336, '旧「576 元素 / 主 KV 324 B」是事实错误（head_dim 512 误当 kv_lora_rank 再加 rope 64，重复计 rope）—— 576 是 V3 几何，非 V4.1 合法读法', { size: 9.5 }));
+  body.push(cap(36, 336, '576 元素是 V3 几何（kv_lora_rank 512 + rope 64）；V4.1 head_dim 512 已含 rope，按 512 元素读（448 latent + 64 rope）—— 再加 rope 会重复计、误得 576', { size: 9.5 }));
   body.push(cap(36, 354, '接口设定：FlashMLA 288 格式仅作 extra_k_cache（k_cache 为 528 时）；引擎两种格式都支持（doc L271 列主 KV FP4 选项，三源各按其说法读）', { size: 9.5 }));
   body.push(cap(36, 372, 'kernel 对应：KV cast/dequant → TileKernels；GEMM 侧 SM100 消费 packed UE8M0（4 个 pack 进一个 int）—— 存储与计算格式两层', { size: 9.5 }));
   body.push(callout(36, 384, 648, 'routed expert 权重 per-32 ue8m0 MXFP4（doc L275）↔ config expert_dtype fp4 / weight_block_size [32,32]；非 expert 权重 FP8', { h: 26, size: 9.5 }));
@@ -899,6 +914,12 @@ function fourLB() {
   body.push(`<path class="dia-edge strong" d="${sp}"/>`);
   body.push(pathPulse(sp, { dur: 1.6, delay: 2.0 }));
   body.push(arrowHead(360, 340, 0, 1));
+  // decode 侧 KV 落盘（doc L183 copy_state）：CE → store，与 prefill 落盘并列
+  const sc = 'M 545 296 V 320 H 440 V 340';
+  body.push(`<path class="dia-edge strong" d="${sc}"/>`);
+  body.push(pathPulse(sc, { dur: 1.6, delay: 2.2 }));
+  body.push(arrowHead(440, 340, 0, 1));
+  body.push(cap(558, 310, 'decode 落盘', { size: 7 }));
   body.push(cap(200, 328, 'KV 落盘 / 跨机 fetch', { size: 8, anchor: 'middle' }));
 
   body.push(cap(36, 410, 'prefill 取最小 EP/DP（doc L57）：每 expert batch 已够大 + 小组改善均衡 + 减 NVLink 流量；decode 取最大：靠 Wide-EP 减每卡权重流量 + 耦合扩 DP 提强度', { size: 9.5 }));
@@ -1197,8 +1218,10 @@ function dflashDraft() {
   const mk2 = mk('mk', 484, 56, 180, 52, 'norm', 'Markov 低秩修正 L166', 'rank 256：w1 查表 → w2 加回 logits', 9.5, 7);
   body.push(edge(fu, mo, { nodes, pulse: true, dur: 1.1, delay: 0, uid: UID, eid: 'a' }));
   body.push(arrowHead(mo.left[0], mo.left[1], 1, 0));
-  body.push(edge(mo, mk2, { nodes, pulse: true, dur: 1.1, delay: 0.3, uid: UID, eid: 'b' }));
-  body.push(arrowHead(mk2.left[0], mk2.left[1], 1, 0));
+  // Markov 修正输入是上一步采出的 draft token（w1 查表），非本层输出——从上方注入，不画 mo→mk2 串行边
+  body.push(`<path class="dia-edge dash" d="M 574 42 V 56"/>`);
+  body.push(arrowHead(574, 56, 0, 1));
+  body.push(cap(574, 38, '输入：上一步采出 token', { size: 6.5, anchor: 'middle' }));
 
   body.push(gradCard(UID, 'panel', 36, 128, 648, 78, '#cbb98d', 12));
   body.push(cap(52, 150, '块并行 draft（_embed_draft_init_tokens L230）：5 位置全填 noise_token_id 128799，位置 0 放 golden', { size: 9.5, weight: '650' }));
@@ -1213,6 +1236,19 @@ function dflashDraft() {
   const out = mk('out', 400, 226, 264, 52, 'cache', 'r[i,1..5] 逐位置接受概率', 'MTPPredictInfo → mtp_info_pool.store L339', 9.5, 7);
   body.push(edge(ch, out, { nodes, pulse: true, dur: 1.1, delay: 0.6, uid: UID, eid: 'c' }));
   body.push(arrowHead(out.left[0], out.left[1], 1, 0));
+  // 面板间数据流：mo（3 层 forward）→ 块并行 draft 面板 → hidden → ConfidenceHead；Markov → markov_emb → ConfidenceHead
+  body.push(`<path class="dia-edge" d="M 358 108 V 128"/>`);
+  body.push(arrowHead(358, 128, 0, 1));
+  const pH = 'M 202 206 V 226';
+  body.push(`<path class="dia-edge strong" d="${pH}"/>`);
+  body.push(pathPulse(pH, { dur: 1.1, delay: 0.9 }));
+  body.push(arrowHead(202, 226, 0, 1));
+  body.push(cap(212, 220, 'hidden', { size: 6.5, mono: true }));
+  const pM = 'M 664 82 H 696 V 216 H 300 V 226';
+  body.push(`<path class="dia-edge strong" d="${pM}"/>`);
+  body.push(pathPulse(pM, { dur: 1.4, delay: 1.1 }));
+  body.push(arrowHead(300, 226, 0, 1));
+  body.push(cap(500, 224, 'markov_emb', { size: 6.5, anchor: 'middle', mono: true }));
   body.push(callout(36, 296, 648, '输出 r 尚未 cumprod（§3 累乘得前缀概率 a）；temperature 逐 step 可配（env DFLASH_CONFIDENCE_HEAD_TEMPERATURE）', { h: 26, size: 9.5 }));
   body.push(cap(36, 340, 'Confidence Head 与 EAGLE-2 confidence 同一思路：把 verify 算力花在边际收益最高的 token 上；差别在 draft 是链还是树、confidence 是学习头还是概率积', { size: 9, color: 'var(--ink-faint)' }));
 
@@ -1541,12 +1577,13 @@ function decodeLB() {
   gpu(388, 'GPU B', '64（高并发）', '0.5M tokens（小 KV）', 160, 60);
 
   // 路由箭头
+  // 路由箭头从间隙指向卡内（tip 入卡）：短→A、长→B；曲线避开 GPU B 的 total KV 标签字带
   body.push(cap(360, 60, '短请求', { size: 9, anchor: 'middle', color: 'var(--seal-deep)', weight: '650' }));
-  body.push(`<path class="dia-edge strong" d="M 350 70 C 300 70, 280 90, 332 100" style="stroke:var(--seal)"/>`);
-  body.push(arrowHead(332, 100, 1, 0.3));
+  body.push(`<path class="dia-edge strong" d="M 368 80 C 345 80, 330 88, 310 88" style="stroke:var(--seal)"/>`);
+  body.push(arrowHead(310, 88, -1, 0));
   body.push(cap(360, 150, '长请求', { size: 9, anchor: 'middle', color: 'var(--ink-soft)', weight: '650' }));
-  body.push(`<path class="dia-edge strong" d="M 370 140 C 420 140, 430 120, 388 110"/>`);
-  body.push(arrowHead(388, 110, -1, -0.3));
+  body.push(`<path class="dia-edge strong" d="M 372 130 C 385 130, 395 118, 410 118"/>`);
+  body.push(arrowHead(410, 118, 1, 0));
   body.push(cap(360, 186, '短（+1 seq、小 ΔKV）→ A；长（大 ΔKV）→ B —— 两维各趋均值', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   body.push(`<rect x="36" y="202" width="648" height="44" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
