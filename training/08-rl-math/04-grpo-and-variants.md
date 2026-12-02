@@ -63,7 +63,7 @@ $$
 
 ## 2. 组基线的偏差-方差分析
 
-组基线有没有偏、方差缩了多少，是本节要回答的两个问题。组基线既是方差缩减装置（baseline 的本职），又是偏差的潜在来源（含己均值与 std 归一化）。先把三个结论摆出来。第一，含己均值的期望梯度是 $\nabla J$ 的 $(G-1)/G$ 倍——严格有偏，但只是常数缩放。第二，std 归一化引入逐问题的权重扭曲——这是真偏置。第三，leave-one-out 版精确无偏。下面逐一推导。
+组基线有没有偏、方差缩了多少，是本节要回答的两个问题。组基线既是方差缩减装置（baseline 的本职），又是偏差的潜在来源（含己均值与 std 归一化）。先把三个结论摆出来。第一，含己均值的期望梯度是 $\nabla J$ 的 $(G-1)/G$ 倍——严格有偏，但只是常数缩放。第二，std 归一化引入逐问题的权重扭曲——这是真偏置。第三，leave-one-out 版精确无偏。下面逐一推导：含己均值与它的 leave-one-out 修正是一对，先算；std 归一化的权重扭曲随后单独算。
 
 式 (1) 的分子里， $\mathrm{mean}(\mathbf{r})$ 包含了 $r_i$ 自己。8.1 的 baseline 无偏性定理要求 baseline 与当前动作条件独立，组均值违反了这一条。偏差可以精确算出来（本节为本书推导）。
 
@@ -85,9 +85,9 @@ $$
 \mathbb{E}[\hat{g}] = \nabla J_q - \frac{1}{G} \nabla J_q = \frac{G-1}{G} \thinspace \nabla J_q \qquad (6)
 $$
 
-**命题**（含己均值的常数缩放）：全组均值 baseline 的期望梯度严格有偏，偏差是一个与 $q$、 $\theta$ 无关的常数因子 $(G-1)/G$。**证明**：即上文的展开——估计量取期望，基线项按「是否与当前样本同源」拆开；异源交叉项由样本独立性与 score 函数的零均值性消去，同源项各贡献一份真梯度。关键一步是 score 函数的零均值恒等。**读法**：方向不偏、幅度统一缩小， $G = 64$ 时约 1.6%，这类偏差被学习率直接吸收，实践中无害。它的价值在概念边界上：「baseline 无偏」要求 baseline 与动作**条件独立**，含己均值恰好踩在这条线上。其缩放形式的期望留作练习 3。
+**结论一（含己均值的常数缩放）**：全组均值 baseline 的期望梯度严格有偏，偏差是一个与 $q$、 $\theta$ 无关的常数因子 $(G-1)/G$。**证明**：即上文的展开——估计量取期望，基线项按「是否与当前样本同源」拆开；异源交叉项由样本独立性与 score 函数的零均值性消去，同源项各贡献一份真梯度。关键一步是 score 函数的零均值恒等。**读法**：方向不偏、幅度统一缩小， $G = 64$ 时约 1.6%，这类偏差被学习率直接吸收，实践中无害。它的价值在概念边界上：「baseline 无偏」要求 baseline 与动作**条件独立**，含己均值恰好踩在这条线上。其缩放形式的期望留作练习 3。
 
-**leave-one-out 版精确无偏**： $b_i = \frac{1}{G-1} \sum_{j \neq i} R_j$ 与 $o_i$ 独立，于是
+**结论三：leave-one-out 版精确无偏**。 $b_i = \frac{1}{G-1} \sum_{j \neq i} R_j$ 与 $o_i$ 独立，于是
 
 $$
 \mathbb{E}\left[ b_i \thinspace \nabla_\theta \log \pi_\theta(o_i) \right] = \mathbb{E}[b_i] \cdot \mathbb{E}\left[ \nabla_\theta \log \pi_\theta(o_i) \right] = 0 \qquad (7)
@@ -117,7 +117,7 @@ $$
 \mathbb{E}_{x \sim q}\left[ \hat{k}_3 \right] = \mathbb{E}_q\left[ \frac{p(x)}{q(x)} \right] - 1 - \mathbb{E}_q\left[ \log \frac{p(x)}{q(x)} \right] = 1 - 1 + D_{\mathrm{KL}}(q \Vert p) \qquad (8)
 $$
 
-博客的数值对照（ $q = \mathcal{N}(0,1)$、 $p = \mathcal{N}(\mu, 1)$ ）：真 KL = 0.005 时，k1 的标准差达真值的 20 倍，k3 仅 1.42 倍，k2 偏差仅 0.2%；真 KL = 0.5 时，k2 偏差涨到 50%，k3 仍无偏且标准差低于 k2。k3 严格占优——DeepSeekMath 式 (4) 选用的正是它：
+博客的数值对照（ $q = \mathcal{N}(0,1)$、 $p = \mathcal{N}(\mu, 1)$ ）：真 KL = 0.005 时，k1 的标准差达真值的 20 倍，k3 仅 1.42 倍，k2 偏差仅 0.2%；真 KL = 0.5 时，k2 偏差涨到约真值的四分之一（25%），k3 仍无偏且标准差低于 k2。k3 严格占优——DeepSeekMath 式 (4) 选用的正是它：
 
 $$
 \widehat{D}_{\mathrm{KL}}\left( \pi_\theta \Vert \pi_{\mathrm{ref}} \right)_{i,t} = \frac{\pi_{\mathrm{ref}}(o_{i,t}|q, o_{i,\lt t})}{\pi_\theta(o_{i,t}|q, o_{i,\lt t})} - \log \frac{\pi_{\mathrm{ref}}(o_{i,t}|q, o_{i,\lt t})}{\pi_\theta(o_{i,t}|q, o_{i,\lt t})} - 1 \qquad (9)

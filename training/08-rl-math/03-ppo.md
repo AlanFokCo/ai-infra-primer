@@ -12,7 +12,7 @@
 
 量级上的差距：一条 1024 token 的 response，生成成本约等于它在训练侧一次前向加一次反向的三分之一（ $6N$ FLOPs/token 训练对 $2N$ FLOPs/token 推理，models 1.2 的计算）。但生成必须逐 token 串行走完，训练侧的矩阵乘可以并行摊满。同一 token 数下，rollout 的墙钟时间往往是更新段的数倍到数十倍。8.5 会把 rollout/train 的引擎拆分与权重同步做成正式计算；本章只需要一个方向感——样本贵、梯度相对便宜（指同 token 数下梯度的墙钟时间更短，不是 FLOPs 更少），多花几次梯度换样本是划算的。
 
-还有一个问题要分清。8.2 的 GAE 解决的是 advantage 估计的偏差-方差权衡，它没有解决数据从哪来的问题。后者要回答的是：能否用旧策略 $\pi_{\theta_{\mathrm{old}}}$ 采的数据，估计新策略 $\pi_\theta$ 的改进方向。本章的回答分两层：importance sampling 给出修正工具（§2），TRPO 给出「修正多远之内可信」的界（§3），PPO 把界换成一阶的廉价截断（§4-5）。
+还有一个问题要分清。8.2 的 GAE 解决的是 advantage 估计的偏差-方差权衡，它没有解决数据从哪来的问题。后者要回答的是：能否用旧策略 $\pi_{\theta_{\mathrm{old}}}$ 采的数据，估计新策略 $\pi_\theta$ 的改进方向。本章的回答分三步：importance sampling 给出修正工具（§2），TRPO 给出「修正多远之内可信」的界（§3），PPO 把界换成一阶的廉价截断（§4-5）。
 
 ## 2. Importance sampling 与 surrogate objective
 
@@ -50,7 +50,7 @@ $$
 
 **偏差侧**更简单。式 (3) 对 $L$ 无偏，但 $L$ 对 $\eta$ 的一阶近似只在邻域内成立。ratio 跑远时，「被无偏估计的那个目标」本身已经不是真实目标了。所以问题从来不是「要不要限制新旧策略的距离」，而是「用什么机制限制」。
 
-**样本效率的量化**（论文实验设置）。MuJoCo 设置下，每轮 rollout $T = 2048$ 步、总预算 1M 环境步——全程约 488 次策略更新，每次更新消费 2048 条新鲜转移。同一批数据复用 $K = 10$ 个 epoch × 32 个 minibatch，合 320 次梯度步。一个 on-policy 基线（每批只过一遍、不重复 epoch）在同预算下只能走 1/10 的参数量程。「数据复用率」与「每步可信度」之间的交换，就是 §3-4 两部机制各自要付的价。
+**样本效率的量化**（论文实验设置）。MuJoCo 设置下，每轮 rollout $T = 2048$ 步、总预算 1M 环境步——全程约 488 次策略更新，每次更新消费 2048 条新鲜转移。同一批数据复用 $K = 10$ 个 epoch × 32 个 minibatch，合 320 次梯度步。一个 on-policy 基线（每批只过一遍、不重复 epoch）在同预算下只能走 1/10 的梯度步数。「数据复用率」与「每步可信度」之间的交换，就是 §3-4 两部机制各自要付的价。
 
 ## 3. TRPO：单调改进界与 KL 硬约束
 
@@ -82,7 +82,7 @@ TRPO 的求解按约定只给结论与成本。先看采样侧。论文给了两
 
 PPO（[Schulman et al., 2017](../references.md)，arXiv:1707.06347，[B]）从不加约束的 surrogate 出发： $`L^{\mathrm{CPI}}(\theta) = \hat{\mathbb{E}}_t[r_t(\theta) \thinspace \hat{A}_t]`$（论文沿用 conservative policy iteration 的记号）。它的失效方式很直白：在 $`\hat{A}_t \gt 0`$ 的样本上，最大化目标会一路推高 $r_t$。没有任何机制阻止 ratio 发散，式 (2) 的一阶近似随之失效——论文原文的说法是 "an excessively large policy update"（另一个词 "destructively large" 出现在 §2，评述的是朴素策略梯度）。
 
-clip 版目标的做法是：逐样本把 ratio 截断，再取悲观的一支。先写明 LLM 场景的映射：状态 $s_t$ 是 prompt 加已生成前缀，动作 $a_t$ 是下一个 token， $r_t(\theta)$ 是逐 token 的 $\pi_\theta(o_t|q, o_{\lt t}) / \pi_{\theta_{\mathrm{old}}}(o_t|q, o_{\lt t})$。本节全部推导在该映射下逐字成立：
+clip 版目标的做法是：逐样本把 ratio 截断，再取悲观的一支。先写明 LLM 场景的映射：状态 $s_t$ 是 prompt 加已生成前缀，动作 $a_t$ 是下一个 token， $r_t(\theta)$ 是逐 token 的 $\pi_\theta(o_t|q, o_{\lt t}) / \pi_{\theta_{\mathrm{old}}}(o_t|q, o_{\lt t})$。本节全部推导在该映射下严格成立：
 
 $$
 L^{\mathrm{CLIP}}(\theta) = \hat{\mathbb{E}}_t \left[ \min\left( r_t(\theta) \thinspace \hat{A}_t, \hspace{5mu} \mathrm{clip}\left( r_t(\theta), \thinspace 1 - \epsilon, \thinspace 1 + \epsilon \right) \hat{A}_t \right) \right] \qquad (7)
@@ -134,7 +134,7 @@ clip 的几何含义至此可以一句话说透：平台段恰好截掉「继续
 
 **命题**（悲观下界，pessimistic bound）：逐点有 $L^{\mathrm{CLIP}}(\theta) \le L^{\mathrm{CPI}}(\theta)$。**证明**（要点）：min 恒取两者较小，下界直接成立；分段看， $`\hat{A}_t \gt 0`$ 时仅 $r_t \gt 1+\epsilon$ 段严格更小、 $r_t \le 1+\epsilon$ 段取等， $`\hat{A}_t \lt 0`$ 时仅 $r_t \lt 1-\epsilon$ 段严格更小——关键一步是负 advantage 下 min 的选择方向反转（完整展开即练习 1）。读法：最大化它至多低估、绝不高估这一步的收益——这与 TRPO「最大化下界」同构，只是下界用逐样本截断来构造，而不是用全局 KL。
 
-**梯度开关**。平台段梯度恒零，所以越界样本对参数更新零贡献。一批数据中触发截断的比例（clip fraction）因此是 PPO 的一阶健康指标：过高说明 lr、epoch 数或数据陈旧度太激进，有效 batch 在悄悄缩水（§8 的 `clipfracs` 就是它的实现）。与 clipfrac 互补的读数是近似 KL——clipfrac 量「多少样本被关掉」，approx_kl 量「还活着的样本平均走了多远」。两者同高，是 lr 过激；clipfrac 高而 KL 低，则是典型的「少数样本飞出、多数未动」，这时该调小的是每 epoch 的步数，而不是步长。
+**梯度开关**。平台段梯度恒零，所以越界样本对参数更新零贡献。一批数据中触发截断的比例（clip fraction）因此是 PPO 的一阶健康指标：过高说明 lr、epoch 数或数据陈旧度太激进，有效 batch 在悄悄缩水（§8 的 `clipfracs` 就是它的实现）。与 clipfrac 互补的读数是近似 KL——clipfrac 量「多少样本被关掉」，approx_kl 量「还活着的样本平均走了多远」。两者同高，是 lr 过激；clipfrac 高而 KL 低，则是典型的「少数样本飞出、多数未动」，这时该做的是加大 minibatch（每 epoch 的步数随之减少）或减少 epoch 数，而不是调步长。
 
 还要说明一条 clip 管不到的事：它不按 KL 做硬约束，多 epoch 更新后新旧策略的 KL 可以漂出 $\epsilon$ 对应的范围。实现层用 KL early-stop 补上这个缺口（§6 第 4 条）。
 
@@ -185,11 +185,11 @@ $$
                      θ_old ← θ，回到下一轮 rollout
 ```
 
-论文 MuJoCo 设置的配平数字（其附录 Table 3；OpenAI Baselines 的 MuJoCo 默认配置同一设定）：单环境、 $T = 2048$ 、 $K = 10$ 、minibatch $M = 64$ 、 $\gamma = 0.99$ 、 $\lambda = 0.95$ 、Adam lr $3 \times 10^{-4}$ ， $\epsilon$ 在 §6.1 消融（见 §7），总计 1M 环境步，policy/value 分离网络、无熵奖励。Atari 设置（其附录 Table 5）：8 个并行环境、 $T = 128$ 、 $K = 3$ 、 $M = 32 \times 8 = 256$ ， $\epsilon = 0.1$ 与 lr $2.5 \times 10^{-4}$ 均乘线性退火因子， $c_1 = 1$ 、 $c_2 = 0.01$ （Baselines 的 Atari 默认把 epoch 数改为 4，与论文 Table 5 不同——此句为本书注记）。
+论文 MuJoCo 设置的配平数字（其附录 Table 3；OpenAI Baselines 的 MuJoCo 默认配置同一设定）：单环境、 $T = 2048$ 、 $K = 10$ 、minibatch $M = 64$ 、 $\gamma = 0.99$ 、 $\lambda = 0.95$ 、Adam lr $3 \times 10^{-4}$ ， $\epsilon$ 在 §6.1 消融（见 §7），总计 1M 环境步，policy/value 分离网络、无熵奖励。Atari 设置（其附录 Table 5）：8 个并行环境、 $T = 128$ 、 $K = 3$ 、 $M = 32 \times 8 = 256$ ， $\epsilon = 0.1$ 与 lr $2.5 \times 10^{-4}$ 均乘线性退火因子， $c_1 = 1$ 、 $c_2 = 0.01$ （Baselines 的 Atari 默认把 epoch 数改为 4，与论文 Table 5 不同——此为本书注记，非论文原文）。
 
 一批 rollout 被 $K$ 个 epoch 复用——样本效率的全部来源在此，代价即 §4.2 的陈旧偏差。 $K$ 与 $M$ 的选取，实质上是在「数据复用率」与「有效梯度新鲜度」之间配平。
 
-三个循环不变量把 §3-4 的机制落进了流程，逐条说清。其一，rollout 段的全部张量（ $\log \pi_{\mathrm{old}}$、 $V_{\mathrm{old}}$、 $`\hat{A}_t`$ ）在进入更新段之前冻结成常数张量——更新段的任何梯度都不许流回它们，否则 ratio 的分母会跟着 $`\theta`$ 动、式 (7) 的截断语义直接失效（实现上是 `detach` / `torch.no_grad` 的边界，§8 可见）。其二，minibatch 必须**遍历切分**而非随机重采： $N_{\mathrm{env}} \cdot T$ 个样本每 epoch 各被消费恰好一次，随机有放回采样会让部分样本被重复消费、部分缺席，在 $K$ 个 epoch 上把陈旧偏差进一步放大（代码事实：CleanRL 用 `np.random.shuffle` 打乱索引后顺序切分；随机有放回取数是已知错误形态——此句为本书注记）。其三，early-stop 的判断量用的是新旧策略的近似 KL（§8 的 k3 估计器），不是 ratio 本身——KL 是分布级距离，对「多数样本没动、少数样本飞出去」这种形态比 clipfrac 更敏感。
+三个循环不变量把 §3-4 的机制落进了流程，逐条说清。其一，rollout 段的全部张量（ $\log \pi_{\mathrm{old}}$、 $V_{\mathrm{old}}$、 $`\hat{A}_t`$ ）在进入更新段之前冻结成常数张量——更新段的任何梯度都不许流回它们，否则 ratio 的分母会跟着 $`\theta`$ 动、式 (7) 的截断语义直接失效（实现上是 `detach` / `torch.no_grad` 的边界，§8 可见）。其二，minibatch 必须**遍历切分**而非随机重采： $N_{\mathrm{env}} \cdot T$ 个样本每 epoch 各被消费恰好一次，随机有放回采样会让部分样本被重复消费、部分缺席，在 $K$ 个 epoch 上把陈旧偏差进一步放大（代码事实：CleanRL 用 `np.random.shuffle` 打乱索引后顺序切分；随机有放回取数是已知错误形态——此为本书注记，非论文原文）。其三，early-stop 的判断量用的是新旧策略的近似 KL（§8 的 k3 估计器），不是 ratio 本身——KL 是分布级距离，对「多数样本没动、少数样本飞出去」这种形态比 clipfrac 更敏感。
 
 ## 6. 实现细节清单（逐条配失效模式）
 
@@ -198,7 +198,7 @@ $$
 1. **advantage 归一化**： $\hat{A} \leftarrow (\hat{A} - \mathrm{mean})/(\mathrm{std} + 10^{-8})$，**minibatch 级**而非全 batch 级，CleanRL 默认开。
    - 失效模式：minibatch 太小（几十个样本）时，均值与方差本身的估计噪声会直接注入梯度方向；极端情形下一个 minibatch 内 advantage 全同号，归一化把噪声放大成信号。LLM-RL 的批往往只有几十条 prompt 乘组内样本，这一条比在 Atari 上更敏感——8.4 §2 的组内归一化是它的近亲，适用同一套警惕。
    - 一个可参考的量级：minibatch 内 advantage 的样本均值本身的标准差约为 $`\sigma_A / \sqrt{M}`$， $M = 64$ 时相对漂移已达 $0.125 \sigma_A$——归一化在降噪的同时也在注入一个 $1/\sqrt{M}$ 量级的随机缩放。
-2. **value clipping**： $L^{\mathrm{VF}} = \max\left[ (V_\theta - V^{\mathrm{targ}})^{2}, \thinspace (\mathrm{clip}(V_\theta, \thinspace V_{\mathrm{old}} \pm \epsilon) - V^{\mathrm{targ}})^{2} \right]$——与 clip 目标同构的价值截断，Baselines 与 CleanRL 默认开。**注意它不在论文式 (9) 里**，是实现层的发明；后续复现研究对其收益结论不一（此句为本书注记，无单一出处）。失效模式：reward 尺度漂移时 $V$ 被锁在 $V_{\mathrm{old}}$ 附近追不上目标， $\hat{A} = V^{\mathrm{targ}} - V$ 出现系统性偏移。
+2. **value clipping**： $L^{\mathrm{VF}} = \max\left[ (V_\theta - V^{\mathrm{targ}})^{2}, \thinspace (\mathrm{clip}(V_\theta, \thinspace V_{\mathrm{old}} \pm \epsilon) - V^{\mathrm{targ}})^{2} \right]$——与 clip 目标同构的价值截断，Baselines 与 CleanRL 默认开。**注意它不在论文式 (9) 里**，是实现层的发明；后续复现研究对其收益结论不一（此为本书注记，无单一出处）。失效模式：reward 尺度漂移时 $V$ 被锁在 $V_{\mathrm{old}}$ 附近追不上目标， $\hat{A} = V^{\mathrm{targ}} - V$ 出现系统性偏移。
 3. **熵奖励系数 $c_2$**：MuJoCo 取 0、Atari 取 0.01。失效模式：过大则策略停在近均匀分布、exploit 不足；过小则熵过早塌缩，策略固定在次优的确定性动作上。LLM-RL 里同一现象（entropy 塌缩）的机制分析与对策见 8.4 §6 的 clip-higher。
 4. **KL early-stop**：approx_kl 超过 target_kl 时提前结束本轮 epoch（CleanRL 中 `target_kl` 默认关闭）。失效模式：阈值太紧，有效 epoch 数掉到 1 以下，rollout 数据被浪费、退回接近单更新 on-policy；太松则 §4.2 的陈旧偏差累积，末尾几个 epoch 在噪声里更新。
 5. **价值损失系数与网络结构**：论文 $c_1 = 1$ ；Baselines/CleanRL 取 0.5 且 policy 与 value 用分离的 MLP（不共享主干）。失效模式：共享主干时两个目标的梯度互相干扰，critic 欠训会拖着 policy 的特征表示走； $c_1$ 过大则 critic 过拟合当前的 return 分布，policy 目标被相对稀释。
@@ -211,13 +211,13 @@ $$
 PPO 论文自身的敏感性证据分三组，按原样引用（[Schulman et al., 2017](../references.md)，[B]）：
 
 - **surrogate 变体对比**（其 §6.1 Table 1）：7 个 MuJoCo 任务 × 3 种子、每任务 1M 步，clip（ $\epsilon$ = 0.1 / 0.2 / 0.3）归一得分 0.76 / 0.82 / 0.70，自适应 KL（ $d_{\mathrm{targ}}$ = 0.003 / 0.01 / 0.03）0.68 / 0.74 / 0.71，固定 KL（ $\beta$ = 0.3 / 1 / 3 / 10）0.62 / 0.71 / 0.72 / 0.69，无约束无截断 -0.39——clip 全面最优，无约束最差（HalfCheetah 上比随机策略还差）。这是「clip 作为默认形态」的出处，不是社区约定俗成。
-- ** $\epsilon$ 取值**：论文 §6.1 的 Table 1 就是三点消融—— $\epsilon \in \lbrace 0.1, 0.2, 0.3 \rbrace$ 在 7 个 MuJoCo 任务 × 3 种子（21 次运行归一平均）上得 0.76 / 0.82 / 0.70，均远胜无截断的 -0.39，正文明示这些值 "which we search over"；0.2 为三点中最优。更细的网格与 LLM 域的消融论文未做（此句为本书注记）。
+- ** $\epsilon$ 取值**：论文 §6.1 的 Table 1 就是三点消融—— $\epsilon \in \lbrace 0.1, 0.2, 0.3 \rbrace$ 在 7 个 MuJoCo 任务 × 3 种子（21 次运行归一平均）上得 0.76 / 0.82 / 0.70，均远胜无截断的 -0.39，正文明示这些值 "which we search over"；0.2 为三点中最优。更细的网格与 LLM 域的消融论文未做（此为本书注记，非论文原文）。
 - **学习率与总步数的交互**：论文 MuJoCo 实验 1M 环境步内约 488 次更新（ $10^{6} / 2048$ ），每次更新 320 个梯度步——lr $3 \times 10^{-4}$ 是在「每批 320 步」的复用强度下标定的；把 $K$ 或 minibatch 数改掉而不动 lr，等价于改有效步长，这与 2.3 的「batch 变更必须联动 lr」是同一纪律的 RL 版本。
 - ** $K$ / $T$ / $M$ 配平**：论文 MuJoCo 设置 $K = 10$ 意味着每批数据复用 10 遍； $K$ 翻倍的代价非线性——§4.2 的陈旧偏差随 epoch 累积，论文未给敏感性曲线。社区复现收敛后的设定更保守（CleanRL 默认 $K = 4$ ），配 target_kl 或 clipfrac 监控使用。
 
-还有一条跨章纪律要记下：PPO 的全部稳定性结论都建立在「critic 与 reward 可信」的前提上。LLM 场景里 reward 来自另一个模型（RM），过度优化 RM 的代理奖励会触发 reward hacking——目标侧的分析归 9.2。当 reward 退化成规则验证器（数学答案对错）时，critic 的训练信号同时退化，这正是 8.4 去掉 critic 的动机。本章的式 (7)-(10) 在两个场景里逐字成立，变的只是 $\hat{A}$ 的来源与可信度。
+还有一条跨章纪律要记下：PPO 的全部稳定性结论都建立在「critic 与 reward 可信」的前提上。LLM 场景里 reward 来自另一个模型（RM），过度优化 RM 的代理奖励会触发 reward hacking——目标侧的分析归 9.2。当 reward 退化成规则验证器（数学答案对错）时，critic 的训练信号同时退化，这正是 8.4 去掉 critic 的动机。本章的式 (7)-(10) 在两个场景里原样成立，变的只是 $\hat{A}$ 的来源与可信度。
 
-在 LLM 场景里定位一句：PPO 是 InstructGPT 式 RLHF 的原始优化器，「KL 进 reward、四模型驻留」的全链形态归 9.2；工程栈（rollout/train 引擎分离、权重同步）归 8.5。锚点纪律注记：TRL 已于 2026-02 移除 `ppo_trainer.py`（2026-11-17 经 GitHub API 核实 `trl/trainer/` 目录已无此文件），所以 PPO 的实现走读锚落在 CleanRL 与 OpenRLHF 上。
+在 LLM 场景里定位一句：PPO 是 InstructGPT 式 RLHF 的原始优化器，「KL 进 reward、四模型驻留」的全链形态归 9.2；工程栈（rollout/train 引擎分离、权重同步）归 8.5。TRL 已于 2026-02 移除 `ppo_trainer.py`（2026-11-17 经 GitHub API 核实 `trl/trainer/` 目录已无此文件），所以 PPO 的实现走读对象是 CleanRL 与 OpenRLHF。
 
 ## 8. CleanRL `ppo.py` 逐行走读
 
@@ -269,7 +269,7 @@ for epoch in range(K):
         # Adam 反传；approx_kl > target_kl 则 break
 ```
 
-**buffer 边界与 bootstrap**。两段代码的接口处有一个容易写错的语义点。rollout 末状态的 $V(s_{T})$ 要用于 GAE 递推的 bootstrap（`next_value` 参与最后一个 $\delta$ ）；`nextnonterminal` 则把 done 处的自举切断——episode 终止时不从下一状态取值。Atari 类环境还要区分 termination（真终止）与 truncation（步数上限截断）：时限感知（time-limit-aware）的做法在截断处保留自举，否则长 episode 的 return 会被系统性低估。CleanRL `ppo.py` 里 `next_done = np.logical_or(terminations, truncations)` 把两者合并，GAE 自举在两处都切断——这是一个已知的简化处理；严格做法应只在真终止处切断。这条语义边界的完整讨论归 8.2 的 GAE 实现注记。
+**buffer 边界与 bootstrap**。两段代码的接口处有一个容易写错的语义点。rollout 末状态的 $V(s_{T})$ 要用于 GAE 递推的 bootstrap（`next_value` 参与最后一个 $\delta$ ）；`nextnonterminal` 则把 done 处的自举切断——episode 终止时不从下一状态取值。Atari 类环境还要区分 termination（真终止）与 truncation（步数上限截断）：时限感知（time-limit-aware）的做法在截断处保留自举，否则长 episode 的 return 会被系统性低估。CleanRL `ppo.py` 里 `next_done = np.logical_or(terminations, truncations)` 把两者合并，GAE 自举在两处都切断——这是一个已知的简化处理；严格做法应只在真终止处切断。dones 数组的存储约定在 8.2 的 CleanRL 走读里交代。
 
 > **坑**：把 truncation 当 termination 一并切断 GAE 自举——触发条件是带步数上限的环境，后果是长 episode 的 return 被系统性低估；规避办法是截断处保留自举。上面的合并写法是已知简化，照抄到这类环境会踩中。
 
@@ -300,7 +300,7 @@ for epoch in range(K):
 
 3.（计算 · [30]）TRPO 界尺度： $\gamma = 0.99$、 $\epsilon = \max_{s,a}|A| = 1$，算 $C = 4\epsilon\gamma/(1-\gamma)^2$ ；取 $D_{\mathrm{KL}}^{\max} = 0.01$，惩罚项多大、相对 $L$ 的典型量级意味着什么？由此解释论文为什么放弃惩罚式 (5) 改约束式 (6)。校验：算出的 C 应在四万量级；若差出两个数量级，先查分母有没有少平方一次。
 
-4.（代码 · [30]）跑 CleanRL `ppo.py`（CartPole-v1， `--no-cuda`），把 `--update-epochs` 从 4 调到 12，读 `losses/clipfrac` 与 `losses/approx_kl` 两条曲线的变化，用 §4.2 的陈旧偏差框架解释；再把 `--norm-adv` 关掉对比收敛差异。先按上文的陈旧偏差框架，写下你对两条曲线变化方向的预测，再跑实验对照。校验：clipfrac 应随 epoch 数单调不降；同批数据被复用三遍时，approx_kl 的末值应高于默认的一遍配置。
+4.（代码 · [30]）跑 CleanRL `ppo.py`（CartPole-v1， `--no-cuda`），把 `--update-epochs` 从 4 调到 12，读 `losses/clipfrac` 与 `losses/approx_kl` 两条曲线的变化，用 §4.2 的陈旧偏差框架解释；再把 `--norm-adv` 关掉对比收敛差异。先按上文的陈旧偏差框架，写下你对两条曲线变化方向的预测，再跑实验对照。校验：clipfrac 应随 epoch 数单调不降；同批数据的复用遍数增至三倍时，approx_kl 的末值应高于单遍（K=1）配置。
 
 ## 参考
 

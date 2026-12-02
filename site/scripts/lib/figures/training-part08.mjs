@@ -105,7 +105,7 @@ function mdpChain() {
   body.push(cap(52, 207, '转移 P = 确定性拼接（概率 1）· γ 惯例取 1', { mono: true, size: 10 }));
 
   body.push(cap(36, 248, '环境没有未知动力学：全部随机性由 π_θ 自己携带，「探索」就是采样温度下的 token 抽样', { size: 10.5 }));
-  body.push(cap(36, 266, 'token 级与序列级（contextual bandit）两种粒度经链式分解严格等价 —— 无 per-token baseline 时梯度估计逐字相同（§7.1）', { size: 10.5 }));
+  body.push(cap(36, 266, 'token 级与序列级（contextual bandit）两种粒度经链式分解严格等价 —— 无 per-token baseline 时梯度估计完全相同（§7.2）', { size: 10.5 }));
   sealNote(body, 36, 280, 648, '奖励集中在末端 ⇒ 因果引理变成空操作；per-token credit 的唯一工具是 per-token baseline（§7.2）');
 
   return scene(720, 320, body, { label: 'LLM 作为 MDP：状态链逐 token 生长，途中奖励为零，末端由 reward model 或 verifier 给出不可微标量奖励' }).svg();
@@ -301,7 +301,7 @@ function deltaUnbiased() {
   body.push(cap(384, 238, '末端 Bernoulli 噪声整个吸收进', { size: 9 }));
   body.push(cap(384, 254, '第 1 步残差 δ₁ = R − 0.8（零均值）', { size: 9 }));
 
-  sealNote(body, 36, 288, 648, 'V 精确时 δ 条件无偏（式 8）；V 不准时偏差随误差线性进入 —— GAE 的 λ 是把这个分离连续调粗的旋钮');
+  sealNote(body, 36, 288, 648, 'V 精确时 δ 条件无偏（式 8）；V 不准时偏差随误差线性进入 —— λ 越大，越多下游噪声混进本步 credit，分离越粗');
 
   return scene(720, 328, body, { label: 'δ 无偏引理两步 MDP：Monte Carlo 给 R-0.5 含两成负权重方差 0.25，TD 残差 δ0=0.3 方差为零，末端噪声吸收进 δ1' }).svg();
 }
@@ -323,7 +323,7 @@ function gaeLambda() {
     ['λ=0', 0.99, 1, '纯 bootstrap'],
     ['λ=0.9', 0.91, 9, ''],
     ['λ=0.95', 0.83, 17, '默认'],
-    ['λ→1', 0.0, 60, 'Monte Carlo'],
+    ['λ→1', 0.0, 100, 'Monte Carlo'],
   ];
   cols.forEach(([lab, bias, win, note], i) => {
     const x = 60 + i * 160;
@@ -332,9 +332,9 @@ function gaeLambda() {
     // 偏差条（unit 90px）
     body.push(`<rect class="sig-bar" style="--i:${(i * 0.15).toFixed(2)}" x="${x}" y="132" width="${Math.max(2, bias * 90).toFixed(1)}" height="14" rx="3" fill="url(#${UID}-bias)"/>`);
     body.push(cap(x + 55, 160, bias === 0 ? '偏差 →0' : `偏差 ${bias}`, { mono: true, size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-    // 窗长条（unit 2.4px/步，60→144）
-    body.push(`<rect class="sig-bar" style="--i:${(0.3 + i * 0.15).toFixed(2)}" x="${x}" y="176" width="${Math.min(150, win * 2.4).toFixed(1)}" height="14" rx="3" fill="url(#${UID}-win)"/>`);
-    body.push(cap(x + 55, 204, win >= 60 ? '窗长→全程' : `窗长 ${win} 步`, { mono: true, size: 8.5, anchor: 'middle' }));
+    // 窗长条（unit 1.4px/步，100→140；λ→1 真值 1/(1−γ)=100 步，γ=0.99，不再截断）
+    body.push(`<rect class="sig-bar" style="--i:${(0.3 + i * 0.15).toFixed(2)}" x="${x}" y="176" width="${Math.max(2, win * 1.4).toFixed(1)}" height="14" rx="3" fill="url(#${UID}-win)"/>`);
+    body.push(cap(x + 55, 204, win >= 100 ? '窗长→100 步' : `窗长 ${win} 步`, { mono: true, size: 8.5, anchor: 'middle' }));
   });
   body.push(cap(36, 232, '上排：PG 相关偏差因子（λ=0 时 γ，λ→1 趋于 0）；下排：残差求和的有效窗长', { size: 9.5, color: 'var(--ink-faint)' }));
 
@@ -342,7 +342,7 @@ function gaeLambda() {
   body.push(cap(52, 266, 'V 精确时：对任意 λ 条件无偏 —— λ 此时是纯粹的方差旋钮', { size: 10.5, weight: 650 }));
   body.push(cap(52, 282, 'V 不准时：λ 不是免检牌，sup 范数界是悲观估计，真实偏差通常远小于此界', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 304, body, { label: 'GAE λ 旋钮：γ=0.99 下偏差因子随 λ 从 0.99 降到 0，有效窗长从 1 步升到全程；V 精确时任意 λ 条件无偏' }).svg();
+  return scene(720, 304, body, { label: 'GAE λ 旋钮：γ=0.99 下偏差因子随 λ 从 0.99 降到 0，有效窗长从 1 步升到 100 步；V 精确时任意 λ 条件无偏' }).svg();
 }
 
 /* ============================================================
@@ -478,7 +478,7 @@ function isReuse() {
   body.push(cap(160 + 320 * 0.9 + 8, 186, '320 步/批（10 epoch × 32 minibatch）', { mono: true, size: 9 }));
   body.push(cap(150, 215, 'on-policy', { mono: true, size: 9.5, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="160" y="204" width="${32 * 0.9}" height="16" rx="3" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(160 + 32 * 0.9 + 8, 216, '32 步/批 —— 同预算只走 1/10 参数量程', { mono: true, size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(160 + 32 * 0.9 + 8, 216, '32 步/批 —— 同预算只走 1/10 梯度步数', { mono: true, size: 9, color: 'var(--seal-deep)' }));
 
   sealNote(body, 36, 244, 648, 'IS 方差 E[r²]=1+χ²：卡方随偏离加速增长；序列级 ratio 是逐 token 连乘 ∏r_t，方差随长度指数涨（8.4 §7 GSPO）');
 
@@ -554,6 +554,7 @@ function grpoVsPpo() {
   body.push(edge(pCri, pGae, { nodes, pulse: true, dur: 2.0, delay: 0.3, uid: UID, eid: 1 }));
   body.push(cap(170, 150, 'V(s_t)', { mono: true, size: 9, anchor: 'middle' }));
   body.push(edge(pRm, pGae, { nodes, portFrom: pRm.bottom, portTo: pGae.top, pulse: true, dur: 1.8, delay: 0.5, uid: UID, eid: 2 }));
+  body.push(edge(pRef, pGae, { nodes, portTo: [204, 192], dash: true, pulse: true, dur: 2.2, delay: 0.65, uid: UID, eid: 6 }));
   body.push(cap(32, 216, 'KL 逐 token 折进 reward（式 3）', { size: 9 }));
   body.push(cap(270, 216, 'Â_t → L_CLIP（8.3）', { mono: true, size: 9, anchor: 'middle' }));
 
@@ -596,7 +597,7 @@ function klEstimators() {
 
   const est = [
     ['k1', 36, 'k1 = −log r', '无偏，但约半数样本为负', '方差高（std/真值 ≈ 20）', '#cf9d92'],
-    ['k2', 250, 'k2 = ½(log r)²', '恒正、方差低，但有偏', '近端偏差 0.2%，远端涨到 50%', '#cbb98d'],
+    ['k2', 250, 'k2 = ½(log r)²', '恒正、方差低，但有偏', '近端偏差 0.2%，KL=0.5 时涨到 25%', '#cbb98d'],
     ['k3', 464, 'k3 = (r−1) − log r', '无偏 + 恒正 + 低方差', 'std/真值 ≈ 1.42', '#a9bfa9'],
   ];
   est.forEach(([g, x, f, p1, p2, stroke]) => {
@@ -734,7 +735,7 @@ function rlIteration() {
   body.push(pathPulse(back, { dur: 3.4, delay: 1.2, r: 4 }));
   body.push(cap(394, 230, '下一轮 iteration（θ_old ← θ）', { size: 10, anchor: 'middle', color: 'var(--ink)' }));
 
-  body.push(cap(36, 264, '只有 ④ 是常规训练（并行与显存计算归 4.x–6.x）；①⑤ 的第二套引擎与 ②③ 的多模型编排，是 P1–P7 之外的新成本', { size: 10 }));
+  body.push(cap(36, 264, '只有 ④ 是常规训练（并行与显存计算归 4.x–6.x）；①⑤ 的第二套引擎与 ②③ 的多模型编排，是第 1–7 章之外的新成本', { size: 10 }));
   sealNote(body, 36, 276, 648, 'OpenRLHF profile（LLaMA2-7B + A100，其 §3.2）：PPO 样本生成阶段占整体训练时间 80% —— 引擎拆分（§3）的直接动机');
 
   return scene(720, 316, body, { label: 'RL iteration 五步：rollout、打分、advantage 聚合、多 epoch 更新、权重同步成环' }).svg();
@@ -798,31 +799,34 @@ function microDp() {
     body.push(cap(x + 36, 74, `G${i + 1}`, { mono: true, size: 11, anchor: 'middle', weight: 650 }));
     body.push(cap(x + 36, 89, '持 M/4', { mono: true, size: 8, anchor: 'middle', color: 'var(--ink-faint)' }));
   }
-  // 训练 TP 组括弧
-  body.push(`<path class="dia-edge" d="M36 104 h 646"/>`);
+  // 训练 TP 组括弧（两段各罩一组）
+  body.push(`<path class="dia-edge" d="M36 104 H354"/>`);
+  body.push(`<path class="dia-edge" d="M364 104 H682"/>`);
   body.push(cap(360, 118, '训练 TP 组：{G1..G4} 与 {G5..G8}（每卡持 M/4）', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
+  // 生成 TP_g 组（按 t/t_g=2 间隔交错取 rank，与章节围栏同文）
+  body.push(cap(36, 136, '生成 TP_g 组：{G1,G3} {G2,G4} {G5,G7} {G6,G8}（每卡需 M/2）', { size: 9, mono: true }));
   // micro-DP 组
-  body.push(cap(36, 142, 'micro-DP 组（沿生成 TP/PP 维相邻 rank 顺次编组）：', { size: 10 }));
+  body.push(cap(36, 160, 'micro-DP 组（沿生成 TP/PP 维相邻 rank 顺次编组）：', { size: 10 }));
   const groups = [['{G1,G2}', 36], ['{G3,G4}', 200], ['{G5,G6}', 364], ['{G7,G8}', 528]];
   groups.forEach(([lab, x], i) => {
-    body.push(gradCard(UID, 'grp', x, 152, 148, 36, '#cbb98d', 7));
-    body.push(cap(x + 74, 175, lab, { mono: true, size: 10.5, anchor: 'middle', weight: 650 }));
+    body.push(gradCard(UID, 'grp', x, 170, 148, 36, '#cbb98d', 7));
+    body.push(cap(x + 74, 193, lab, { mono: true, size: 10.5, anchor: 'middle', weight: 650 }));
   });
-  body.push(cap(36, 206, 'G1 的生成分片 = G1、G2 训练分片之并 → 组内一次 all-gather，各卡只收 (d_g−1)/(tp)·M = M/4', { size: 9.5 }));
-  sealNote(body, 36, 218, 648, '零冗余：每卡生成分片 = 本组各卡训练分片之并，本地分片直接复用，只需组内 all-gather 补齐缺的部分');
+  body.push(cap(36, 224, 'G1 的生成分片 = G1、G2 训练分片之并 → 组内一次 all-gather，各卡只收 (d_g−1)/(tp)·M = M/4', { size: 9.5 }));
+  sealNote(body, 36, 236, 648, '零冗余：每卡生成分片 = 本组各卡训练分片之并，本地分片直接复用，只需组内 all-gather 补齐缺的部分');
 
   // 通信系数条（unit 300px）
-  body.push(cap(36, 262, '转换通信量（每卡，条宽 ∝ 系数）：', { size: 10.5 }));
+  body.push(cap(36, 280, '转换通信量（每卡，条宽 ∝ 系数）：', { size: 10.5 }));
   const comm = [['DS-Chat 形态', 0.875, 'soft', '0.875M'], ['HybridFlow-V', 0.75, 'warm', '0.75M'], ['HybridFlow micro-DP', 0.25, 'seal', '0.25M']];
   comm.forEach(([lab, v, g, val], i) => {
-    const y = 276 + i * 26;
+    const y = 294 + i * 26;
     body.push(cap(190, y + 12, lab, { size: 9, anchor: 'end' }));
     body.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(2)}" x="200" y="${y}" width="${v * 300}" height="15" rx="3" fill="url(#${UID}-${g})"/>`);
     body.push(cap(200 + v * 300 + 8, y + 12, val, { mono: true, size: 9, color: i === 2 ? 'var(--seal-deep)' : 'var(--ink-soft)' }));
   });
-  body.push(cap(36, 368, '峰值显存从全量 M 降到生成分片 M/(t_g·p_g)；各 micro-DP 组 all-gather 互不依赖、并发执行（论文 §5.3）', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 386, '峰值显存从全量 M 降到生成分片 M/(t_g·p_g)；各 micro-DP 组 all-gather 互不依赖、并发执行（论文 §5.3）', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 384, body, { label: 'micro-DP 8 卡 resharding：训练 TP 组每卡持 M/4，micro-DP 组内 all-gather 各收 M/4，通信系数 DS-Chat 0.875 对 HybridFlow 0.25，零冗余' }).svg();
+  return scene(720, 402, body, { label: 'micro-DP 8 卡 resharding：训练 TP 组每卡持 M/4，生成 TP_g 交错分组，micro-DP 组内 all-gather 各收 M/4，通信系数 DS-Chat 0.875 对 HybridFlow 0.25，零冗余' }).svg();
 }
 
 /* ============================================================
@@ -836,7 +840,7 @@ function fourModelMem() {
   body.push(cap(36, 28, '四个模型同驻显存：PPO 全配置 38N + KV，单卡 80 GB 装不下一个训练态 actor（112 GB）', { size: 12, color: 'var(--ink-soft)' }));
 
   // 堆叠条（unit 7px/N，38N→266）
-  body.push(cap(36, 56, '常驻字节（同尺寸 N，条宽 ∝ N 系数；全 7B 时合计 266 GB）：', { size: 10.5 }));
+  body.push(cap(36, 56, '常驻字节（同尺寸 N，模型条宽 ∝ N 系数，KV 宽度示意；全 7B 时合计 266 GB）：', { size: 10.5 }));
   const segs = [['actor 16N', 16, 'act'], ['critic 16N', 16, 'cri'], ['ref 2N', 2, 'ref'], ['RM 2N', 2, 'rm'], ['rollout 2N', 2, 'roll']];
   let cx = 36;
   segs.forEach(([lab, n, g], i) => {
@@ -845,11 +849,16 @@ function fourModelMem() {
     if (n >= 16) body.push(cap(cx + w / 2, 85, lab, { size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
     cx += w + 3;
   });
-  body.push(`<rect class="sig-bar" style="--i:0.6" x="${cx}" y="68" width="60" height="26" rx="3" fill="url(#${UID}-kv)"/>`);
-  body.push(cap(cx + 30, 85, 'KV', { size: 8.5, anchor: 'middle' }));
+  body.push(`<rect class="sig-bar" style="--i:0.6" x="${cx}" y="68" width="60" height="26" rx="3" fill="url(#${UID}-kv)" stroke="var(--ink-faint)" stroke-width="1" stroke-dasharray="4 3"/>`);
+  body.push(cap(cx + 30, 85, 'KV（示意）', { size: 8.5, anchor: 'middle' }));
   body.push(cap(36, 112, 'actor 16N + critic 16N + ref 2N + RM 2N + rollout 2N = 38N；ref/RM/rollout 仅前向，训练态才需 16N', { size: 9, color: 'var(--ink-faint)' }));
-  // 小标注释（2N 段太窄）
-  body.push(cap(36 + 32 * 12 + 9, 130, 'ref 2N · RM 2N · rollout 2N（各 14 GB @7B）', { size: 8.5, color: 'var(--ink-faint)' }));
+  // 2N 窄段色序对照（段宽 24px 放不下标签，用同色图例按条序对照）
+  const legend = [['ref', 'ref 2N', 36], ['rm', 'RM 2N', 118], ['roll', 'rollout 2N', 196]];
+  legend.forEach(([g, lab, x]) => {
+    body.push(`<rect x="${x}" y="122" width="12" height="10" rx="2" fill="url(#${UID}-${g})"/>`);
+    body.push(cap(x + 17, 131, lab, { size: 8.5, color: 'var(--ink-faint)' }));
+  });
+  body.push(cap(290, 131, '（各 14 GB @7B，色序与上条一致）', { size: 8.5, color: 'var(--ink-faint)' }));
 
   // 单卡对照
   body.push(`<rect x="36" y="146" width="648" height="44" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);

@@ -66,7 +66,7 @@ $$
 \log \pi_\theta(y|x) = \sum_{t=1}^{T} \log \pi_\theta(y_t|x, y_{\lt t})
 $$
 
-（models 1.1 的 LM 定义本身）让整条序列的 score 恰好是逐 token score 之和。§7.1 会证明一件事：不带 per-token baseline 时，两种粒度给出的梯度估计器逐字相同；差别只在 credit assignment 可用的粒度工具。
+（models 1.1 的 LM 定义本身）让整条序列的 score 恰好是逐 token score 之和。噪声地板在 §7.1 算；§7.2 会证明一件事：不带 per-token baseline 时，两种粒度给出的梯度估计器完全相同；差别只在 credit assignment 可用的粒度工具。
 
 reward 的来源交代一句。RLHF 路线里， $R$ 来自人类偏好数据训出的 reward model（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]；RM 训练归 9.2）。RLVR 路线里，它来自规则验证器，如数学等价判定、代码单测（归 9.5）。本章只需要一条性质： $R(x, y)$ 是只能前向求值的标量黑盒。
 
@@ -88,7 +88,7 @@ $$
 \nabla_\theta J(\theta) = \sum_{\tau} \nabla_\theta p_\theta(\tau) \thinspace R(\tau) \qquad (4)
 $$
 
-求和与梯度的交换在有限轨迹集下逐字成立；连续或无限视界情形需要支配收敛类的正则条件，本书按成立处理（与教材同一约定，[Sutton & Barto, 2018](../references.md)，[B]，§13.1-13.2）。
+求和与梯度的交换在有限轨迹集下严格成立；连续或无限视界情形需要支配收敛类的正则条件，本书按成立处理（与教材同一约定，[Sutton & Barto, 2018](../references.md)，[B]，§13.1-13.2）。
 
 **第二步，log-derivative trick**。对任意正的概率值， $\nabla_\theta p_\theta(\tau) = p_\theta(\tau) \thinspace \nabla_\theta \log p_\theta(\tau)$ ——链式法则作用于 $\log p$ 再乘回去。代入式 (4)：
 
@@ -228,7 +228,7 @@ $$
 
 ### 5.1 无偏性：减任意状态函数都不动期望
 
-**命题**（baseline 无偏）：式 (13) 中的 $Q^{\pi}$ 可以减去任意只依赖状态的函数 $b(s)$ （baseline），期望不变。**证明**：对固定的 $s$ 逐字展开——
+**命题**（baseline 无偏）：式 (13) 中的 $Q^{\pi}$ 可以减去任意只依赖状态的函数 $b(s)$ （baseline），期望不变。**证明**：对固定的 $s$ 逐项展开——
 
 $$
 \mathbb{E}_{a \sim \pi_\theta(\cdot|s)}\left[ \nabla_\theta \log \pi_\theta(a|s) \thinspace b(s) \right] = b(s) \thinspace \sum_a \nabla_\theta \pi_\theta(a|s) = b(s) \thinspace \nabla_\theta 1 = 0 \qquad (20)
@@ -360,7 +360,7 @@ $$
 
 §4.1 的因果引理在这个场景是空操作——没有「过去的奖励」可供剔除。两个直接推论：
 
-1. **token-level 与 sequence-level 估计器逐字相同**。由 §2.2 的链式分解， $\sum_t \nabla \log \pi_\theta(y_t|s_t) \cdot R = \nabla \log \pi_\theta(y|x) \cdot R$ ——把整个回答当一个动作的 bandit REINFORCE 与逐 token 的全回报 REINFORCE 是同一个估计器。
+1. **token-level 与 sequence-level 估计器完全相同**。由 §2.2 的链式分解， $\sum_t \nabla \log \pi_\theta(y_t|s_t) \cdot R = \nabla \log \pi_\theta(y|x) \cdot R$ ——把整个回答当一个动作的 bandit REINFORCE 与逐 token 的全回报 REINFORCE 是同一个估计器。
 2. **per-token credit 的唯一工具是 per-token baseline**。把每个 token 的权重从 $(R - b)$ 换成 $(R - b(s_t))$ ，式 (27) 中的 $\mu_R$ 就被换成「给定前缀 $s_t$ 后 $R$ 的残差」——前缀对结果的解释力越强，残差方差越小。LLM-RL 的方差缩减按一个杠杆排序演进：常数 baseline（免费）→ 前缀条件 baseline $V(s_t)$ （要学一个网络，8.2）→ 同 prompt 组统计 baseline（8.4 的 GRPO）。
 
 per-token baseline 的收益有一个干净的量化（本书分析）。取最优的前缀条件 baseline $b(s_t) = \mathbb{E}[R \mid s_t]$ ，每个 score 项的权重 $w_t = R - \mathbb{E}[R \mid s_t]$ 满足

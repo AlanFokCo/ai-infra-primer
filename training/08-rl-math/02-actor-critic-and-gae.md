@@ -8,7 +8,7 @@
 
 本章按问题链推进： $V$ 怎么从样本学（§2-3）→ 学到的 $V$ 怎么变成低方差的 advantage 估计（§4-5，GAE）→ 两个网络的 loss 怎么拼、生产实现长什么样（§6）→ LLM 的末端奖励结构让这套机器退化成什么样（§7）。
 
-本章的数值约定：一般 MDP 的数值例用 CleanRL 默认超参（下文走读处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例不换档。
+本章的数值约定：一般 MDP 的数值例用 CleanRL 默认超参（下文走读处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例用同一套设定。
 
 ## 2. V、Q 与 Bellman 方程
 
@@ -74,7 +74,7 @@ $$
 
 式 (8) 把 8.1 的 baseline 机器接到了可计算对象上： $\delta_t^{V}$ 是 advantage 的**一步无偏估计**（V 精确时）。对照 Monte Carlo 的 $G_t - b$ ， $\delta$ 只含一步奖励与一步转移的随机性，方差小一个量级维度。代价是： $V \neq V^{\pi}$ 时它有偏，偏差随 $V$ 的误差线性进入。把「一步」推广成「 $k$ 步」、再对 $k$ 做指数混合，就是 GAE。
 
-**数值对照**（本书构造）。两步 MDP、 $\gamma = 1$ 、奖励只在末端。 $s_0$ 处动作 $a \in \lbrace L, R \rbrace$ 各以概率 0.5 被采、确定转移到 $s_1(a)$ ；末端 $R \sim \mathrm{Bernoulli}(p_a)$ ， $p_L = 0.8$ 、 $p_R = 0.2$ 。精确价值随之确定： $V(s_1(L)) = 0.8$ 、 $V(s_1(R)) = 0.2$ 、 $V(s_0) = 0.5$ 。看 $a_0 = L$ 这一步的 credit，两种估法对照。Monte Carlo 给 $R - 0.5 \in \lbrace 0.5, -0.5 \rbrace$ ，二阶矩 $\mathbb{E}[(R-0.5)^2 \mid L] = 0.25$ ——八成把握的好结局，仍有两成样本（ R = 0 ，概率 0.2）给出负权重。TD 残差给 $\delta_0 = 0.8 - 0.5 = 0.3$ ，逐样本恒等、方差为零：末端采样的 Bernoulli 噪声被整个吸收进第 1 步的残差（ $\delta_1 = R - 0.8$ ），它零均值、不再触碰 $a_0$ 的 credit。bootstrap 把「下游噪声」与「本步 credit」分离的机制，在这个两格世界里就是全部故事；GAE 的 $\lambda$ 是把这个分离连续调粗的旋钮。
+**数值对照**（本书构造）。两步 MDP、 $\gamma = 1$ 、奖励只在末端。 $s_0$ 处动作 $a \in \lbrace L, R \rbrace$ 各以概率 0.5 被采、确定转移到 $s_1(a)$ ；末端 $R \sim \mathrm{Bernoulli}(p_a)$ ， $p_L = 0.8$ 、 $p_R = 0.2$ 。精确价值随之确定： $V(s_1(L)) = 0.8$ 、 $V(s_1(R)) = 0.2$ 、 $V(s_0) = 0.5$ 。看 $a_0 = L$ 这一步的 credit，两种估法对照。Monte Carlo 给 $R - 0.5 \in \lbrace 0.5, -0.5 \rbrace$ ，二阶矩 $\mathbb{E}[(R-0.5)^2 \mid L] = 0.25$ ——八成把握的好结局，仍有两成样本（ R = 0 ，概率 0.2）给出负权重。TD 残差给 $\delta_0 = 0.8 - 0.5 = 0.3$ ，逐样本恒等、方差为零：末端采样的 Bernoulli 噪声被整个吸收进第 1 步的残差（ $\delta_1 = R - 0.8$ ），它零均值、不再触碰 $a_0$ 的 credit。bootstrap 把「下游噪声」与「本步 credit」分离的机制，在这个两格世界里就是全部故事；GAE 的 $\lambda$ 越大，越多下游噪声混进本步 credit，分离越粗。
 
 ## 5. GAE：k 步 advantage 的指数加权
 
@@ -195,7 +195,7 @@ returns = advantages + values
 
 最后一行 `returns = advantages + values` 即 $`\hat{R}_t = \hat{A}_t + V(s_t)`$ ，正是式 (15) 第二项的目标构造（critic 的 $\lambda$ -return 回归目标）。默认超参（同文件 Args）： $\gamma$ = 0.99、 $\lambda$ = 0.95、 `num_envs` = 4、 `num_steps` = 128。
 
-**更新阶段**的 loss 行与式 (15) 逐项对应（minibatch 内）。 `norm_adv` 开时，先把 advantage 标准化为 `(adv − mean) / (std + 1e-8)` 。 `pg_loss = max(−A·ratio, −A·clamp(ratio))` ——clip 的逐情形分析归 8.3；此处只需注意： `ratio = 1` 处其梯度恰为 $-\hat{A} \thinspace \nabla \log \pi$ ，即式 (15) 第一项。 `v_loss = 0.5 * ((newvalue − b_returns) ** 2).mean()` 即第二项。 `entropy_loss = entropy.mean()` 。总损失 `loss = pg_loss − args.ent_coef * entropy_loss + v_loss * args.vf_coef` （默认 `ent_coef` = 0.01、 `vf_coef` = 0.5）——式 (15) 的符号约定逐字对上。
+**更新阶段**的 loss 行与式 (15) 逐项对应（minibatch 内）。 `norm_adv` 开时，先把 advantage 标准化为 `(adv − mean) / (std + 1e-8)` 。 `pg_loss = max(−A·ratio, −A·clamp(ratio))` ——clip 的逐情形分析归 8.3；此处只需注意： `ratio = 1` 处其梯度恰为 $-\hat{A} \thinspace \nabla \log \pi$ ，即式 (15) 第一项。 `v_loss = 0.5 * ((newvalue − b_returns) ** 2).mean()` 即第二项。 `entropy_loss = entropy.mean()` 。总损失 `loss = pg_loss − args.ent_coef * entropy_loss + v_loss * args.vf_coef` （默认 `ent_coef` = 0.01、 `vf_coef` = 0.5）——式 (15) 的符号约定逐项对上。
 
 教学骨架（教学用，非优化实现）把递推写成自含函数，约定与上面代码一致（ `dones[t]` = $s_t$ 是否处于 episode 边界之后）：
 
