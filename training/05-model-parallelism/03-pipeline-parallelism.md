@@ -26,7 +26,7 @@ $$
 
 先统一记法： $p$ 是 stage 数（PP 度数，本书符号约定 §4.3）， $m$ 是 micro-batch 数；单 micro-batch 在单 stage 上的前向耗时记为 $t_f$、反向耗时记为 $t_b$。所有推导先假设各 stage 时长均匀（均衡假设），§8 处理不均衡。一个数量关系后面会反复用到： $t_b \approx 2 t_f$，它是 1.1「反向 FLOPs ≈ 2× 前向」的直接推论。Megatron 论文明确其气泡推导不依赖这个系数（arXiv:2104.04473，Figure 3 注），下面的公式也都不含这个比值。
 
-本章设定：时序图与模拟器统一用 4 个 stage、4 或 8 个 micro-batch 的小例子；数字例统一取 b = 1、T = 4096、h = 7168（DeepSeek-V3 的 hidden 维）。换设定处随文声明。
+本章设定：时序图与模拟器统一用 4 个 stage、4 或 8 个 micro-batch 的小例子；数字例统一取 b = 1、T = 4096、h = 7168（DeepSeek-V3 的 hidden 维）。
 
 ## 2. GPipe：全前向再全反向，与气泡公式
 
@@ -222,7 +222,7 @@ $$
 T_B + T_W = 2 \thinspace T_F, \qquad T_W < T_F < T_B \qquad (10)
 $$
 
-（论文 Table 1 的逐层计算；手工调度的简化假设取 $T_F = T_B = T_W$，与 GPipe Figure 2c 的等时长画法同源。）代入等时长假设下的一组数：一层前向耗时 1 ms 时，B 与 W 各 1 ms，全反向合计 2 ms——「反向约两倍于前向」这个数在拆分后的读法。
+（论文 Table 1 的逐层计算；手工调度的简化假设取 $T_F = T_B = T_W$，与 GPipe Figure 2c 的等时长画法同源。）代入等时长假设下的一组数：一层前向耗时 1 ms 时，B 与 W 各 1 ms，全反向合计 2 ms——「反向约两倍于前向」这个结论，拆分后读作 B 与 W 各占一份。
 
 **依赖论证（本章关键推导之三）**：式 (1) 的链式依赖只穿过 B—— $B(i-1, j)$ 需要 $B(i, j)$ 产出的 $g_x$。 $W(i, j)$ 的输入（ $g_y$ 与本段激活）在同 stage 的 $B(i, j)$ 完成时就全部就位，不再跨 stage。所以 **W 可以排在其对应 B 之后的任意空档里**，它是调度器手里的自由填充物。
 
@@ -236,7 +236,7 @@ $$
 | ZB-H1 | $(p-1)\thinspace(T_F + T_B - T_W)$ | $p \thinspace M_B$ |
 | ZB-H2 | $(p-1)\thinspace(T_F + T_B - 2\thinspace T_W)$ | $(2p-1)\thinspace M_B$ |
 
-（这是 Zero Bubble 论文 Table 2 的转写；1F1B 一行即式 (4) 换记号—— $T_B + T_W$ 合起来是过去的「全反向 $t_b$」。）两个手工调度的构造：
+（这是 Zero Bubble 论文 Table 2 的转写；1F1B 一行即式 (4) 换记号—— $T_B + T_W$ 合起来就是前文的整段反向 $t_b$。）两个手工调度的构造：
 
 - **ZB-H1（省显存档）**：骨架跟随 1F1B，按 warmup 数调整各 stage 首个 W 的启动点，使所有 worker 的 in-flight 数一致。效果是每个 stage 的 B 都比 1F1B 更早启动（不再拖着 W），尾部气泡被推迟启动的 W 填掉。worker $i$ 的峰值激活为 $(p - i + 1)\thinspace M_B + (i - 1)\thinspace M_W$；由 $M_W < M_B$ 知最大在 worker 1： $p \thinspace M_B$，与 1F1B 严格相同。等时长假设 $T_F = T_B = T_W$ 下，气泡从 1F1B 的 $3(p-1)\thinspace T_F$ 降到 $(p-1)\thinspace T_F$——**恰好三分之一**（论文原话："the bubble size is reduced to a third of 1F1B's size"）。
 - **ZB-H2（真零气泡档）**：允许显存超 1F1B 且 $m$ 足够大时，warmup 期多排 F，把「首个 B 之前」的空档填满；尾部把各 stage 的 W 重排，调度轮廓从梯形变成平行四边形（各 stage 首尾对齐），气泡归零：等时长假设下 $(p-1)(T_F + T_B - 2T_W) = 0$。worker $i$ 的峰值激活 $(2p - 2i + 1)\thinspace M_B + (2i - 2)\thinspace M_W$，最大 $(2p - 1)\thinspace M_B$——接近 1F1B 的两倍。这就是零气泡的显存价格。
@@ -365,7 +365,7 @@ Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/
 | interleaved 1F1B | 再除 $v$（式 (8)） | $\le p \thinspace a$ 量级 | 通信 × $v$； $m$ 为 $p$ 整数倍 | 同上，§2.2.2 |
 | ZB-H1 / ZB-1p | $(p-1)(T_F{+}T_B{-}T_W)$，等时长下 = 1F1B 的 1/3（练习 4） | $p \thinspace M_B$（不涨） | B/W 拆分； $M_W$ 暂存 | [Qi et al., 2024]，[A] |
 | ZB-H2 / ZB-2p | 等时长下 0；实测 < 1%（练习 4） | $(2p-1)\thinspace M_B$ / 上限 $2p \thinspace M_B$ | post-validation 旁路 optimizer 同步； $m$ 需够大 | 同上 |
-| ZB-V | 0（等时长） | $p \thinspace M_B$ | V 形双 chunk；等时长假设立场 | 同上，§6 |
+| ZB-V | 0（等时长） | $p \thinspace M_B$ | V 形双 chunk；零气泡以等时长假设为前提 | 同上，§6 |
 | DualPipe | $(p/2 - 1)(\mathrm{F\&B} + B - 3W)$（§6） | $(p+1)\thinspace a$ | 参数 ×2； $p$ 、 $m$ 偶数；计算通信重叠 | [DeepSeek-AI, 2024]，[A] |
 | 边界通信 | 式 (11)：每 step 全链 $4(p-1)mbTh$ bytes | — | 与 $N$ 无关 ⇒ PP 跨节点 | §8 |
 

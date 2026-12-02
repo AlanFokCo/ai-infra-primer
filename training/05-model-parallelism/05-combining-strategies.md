@@ -1,4 +1,4 @@
-# 5.5 组合策略与总账（Combining Strategies: The Grand Ledger）
+# 5.5 组合策略总览（Combining Strategies Overview）
 
 > 前四章把每种并行单独讲完了（到 5.4 为止）；本章把它们装进同一个集群：world size 固定时， $t, c, p, e, d$ 五个度数各取多少、谁放节点内、谁跨节点。论证分四步。先用 405B 实例算出 TP 与 PP 的通信强度差约一个数量级、且只有 TP 压在关键路径上。再给出 GPU 数乘积约束与 Megatron 的 group 树（rank 怎么分组）。然后对照 Llama-3 405B、DeepSeek-V3、Kimi K2、OLMo 2 四家的真实配置。最后把各维通信叠加成一次 step 的总量，落成一张吞吐-显存-通信三元权衡的决策流程图 | 前置：4.1（ring all-reduce 通信量）、4.2-4.4（ZeRO/FSDP 与统一计算）、5.1-5.4（TP/SP/CP/PP/EP 各维推导）、models 4.5 §7（EP 每 token 通信上界） | 锚点：Megatron-LM `parallel_state.py`（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、Kimi K2（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]）、OLMo 2 + OLMo-core repo（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]）
 
@@ -10,7 +10,7 @@
 
 本章符号（全书约定）：并行度数 $t$（TP）、 $c$（CP）、 $p$（PP）、 $e$（EP）、 $d$（DP）； $b$ = micro-batch 条数， $s$ = 序列长， $h$ = hidden size， $L$ = 层数， $m$ = 每 optimizer step 的 micro-batch 数， $N$ = 参数量。另记 $\tau$ = 每 GPU 每 step 处理的 token 数（全局 tokens/batch 除以 $d$）， $L_p$ = 每个 PP stage 持有的层数（均匀划分下 $L/p$）——下文所有 per-step 公式都用这两个量写。
 
-本章设定：计算实例统一用 Llama-3 405B 的 8192 GPU 配置（Table 4 第一行），其余系统的数字只在真实配置对照一节出现；五个度数的一组正例就是该配置——TP 8、CP 1、PP 16、EP 未开、DP 64。
+本章设定：计算实例统一用 Llama-3 405B 的 8192 GPU 配置（Table 4 第一行），其余系统的配置数字见 §4 对照表；五个度数的一组正例就是该配置——TP 8、CP 1、PP 16、EP 未开、DP 64。
 
 ## 2. 拓扑-带宽匹配：谁进节点，谁出节点
 
@@ -61,7 +61,7 @@ TP 必须进节点、PP 可以跨节点，上面算例的两个数——一个 4
 - **TP 进节点内**。通信强度 $8h L_p \tau$ / step，且逐层串行压在关键路径上。 $t$ ≤ 节点内 GPU 数因此是硬约束——herd 的 $t = 8$ 恰等于每节点 8 卡。
 - **PP 随便跨节点**。通信强度 $8h\tau$ / step，还能被调度掩盖；它的代价不在字节，在气泡（§5 表的结构成本列）。
 - **DP/ZeRO 最外层**。字节量大，但可 bucket overlap、可分层压缩；度数由剩余 GPU 数决定（§3）。
-- **EP 折中**。all-to-all 的通信量介于 TP 与 PP 之间（上界每 token 每 MoE 层 $2kh$ 元素，models 4.5 §7），但 expert 权重又必须摊开。两家给出两种取舍。DSv3 让 EP 跨 8 个节点（ $e = 64$），代价用 node-limited routing 收回：每 token 的跨节点扇出压到 ≤4 个节点（[DeepSeek-AI, 2024](../references.md)，[A]，§3.2.2）。K2 反过来把 $e$ 收到 16（2 个节点），理由是「最小可行 EP」能放松 expert 均衡约束、压低 all-to-all 开销（[Kimi Team, 2025](../references.md)，[A]，§2.4.2）。
+- **EP 折中**。all-to-all 的每 token 强度不低于 TP：上界每 token 每 MoE 层 $2kh$ 元素（前向 dispatch + combine，models 4.5 §7），计及反向与 bf16 后合每 token 每层 8kh bytes，是 TP 同层强度（8h bytes）的 k 倍（k ≥ 1）。折中不在字节轻，而在位置：expert 权重必须摊开，好在 all-to-all 不像 TP 那样逐层串行压在关键路径上，可以靠路由去重与调度重叠藏进计算（5.4）。两家给出两种取舍。DSv3 让 EP 跨 8 个节点（ $e = 64$），代价用 node-limited routing 收回：每 token 的跨节点扇出压到 ≤4 个节点（[DeepSeek-AI, 2024](../references.md)，[A]，§3.2.2）。K2 反过来把 $e$ 收到 16（2 个节点），理由是「最小可行 EP」能放松 expert 均衡约束、压低 all-to-all 开销（[Kimi Team, 2025](../references.md)，[A]，§2.4.2）。
 - **CP 按需**。只在长序列阶段开启（herd 第三阶段才开 $c = 16$）；ring 还是 Ulysses，选型见 5.2。
 
 ## 3. GPU 数乘积公式与 group 树
@@ -153,7 +153,7 @@ herd Figure 5 原文实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、
 | CP（Ulysses） | $16h L_p \dfrac{c-1}{c} \tau$（全程计数：前向 $8h$ = QKV 换维 $6h$ + 输出换回 $2h$，反向同量） | 同上 | 5.2 |
 | PP | $8h \tau$（内部 stage；首末减半）；与 $p$ 无关 | 气泡占比 $(p-1)/(m+p-1)$（naive 与 1F1B），interleaved 再除 $v$ | 5.3 |
 | EP | $\le 8kh \cdot L_{\mathrm{moe},p} \tau$（全程计数：前向 dispatch + combine 共 $2kh$ 元素/token/层，反向对称再一倍；bf16） | all-to-all 抖动、热点卡排队 | 5.4、models 4.5 §7 |
-| DP / ZeRO | $\approx 4N$（DP / ZeRO-1 / ZeRO-2 档）； $\approx 6N$（ZeRO-3 / FSDP 全分片档）；hybrid 跨机部分 $2M/d_s$ | 可 bucket overlap、可分层；梯度归约项可 ÷ $m$、参数取回不摊薄 | 4.1-4.4 |
+| DP / ZeRO | $\approx 4N$（DP / ZeRO-1 / ZeRO-2 档）； $\approx 6N$（ZeRO-3 / FSDP 全分片档）；hybrid 跨机部分 $2N/d_s$ | 可 bucket overlap、可分层；梯度归约项可 ÷ $m$、参数取回不摊薄 | 4.1-4.4 |
 
 **符号**： $h_{kv}$ = KV 侧宽度（GQA 下 $h \times$ KV head 数 / head 数）； $L_{\mathrm{moe},p}$ = 本 stage 的 MoE 层数； $k$ = 每 token 激活的 expert 数； $v$ = interleaved 的 virtual stage 数； $d_s$ = hybrid 分片组大小；其余同 §1。
 

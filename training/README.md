@@ -50,7 +50,7 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 - 5.2 SP / CP：序列维的切分：SP 通信恒等、Ring Attention、striped 均衡、Ulysses（`02-sequence-and-context-parallelism.md`）
 - 5.3 PP：流水线气泡与 Schedule：气泡公式、1F1B、interleaved、zero-bubble、DualPipe（`03-pipeline-parallelism.md`）【重】
 - 5.4 EP：专家并行与 All-to-All：dispatch/combine、通信账、负载不均衡的系统形态（`04-expert-parallelism.md`）
-- 5.5 组合策略与总账：拓扑-带宽匹配、GPU 数乘积、真实配置走读对照（`05-combining-strategies.md`）
+- 5.5 组合策略总览：拓扑-带宽匹配、GPU 数乘积、真实配置走读对照（`05-combining-strategies.md`）
 
 ### Part 6 · Megatron-LM 与现代训练栈（`06-megatron-and-stacks/`，3 章，W3）
 
@@ -100,7 +100,7 @@ graph LR
     P8 --> P9
 ```
 
-优化线 P1→P2→P3、并行线 P4→P5→P6、合流于 P7；P8 立于 P2 与 models 1.1 之上、与 P3 一同汇入 P9。两处章级前瞻引用（先于定义章使用、以回链闭合）：1.5 用 DDP `no_sync` 的 API 语义（4.1 正式走读 DDP 机制，回链 1.5）；4.4 引用 P5 的 TP/PP 激活切分公式（标注「P5 预告」，5.5 收总账）。
+优化线 P1→P2→P3、并行线 P4→P5→P6、合流于 P7；P8 立于 P2 与 models 1.1 之上、与 P3 一同汇入 P9。两处章级前瞻引用（先于定义章使用、以回链闭合）：1.5 用 DDP `no_sync` 的 API 语义（4.1 正式走读 DDP 机制，回链 1.5）；4.4 引用 P5 的 TP/PP 激活切分公式（标注「P5 预告」，5.5 汇总通信总量）。
 
 ## 与 models 的接口
 
@@ -158,7 +158,7 @@ models 侧交叉链接到这里的章节（training 上线后这些指针生效�
 | 5.2 SP / CP：序列维的切分 | 02-sequence-and-context-parallelism.md | 已关闭 |
 | 5.3 PP：流水线气泡与 Schedule | 03-pipeline-parallelism.md | 已关闭 |
 | 5.4 EP：专家并行与 All-to-All | 04-expert-parallelism.md | 已关闭 |
-| 5.5 组合策略与总账 | 05-combining-strategies.md | 已关闭 |
+| 5.5 组合策略总览 | 05-combining-strategies.md | 已关闭 |
 
 ### Part 6 · Megatron-LM 与现代训练栈（W3）
 

@@ -10,7 +10,7 @@
 
 真正切不动的是 attention。softmax 的归一化沿 key 位置维收缩（models 2.3 式 (4)），第 $i$ 个 query 要看全部 $j \le i$ 的 K/V；沿序列切开后，任何一段的 attention 都需要其他段的 K/V。这条耦合把「沿序列切」分成两个子问题：逐位置区段的切分（SP，§2）与 attention 本体的切分（CP，§3-5）。
 
-至此并行维度的拼图也齐了：batch 维归 DP（4.1–4.4），宽度维归 TP（5.1），深度维归 PP（5.3）；序列维是激活内存里最后一根可切的轴，而它恰是长上下文时代涨得最快的一根。记号与 5.1 相同： $t$ = TP 度数、 $s$ = 序列长、 $b$ = 每卡 micro-batch 序列数、 $h$ = hidden；本章新增 $c$ = CP 度数（本书符号约定 §4.3）。本章设定：通信量以 bf16 激活消息为基准单位（消息量定义见上章）；数字实例集中在练习 3 的合成几何（题面注明），正文其余数字均是被引论文说法的转述。
+至此并行维度的拼图也齐了：batch 维归 DP（4.1–4.4），宽度维归 TP（5.1），深度维归 PP（5.3）；序列维是激活内存里最后一根可切的轴，而它恰是长上下文时代涨得最快的一根。记号与 5.1 相同： $t$ = TP 度数、 $s$ = 序列长、 $b$ = 每卡 micro-batch 序列数、 $h$ = hidden；本章新增 $c$ = CP 度数（本书符号约定 §4.3）。本章设定：通信量以 bf16 激活消息为基准单位（消息量定义见上章）；数字实例集中在练习 3 的合成几何，正文其余数字均是被引论文说法的转述。
 
 ## 2. SP：把 all-reduce 拆成 all-gather + reduce-scatter【关键推导】
 
@@ -26,7 +26,7 @@ $$
 
 **符号区分**：此 $g$ 非 5.1 的 g。5.1 的 g 前向是 all-reduce（TP 区段出口），SP 的 g 前向是 all-gather（SP→TP 入口）；两个算子占据不同位置，后文一律按式 (1) 的定义使用。
 
-前向函数与 5.1 逐点恒等，原因各半：all-gather 只是把复制在各卡的同一份张量显式拼出（复制区段的各卡内容本就相同，gather 不改变数值）；reduce-scatter 求和后散片（TP-only 出口算子——5.1 的前向 all-reduce g——的全量输出在复制区段本来也要逐位置独立存在，散片只是不再复制）。反向由同一对算子的 backward 自动闭合，与 5.1 §3 的论证逐项结构相同。
+前向函数与 5.1 逐点恒等。all-gather 一侧：它只是把复制在各卡的同一份张量显式拼出，复制区段的各卡内容本就相同，拼出不改变数值。reduce-scatter 一侧：求和后散片，而 TP-only 出口算子（5.1 的前向 all-reduce g）的全量输出在复制区段本来也要逐位置独立存在，散片只是不再复制。反向由同一对算子的 backward 自动闭合，与 5.1 §3 的论证逐项结构相同。
 
 实现对照（NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/mappings.py`，核实于 2026-11-16）： `_GatherFromSequenceParallelRegion`（forward `_gather_along_first_dim` / backward `_reduce_scatter_along_first_dim`）即 $g$， `_ReduceScatterToSequenceParallelRegion`（forward reduce-scatter / backward all-gather）即 $\bar{g}$。
 
@@ -50,13 +50,13 @@ $$
 
 换来的是：复制区段的全部激活从 $[b, s, h]$ 缩到 $[b, s/t, h]$。落到 1.4 的逐算子计算上，就是系数 10 的那一份被除以 $t$：TP-only 的 $sbh(10 + 24/t + 5as/(ht))$ 变为 TP+SP 的 $sbh(34 + 5as/h)/t$（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]，Table 2）——定长项与 $s^{2}$ 项全部除 $t$。
 
-同一论文还有实测：selective 重算叠加 SP 后，重算开销（按 step 时间占比计）从 4% 降到 530B / 1T 规模的 2%（1.4 §3 已引其 Figure 8）。代价写在机制里：SP 把「复制区段各卡内容一致」从隐式性质变成了显式通信——all-gather 的出口处，各卡必须拿到逐位一致的全量张量。5.1 §3 的 RNG 同步注记（TP 组内共享种子）在这里是同一条要求。
+同一论文还有实测：selective 重算叠加 SP 后，重算开销（按 step 时间占比计）在 530B/1T 规模从 4% 降到 2%（1.4 §3 已引其 Figure 8）。代价写在机制里：SP 把「复制区段各卡内容一致」从隐式性质变成了显式通信——all-gather 的出口处，各卡必须拿到逐位一致的全量张量。5.1 §3 的 RNG 同步注记（TP 组内共享种子）在这里是同一条要求。
 
 一句边界：SP 与 TP 共用同一个进程组、同一个度数（沿 $s$ 切 $t$ 份）——它不是新的并行维度，而是 TP 在序列维上的激活回收。真正的新维度在下一节。
 
 ## 3. CP 与 Ring Attention：让 attention 也沿序列切
 
-长序列会把 attention 推成显存大头：scores 类中间量随 $s^{2}$ 涨（1.4 式 (1) 的 $5as/h$ 项），而 SP 帮不了 attention——softmax 的 key 维收缩把每段 query 绑在全部 key 上。context parallelism（CP）把整层输入沿序列维切给一个独立进程组（度数 $c$ ），attention 靠轮转 K/V 看完全部 key。具体地：开一个独立的 CP 组，把整层输入沿 $s$ 切给 $c$ 张卡。逐位置算子照旧本地（与 SP 结构相同）；attention 靠**轮转 K/V** 让每段 query 看完全部 key。这就是 Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）。
+长序列会把 attention 推成显存大头：scores 类中间量随 $s^{2}$ 涨（1.4 式 (1) 的 $5as/h$ 项），而 SP 帮不了 attention——softmax 的 key 维收缩把每段 query 绑在全部 key 上。context parallelism（CP）开一个独立进程组（度数 $c$ ），把整层输入沿 $s$ 切给 $c$ 张卡。逐位置算子照旧本地（与 SP 结构相同）；attention 靠**轮转 K/V** 让每段 query 看完全部 key。这就是 Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）。
 
 **机制**。序列切成 $c$ 个连续块；rank $r$ 常驻 query 块 $Q_r$（ $[b, s/c, \ldots]$ ）与初始的 $K_r, V_r$。各卡排成环，每步把当前持有的 K/V 块发给下一卡、从上一卡收一块； $c - 1$ 步轮转后，每段 query 见过全部 $c$ 个 K/V 块。
 
@@ -138,7 +138,7 @@ $$
 
 代价藏在消息粒度里：all-to-all 的单对消息是 $\Theta(bsh / c^{2})$， $c$ 翻倍单消息缩四倍，很快跌进延迟主导的区间（4.1 式 (3) 的 $\alpha$ 项）；而且 $c$ 不能超过 head 数 $a$——head 是换维的原子，GQA 下 KV 侧收紧到 $a_{kv}$（与 5.1 §8 相同的复制问题）。
 
-Ring 没有 head 约束：单步消息 $\Theta(bsh / c)$ 只随 $1/c$ 缩，块内计算 $\Theta((s/c)^{2})$ 保证长 $s$ 下始终压得住传输。所以两者的边界互补：Ulysses 适合 head 多、序列中长的 regime（消息还没缩到延迟地板，度数不必超过 head 数）；Ring 服务超长上下文—— $c$ 可以开大到序列本身的极限，KV cache 形态与 head 结构都不挡路。用上面那组合成几何：Ulysses 每卡每层前向约 500 MB，约为 Ring 的 1/8。
+Ring 没有 head 约束：单步消息 $\Theta(bsh / c)$ 只随 $1/c$ 缩，块内计算 $\Theta((s/c)^{2})$ 保证长 $s$ 下始终压得住传输。所以两者的边界互补：Ulysses 适合 head 多、序列中长的区间（消息还没缩到延迟地板，度数不必超过 head 数）；Ring 服务超长上下文—— $c$ 可以开大到序列本身的极限，KV cache 形态与 head 结构都不挡路。用上面那组合成几何：Ulysses 每卡每层前向约 500 MB，约为 Ring 的 1/8。
 
 GQA 注记：换维按 head 对齐时，共享同一组 KV 的 $g = a / a_{kv}$ 个 Q head 必须与该 KV head 落在同一 rank。也就是说，Ulysses 的切分原子是 KV head 族而非单 head： $c \le a_{kv}$ 时族内 Q head 随同搬迁； $c \gt a_{kv}$ 则只能复制 KV（与 5.1 §8 同一条边界），或退回 Ring。
 
@@ -187,7 +187,7 @@ GQA 注记：换维按 head 对齐时，共享同一组 KV 的 $g = a / a_{kv}$ 
 
 ## 练习
 
-1.（推导 · [20]）SP 通信恒等的形式化：按 4.1 式 (2) 的 ring 分解，写出 all-gather 与 reduce-scatter 的每卡收发字节数（ $(t-1)/t \cdot M$ ），逐项对照 TP-only 的 f/g 对与 TP+SP 的 $g$ / $\bar{g}$ 对（式 (1) 的论文原记号）在一个 transformer 层前向 + 反向的通信序列，证明两者每卡总字节数严格相等；再指出两者的**消息步数**差多少，说明小消息 regime（ $s$ 短、 $t$ 大）下 SP 为什么会略慢。本题把本节通信恒等命题的证明补完整。校验：把度数设为 2 时，两种形态的每卡字节数应逐项相等（ring 系数在端点的自检）。
+1.（推导 · [20]）SP 通信恒等的形式化：按 4.1 式 (2) 的 ring 分解，写出 all-gather 与 reduce-scatter 的每卡收发字节数（ $(t-1)/t \cdot M$ ），逐项对照 TP-only 的 f/g 对与 TP+SP 的 $g$ / $\bar{g}$ 对（式 (1) 的论文原记号）在一个 transformer 层前向 + 反向的通信序列，证明两者每卡总字节数严格相等；再指出两者的**消息步数**差多少，说明小消息区间（ $s$ 短、 $t$ 大）下 SP 为什么会略慢。本题把本节通信恒等命题的证明补完整。校验：把度数设为 2 时，两种形态的每卡字节数应逐项相等（ring 系数在端点的自检）。
 
 2.（推导 · [30]）负载均衡两方案：(a) 补全式 (3) 的求和与比值；(b) 对 zigzag 参数化（ $2c$ 个 $s/(2c)$ 小块、rank $r$ 持 $\lbrace r, \thinspace 2c-1-r \rbrace$ ）证明式 (4) 的工作量恒等为 $(2c+1) \thinspace u^{\prime}$，验证 $c$ 为奇数时配对依然完好，并核对每 rank 驻留序列长度（ $s/c$ ）与式 (2) 通信量均不变；(c) striped 的均衡是近似的：说明为什么每 rank 的可见块对数随条带变细（每 rank 条带数增加）收敛到均值（提示：causal 三角被步长 $c$ 的条带均匀采样），并比较两方案对 ring 收发与 mask 实现粒度的影响（块级配对 vs 位置级取余）。
 

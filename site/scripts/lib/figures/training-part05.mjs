@@ -378,8 +378,8 @@ function actRedundancy() {
 
   const rows = [
     ['bad', '#cf9d92', 64, '系数 10：复制区段', '两个 norm 输入 4sbh、三处 dropout 掩码、残差侧逐位置张量', 10, '每卡冗余一份', true],
-    ['cool', '#aebcd2', 120, '系数 24/t：TP 区段', 'QKV / attention / out proj、MLP 两线性 + 激活函数', 24, '被 TP 切走', false],
-    ['warm', '#cbb98d', 176, '5as/(ht)：scores 类', '随 s² 涨的中间量（FlashAttention 内核下本就不物化）', 5, '被 TP 切走（示意宽）', false],
+    ['cool', '#aebcd2', 120, '切前 24 → 切后 24/t：TP 区段', 'QKV / attention / out proj、MLP 两线性 + 激活函数', 24, '被 TP 切走', false],
+    ['warm', '#cbb98d', 176, '切前 5as/h → 切后 5as/(ht)：scores 类', '随 s² 涨的中间量（FlashAttention 内核下本就不物化）', 5, '被 TP 切走（示意宽）', false],
   ];
   rows.forEach(([g, stroke, y, name, sub, coef, val, hot], i) => {
     body.push(gradCard(UID, g, 36, y, 648, 48, stroke));
@@ -390,7 +390,7 @@ function actRedundancy() {
     body.push(cap(430 + w + 8, y + 28, val, { mono: true, size: 9, color: hot ? 'var(--seal-deep)' : 'var(--ink-soft)' }));
   });
 
-  body.push(cap(36, 236, '条宽按系数 6 px/单位（10 → 60 px、24 → 144 px）；5as/h 是符号项，画 30 px 示意宽', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 236, '条宽按切前系数 6 px/单位（10 → 60 px、24 → 144 px）；5as/h 是符号项，画 30 px 示意宽', { size: 9, color: 'var(--ink-faint)' }));
   body.push(callout(36, 248, 648, '消掉系数 10 的办法：复制区段沿序列维切给各卡（SP）——5.2 证明这次搬家通信量一分不涨', { tone: 'ink' }));
   body.push(cap(36, 292, '三态很干净：参数、梯度、AdamW 两阶矩按物理分片除 t，每卡 16N/t bytes；没有暂态取回、没有梯度归并', { size: 9.5, color: 'var(--ink-faint)' }));
 
@@ -765,7 +765,8 @@ function zeroBubble() {
   const mini = (ox, oy, pitch, label, rows, cols, wOf) => {
     body.push(cap(ox, oy - 10, label, { size: 10.5, color: 'var(--ink)', weight: 600 }));
     rows.forEach((band, i) => {
-      for (let c = 0; c < cols; c++) {
+      const nCols = typeof cols === 'function' ? cols(i) : cols;
+      for (let c = 0; c < nCols; c++) {
         const inB = c >= band[0] && c <= band[1];
         const inW = wOf && wOf(i, c);
         const x = ox + c * pitch, y = oy + i * 21;
@@ -777,7 +778,8 @@ function zeroBubble() {
     });
   };
   mini(436, 236, 17, '1F1B（梯形）', [[0, 9], [1, 10], [2, 11], [3, 12]], 14, null);
-  mini(436, 352, 16, 'ZB-H2（平行四边形）：W 填入尾部气泡', [[0, 9], [1, 10], [2, 11], [3, 12]], 16, (i, c) => c >= 12);
+  // ZB-H2 照章节围栏：每行 10 格 F/B + 4 格 W，W 紧贴 F/B（[i+10, i+13]），行宽 i+14、无中空无截断
+  mini(436, 352, 14, 'ZB-H2（平行四边形）：W 填入尾部气泡', [[0, 9], [1, 10], [2, 11], [3, 12]], (i) => i + 14, (i, c) => c >= i + 10);
 
   body.push(callout(36, 448, 648, '等时长假设：气泡 1F1B → ZB-H1 剩 1/3 → ZB-H2 = 0；显存 p·M_B → (2p−1)·M_B（约两倍）', { tone: 'ink' }));
   body.push(cap(48, 488, 'ZB-H2 的 optimizer 同步走 post-validation 旁路：step 前只做逐段部分归约，全局校验推迟到下一轮 warmup（§4）', { size: 9.5 }));
@@ -829,7 +831,7 @@ function dualPipe() {
     [320, 120, 'bad', '#cf9d92', 'all-to-all combine'],
     [444, 140, 'warm', '#cbb98d', 'backward-for-weights'],
   ]);
-  body.push(cap(360, 282, '一路算 attention/MLP 时，另一路在跑 all-to-all 与 P2P——手工调配 SM 比例，通信被对侧计算盖住', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(360, 282, '一路算 attention/MLP 时，另一路在跑 all-to-all——手工调配 SM 比例，all-to-all 被对侧计算盖住', { size: 9.5, anchor: 'middle' }));
 
   body.push(callout(36, 296, 648, '气泡 (p/2−1)(F&B+B−3W)：级差从 p−1 砍到 p/2−1；峰值激活 p+1 份（只多 1/p）；参数 ×2', { tone: 'ink' }));
   body.push(cap(36, 338, '约束：p、m 为偶数；气泡与激活不随 m 增长——「大 batch 稀释气泡」在这里失效。V3：PP16 × EP64，2048 H800', { size: 9.5 }));
@@ -1107,25 +1109,20 @@ function rankGeometry() {
     body.push(gradCard(UID, 'cool', x, Y0, CWd, 30, '#aebcd2', 7));
     body.push(`<text class="dia-title dia-mono" x="${x + CWd / 2}" y="${Y0 + 20}" text-anchor="middle" font-size="11.5">${r}</text>`);
   }
+  // 每族只画含 GPU0 的示例一对（照章节围栏 └──CP──┘）；GPU0 侧四条竖线微微扇形错开，
+  // 深层族的竖线在左、浅层族的横线从右侧出发——互不穿越，配对成员可读。
   const families = [
-    { name: 'TP stride 1', stride: 1, y: 108, tone: 'var(--seal-deep)' },
-    { name: 'CP stride 2', stride: 2, y: 132, tone: 'rgb(24 27 32 / 0.5)' },
-    { name: 'PP stride 4', stride: 4, y: 156, tone: 'rgb(24 27 32 / 0.5)' },
-    { name: 'DP stride 8', stride: 8, y: 180, tone: 'var(--seal-deep)' },
+    { name: 'TP stride 1', stride: 1, y: 108, tone: 'var(--seal-deep)', dx: 4.5 },
+    { name: 'CP stride 2', stride: 2, y: 132, tone: 'rgb(24 27 32 / 0.5)', dx: 1.5 },
+    { name: 'PP stride 4', stride: 4, y: 156, tone: 'rgb(24 27 32 / 0.5)', dx: -1.5 },
+    { name: 'DP stride 8', stride: 8, y: 180, tone: 'var(--seal-deep)', dx: -4.5 },
   ];
-  const pairs = {
-    1: [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]],
-    2: [[0, 2], [1, 3], [4, 6], [5, 7], [8, 10], [9, 11], [12, 14], [13, 15]],
-    4: [[0, 4], [1, 5], [2, 6], [3, 7], [8, 12], [9, 13], [10, 14], [11, 15]],
-    8: [[0, 8], [1, 9], [2, 10], [3, 11], [4, 12], [5, 13], [6, 14], [7, 15]],
-  };
   families.forEach((f, fi) => {
-    pairs[f.stride].forEach(([a, b], gi) => {
-      const x1 = X0 + a * (CWd + G) + CWd / 2, x2 = X0 + b * (CWd + G) + CWd / 2;
-      body.push(`<path class="sig-cell" style="--i:${(0.3 + fi * 0.5 + gi * 0.06).toFixed(2)}" d="M ${x1} ${Y0 + 30} V ${f.y} H ${x2} V ${Y0 + 30}" fill="none" stroke="${f.tone}" stroke-width="1.4"/>`);
-    });
+    const x1 = X0 + CWd / 2 + f.dx, x2 = X0 + f.stride * (CWd + G) + CWd / 2;
+    body.push(`<path class="sig-cell" style="--i:${(0.3 + fi * 0.5).toFixed(2)}" d="M ${x1} ${Y0 + 30} V ${f.y} H ${x2} V ${Y0 + 30}" fill="none" stroke="${f.tone}" stroke-width="1.4"/>`);
     body.push(cap(650, f.y + 4, f.name, { mono: true, size: 9, color: f.tone }));
   });
+  body.push(cap(36, 200, '每族只画含 GPU0 的示例一对，其余配对按同一 stride 依次平移得到', { size: 9, color: 'var(--ink-faint)' }));
 
   body.push(cap(36, 216, 'Llama-3 论文 Figure 5 实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、与 GPU4 同 PP 组、与 GPU8 同 DP 组', { size: 10.5 }));
   body.push(cap(36, 236, '通信越频繁的维度放越小的 stride：TP 每层 4 次 all-reduce 收进节点内 NVLink；PP 只传边界激活，放最大 stride 跨节点', { size: 10 }));
