@@ -8,7 +8,14 @@ ResourceQuota 已经限制了 namespace 的资源请求，为什么还要 Cluste
 
 配额层级自底向上是一条链（Kueue 侧）：namespace ResourceQuota（创建 gate）→ LocalQueue（namespaced，用户提交入口，指向一个 ClusterQueue）→ ClusterQueue（cluster-scoped 资源池）→ Cohort（ClusterQueue 的借用组）。Volcano 侧对应：PodGroup 通过 `spec.queue` 挂到 Queue，Queue 是 PodGroup 集合与资源划分单位。所谓配额（quota），是指一个租户/队列被允许使用的资源上限；本章用 $q_{\mathrm{quota}}$ 表配额（带下标以区别于裸字母 $q$：inference 9.1 的 $q$ 指 TTFT 预算）。
 
-Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concepts 页，API 统一 `kueue.x-k8s.io/v1beta2`）：Workload（准入单位， `spec.podSets[]` 每项 count+name+template，配额需求 = $\sum$ podSet requests × count）、LocalQueue（namespaced 入口）、ClusterQueue（资源池， `resourceGroups[]` 含 coveredResources + flavors，每 flavor/resource 配 nominalQuota/borrowingLimit/lendingLimit）、ResourceFlavor（资源风味，nodeLabels/nodeTaints/tolerations 映射节点子集，admission 时注入 nodeSelector+tolerations；空 flavor = 同构集群；spot/on-demand/GPU 型号各是一个 flavor）、Cohort（独立 CRD，借用组，层级 CohortTree 用 parentName）。版本注：v1beta2 在 v0.15 供 serving、v0.16 转 storage、v0.17 停 v1beta1；Cohort CRD 与 LendingLimit 均 GA v0.17；安装推荐 K8S 1.34+（教学参照 + 官方实现，2026-11-29 核实）。
+Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concepts 页，API 统一 `kueue.x-k8s.io/v1beta2`）：
+- Workload：准入单位， `spec.podSets[]` 每项 count+name+template，配额需求 = $\sum$ podSet requests × count。
+- LocalQueue：namespaced 入口。
+- ClusterQueue：资源池， `resourceGroups[]` 含 coveredResources + flavors，每 flavor/resource 配 nominalQuota/borrowingLimit/lendingLimit。
+- ResourceFlavor：资源风味，nodeLabels/nodeTaints/tolerations 映射节点子集，admission 时注入 nodeSelector+tolerations；空 flavor = 同构集群；spot/on-demand/GPU 型号各是一个 flavor。
+- Cohort：独立 CRD，借用组，层级 CohortTree 用 parentName。
+
+版本注：v1beta2 在 v0.15 供 serving、v0.16 转 storage、v0.17 停 v1beta1；Cohort CRD 与 LendingLimit 均 GA v0.17；安装推荐 K8S 1.34+（教学参照 + 官方实现，2026-11-29 核实）。
 
 Workload 的配额需求按 podSet 逐项累加。以一个 16 rank 训练作业为例：podSets 两项——leader（count=1，每 Pod 请求 1 GPU）与 worker（count=15，每 Pod 请求 1 GPU），配额需求 = $1 \times 1 + 15 \times 1 = 16$ GPU。准入时 Kueue 为全部 podSet 一次性预留配额，预留成功才 unsuspend 作业——这是 Kueue 四层 gang 的第一层（2.1 §3）；Partial Admission 须显式开启才允许缩容准入，默认不允许「先起一半」。
 
@@ -53,7 +60,7 @@ spec:
 
 B 队闲着、A 队想扩容，A 最多能借走多少？答案受三个约束同时管：cohort 总量守恒、A 自己的 borrowingLimit、B 的 lendingLimit。下面先立守恒命题，再算两端上限。
 
-Kueue 的借用语义（[Kueue, docs](../references.md)，[C]，cluster_queue 页）：一个 Workload 能准入，当且仅当它 (i)  fit 本队未用的 nominalQuota；或 (ii) fit cohort 未用 nominalQuota 之和，且不超过本队未用 nominalQuota + borrowingLimit。borrowingLimit 未设 = 可借 cohort 全部 nominal 之和；lendingLimit 限制本队借出量（stable since v0.17）。要强调一句：无论走 (i) 还是 (ii)，cohort 守恒（下式 (2)）都是硬约束——本队 nominal 若已被他队借走，「fit 本队未用 nominal」也须先经 reclaim 腾回，不能把 cohort 总量撑超。借用是零和转移，不是额外容量。
+Kueue 的借用语义（[Kueue, docs](../references.md)，[C]，cluster_queue 页）：一个 Workload 能准入，当且仅当它 (i) 用本队未用的 nominalQuota 就放得下；或 (ii) 用 cohort 未用 nominalQuota 之和也放得下，且不超过本队未用 nominalQuota + borrowingLimit。borrowingLimit 未设 = 可借 cohort 全部 nominal 之和；lendingLimit 限制本队借出量（stable since v0.17）。要强调一句：无论走 (i) 还是 (ii)，cohort 守恒（下式 (2)）都是硬约束——本队 nominal 若已被他队借走，「用本队未用 nominal 放得下」也须先经 reclaim 腾回，不能把 cohort 总量撑超。借用是零和转移，不是额外容量。
 
 **命题 1**（cohort 守恒与借用上限）：在无抢占的准入模型下，任何可达准入状态满足两条不变式——
 
@@ -65,13 +72,13 @@ $$
 a_i \le q_{\mathrm{quota},i} + b_i \qquad (3)
 $$
 
-即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**——初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**——一次准入给某队 $i$ 增加用量 $\Delta$，准入检查要求 $\Delta$ fit cohort 剩余（ $\sum a + \Delta \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**——任意有限准入序列后两式成立。∎ 代入本章算例：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
+即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**——初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**——一次准入给某队 $i$ 增加用量 $\Delta$，准入检查要求 $\Delta$ 放得进 cohort 剩余（ $\sum a + \Delta \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**——任意有限准入序列后两式成立。∎ 代入本章算例：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
 
 > **提点**：式 (2) 是「借用」与「超卖」的分界。借用是 cohort 内的零和转移（A 多用 = B 少用），不增加总容量；超卖（混部 reclaim，7.1）才把在线未用资源额外释放给离线。两者含义不同，本章只算借用。
 
-lendingLimit 卡的是借出端，且是**准入时**的上限，不是状态不变式。官方例（[Kueue, docs](../references.md)，[C]，逐字）：team-a nominal 9 CPU、team-b nominal 12 CPU 同 cohort；team-b 设 lendingLimit=1，则 team-a 最多准入 $9 + 1 = 10$ CPU——即使 team-b 全闲，也只能借出 1 CPU。lendingLimit 未设则可借出全部（team-a 可达 $9 + 12 = 21$ CPU）。borrowingLimit 卡借入端：team-a 设 borrowingLimit=1，则 team-a 最多 $9 + 1 = 10$ CPU。两端上限独立生效，取更紧的那个。
+lendingLimit 卡的是借出端，且是**准入时**的上限，不是状态不变式。官方例（[Kueue, docs](../references.md)，[C]，docs 原例）：team-a nominal 9 CPU、team-b nominal 12 CPU 同 cohort；team-b 设 lendingLimit=1，则 team-a 最多准入 $9 + 1 = 10$ CPU——即使 team-b 全闲，也只能借出 1 CPU。lendingLimit 未设则可借出全部（team-a 可达 $9 + 12 = 21$ CPU）。borrowingLimit 卡借入端：team-a 设 borrowingLimit=1，则 team-a 最多 $9 + 1 = 10$ CPU。两端上限独立生效，取更紧的那个。
 
-那借出方的 nominal 怎么保障？靠**准入排序 + reclaim**，而非一条「已借 $\le$ 当前可借池」的状态不变式。官方机制（逐字）：若 team-b 有 pending Workload 且 team-a 已用尽自身 nominal，Kueue 会先准入 team-b 的 Workload、再准入 team-a 的新 Workload——以此保证 team-b 的 nominalQuota 被满足。换言之，lendingLimit 在准入时限制借出量，借出方事后要用时靠排序优先与 reclaimWithinCohort 拿回，而不是禁止借入方持有。
+那借出方的 nominal 怎么保障？靠**准入排序 + reclaim**，而非一条「已借 $\le$ 当前可借池」的状态不变式。官方机制（docs 转述）：若 team-b 有 pending Workload 且 team-a 已用尽自身 nominal，Kueue 会先准入 team-b 的 Workload、再准入 team-a 的新 Workload——以此保证 team-b 的 nominalQuota 被满足。换言之，lendingLimit 在准入时限制借出量，借出方事后要用时靠排序优先与 reclaimWithinCohort 拿回，而不是禁止借入方持有。
 
 **推论**（lendingLimit=0 禁借用）：若所有队列 $\ell_i = 0$，则任何队列只能使用自身 nominalQuota，借用不可能。**证明留作练习 2**。
 
@@ -94,9 +101,13 @@ cohort team-ab（16 GPU = nominal 8 + 8）
 
 阶段一：A 闲（ $a_A = 0$），B 想扩容。B 的上限 = 自身 nominal 8 + 可借量；可借量 = $\min(b_B, \text{A 的可借出}) = \min(4, \min(\ell_A, 8 - a_A)) = \min(4, 2) = 2$。所以 B 最多准入 $8 + 2 = 10$，不是 12——lendingLimit 替 A 保留了 6 卡。阶段二：A 提交 6 卡作业，A 自有可用 $8 - 2 = 6$（已借出 2），cohort 用量 $10 + 6 = 16 \le 16$，A 直接准入、无需 reclaim， $\sum a = 16$ 守恒饱和。对照：若 $\ell_A$ 未设，B 可借 $\min(4, 8) = 4$、准入 12；此时 A 的 6 卡作业会使 cohort 用量 $12 + 6 = 18 > 16$，被守恒式 (2) 挡住，A 必须 reclaim（reclaimWithinCohort）从 B 拿回 2 卡（B $12 \to 10$）才能准入。**lendingLimit 的价值正是用准入时的借出上限，换借出方事后免 reclaim 的确定性**。
 
-queueingStrategy 决定排队序：StrictFIFO（旧 Workload 阻塞新）/ BestEffortFIFO（默认，不阻塞能 fit 的新 Workload），均先 priority 后 creationTimestamp。flavorFungibility 的 preference 默认 BorrowingOverPreemption（先借再抢）。Cohort 层级（CohortTree，parentName，GA v0.17）支持嵌套借用，cohort 级 nominalQuota 是额外共享池；Elastic Workloads / Workload Slices（beta v0.18）允许动态扩缩不重排队（弹性编排归 3.2 / 4.1）。
+另有四件独立特性，各管一段：
+- queueingStrategy 决定排队序：StrictFIFO（旧 Workload 阻塞新）/ BestEffortFIFO（默认，不阻塞放得下的新 Workload），均先 priority 后 creationTimestamp。
+- flavorFungibility 的 preference 默认 BorrowingOverPreemption（先借再抢）。
+- Cohort 层级（CohortTree，parentName，GA v0.17）支持嵌套借用，cohort 级 nominalQuota 是额外共享池。
+- Elastic Workloads / Workload Slices（beta v0.18）允许动态扩缩不重排队（弹性编排归 3.2 / 4.1）。
 
-借用按资源逐项独立计算。上面 16 卡池只有 GPU 单资源；多资源 cohort 里 GPU 与 CPU 各有自己的 nominalQuota 与 borrowing/lending 上限，一个 Workload 须**所有资源同时 fit** 才准入——GPU 借得到不等于 CPU 借得到，任一资源触顶即整体阻塞。多资源下「谁的份额说了算」的公平问题正是 DRF 的主导份额（dominant share），性质与证明归 2.4，本章只立单资源守恒。
+借用按资源逐项独立计算。上面 16 卡池只有 GPU 单资源；多资源 cohort 里 GPU 与 CPU 各有自己的 nominalQuota 与 borrowing/lending 上限，一个 Workload 须**所有资源同时放得下**才准入——GPU 借得到不等于 CPU 借得到，任一资源触顶即整体阻塞。多资源下「谁的份额说了算」的公平问题正是 DRF 的主导份额（dominant share），性质与证明归 2.4，本章只立单资源守恒。
 
 ## 4. 优先级与抢占：从逐 Pod 到整组
 
@@ -162,7 +173,7 @@ Kueue 的抢占三算法（[Kueue, docs](../references.md)，[C]，preemption �
 
 ## 参考
 
-- [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——ClusterQueue nominalQuota/borrowingLimit/lendingLimit（GA v0.17）+ 层级 CohortTree；借用三条件与官方 9/12 CPU 例（lendingLimit=1→10、borrowingLimit=1→10、未设→21）；借出方 nominal 靠准入排序保障（逐字）；preemption 三算法 Classic/Fair Sharing/Configurable + reclaimWithinCohort/borrowWithinCohort/withinClusterQueue；WorkloadPriorityClass；queueingStrategy StrictFIFO/BestEffortFIFO；API v1beta2（v0.15 serving/v0.16 storage/v0.17 停 v1beta1）；Elastic Workloads beta v0.18（§1/§3/§4）
+- [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——ClusterQueue nominalQuota/borrowingLimit/lendingLimit（GA v0.17）+ 层级 CohortTree；借用三条件与官方 9/12 CPU 例（lendingLimit=1→10、borrowingLimit=1→10、未设→21）；借出方 nominal 靠准入排序保障（docs 转述）；preemption 三算法 Classic/Fair Sharing/Configurable + reclaimWithinCohort/borrowWithinCohort/withinClusterQueue；WorkloadPriorityClass；queueingStrategy StrictFIFO/BestEffortFIFO；API v1beta2（v0.15 serving/v0.16 storage/v0.17 停 v1beta1）；Elastic Workloads beta v0.18（§1/§3/§4）
 - [Kueue, repo](../references.md)：kubernetes-sigs/kueue v0.20.8（key: kueue-repo），教学参照 + 官方实现，2026-11-26 发布、2026-11-29 核实——Cohort CRD/LendingLimit GA v0.17、HierarchicalCohorts GA v0.17；Configurable Preemptions alpha v0.20；CHANGELOG-0.15/0.16.md v1beta2 版本史（§1/§3）
 - [Volcano, docs](../references.md)：Volcano 官方 docs（key: volcano-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——Queue guarantee/deserved/capability 三级、realCapability、weight/reclaimable/priority/parent；capacity v1.9 引入/v1.10 默认、与 proportion 互斥；proportion 动态重算与过预留截断；NamespaceQueue v1.16、fairshare 半衰期 240min；reclaim 跨队列/preempt 同队列（§2）
 - [Volcano, repo](../references.md)：volcano-sh/volcano v1.16.1（key: volcano-repo），教学参照 + 官方实现，2026-11-26 发布、2026-11-29 核实—— `docs/design/capacity-scheduling.md` capacity 从 proportion 解耦、按资源标量配 deserved（A100/V100 异构例）；Queue CRD 字段（§2）

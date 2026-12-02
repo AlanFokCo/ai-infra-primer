@@ -6,7 +6,7 @@
 
 训练作业为什么不能像微服务那样「起几个算几个」？因为它的通信语义是 all-or-nothing：要么全部 rank 一起跑，要么一个都别跑。
 
-三种并行都把这条语义写进了通信模式。training 4.1 算过：数据并行（data parallelism, DP）每个 optimizer step 做一次 all-reduce，ring 方案每 rank 发送 $2(n-1)/n \cdot M$ bytes（training 4.1 式 (2)；原章用 $d$ 表 DP 度，本章按 cluster 约定译为 $n$，符号区分： $n$ = rank/GPU 数）。training 5.1 讲过：张量并行（tensor parallelism, TP）每层前向 2 次 all-reduce。training 5.3 §1 讲过：流水线并行（pipeline parallelism, PP）相邻 stage 之间点对点 send/recv 传激活。
+三种并行都把这条语义写进了通信模式。training 4.1 算过：数据并行（data parallelism, DP）每个 optimizer step 做一次 all-reduce，ring 方案每 rank 发送 $2(n-1)/n \cdot M$ bytes（training 4.1 式 (2)；该章记作 $d$，本书统一记作 $n$，符号区分： $n$ = rank/GPU 数）。training 5.1 讲过：张量并行（tensor parallelism, TP）每层前向 2 次 all-reduce。training 5.3 §1 讲过：流水线并行（pipeline parallelism, PP）相邻 stage 之间点对点 send/recv 传激活。
 
 三者的共同点是一条硬约束：**集合通信与流水线要求全部 rank 就绪，缺一个，其余 rank 只能空等**。ring 消息量与 $\alpha\text{-}\beta$ 通信时间的推导归 training 4.1 / gpu 8.1，本章不重推，只取「all-or-nothing」这一条需求作为平台调度的输入。
 
@@ -16,7 +16,7 @@ K8S 默认调度器（kube-scheduler）的决策单元是单个 Pod。它逐 Pod
 
 **本章设定**。平台版本 K8S v1.37.2 / Volcano v1.16.1 / Kueue v0.20.8（对照），均 2026-11-29 核实。贯穿数值例取同构 GPU 池，每 rank = 1 Pod、每 Pod 请求 1 GPU；死锁构造取 $C_{\mathrm{cap}} \in \lbrace 2, 3 \rbrace$ 的小池，大作业例取 $k = 16$（2 节点 × 8 卡）。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（按 training 的约定， $d \to n$ 翻译注）； $k_i$ = 作业 $i$ 的 rank 数（本章局部符号，每 rank 1 Pod 1 GPU）； $C_{\mathrm{cap}}$ = 池/集群 GPU 容量（带下标以区别于裸字母 $C$：inference 9.1 的 $C$ 指并发数）； $m$ = 作业数； $a_i$ = 作业 $i$ 当前持有的 GPU 数； $f$ = 空闲 GPU 数； $p_{\mathrm{prio}}$ = 优先级（区别于作业故障率 $p_{\mathrm{fail}}$）； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）。多资源公平（DRF）归 2.4，拓扑放置归 2.3，本章只讲单资源 GPU 的 gang 机制。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（按 training 的约定， $d \to n$ 符号对应）； $k_i$ = 作业 $i$ 的 rank 数（每 rank 1 Pod 1 GPU）； $C_{\mathrm{cap}}$ = 池/集群 GPU 容量（带下标以区别于裸字母 $C$：inference 9.1 的 $C$ 指并发数）； $m$ = 作业数； $a_i$ = 作业 $i$ 当前持有的 GPU 数； $f$ = 空闲 GPU 数； $p_{\mathrm{prio}}$ = 优先级（区别于作业故障率 $p_{\mathrm{fail}}$）； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）。多资源公平（DRF）归 2.4，拓扑放置归 2.3，本章只讲单资源 GPU 的 gang 机制。
 
 ## 2. Gang 死锁命题：部分分配如何让整池死锁
 
@@ -137,7 +137,7 @@ Volcano 架构与会话调度循环
 
 **actions 是调度阶段，plugins 是算法细节——两层，别混**。这是 Volcano 最容易被旧材料写错的地方。actions 共五个，每会话按配置顺序执行：enqueue（过滤满足条件的 job 入待调度队列，pending→inqueue）、allocate（预测 + 优化选节点并 bind）、preempt（**同队列内**高优抢占低优）、reclaim（**跨队列**按 queue weight/capacity 回收超出 deserved 的资源）、backfill（回填 pending 任务最大化利用）。默认配置是 `actions: "enqueue, allocate, backfill"`——preempt 与 reclaim 需显式加入才生效。
 
-> **坑**（Volcano actions/plugins，勿混淆）：把 allocate/preempt/reclaim/backfill 当成 plugins、或声称存在「share plugin」，都是错的。触发条件：照搬旧版任务清单措辞；现象：混淆调度阶段与算法插件，配置写错。规避：allocate/backfill/preempt/reclaim 是 **actions**；公平由 drf/proportion/capacity/fairshare 等 plugin 承担，**没有名为 share 的 plugin**。v1.16.1 repo `pkg/scheduler/plugins/` 共 **26 个注册 plugin**（factory.go L25-50 的 RegisterPluginBuilder 列）+ util 辅助目录，合计 27 个子目录（教学参照核实；util 不在注册列，勿把子目录数当 plugin 数），常用的是 gang / conformance / DRF / nodeorder / predicates / priority / proportion / binpack。
+> **坑**（Volcano actions/plugins，勿混淆）：把 allocate/preempt/reclaim/backfill 当成 plugins、或声称存在「share plugin」，都是错的。触发条件：照搬旧版文档/博客的措辞；现象：混淆调度阶段与算法插件，配置写错。规避：allocate/backfill/preempt/reclaim 是 **actions**；公平由 drf/proportion/capacity/fairshare 等 plugin 承担，**没有名为 share 的 plugin**。v1.16.1 repo `pkg/scheduler/plugins/` 共 **26 个注册 plugin**（factory.go L25-50 的 RegisterPluginBuilder 列）+ util 辅助目录，合计 27 个子目录（教学参照核实；util 不在注册列，勿把子目录数当 plugin 数），常用的是 gang / conformance / DRF / nodeorder / predicates / priority / proportion / binpack。
 
 plugins 为 actions 提供算法细节，按 tiers 分层。与本章相关的几个：gang plugin 检查队列已分配资源能否满足作业运行 minMember 个 Pod（Binding/Bound/Running/Allocated/Succeed/Pipelined 都计入 ready），不足则 evict/回收——这正是 §2 不变式 (3) 的实现侧；conformance plugin 保护 kube-system namespace 的任务不被抢占；priority plugin 在 job 层比 `job.spec.priorityClassName`、task 层比 priorityClassName→createTime→id；DRF/proportion 管多资源公平与队列份额（归 2.2 / 2.4）。
 
@@ -209,4 +209,4 @@ minMember 与总 Pod 数的关系要讲清：严格 gang 取 minMember = 全部 
 - [Kubernetes, podgroup-scheduling](../references.md)：K8S 原生 gang/PodGroup/Workload API docs（key: k8s-native-gang），[C] 官方规格披露·一手权威，2026-11-29 核实—— `scheduling.k8s.io/v1beta1` Workload/PodGroup beta since v1.37、GenericWorkload gate 默认关；GangScheduling PreEnqueue quorum + 原子决策 + PodGroupPostFilter；CompositePodGroup alpha v1.37；TopologyAwareWorkloadScheduling alpha v1.36；Job controller 唯一内置集成；workload-aware preemption（§3）
 - [Kubernetes, scheduling-framework](../references.md)：K8S Scheduler Framework docs（key: k8s-scheduler-framework），[C] 官方规格披露·一手权威，2026-11-29 核实——kube-scheduler 逐 Pod 循环 + 扩展点 PreEnqueue/Filter/Score/Reserve/Permit/Bind；Volcano predicates≈PreFilter/Filter、nodeorder≈Score 对照（§1/§4）
 - [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——all_or_nothing 四层互补（配额 admission + TAS 放置 + waitForPodsReady + ProvisioningRequest）；与 Volcano gang plugin 路径对照（§3）
-- training 4.1（DP/ring all-reduce 式 (2)， $d \to n$ 翻译）、training 5.1（TP 每层前向 2 次 all-reduce）、training 5.3 §1（PP 相邻 stage 点对点）：纯文字指引，all-or-nothing 并行语义来源，不重推 ring 消息量与 $\alpha\text{-}\beta$ 通信时间（§1）
+- training 4.1（DP/ring all-reduce 式 (2)， $d \to n$ 符号对应）、training 5.1（TP 每层前向 2 次 all-reduce）、training 5.3 §1（PP 相邻 stage 点对点）：纯文字指引，all-or-nothing 并行语义来源，不重推 ring 消息量与 $\alpha\text{-}\beta$ 通信时间（§1）

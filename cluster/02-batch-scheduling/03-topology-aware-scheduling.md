@@ -8,7 +8,7 @@ gang 调度（2.1）已经保证「整组拿到卡才启动」，为什么还需
 
 **本章设定**。平台版本 K8S v1.37.2 / Kueue v0.20.8（TAS beta since v0.14，默认开，非 GA）/ Volcano v1.16.1（network-topology-aware v1.12 alpha）/ LWS v1.0.0，均 2026-11-29 核实。贯穿数值例取 gpu 7.2/10.1 的结论：**HGX H100 8-GPU 节点**（NVLink4 + NVSwitch），每 GPU 一张 ConnectX-7 NDR NIC（线速 50 GB/s 单向），NVLink 每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s；贯穿实例 $n = 8$ rank、 $M = 1$ GB $= 10^{9}$ B 的 ring all-reduce。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（取 gpu/training 的约定，本章 $n$ 专指 rank 数）； $M$ = 消息总字节； $\alpha$ = 每消息延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $C_{\mathrm{dom}}$ = 单拓扑域的 GPU 槽容量（本章局部声明，带下标以区别于裸字母 $C$：裸 $C$ 在 inference 9.1 指并发数，与 2.1/2.2 的 $C_{\mathrm{cap}}$ 同一区分方式）； $k$ = 作业触及的拓扑域数； $r_{\mathrm{sub}}$ = 收敛比（oversubscription ratio，本书 $\rho$ 专指排队利用率，收敛比与 $\rho$ 区分开，写 $r_{\mathrm{sub}}$ 或文字「收敛比」，取 gpu 10.1 数值时不混用）； $n_{\mathrm{node}}$ = 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率。**边界**：fabric 物理层级/收敛比带宽计算/rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽计算归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2——本章一律取数值、不重推；本章只讲平台侧的拓扑建模、放置映射与放置目标函数。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（取 gpu/training 的约定，本章 $n$ 专指 rank 数）； $M$ = 消息总字节； $\alpha$ = 每消息延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $C_{\mathrm{dom}}$ = 单拓扑域的 GPU 槽容量（带下标以区别于裸字母 $C$：裸 $C$ 在 inference 9.1 指并发数，与 2.1/2.2 的 $C_{\mathrm{cap}}$ 同一区分方式）； $k$ = 作业触及的拓扑域数； $r_{\mathrm{sub}}$ = 收敛比（oversubscription ratio；本书 $\rho$ 专指排队利用率，收敛比与 $\rho$ 区分开、记作 $r_{\mathrm{sub}}$，两者不混）； $n_{\mathrm{node}}$ = 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率。**边界**：fabric 物理层级/收敛比带宽计算/rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽计算归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2——本章一律取数值、不重推；本章只讲平台侧的拓扑建模、放置映射与放置目标函数。
 
 ## 2. 放置的输入：fabric 拓扑与 NVLink 域的带宽差
 
@@ -16,7 +16,7 @@ gang 调度（2.1）已经保证「整组拿到卡才启动」，为什么还需
 
 **收敛比与全二分**（取 gpu 10.1 §3 结论，不重推）：fat-tree 的收敛比 $r_{\mathrm{sub}} = k_{\mathrm{down}}/k_{\mathrm{up}}$（leaf 下行/上行端口数比）。 $r_{\mathrm{sub}} = 1$（1:1）时全二分带宽成立——一半 NIC 同时向另一半线速发送不卡； $r_{\mathrm{sub}} = 3$（3:1）时割容量只有注入需求的 1/3，集合带宽被割容量封顶。AI factory 推荐 1:1 fat-tree（gpu 10.1 官方逐字）。**对放置的含义**：即便 fabric 是 1:1，跨机流量仍要下 NIC、过交换机，单 NIC 线速 50 GB/s 是硬上限；收敛比再优也抹不平「域内 NVLink vs 跨机 NIC」的数量级差。
 
-**rail-optimized**（取 gpu 10.1 §4 结论，不重推）：每 GPU 的 rail（IB 网络接口）接到不同的 leaf 交换机。同号 GPU 跨机（编号 $i$ 的 GPU 对编号 $i$ 的 GPU）走各自 rail 的 leaf，1 交换跳；跨 rail 直接走要 3 跳，配 NVSwitch + PXN 可压回「域内搬运 + 1 跳」。各 rail 是独立 leaf-spine 平面，节点出口聚合 $`n_{\mathrm{NIC}} \times \mathrm{BW}_{\mathrm{NIC}} = 8 \times 50 = 400`$ GB/s。**对放置的含义**：跨机环边若对齐到同号 rail，只 1 跳且各 rail 并行；放置让每节点的 rank 占连续本地 GPU 编号，NCCL 才能构造出同号 rail 的跨域环（环构建走读归 gpu 10.2，本章只算放置侧）。
+**rail-optimized**（取 gpu 10.1 §4 结论，不重推）：每 GPU 的 rail（IB 网络接口）接到不同的 leaf 交换机。同号 GPU 跨机（编号 $i$ 的 GPU 对编号 $i$ 的 GPU）走各自 rail 的 leaf，1 交换跳；跨 rail 直接走要 3 跳，配 NVSwitch + PXN 可压回「域内搬运 + 1 跳」。各 rail 是独立 leaf-spine 平面，节点出口聚合 $`n_{\mathrm{NIC}} \times \mathrm{BW}_{\mathrm{NIC}} = 8 \times 50 = 400`$ GB/s。**对放置的含义**：跨机环边若对齐到同号 rail，只 1 跳且各 rail 并行；放置让每节点的 rank 占连续本地 GPU 编号，NCCL 才能构造出同号 rail 的跨域环（环构建的逐步推导归 gpu 10.2，本章只算放置侧）。
 
 **NVLink 域与数量级差**（取 gpu 7.1/7.2 结论，不重推）：HGX H100 的 8 GPU 经 4 颗 NVSwitch 全互连成一个 NVLink 域；域内每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s（18 links × 20.6 GB/s）。跨机每 NIC 50 GB/s。比值：按 raw 带宽 $450/50 = 9\times$；**按有效带宽 $370.8/50 = 7.4\times$**（本章时间计算用有效带宽）。节点聚合：域内注入 $8 \times 450 = 3600$ GB/s vs 节点出口 400 GB/s，仍 9×。
 
@@ -86,7 +86,7 @@ $$
 \min_{\pi} \hspace{5mu} \mathrm{Cost}(\pi) = \sum_{e=(i,j)\in E} V_e \cdot \beta(\pi(i),\pi(j)) \qquad (1)
 $$
 
-**符号**： $V_e$ = 边 $e$ 的通信字节； $\beta_{\mathrm{in}}/\beta_{\mathrm{out}}$ = 域内/跨机每字节时间（§2 数值）。因为 $\beta_{\mathrm{out}} > \beta_{\mathrm{in}}$（7.4×），最小化 Cost 等价于**最小化跨域边数**。对 ring all-reduce，各边流量均匀 $V_e = 2(n-1)/n \cdot M$（取 training 4.1 式 (2)，不重推），且各边并行——环的墙上时间由最慢边决定：
+**符号**： $V_e$ = 边 $e$ 的通信字节； $\beta_{\mathrm{in}}/\beta_{\mathrm{out}}$ = 域内/跨机每字节时间（§2 数值）。因为 $\beta_{\mathrm{out}} > \beta_{\mathrm{in}}$（7.4×），各边流量均匀时最小化 Cost 等价于**最小化跨域边数**（流量非均匀时等价于最小化跨域加权字节）。对 ring all-reduce，各边流量均匀 $V_e = 2(n-1)/n \cdot M$（取 training 4.1 式 (2)，不重推），且各边并行——环的墙上时间由最慢边决定：
 
 $$
 T_{\mathrm{ring}}(\pi) = \max_{e\in E} V_e \cdot \beta(\pi(i),\pi(j)) \qquad (2)
@@ -164,7 +164,11 @@ $$
 
 ## 练习
 
-1.（计算 · [10]）放置代价代入（式 (1)(2)，§2 数值）： $n = 8$、 $M = 1$ GB。(a) ring 每边流量多少 GB；(b) 全域内放置的带宽项多少 ms；(c) 4+4 拆分的跨域边数、跨域总字节、墙上时间各多少；(d) 两者比值。校验：(a) 1.75 GB；(b) 4.72 ms；(c) 2 边、3.5 GB、35 ms；(d) 7.4×，与 §5 数值例逐数一致（容差 1%）。
+1.（计算 · [10]）放置代价代入（式 (1)(2)，§2 数值）： $n = 8$、 $M = 1$ GB。
+
+   (a) ring 每边流量多少 GB；(b) 全域内放置的带宽项多少 ms；(c) 4+4 拆分的跨域边数、跨域总字节、墙上时间各多少；(d) 两者比值。
+
+   校验：(a) 1.75 GB；(b) 4.72 ms；(c) 2 边、3.5 GB、35 ms；(d) 7.4×，与 §5 数值例逐数一致（容差 1%）。
 2.（推导 · [20]）证明命题 2 的下界（跨域边 $\ge k$）：(a) 说明每域 rank 在环上形成 $m_i \ge 1$ 个极大连续弧；(b) 证每弧恰一条跨域出边，总跨域边 $= \sum m_i$；(c) 推出 $\ge k$ 并给 contiguous 达界构造；(d) 代入 $n = 16$、 $C_{\mathrm{dom}} = 8$ 算 $k_{\min}$ 与最小跨域边。校验：(d) $k_{\min} = 2$、最小跨域边 2，与 §5 一致；(c) 等号 iff 每域单弧。
 3.（代码 · [30]）swap 局部最优反例重算（§5 坑注）：(a) 写函数统计环上域标签序列的跨域边数（相邻不同标签计数，含首尾）；(b) 穷举 AABBAABB 的所有单对 swap，验证无一降低跨域边（局部最优）；(c) 对比 contiguous AAAABBBB 的跨域边，确认全局最优更小；(d) 对 ABABABAB 找一个改进 swap。先预测 (b) 能否找到改进 swap 再跑。校验：(b) AABBAABB 跨域边 4、无改进单 swap；(c) AAAABBBB 跨域边 2；(d) ABABABAB 跨域边 8、swap 位置 0↔3 降到 4，与 §5 逐数一致。
 4.（推导 · [30]）命题 1 的边界与交换论证：(a) 陈述命题 1 的两个前提（ $n \le C_{\mathrm{dom}}$、存在域空闲 $\ge n$）；(b) 构造 2 域各空闲 4、 $n = 8$ 的反例说明前提不可省；(c) 用交换论证说明从拆分放置整组搬入空闲域严格降低跨机字节；(d) 解释为什么成对 swap 不能替代整块搬移（引练习 3 反例）。校验：(b) 任何放置跨域边 $\ge 2$；(c) 跨机字节从 $>0$ 降到 0；(d) AABBAABB 无改进单 swap 但整块搬移可达 2。

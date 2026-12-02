@@ -496,7 +496,7 @@ function topologyObjects() {
   // 右：Volcano HyperNode tier 树
   body.push(zone({ x: 368, y: 46, w: 316, h: 200, label: 'Volcano HyperNode CRD · tier 越低越快' }));
   body.push(gradCard(UID, 'tier', 468, 78, 120, 34, '#cf9d92', 8));
-  body.push(cap(528, 99, 'tier 0（根）', { size: 10, anchor: 'middle', weight: '650' }));
+  body.push(cap(528, 99, 'tier 2（根）', { size: 10, anchor: 'middle', weight: '650' }));
   [[404, 'tier 1'], [532, 'tier 1']].forEach(([x, t]) => {
     body.push(gradCard(UID, 'host', x, 138, 110, 32, '#cbb98d', 8));
     body.push(cap(x + 55, 158, t, { size: 9.5, anchor: 'middle' }));
@@ -504,7 +504,8 @@ function topologyObjects() {
   });
   [[388, 'Node'], [444, 'Node'], [516, 'Node'], [572, 'Node']].forEach(([x, t]) => {
     body.push(gradCard(UID, 'ok', x, 192, 52, 28, '#a9bfa9', 6));
-    body.push(cap(x + 26, 210, t, { size: 8, anchor: 'middle' }));
+    body.push(cap(x + 26, 204, t, { size: 8, anchor: 'middle' }));
+    body.push(cap(x + 26, 216, 'tier 0', { size: 7, anchor: 'middle', color: 'var(--ink-faint)' }));
   });
   body.push(`<path class="dia-edge" d="M 459 170 L 414 192"/>`);
   body.push(`<path class="dia-edge" d="M 459 170 L 470 192"/>`);
@@ -520,12 +521,12 @@ function topologyObjects() {
   body.push(cap(52, 338, 'unconstrained 只管放得下（填缝降碎片）', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'tier', 368, 286, 316, 60, '#cf9d92', 8));
   body.push(cap(384, 306, 'Volcano networkTopology（Job/PodGroup 级）', { size: 9.5, weight: '650' }));
-  body.push(cap(384, 324, 'hard + highestTierAllowed 必须落 tier 内', { size: 8.5 }));
+  body.push(cap(384, 324, 'hard + highestTierAllowed: 2 → 只落 tier ≤ 2', { size: 8.5 }));
   body.push(cap(384, 338, 'soft 尽力同域；tier 越低打分越高', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(cap(36, 368, '成熟度：Kueue TAS beta since v0.14 默认开非 GA；Volcano network-topology v1.12 alpha；K8S 原生 TopologyAwareWorkloadScheduling alpha v1.36', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 384, body, { label: '拓扑对象建模：Kueue Topology levels block/rack/host 层级，Volcano HyperNode tier 树；约束粒度 Kueue 注解 required/preferred/unconstrained 对 Volcano hard/soft' }).svg();
+  return scene(720, 384, body, { label: '拓扑对象建模：Kueue Topology levels block/rack/host 层级，Volcano HyperNode tier 树自叶向根递增（叶 Node=tier 0 最快、根 tier 2）；约束粒度 Kueue 注解 required/preferred/unconstrained 对 Volcano hard/soft' }).svg();
 }
 
 /* ============================================================
@@ -559,7 +560,7 @@ function placementObjective() {
   // 两个目标形式
   body.push(sunkPanel(36, 192, 648, '式 (1) 网络总负载：Cost(π) = Σ V_e · β(π(i),π(j)) —— 最小化总字节代价', 10));
   body.push(sunkPanel(36, 226, 648, '式 (2) 环墙上时间：T_ring(π) = max V_e · β —— 由最慢边决定', 10));
-  body.push(cap(36, 274, '因为 β_out > β_in（7.4×），两个形式都被「最小化跨域边数」驱动，理想是 0 条跨域边', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 274, 'β_out > β_in（7.4×）：各边流量均匀时，两个形式都被「最小化跨域边数」驱动，理想是 0 条跨域边', { size: 9.5, color: 'var(--seal-deep)' }));
 
   // ring 数值
   body.push(cap(36, 300, 'ring all-reduce 各边流量均匀 V_e = 2(n−1)/n · M（取 training 4.1 式 (2)），各边并行：', { size: 9.5 }));
@@ -570,7 +571,7 @@ function placementObjective() {
   body.push(`<rect class="sig-bar" style="--i:0.3" x="190" y="334" width="${35 * 8}" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
   body.push(cap(190 + 35 * 8 + 8, 345, 'T = 1.75/50 = 35 ms', { mono: true, size: 9, color: 'var(--seal-deep)' }));
 
-  return scene(720, 366, body, { label: '放置目标函数：通信图边按拓扑取 β_in=1/370.8 或 β_out=1/50，式1求和总负载与式2取最慢边都被最小化跨域边驱动；ring 全域内 4.72ms 对 4+4 拆分 35ms' }).svg();
+  return scene(720, 366, body, { label: '放置目标函数：通信图边按拓扑取 β_in=1/370.8 或 β_out=1/50，式1求和总负载与式2取最慢边在各边流量均匀时都被最小化跨域边驱动；ring 全域内 4.72ms 对 4+4 拆分 35ms' }).svg();
 }
 
 /* ============================================================
@@ -872,7 +873,7 @@ function discreteBridgeMonotonic() {
 
   body.push(sealCallout(36, 304, 648, '扩容别用 resource monotonicity 做承诺：sharing incentive + Pareto 必然放弃它（Thm 6）；DRF 主动放弃', 9.5));
   body.push(cap(36, 344, 'population monotonicity（Thm 14）方向相反、严格正需求下成立：租户退租释放资源，在租租户份额只涨不缩', { size: 9.5 }));
-  body.push(cap(36, 362, '两者不可兼得正是 Thm 6 的推论侧写——「人少了资源相对多」与「资源多了人不变」是两条不同性质', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 362, 'Thm 6：sharing incentive + Pareto 前提下保不住资源单调——「人少了资源相对多」与「资源多了人不变」是两条不同性质', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 378, body, { label: '离散 GPU 桥：8GPU/12GB 离散 A2 B4 对连续理想 1.8/4.8，偏差 0.2/0.8 都≤1 max-task；resource monotonicity 反例内存 18→36 使 B 2→1.5，扩容不承诺人人受益' }).svg();
 }
