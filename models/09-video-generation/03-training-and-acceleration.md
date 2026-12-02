@@ -2,7 +2,7 @@
 
 > 9.2 已经把成本摆上了桌面：81 帧 720p 的单步去噪 82.3 PFLOPs、50 步 ≈ 4.1 EFLOPs。本章回答两问。第一问，这些成本在训练侧怎么组织：图视频混训的三条结构兼容条件、渐进分辨率/时长课程、logit-normal 接口、视频 CFG 的移植与变体。第二问，推理侧怎么砍掉一个数量级以上：DMD2 的视频化、CausVid 非对称蒸馏 50 → 4 步、KV cache 流式推理——2.4 的 prefill/decode 数学在块因果视频 DiT 上逐项重放。随后是两个改写训练目标本身的框架：Diffusion Forcing（per-token 独立噪声水平，teacher forcing 与全序列扩散的统一）与 Self-Forcing（训练时自 rollout，exposure bias 的形式化与消除）。收尾是 2026 现状表（Causal-Forcing 系、rCM 系）、长视频三路线的成本，以及交互式世界模型展望 | 前置：7.5（FM 目标式 (22)、Euler 采样式 (23)、logit-normal 式 (27)-(29)、timestep shift 式 (30)(31)）、7.4（CFG 式 (18)(19)、guidance 蒸馏 §4.5、DMD 梯度式 (30)-(32)、DMD2 注记 §5.5）、7.3（DSM §3）、2.4（causal mask §1、前缀不可变命题 §4.2、cache 式 (9)、prefill/decode §3、teacher forcing §7）、9.1（latent 几何式 (2)、首帧兼容 §2.2、scaling factor §3）、9.2（attention FLOPs 式 (2)、Wan 14B 单步成本 §2.5、bucket 表 §9、3D RoPE §8、SNR 式 (7)） | 锚点：tianweiy/CausVid（configs/wan_causal_dmd.yaml）[A]、guandeh17/Self-Forcing [A]、thu-ml/Causal-Forcing [A]、NVlabs/rcm [A]、buoyancy99/diffusion-forcing [A]、SkyworkAI/SkyReels-V2 [A]；CausVid [A]、Self-Forcing [A]、Diffusion Forcing [A]、Causal-Forcing / Causal-Forcing++ [A]、rCM / Causal-rCM [A]、SkyReels-V2 [A]、DMD / DMD2 [A]（7.4 已讲）、Movie Gen [B]
 
-记号约定（本章声明）：扩散噪声水平 $t$ 沿用 W4 约定（ $x_0$ = 数据端、 $t = 1$ = 纯噪声端、采样方向 $t : 1 \to 0$；FM 线性路径 $x_t = (1-t) x_0 + t \varepsilon$、目标速度 $\varepsilon - x_0$）；序列元素记 $x^{(i)}$——视频语境下即第 $i$ 个 latent 帧（9.1 的 $z$ 的时间切片， $h \times w \times c$ 网格）；chunk（若干连续 latent 帧组成的分块）用下标 $k = 1..M$；latent 帧数只在时长计算里出现，沿用 9.1 式 (2)（81 帧 → 21 latent 帧），与噪声水平语境不重叠。
+记号约定（本章声明）：扩散噪声水平 $t$ 沿用 7.5 的 FM 记号（ $x_0$ = 数据端、 $t = 1$ = 纯噪声端、采样方向 $t : 1 \to 0$；FM 线性路径 $x_t = (1-t) x_0 + t \varepsilon$、目标速度 $\varepsilon - x_0$）；序列元素记 $x^{(i)}$——视频语境下即第 $i$ 个 latent 帧（9.1 的 $z$ 的时间切片， $h \times w \times c$ 网格）；chunk（若干连续 latent 帧组成的分块）用下标 $k = 1..M$；latent 帧数只在时长计算里出现，沿用 9.1 式 (2)（81 帧 → 21 latent 帧），与噪声水平语境不重叠。
 
 ## 1. 训练配方：图像-视频联合训练与渐进课程
 
@@ -114,7 +114,7 @@ $$L_{DMD}(\psi) = \mathbb{E}_{t \sim \pi} \left[ \mathrm{KL}\left( p_{\psi, t}\t
 
 $$\nabla_\psi\thinspace \mathrm{KL}\left( p_{\psi, t}\thinspace \Vert\thinspace p_{data, t} \right) = \mathbb{E}_{x \sim p_\psi,\hspace{5mu} \varepsilon} \left[ \left( s_{\psi, t}(x_t) - s_{data, t}(x_t) \right)\thinspace \frac{\partial x}{\partial \psi} \right], \qquad x_t = (1 - t)\thinspace x + t\thinspace \varepsilon \qquad (6)$$
 
-**符号**： $x \sim p_\psi$：学生输出——上文训练构造的逐 chunk 一步预测拼接（每 chunk 一次前向）， $\partial x / \partial \psi$ 只穿过这一次前向；推理侧的 4 步复合（论文 Algorithm 2）不进训练计算图。 $s_{data, t}$：水平 $t$ 处的真实 score，由**冻结的双向教师**经 score↔ε 桥（约定页第 2 条）在 $x_t$ 上求值给出； $s_{\psi, t}$：水平 $t$ 处学生分布的 score，由并行训练的 fake score 网络在学生的加噪输出上经 DSM 回归给出。逐项与 7.4 式 (32) 同构，唯一变化是「 $x$ 是什么」与「两个 score 各自由什么架构的网络给出」。
+**符号**： $x \sim p_\psi$：学生输出——上文训练构造的逐 chunk 一步预测拼接（每 chunk 一次前向）， $\partial x / \partial \psi$ 只穿过这一次前向；推理侧的 4 步复合（论文 Algorithm 2）不进训练计算图。 $s_{data, t}$：水平 $t$ 处的真实 score，由**冻结的双向教师**经 score↔ε 桥（7.3 式 (9)）在 $x_t$ 上求值给出； $s_{\psi, t}$：水平 $t$ 处学生分布的 score，由并行训练的 fake score 网络在学生的加噪输出上经 DSM 回归给出。逐项与 7.4 式 (32) 同构，唯一变化是「 $x$ 是什么」与「两个 score 各自由什么架构的网络给出」。
 
 **非对称的精确含义**（论文原词 asymmetric distillation 的落点）： $s_{data, t}$ 由双向教师计算，教师在每个位置见到整段视频； $G_\psi$ 是因果学生，第 $k$ 个 chunk 的生成只见到 $1, \ldots, k-1$（§4 的 mask）。监督信号的信息量严格多于学生架构可用的上下文：教师 score 场在学生输出的每个位置上都编码了全视频统计（含该位置的未来帧），这个信号经 $\partial x / \partial \psi$ 回传，把全局一致性约束蒸馏进只能向过去看的因果权重。不动点论证不受非对称影响：式 (6) 为零 $\Longleftrightarrow$ $s_{\psi, t} = s_{data, t}$ 几乎处处成立 $\Longleftrightarrow$ $p_{\psi, t} = p_{data, t}$（KL 的唯一不动点，7.4 §5.5 的逐样本力读法）。目标分布里没有「学生能看多少上下文」这个自由度；因果性只限制学生逼近不动点的方式（全局协调必须预先编码进因果权重），不改变不动点本身。
 
@@ -158,7 +158,7 @@ cache 的读写语义有一处扩散特有的细节，值得单独讲清楚。�
 
 $$\sum_{k=1}^{M} 4 d\thinspace n \big( (k-1)n + n \big) = 4 d n^{2} \cdot \frac{M(M+1)}{2} = 2 d N^{2} \left( 1 + \frac{1}{M} \right) \qquad (7)$$
 
-**符号**： $d$：宽度； $n$：chunk token 数； $M$：chunk 数； $N$：全视频 token 数（约定页 patch=1 等效）。
+**符号**： $d$：宽度； $n$：chunk token 数； $M$：chunk 数； $N$：全视频 token 数（patch=1 等效，9.2 §1）。
 
 $K$ 个内层步把式 (7) 乘 $K$。对照双向教师：每步 $4 d N^{2}$（9.2 式 (2) 二次项）、 $K_T = 50$ 步。二次项总成本比值：
 
@@ -182,7 +182,7 @@ cache 量级给一个直观参照（用已披露的 14B config 算， $L = 40$�
 
 ### 5.1 从全局标量 $t$ 到逐 token 向量 $t_{1:n}$
 
-式 (1) 的标准训练里，一段序列共享一个噪声水平 $t$。Diffusion Forcing（[Chen et al., 2024](../references.md)，arXiv:2407.01392，[A]；官方 repo [buoyancy99/diffusion-forcing](../references.md)，[A]）把噪声水平挂到 token 级——摘要原文：「a diffusion model is trained to denoise a set of tokens with independent per-token noise levels」。逐 token 加噪（FM 线性路径，约定页第 3、4 条）：
+式 (1) 的标准训练里，一段序列共享一个噪声水平 $t$。Diffusion Forcing（[Chen et al., 2024](../references.md)，arXiv:2407.01392，[A]；官方 repo [buoyancy99/diffusion-forcing](../references.md)，[A]）把噪声水平挂到 token 级——摘要原文：「a diffusion model is trained to denoise a set of tokens with independent per-token noise levels」。逐 token 加噪（FM 线性路径，7.5 式 (22)）：
 
 $$x_{t_i}^{(i)} = (1 - t_i)\thinspace x^{(i)} + t_i\thinspace \varepsilon^{(i)}, \qquad t_i \stackrel{iid}{\sim} \pi, \qquad \varepsilon^{(i)} \stackrel{iid}{\sim} \mathcal{N}(0, I) \qquad (8)$$
 
@@ -192,7 +192,7 @@ $$x_{t_i}^{(i)} = (1 - t_i)\thinspace x^{(i)} + t_i\thinspace \varepsilon^{(i)},
 
 $$L_{DF}(\theta) = \mathbb{E}_{x^{1:n} \sim p_{data}} \hspace{5mu} \mathbb{E}_{t_{1:n} \stackrel{iid}{\sim} \pi} \hspace{5mu} \mathbb{E}_{\varepsilon^{1:n} \stackrel{iid}{\sim} \mathcal{N}(0, I)} \left[ \sum_{i=1}^{n} \left\Vert \varepsilon_\theta\left( x_{t_{1:n}}^{1:n},\hspace{5mu} t_{1:n},\hspace{5mu} c \right)^{(i)} - \varepsilon^{(i)} \right\Vert^2 \right] \qquad (9)$$
 
-**符号**： $x^{1:n}$：长度 $n$ 的 latent 帧序列； $t_{1:n} = (t_1, \ldots, t_n)$：逐 token 噪声水平向量； $x_{t_{1:n}}^{1:n}$：按式 (8) 逐 token 加噪后的整序列； $\varepsilon_\theta(\cdot)^{(i)}$：模型对第 $i$ 个 token 的噪声预测（默认 ε-prediction，约定页第 2 条；换成 FM 速度目标只是坐标变换，7.5 式 (25)）； $c$：文本条件。与式 (1) 的唯一差异：标量 $t$ 换成向量 $t_{1:n}$——实现侧的对应改动是时间调制从全局广播改为逐 token（9.2 §3-§5 的 adaLN 族调制接口本就逐 token 作用，把全局 $t$ 换成逐 token $t_i$ 不改架构、只改调制输入；机制注记）。
+**符号**： $x^{1:n}$：长度 $n$ 的 latent 帧序列； $t_{1:n} = (t_1, \ldots, t_n)$：逐 token 噪声水平向量； $x_{t_{1:n}}^{1:n}$：按式 (8) 逐 token 加噪后的整序列； $\varepsilon_\theta(\cdot)^{(i)}$：模型对第 $i$ 个 token 的噪声预测（默认 ε-prediction，7.2/7.3 一族；换成 FM 速度目标只是坐标变换，7.5 式 (25)）； $c$：文本条件。与式 (1) 的唯一差异：标量 $t$ 换成向量 $t_{1:n}$——实现侧的对应改动是时间调制从全局广播改为逐 token（9.2 §3-§5 的 adaLN 族调制接口本就逐 token 作用，把全局 $t$ 换成逐 token $t_i$ 不改架构、只改调制输入；机制注记）。
 
 ### 5.2 两个退化角点：全序列扩散与 next-token 预测
 
@@ -218,7 +218,7 @@ t_1..t_n 的配置空间（每 token 一个噪声水平，0 = 干净，1 = 纯�
 
 论文给的理论陈述（摘要原文）：式 (9) 的目标「proven to optimize a variational lower bound on the likelihoods of all subsequences」——所有子序列似然的变分下界。可以这样读：扩散目标的 ELBO 性质（7.2 的变分推导一族），在逐 token 噪声水平下推广为对「任意干净/带噪 token 组合对应的边缘与条件分布」的一致覆盖。模型同时为全部噪声水平配置定义了良定义的生成过程，这正是推理侧可自由选择任意 $t_{1:n}$ 退火顺序（全序列联合 / 逐帧 AR / 滑窗）的许可证。本书按摘要引用该定理陈述，证明细节回原论文（[Chen et al., 2024](../references.md)，[A]）。
 
-长视频含义是与 §4 的直接接口：DF 的训练分布天然覆盖流式推理的输入配置——「长历史 clean（或低噪）+ 当前 chunk 有噪 + KV cache 推进」对它不是外推。测度注记（两种写法的校准）：DF 论文原式取离散噪声水平集合（含 0），「历史固定为 0」类配置带正概率质量；本章按约定页第 4 条连续化（ $t_i \stackrel{iid}{\sim} \pi$）后，任何具体配置都是零测集，精确表述是「落在支撑集边界上」而非内点。两种写法下结论相同：不是外推。SkyReels-V2 把这条路做成了无限长电影生成系统：MLLM captioner（SkyCaptioner-V1）+ 多阶段预训练 + RL + Diffusion Forcing 框架（全文 23 处提及），[Chen et al., 2025](../references.md)，arXiv:2504.13074，[A]（官方 repo [SkyworkAI/SkyReels-V2](../references.md)，[A]）——长视频「分块 AR」路线的当代代表（§8 路线二）。
+长视频含义是与 §4 的直接接口：DF 的训练分布天然覆盖流式推理的输入配置——「长历史 clean（或低噪）+ 当前 chunk 有噪 + KV cache 推进」对它不是外推。测度注记（两种写法的校准）：DF 论文原式取离散噪声水平集合（含 0），「历史固定为 0」类配置带正概率质量；本章按连续噪声水平写（ $t_i \stackrel{iid}{\sim} \pi$，FM 线性路径的连续 t，7.5 式 (22)）后，任何具体配置都是零测集，精确表述是「落在支撑集边界上」而非内点。两种写法下结论相同：不是外推。SkyReels-V2 把这条路做成了无限长电影生成系统：MLLM captioner（SkyCaptioner-V1）+ 多阶段预训练 + RL + Diffusion Forcing 框架（全文 23 处提及），[Chen et al., 2025](../references.md)，arXiv:2504.13074，[A]（官方 repo [SkyworkAI/SkyReels-V2](../references.md)，[A]）——长视频「分块 AR」路线的当代代表（§8 路线二）。
 
 ## 6. Self-Forcing：自 rollout 训练与 exposure bias 的消除（核心推导）
 

@@ -81,6 +81,7 @@ function videoVaeChain() {
   body.push(cTitle(52, 78, '原始视频 V', 12.5));
   body.push(cSub(52, 96, '121×720×1280×3', 9.5));
   body.push(cSub(52, 112, 'bf16 ≈ 669 MB', 9));
+  body.push(cap(106, 134, 'Wan 式「1+120 帧」（§2.3）', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   body.push(card(UID, 'cool', 206, 56, 200, 64));
   body.push(cTitle(222, 78, 'Encoder：3D 因果卷积', 12));
@@ -121,7 +122,7 @@ function videoVaeChain() {
   e([576, 200], [606, 200], 1.3, 5);
   [406, 176, 606].forEach((x) => body.push(arrowHead(x, 200, x === 606 ? 1 : -1, 0)));
 
-  body.push(cap(36, 258, '数值体积 3.32×10⁸ → 7.14×10⁶：缩 46.5×（长视频极限 48×，差额是首帧 +1）', { mono: true, size: 10.5, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 258, '数值体积 3.32×10⁸ → 7.14×10⁶：缩 46.5×（按 120 帧计；极限 48×，差额是首帧 +1）', { mono: true, size: 10.5, color: 'var(--ink-soft)' }));
   body.push(card(UID, 'panel', 36, 272, 648, 62, 8));
   body.push(row2(52, 294, 616, 'attention 看的是 token 数 N = t·h·w', '按 τs² 缩（式 3）'));
   body.push(row2(52, 318, 616, '存储与带宽看的是数值体积', '按 3τs²/c 缩（式 4）'));
@@ -606,6 +607,7 @@ function snrSplitMoe() {
   body.push(`<line class="dia-edge strong" x1="80" y1="178" x2="640" y2="178"/>`);
   body.push(arrowHead(648, 178, 1, 0));
   body.push(cap(84, 192, 't = 1 · 纯噪声', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(360, 192, '采样方向：t 从 1 走到 0', { size: 9, anchor: 'middle', color: 'var(--ink-faint)' }));
   body.push(cap(636, 192, 't = 0 · 数据', { mono: true, size: 9, anchor: 'end' }));
 
   body.push(growBar(80, 212, 180, 16, 'var(--seal)', 0, { rx: 8 }));
@@ -687,7 +689,7 @@ function bucketing() {
 
   body.push(card(UID, 'panel', 36, 244, 648, 48, 8));
   body.push(row2(52, 264, 616, '最高桶激活内存（N = 446,400 · d = 5,120 · 40 层）', 'bf16 ≈ 183 GB —— 超过单卡显存'));
-  body.push(cap(52, 284, '按 40×N×d×2 bytes 计，未计梯度检查点重算（1.2 式 (7)）', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 284, '按 40×N×d×2 bytes 计，未计梯度检查点重算（1.2 §8 激活预算，bf16 ×2）', { size: 9, color: 'var(--ink-faint)' }));
 
   body.push(callout(36, 306, 648, '梯度检查点与序列并行不是优化项，而是入场券；桶的选择同时拧动 FLOPs、激活内存、数据可得性、课程顺序'));
 
@@ -1040,7 +1042,7 @@ function zeroConvGate() {
   const body = [stdDefs(UID)];
   body.push(head('zero-conv：门先开、支路后动 —— 起点严格等于原模型'));
 
-  const r1 = [['warm', 36, 100, '条件图 c', '逐帧 dense map'], ['mid', 160, 110, 'zero-conv W₁', '零初始化'], ['cool', 294, 150, '可训练副本 F_c', '基座编码侧的复制'], ['mid', 468, 110, 'zero-conv W₂', '零初始化']];
+  const r1 = [['warm', 36, 100, '条件图 c', '逐帧 dense map'], ['mid', 160, 110, 'zero-conv W₁', '零初始化'], ['cool', 294, 150, '可训练副本 F_c', '基座副本 · 输入 x + Z(c)'], ['mid', 468, 110, 'zero-conv W₂', '零初始化']];
   r1.forEach(([role, x, w, t, s]) => {
     body.push(card(UID, role, x, 64, w, 48, 8));
     body.push(cTitle(x + w / 2, 84, t, 10.5, 'middle'));
@@ -1058,6 +1060,13 @@ function zeroConvGate() {
   body.push(card(UID, 'cool2', 160, 160, 200, 48, 8));
   body.push(cTitle(260, 180, '基座 F（冻结 Θ）', 11, 'middle'));
   body.push(cSub(260, 196, '预训练权重一行不动', 8.5, 'middle', false));
+  // x 同时喂进基座与副本（式 4：F_c(x + Z(c))）
+  body.push(edge([136, 184], [160, 184], { pulse: true, dur: 1.4, delay: 0.9, uid: UID, eid: 10 }));
+  body.push(arrowHead(160, 184, 1, 0));
+  body.push(`<path class="dia-edge" d="M 86 160 V 136 H 369 V 112"/>`);
+  body.push(arrowHead(369, 112, 0, -1));
+  body.push(easePulse('M 86 160 V 136 H 369 V 112', 0.5, 2.2));
+  body.push(cap(150, 130, 'x 也喂进副本（式 4 的加法）', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(`<path class="dia-edge" d="M 523 112 V 140 H 420 V 175"/>`);
   body.push(arrowHead(420, 175, 0, 1));
   body.push(easePulse('M 523 112 V 140 H 420 V 175', 0.8, 2.0));
@@ -1077,7 +1086,7 @@ function zeroConvGate() {
 
   body.push(callout(36, 330, 648, '同一原则的三个实例：adaLN-Zero（调制 MLP 末层）、zero-conv（支路两端）、LoRA（右因子 B = 0）—— 起点即原模型'));
 
-  return scene(720, 372, body, { label: 'ControlNet 支路：条件图经零初始化 W₁ 进可训练副本，副本输出经零初始化 W₂ 加回冻结基座的残差；起点 W₂ 为零输出恒零，门处梯度非零先开、流进副本的梯度为零后动' }).svg();
+  return scene(720, 372, body, { label: 'ControlNet 支路：条件图经零初始化 W₁ 与输入 x 相加后进可训练副本（式 4），副本输出经零初始化 W₂ 加回冻结基座的残差；x 同时喂进基座；起点 W₂ 为零输出恒零，门处梯度非零先开、流进副本的梯度为零后动' }).svg();
 }
 
 /* ============================================================
