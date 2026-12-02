@@ -588,7 +588,7 @@ function elasticResourceBreakEven() {
   body.push(`<line class="dia-edge dash" x1="${kx(60)}" y1="248" x2="${kx(60)}" y2="288" stroke="var(--seal)"/>`);
   body.push(cap(kx(60), 244, 'Ray 默认每 60 s 决策一次', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(36, 330, 'k* = 3600 × 12 / (16 × 198.6) = 13.6 次/h → 伸缩间隔须 ≥ 3600/13.6 ≈ 264.8 s（约 4.4 min）', { mono: true, size: 9.5 }));
-  body.push(cap(36, 348, '若每次决策都触发伸缩：k=60 次/h，成本 60 × 0.8827 = 52.96 GPU·h/h 远超收益 12 GPU·h/h，净亏 40.96 GPU·h/h', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 348, '每事件成本 16×198.6/3600 ≈ 0.8827 GPU·h；若每次决策都触发伸缩，k=60 次/h 成本 52.96 GPU·h/h，远超收益 12 GPU·h/h，净亏 40.96 GPU·h/h', { size: 9.5, color: 'var(--seal-deep)' }));
 
   body.push(sealBox(36, 364, 648, 42, [
     '坑：式 (6) 的收益项假设「释放即被用」。池本身空闲、没有别的作业排队时，释放 12 卡无人接手，收益为 0 而伸缩成本照付',
@@ -932,8 +932,8 @@ function nvSentinelPipeline() {
     ['s1', '② 验证入库', 'platform connectors：验证 + 持久化 + 更新 condition', 'gRPC'],
     ['s2', '③ 判定隔离', 'fault quarantine：CEL 规则判 cordon', '熔断防大规模误隔离'],
     ['s3', '④ 排空负载', 'node drainer：按 namespace 选驱逐模式', 'immediate / allow-completion / 超时删'],
-    ['s4', '⑤ 修复硬件', 'fault remediation：drain 后建 maintenance CR', 'GPUReset 秒级 / reboot 分钟级'],
-    ['s5', '⑥ 回到服务', 'uncordon：节点重新可调度', '收诊断日志'],
+    ['s4', '⑤ 修复硬件', 'fault remediation：drain 后建 maintenance CR', 'GPUReset 秒级 / reboot 分钟级 + 收诊断日志'],
+    ['s5', '⑥ 回到服务', 'uncordon：解除不可调度标记', '节点重新可调度'],
   ];
   steps.forEach(([g, title, sub, badge], i) => {
     const y = 48 + i * 64;
@@ -985,7 +985,7 @@ function nvSentinelPipeline() {
   ], { size: 9 }));
   body.push(cap(36, 520, 'NPD 只报不治（Event/NodeCondition）；通用治理靠 Descheduler / mediK8S NHC+Poison-Pill / Cluster API MHC，NVSentinel 是 GPU 特化一条龙', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 536, body, { label: 'NVSentinel 故障检测恢复流水线：health monitors 经 DCGM 15 秒 poll 采集，推荐动作非 NONE 即 fatal，platform connectors 验证持久化，fault quarantine 用 CEL 规则 cordon 并有 5 分钟窗口 50% 熔断，node drainer 按 namespace 三模式驱逐，remediation 建 maintenance CR 做秒级 GPUReset 或分钟级 reboot，最后 uncordon 回服务' }).svg();
+  return scene(720, 536, body, { label: 'NVSentinel 故障检测恢复流水线：health monitors 经 DCGM 15 秒 poll 采集，推荐动作非 NONE 即 fatal，platform connectors 验证持久化，fault quarantine 用 CEL 规则 cordon 并有 5 分钟窗口 50% 熔断，node drainer 按 namespace 三模式驱逐，remediation 建 maintenance CR 做秒级 GPUReset 或分钟级 reboot 并收诊断日志，最后 uncordon 回服务' }).svg();
 }
 
 /* ============================================================

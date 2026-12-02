@@ -1,12 +1,12 @@
 # 3.2 弹性训练编排（Elastic Training Orchestration）
 
-> 一块卡被抢占、一个节点被维护驱逐，训练作业一定要全停重来吗？本章回答五个问题：torch elastic 的 rendezvous / agent / scale 事件机制到底怎么工作（这是新内容，training 7.4 只给过一句定位）；成员变化后恢复训练的时间怎么分解、弹性比全重启省在哪一段（时间界命题）；K8S 上弹性的现成路径为什么是 v1 elasticPolicy 与 Ray Train 而**不是 Trainer v2**（torch.go:135 断层）；min/max 副本的配额、gang 准入、运行占用三个数各值多少卡（break-even 命题）；缩容时数据游标怎么保全 | 前置：3.1（Trainer 双轨 / JobSet failurePolicy / gang 注入）、2.1（gang 原子准入，本章用结论不重推）、2.2（配额与 cohort 借用）、training 7.4 §5/§6（续训语义与 elastic 一句，本章用结论不重推）；下游 3.3（checkpoint 编排与存储路径）、3.4（故障检测→编排动作）、5.2（serving 弹性对照） | 锚点：PyTorch elastic / torchrun 官方 docs 2.15（[PyTorch, elastic](../references.md)，[C] 官方规格披露·一手权威）、pytorch/pytorch v2.15.0（[PyTorch, repo](../references.md)，教学参照）、Kubeflow Trainer docs + v1.9.4/v2.4.0 repo（[Kubeflow, docs](../references.md)，[C]；[Kubeflow, repo](../references.md)，教学参照）、JobSet v0.13.1（[JobSet, repo](../references.md)，教学参照）、Ray Train docs 2.60.1（[Ray, docs](../references.md)，[C]）、Horovod v0.28.1 已归档（[Horovod, repo](../references.md)，教学参照，历史对照）、K8S HPA docs（[Kubernetes, HPA](../references.md)，[C]）——版本与 gate 状态 2026-11-29 一手核实
+> 一块卡被抢占、一个节点被维护驱逐，训练作业一定要全停重来吗？本章回答五个问题：torch elastic 的 rendezvous / agent / scale 事件机制到底怎么工作（training 7.4 只给过一句定位）；成员变化后恢复训练的时间怎么分解、弹性比全重启省在哪一段（时间界命题）；K8S 上弹性的现成路径为什么是 v1 elasticPolicy 与 Ray Train 而**不是 Trainer v2**（torch.go:135 断层）；min/max 副本的配额、gang 准入、运行占用三个数各值多少卡（break-even 命题）；缩容时数据游标怎么保全 | 前置：3.1（Trainer 双轨 / JobSet failurePolicy / gang 注入）、2.1（gang 原子准入，本章用结论不重推）、2.2（配额与 cohort 借用）、training 7.4 §5/§6（续训语义与 elastic 一句，本章用结论不重推）；下游 3.3（checkpoint 编排与存储路径）、3.4（故障检测→编排动作）、5.2（serving 弹性对照） | 锚点：PyTorch elastic / torchrun 官方 docs 2.15（[PyTorch, elastic](../references.md)，[C] 官方规格披露·一手权威）、pytorch/pytorch v2.15.0（[PyTorch, repo](../references.md)，教学参照）、Kubeflow Trainer docs + v1.9.4/v2.4.0 repo（[Kubeflow, docs](../references.md)，[C]；[Kubeflow, repo](../references.md)，教学参照）、JobSet v0.13.1（[JobSet, repo](../references.md)，教学参照）、Ray Train docs 2.60.1（[Ray, docs](../references.md)，[C]）、Horovod v0.28.1 已归档（[Horovod, repo](../references.md)，教学参照，历史对照）、K8S HPA docs（[Kubernetes, HPA](../references.md)，[C]）——版本与 gate 状态 2026-11-29 一手核实
 
 ## 1. 一块卡被抢占，作业一定要全停吗
 
 一块卡被抢占、一个节点被维护驱逐，作业一定要全停重来吗？training 7.4 §6 末尾给过一句弹性训练（elastic training）的定位：「PyTorch 的 elastic 配套（`torch.distributed.elastic` / torchrun 的 rendezvous 机制）支持 worker 增删不终止整个作业；它与 §3 的并行度无关格式组合才是完整闭环——成员变化后按新网格加载、全局游标不动，续训语义逐字成立。」
 
-那句话只有一行，**机制本身是本章的新内容**：rendezvous 怎么达成成员一致、agent 怎么监控 worker、scale 事件触发什么动作，7.4 都没展开。平台侧还要回答另一半：K8S 上谁来增删 Pod、按什么信号增删、增删的代价怎么算。
+那句定位只有一行；rendezvous 怎么达成成员一致、agent 怎么监控 worker、scale 事件触发什么动作，本章逐层讲清。平台侧还要回答另一半：K8S 上谁来增删 Pod、按什么信号增删、增删的代价怎么算。
 
 **本章的计算前提**：平台版本 PyTorch **2.15**（docs stable 实测重定向 2.15）/ Kubeflow Trainer v1.9.4 与 v2.4.0 / JobSet v0.13.1 / Ray **2.60.1** / Horovod v0.28.1（已归档），均 2026-11-29 核实。贯穿本章的例子是 8B 模型、bf16 + AdamW 的 PyTorch 数据并行作业，每节点 8 卡，节点数 $n_{\mathrm{node}} \in [1, 4]$，rank 数 $n = 8 n_{\mathrm{node}} \in [8, 32]$；对照 3.1 的 16 rank 即 $n_{\mathrm{node}} = 2$ 一档。池规模 $n_{\mathrm{GPU}} = 64$（8 节点）。
 
@@ -14,11 +14,11 @@
 
 几个容易撞车的符号，先区分清楚：
 
-- $G$ = goodput（**有效训练时间占比**，cluster 维度新增；inference 的 $\mathcal{G}$ 指 per-GPU 吞吐，training 的 $G$ 指 GRPO 组大小，8.2 会再说明一次）。
+- $G$ = goodput（**有效训练时间占比**；inference 的 $\mathcal{G}$ 指 per-GPU 吞吐，training 的 $G$ 指 GRPO 组大小，8.2 再区分）。
 - $u_{\mathrm{GPU}}$ = GPU 利用率（有效计算占占用时间的比例，**不是分配率**；本章写带下标的形式，与裸 $u$ 区分）。
 - $\tau_{\mathrm{ckpt}}$ = checkpoint 间隔（序列长仍用 $T$，两者不混）。
-- $\lambda_{\mathrm{scale}}$ = 编排伸缩事件率（**本章局部符号**，负载/抢占驱动，与硬件故障率 $p_{\mathrm{fail}}$ 不同源）。
-- 配额写 $q_{\mathrm{quota}}$ 或文字（裸 $q$ 归 inference 的 TTFT 预算，本章不用 $q$）。
+- $\lambda_{\mathrm{scale}}$ = 编排伸缩事件率（负载/抢占驱动，与硬件故障率 $p_{\mathrm{fail}}$ 不同源）。
+- 配额记 $q_{\mathrm{quota}}$ 或写文字（裸 $q$ 在 inference 指 TTFT 预算，配额的 $q$ 带下标区分）。
 
 先把「弹性」这个词说清楚。所谓弹性训练，是指**作业成员数可在运行中变化、且变化后训练语义仍精确续接**的能力。它不等于「自动扩缩容」——后者只是触发机制。弹性要成立，必须同时满足三件事：
 
@@ -159,7 +159,7 @@ $$
 
 ## 5. K8S 弹性编排：四条路径与一个断层
 
-节点层的增删由谁触发、按什么信号触发？torch elastic 只解决进程层，这一问是平台编排的问题。截至 2026-11-29，K8S 上有四条路径，其中一条是**断层**，必须讲清。
+节点层的增删由谁触发、按什么信号触发？torch elastic 只解决进程层，这一问是平台编排的问题。截至 2026-11-29，K8S 上有四条路径，其中一条是**断层**，选型时容易踩错。
 
 **路径一：Trainer v1 elasticPolicy（现成的 CRD 弹性接口）**。v1.9.4 的 `ElasticPolicy` 字段（`pkg/apis/kubeflow.org/v1/pytorch_types.go` L98-137 逐字核实）：`minReplicas` / `maxReplicas`（夹逼副本数）、`rdzvBackend`（c10d/etcd/etcd-v2）、`rdzvHost` / `rdzvPort` / `rdzvId` / `rdzvConf`、`standalone`（单机 c10d TCPStore，端口 29400）、`maxRestarts`、`metrics`（`[]autoscalingv2.MetricSpec`）、`nProcPerNode`（**v1.7+ 废弃**，改用 `spec.nprocPerNode`）。三个机制细节决定它的行为：
 
@@ -202,7 +202,7 @@ spec:
                   nvidia.com/gpu: "8"
 ```
 
-**路径二：Trainer v2——尚不支持 PyTorch 弹性（必讲的断层）**。v2.4.0 的 torch 插件源码注释逐字（`pkg/runtime/framework/plugins/torch/torch.go:135`）：
+**路径二：Trainer v2——尚不支持 PyTorch 弹性**。v2.4.0 的 torch 插件源码注释逐字（`pkg/runtime/framework/plugins/torch/torch.go:135`）：
 
 ```
 // TODO (andreyvelich): Add support for PyTorch elastic when JobSet supports Elastic Jobs.
@@ -289,7 +289,7 @@ $$
 
 代入： $\bar g_{\mathrm{rel}} = 12$ 卡、 $n = 16$、 $R_{\mathrm{event}} = 48.6$ s、 $\tau_{\mathrm{ckpt}}/2 = 150$ s，得 $k^{\ast} = 3600 \times 12 / (16 \times 198.6) = 13.6$ 次/h，即伸缩间隔须 $\ge 3600/13.6 \approx 264.8$ s（约 4.4 min）。
 
-对照 Ray 的 resize 决策间隔默认 60 s：**若每次决策都触发伸缩**， $k = 60$ 次/h $\gg k^{\ast}$，成本 $60 \times 0.8827 = 52.96$ GPU·h/h 远超收益 12 GPU·h/h，净亏 40.96 GPU·h/h。所以决策间隔不等于事件频率——平台必须用阈值/滞回（HPA 的 stabilizationWindow、Ray 的 resize 判据）把实际事件率压到 $k^{\ast}$ 以下，弹性才划算。
+对照 Ray 的 resize 决策间隔默认 60 s：**若每次决策都触发伸缩**， $k = 60$ 次/h $\gg k^{\ast}$。每事件成本 16×198.6/3600 ≈ 0.8827 GPU·h（198.6 s = 48.6 s 恢复 + 150 s 丢失工作），60 次/h 的成本 $60 \times 0.8827 = 52.96$ GPU·h/h 远超收益 12 GPU·h/h，净亏 40.96 GPU·h/h。所以决策间隔不等于事件频率——平台必须用阈值/滞回（HPA 的 stabilizationWindow、Ray 的 resize 判据）把实际事件率压到 $k^{\ast}$ 以下，弹性才划算。
 
 > **坑**（break-even 的适用边界）：式 (6) 的收益项假设「释放即被用」。触发条件：池本身空闲、没有别的作业排队；现象：释放 12 卡无人接手，收益为 0，而伸缩成本照付，弹性纯亏。规避：弹性收益只在**满负荷/有排队**的池里成立；空闲池里固定副本反而省心。这与 2.2 的 cohort 借用、7.3 的潮汐调度是同一件事的不同切面。
 
@@ -341,7 +341,7 @@ scale 事件本身**不触发重新 gang 准入**（存量 Pod 不删，只重�
 
 | 论断 | 回指 |
 | --- | --- |
-| training 7.4 只给过一句 elastic 定位；rendezvous/agent/scale 机制是本章新内容；平台侧另一半 = K8S 节点层增删与代价计算 | §1 |
+| rendezvous/agent/scale 三层机制与平台侧节点增删代价 | §1 |
 | 弹性 = 成员可变 + 语义精确续接，三前提：rendezvous / resharding / 全局游标；HPA 套训练脚本不是弹性 | §1 |
 | rendezvous 五性质 Barrier/Exclusivity/Consistency/Fault-tolerance/Shared KV；rank 不稳定 | §2 表 |
 | backend c10d 推荐；etcd-v2 可用；**etcd 标 Legacy maintenance mode 将移除**（PyTorch 2.15） | §2 |
@@ -360,7 +360,7 @@ scale 事件本身**不触发重新 gang 准入**（存量 Pod 不删，只重�
 | Horovod v0.28.1 **2026-09-17 归档 read-only**；min-np/max-np + 600 s 超时 + 内存 State.commit；只历史对照 | §5 |
 | 资源三个数：配额按 max、gang 准入按 min、占用按实际；可借额度 $(a_{\max}-a)g$ = 16 卡 | 式 (5)、§6 |
 | 伸缩 break-even $k^{\ast} = 3600 \bar g_{\mathrm{rel}} / [n(R+\tau/2)]$ = 13.6 次/h（间隔 ≥ 4.4 min）；60 次/h 净亏 40.96 GPU·h/h | 式 (6)、命题 2、练习 3 |
-| 缩容规程四步：先存档→全停→re-rendezvous→按新网格读档；全局游标不动、优化器热免 warmup（见 7.4 §5） | §7 |
+| 缩容规程四步：先存档→全停→re-rendezvous→按新网格读档；全局游标不动、优化器热免 warmup（见 training 7.4 §5） | §7 |
 | gang 保 min 档准入、rendezvous 保区间成员一致；scale 事件不触发重新 gang 准入（存量 Pod 不删） | §7 |
 
 ## 练习

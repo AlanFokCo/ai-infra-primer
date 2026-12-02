@@ -7,26 +7,26 @@
 training 7.4 已经把 checkpoint 的数学讲完了，平台层还有什么可算的？有，而且都是「单作业、存储无限」假设下看不见的量。training 7.4 的计算默认只有一份作业在写盘、存储带宽随取随用；真实机群上，存档字节要穿过一条多跳物理路径（GPU 显存 → 主机内存 → 存储 fabric → 盘），而且几十份作业共享同一套存储后端。于是三个平台问题浮出来：
 
 1. **谁来搬**——staging 与 upload 由哪个系统执行、怎么和训练框架解耦（§3 编排系统）。
-2. **走哪条路径搬、每跳多快**——逐跳带宽分解决定瓶颈在哪一跳（§4，本章新推导）。
-3. **同时搬会怎样**——并发作业的写盘争用窗口多大、什么条件下可持续（§5，本章新推导）。
+2. **走哪条路径搬、每跳多快**——逐跳带宽分解决定瓶颈在哪一跳（§4 逐跳分解）。
+3. **同时搬会怎样**——并发作业的写盘争用窗口多大、什么条件下可持续（§5 争用窗口）。
 
 最后，故障之后怎么把存档读回来续训，是 K8S 编排问题（§7）。
 
 **本章的计算前提**：例子与 training 7.4 的设定一致——**Llama-3 405B、16384 卡（ $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ ，每节点 8 卡）、bf16 混合精度 + AdamW**；全量存档 $B_{\mathrm{ckpt}}=14N\approx 5.67\times 10^{12}$ bytes（按 SI 单位约 5.7 TB），每卡分片约 0.35 GB，每 step 约 5.9 s。存储按 herd 披露的 Tectonic 数字：可持续吞吐 2 TB/s、峰值 7 TB/s（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.1）。故障间隔 $\mathrm{MTBF}\approx 10^{4}$ s（约 2.8 h，见 training 7.4 式 (2)）。平台版本：K8S v1.37 / JobSet v0.13.1 / nvidia-resiliency-ext v0.7.1 / ByteCheckpoint v0.0.3，2026-11-29 核实。
 
-**教学假设显式标注**：pinned D2H 有效带宽取 50 GB/s（PCIe Gen5 x16 理论 64 GB/s 的工程折扣，教学值非披露值）、并发作业数 $J$ 与逐环时延都是教学假设；凡实测数字一律引官方/论文。
+**本章数字分两类**：实测值引官方/论文；教学假设就地注明——pinned D2H 有效带宽取 50 GB/s（PCIe Gen5 x16 理论 64 GB/s 的工程折扣，教学值非披露值），并发作业数 $J$ 与逐环时延同为教学值。
 
 符号声明（本书符号约定 §4.3）： $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ = 单次存档 GPU 停顿成本（ $\delta_0$ = GPU 可见停顿、 $\delta_1$ = 不占 GPU 的后台写盘成本）、 $R$ = 重启成本、 $T^{\ast}$ = 最优存档间隔——四者来自 training 7.4 式 (2)-(4) 与练习 2(a)，**本章不重推**。
 
 其余符号按用途区分：
 
-- $n$ = rank/GPU 数（training 里的 $d\to n$ 翻译，本章 $n$ 只指 rank）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（fleet 规模不用裸 $n$ 表示）。
+- $n$ = rank/GPU 数（training 记 $d$ ，本书统一记 $n$ ）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（fleet 规模记带下标形式，裸 $n$ 专指 rank）。
 - $B_{\mathrm{ckpt}}$ = 单份存档字节、 $B_j$ = 作业 $j$ 的存档字节； $`\mathrm{BW}_{\mathrm{store}}`$ = 存储可持续写带宽、 $`\mathrm{BW}_{\mathrm{D2H}}`$ = 每卡 device-to-host 拷贝带宽。
-- $W$ = 并发争用窗口、 $J$ = 并发写盘作业数、 $\tau_{\mathrm{ckpt}}$ = 存档间隔（ $T$ 留给序列长，本章间隔一律写 $\tau_{\mathrm{ckpt}}/T^{\ast}$ ）。
-- $p_{\mathrm{fail}}/\lambda_{\mathrm{fail}}$ = 作业故障率/故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事，本章不用那个式子）。
-- bytes 不占字母；GB/s 按 $10^{9}$ 、TB 按 $10^{12}$ （SI）。
+- $W$ = 并发争用窗口、 $J$ = 并发写盘作业数、 $\tau_{\mathrm{ckpt}}$ = 存档间隔（ $T$ 留给序列长，间隔与最优间隔记 $\tau_{\mathrm{ckpt}}/T^{\ast}$ ）。
+- $p_{\mathrm{fail}}/\lambda_{\mathrm{fail}}$ = 作业故障率/故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）。
+- GB/s 按 $10^{9}$ 、TB 按 $10^{12}$ （SI）。
 
-> **说明**（本章与 training 7.4 的分工）：字节数 $14N$ 、MTBF 式、浪费率 $C(T)$ 、Young-Daly $T^{\ast}$ 、**§4 staging 两段 $\delta_0/\delta_1$ 与写盘下界**、练习 3 的作业级 MTBF 规模律 $\approx M_1/d$ 全部已在 training 7.4 推导过，本章直接引用、翻译并代入平台数字，不重推。本章新推导的是：编排系统、存储路径逐跳分解、并发 I/O 争用、频率-容量耦合、续训编排。
+> **说明**：字节数 $14N$ 、MTBF 式、浪费率 $C(T)$ 、Young-Daly $T^{\ast}$ 、**§4 staging 两段 $\delta_0/\delta_1$ 与写盘下界**、练习 3 的作业级 MTBF 规模律 $\approx M_1/d$ 全部来自 training 7.4，本章直接引用并代入平台数字，不重推。
 
 ## 2. 存档字节数、最优间隔与 staging 两段
 
@@ -50,7 +50,7 @@ $$
 
 **符号**： $\delta$ = 单次存档 GPU 停顿、 $R$ = 重启成本、 $\mathrm{MTBF}$ = 平均故障间隔（herd 54 天 466 次中断 ⇒ 约 $10^{4}$ s）。
 
-**符号区分**（本书符号约定 §4.3）：式 (2)(3) 按 training 7.4 的记号用 $T$ 表示 checkpoint 间隔，与本章的 $\tau_{\mathrm{ckpt}}$ 是同一个量；本章新推导一律写 $\tau_{\mathrm{ckpt}}$ ， $T$ 留给序列长。
+**符号区分**（本书符号约定 §4.3）：式 (2)(3) 按 training 7.4 的记号用 $T$ 表示 checkpoint 间隔，与本章的 $\tau_{\mathrm{ckpt}}$ 是同一个量；后文推导写 $\tau_{\mathrm{ckpt}}$ ， $T$ 留给序列长。
 
 式 (2) 第一项是存档开销、第二项是故障损失（均匀故障位置下平均丢失 $T/2$ 工作 + 重启 $R$ ）；式 (3) 是对 $T$ 求导的极小点， $R$ 只抬总损失、不进最优条件。代入两组 $\delta$ （按 training 7.4 §6 表的取值）：
 
@@ -59,7 +59,7 @@ $$
 | 阻塞写（写盘下界 2.8 s） | 2.8 s | 236.6 s（约 4 分钟） | 24.0 GB/s |
 | 异步（staging 暴露 0.3 s，training 7.4 估计值） | 0.3 s | 77.5 s | 73.2 GB/s |
 
-**这张表是本章的枢纽**：右列「单作业带宽需求」是 training 7.4 没算的平台量——它把「存档频率」翻译成「存储带宽占用」。异步把 $\delta$ 压低一个量级， $T^{\ast}$ 缩到约 1/3，带宽需求涨到约 3 倍（§5 频率-容量耦合）。73.2 GB/s 远小于 Tectonic 可持续 2 TB/s，单作业看起来毫无压力；压力来自并发（§5）。
+**这张表是本章的枢纽**：右列「单作业带宽需求」把「存档频率」翻译成「存储带宽占用」，是平台容量规划的输入。异步把 $\delta$ 压低一个量级， $T^{\ast}$ 缩到约 1/3，带宽需求涨到约 3 倍（§5 频率-容量耦合）。73.2 GB/s 远小于 Tectonic 可持续 2 TB/s，单作业看起来毫无压力；压力来自并发（§5）。
 
 异步 staging 的两段结构（training 7.4 §4 与练习 2(a) 讲过，**本章不重推**）：DCP `async_save` 先把 state_dict 拷进主机内存（staging），再由后台线程/进程落盘（upload）；返回值带两个 future——`staging_completion`（本地拷贝完成，此后 GPU 侧张量可安全复写）与 `upload_completion`（落盘完成）。据此把单次存档成本拆成两段：
 
@@ -90,7 +90,7 @@ ByteCheckpoint（[Wan et al., 2024](../references.md)，arXiv:2407.20143，[A]�
 
 关键数值（论文逐字，[A]）：runtime checkpoint stall 平均降 **54.20×**（范围 12.13×–161.50×）；save 最高 9.96×、load 最高 8.80×；端到端 save 平均 6.05×、load 3.88×。
 
-机制读法：stall = GPU 可见停顿，阻塞式 save 的 stall 是整次写盘时间，async + pinned D2H + parallel I/O 把 stall 压到 staging 拷贝段——54.20× 是论文实测的 stall 压缩比（讲机制 + 引论文数值，非本书新跑 benchmark）。它定义的 ETTR（effective time to train ratio）= productive training time / wallclock time（按 MegaScale 的定义），即集群级 goodput 的时间占比形态（→ 8.2）。
+机制读法：stall = GPU 可见停顿，阻塞式 save 的 stall 是整次写盘时间，async + pinned D2H + parallel I/O 把 stall 压到 staging 拷贝段——54.20× 是论文实测的 stall 压缩比。它定义的 ETTR（effective time to train ratio）= productive training time / wallclock time（按 MegaScale 的定义），即集群级 goodput 的时间占比形态（→ 8.2）。
 
 resharding 的数学（逻辑张量 + 全局 offset 元数据、保存/加载网格解耦）已在 training 7.4 §3 推导过，本章不重推。ByteCheckpoint 的平台价值是把「按任意新网格加载」做成系统能力而非手工脚本：续训换卡数、跨 stage 换并行度、评测只取参数子集，三个场景直接消费同一接口（§7）。
 
@@ -113,13 +113,13 @@ NVRx v0.7.1（[NVIDIA, nvrx](../references.md)，教学参照+官方实现，202
 
 本地存档的编排权衡值得说清：写本地 SSD 省掉 fabric 跳（ $\delta_1$ 小），但**节点故障即本地存档丢失**——所以 NVRx 用 clique 复制把 part 冗余到对等节点。对照共享存储：本地 + 复制用「复制流量 + 副本容量」换「网络跳数」，共享存储用「fabric 带宽」换「故障域无关」。两者不是优劣关系，是故障域与带宽的取舍（§6 存储拓扑）。
 
-> **坑**：把「just-in-time checkpointing」当成 NVRx 特性。触发条件：按旧任务清单或记忆把 JIT 归到 nvidia-resiliency-ext；现象：NVRx v0.3.0/v0.7.1 全树 grep 无此术语（仅 categories.json 的 JIT-compiler 故障分类，与 checkpoint 无关），引用张冠李戴。规避：JIT checkpointing 实为 Microsoft Research India 的 EuroSys 2024 论文（[Gupta et al., 2024](../references.md)，[B]，DOI 10.1145/3627703.3650085，**无 arXiv**）——其思路是故障发生时即时存档受影响状态、以低成本恢复，属「故障时降 $\delta$ 」路线，与周期性异步存档互补；NVRx 的对应特性是 local + async + InJob + straggler 四件，勿误挂。
+> **坑**：把「just-in-time checkpointing」当成 NVRx 特性。触发条件：按旧教程/博客或记忆把 JIT 归到 nvidia-resiliency-ext；现象：NVRx v0.3.0/v0.7.1 全树 grep 无此术语（仅 categories.json 的 JIT-compiler 故障分类，与 checkpoint 无关），引用张冠李戴。规避：JIT checkpointing 实为 Microsoft Research India 的 EuroSys 2024 论文（[Gupta et al., 2024](../references.md)，[B]，DOI 10.1145/3627703.3650085，**无 arXiv**）——其思路是故障发生时即时存档受影响状态、以低成本恢复，属「故障时降 $\delta$ 」路线，与周期性异步存档互补；NVRx 的对应特性是 local + async + InJob + straggler 四件，勿误挂。
 
 版本漂移注意（NVRx v0.7.x，release-notes 逐字）：**inprocess restart 移除**（`nvidia_resiliency_ext.inprocess` 包删除，改 InJob via `ft_launcher`）、`ptl_resiliency` 移除、YAML config 移除（`--ft-cfg-path` 不再接受）；要求 Python ≥ 3.11、PyTorch ≥ 2.9.0、CUDA ≥ 12.8。旧教程的 inprocess/YAML 写法已失效。另注：v0.7.1 release-notes 头部标「(Unreleased)」但 GitHub release 元数据 prerelease=False、published 2026-11-25——以元数据为准，notes 头部滞后。
 
 ## 4. 存储路径逐跳分解
 
-存档字节从 GPU 显存到持久盘，究竟穿过几跳、每跳多快？这是本章的新推导（training 7.4 只给集群级写盘下界，未拆路径）。**路线**：把 upload 路径画成串行跳，逐跳写带宽与时间，再用「每卡并行 vs 集群共享」区分哪些跳能并行摊薄、哪些跳是共享瓶颈——关键一步是认出 D2H 是每卡专属链路（可并行），存储 fabric 是全 fleet 共享（不可并行）。
+存档字节从 GPU 显存到持久盘，究竟穿过几跳、每跳多快？本节把 upload 路径拆成串行跳逐跳算。**路线**：逐跳写带宽与时间，再用「每卡并行 vs 集群共享」区分哪些跳能并行摊薄、哪些跳是共享瓶颈——关键一步是认出 D2H 是每卡专属链路（可并行），存储 fabric 是全 fleet 共享（不可并行）。
 
 ```
 GPU HBM ──(跳1: PCIe D2H, pinned)──► CPU pinned buffer ──(跳2: NIC/存储客户端)──► 存储 fabric ──(跳3: 盘)──► SSD
@@ -161,7 +161,7 @@ staging buffer 的容量约束：每节点 8 卡 × 0.35 GB = 2.8 GB pinned 缓�
 
 ## 5. 并发 I/O 争用窗口与可持续性
 
-单作业 73.2 GB/s 远小于 2 TB/s，为什么还会出问题？因为机群上不止一份作业。本节是本章新推导的核心：并发争用窗口、可持续性命题、频率-容量耦合。
+单作业 73.2 GB/s 远小于 2 TB/s，为什么还会出问题？因为机群上不止一份作业。本节算并发争用窗口与可持续条件，再推频率-容量耦合。
 
 ### 5.1 争用窗口与可持续命题
 
@@ -346,12 +346,17 @@ bc.load(path="tectonic://ckpt/step-12000", target_parallel_config=new_cfg)
 ## 练习
 
 1.（计算 · [10]）逐跳代入（式 (5)(6)）：本章例子 405B / 16384 卡，每卡分片 0.35 GB。
-   (a) pinned D2H 教学值 50 GB/s 下每卡 D2H 下界；
-   (b) 每节点 8 卡 2.8 GB、NIC 400 Gbps（ = 50 GB/s）下节点上传下界；
-   (c) 集群写盘下界（5.7 TB / 2 TB/s）。
+
+   - (a) pinned D2H 教学值 50 GB/s 下每卡 D2H 下界；
+   - (b) 每节点 8 卡 2.8 GB、NIC 400 Gbps（ = 50 GB/s）下节点上传下界；
+   - (c) 集群写盘下界（5.7 TB / 2 TB/s）。
+
    校验：(c) 应与 training 7.4 §2 写盘下界约 2.8 s 一致（特例锚）；(a) 量纲为 ms、(c) 量纲为 s。
+
 2.（计算 · [20]）争用窗口与频率-容量耦合（式 (7)(8)(9)）： $B=5.7$ TB、 $\tau=77.5$ s、 $`\mathrm{BW}_{\mathrm{store}} = 2`$ TB/s。(a) 单作业窗口 $W_1$ 与临界作业数 $J^{\ast}$ ；(b) $J=20$ 与 $J=30$ 的 $W$ 并判定可持续；(c) $\delta_0$ 从 2.8 s 降到 0.3 s，单作业带宽需求涨几倍；(d) $n_{\mathrm{GPU}}$ 扩 8 倍（ $\mathrm{MTBF}$ 缩 1/8，用练习 3 规模律），异步带宽需求再涨几倍。先预测 (b) 哪个发散再算。校验：守恒锚 $`W\cdot\mathrm{BW}_{\mathrm{store}} = \sum_j B_j`$ ；(c)(d) 倍数应分别等于 $\sqrt{2.8/0.3}$ 与 $\sqrt{8}$（式 (9) 特例）。
+
 3.（推导 · [30]）证明命题 2（可持续性 $W\le\tau$ ）：(a) 写出每 $\tau$ 窗口的注入字节与服务字节（速率守恒）；(b) 设 $W>\tau$ ，构造队列每轮净增、证明单调发散（必要性）；(c) 设 $W\le\tau$ ，用 work-conserving 证明每轮可清空（充分性）；(d) 分析 $W=\tau$ 临界为何零余量、抖动会累积。校验：(b) 净增量 $`\sum_j B_j-\mathrm{BW}_{\mathrm{store}} \cdot\tau>0`$ 与式 (7) 一致；(d) 退化为单作业 $W_1=\tau$ 时恰好清空（特例锚）。
+
 4.（代码 · [30]）流体仿真验证可持续阈值（教学用，非优化实现）：用 Python 模拟 $J$ 份作业每 $\tau$ 注入 $B$ 字节、存储以 $`\mathrm{BW}_{\mathrm{store}}`$ work-conserving 排空，跟踪 staging 队列长度随轮数演化。先写出预测—— $J=27$ 与 $J=28$ 队列各会怎样——再跑。(a) $J=27$ 跑 200 轮，队列是否有界；(b) $J=28$ 跑 200 轮，队列是否线性增长、斜率是否等于每轮净增 $`B-\mathrm{BW}_{\mathrm{store}} \cdot\tau/J`$ ；(c) 把 $\tau$ 从 77.5 s 缩到 27.4 s（规模 8×），观察临界 $J^{\ast}$ 如何移动。校验：(b) 斜率与式 (7) 净增一致（容差为流体离散步长误差）；(a) 有界、(b) 发散，与命题 2 判定一致。
 
 ## 参考

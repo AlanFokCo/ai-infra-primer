@@ -12,16 +12,16 @@ gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺
 2. **恢复要多久**——总时间 $R$ 逐环分解，每环平台时延的来源与压缩手段（§7）。
 3. **备多少才够**——备机池容量与恢复 SLO 的计算（§5）。
 
-**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡，与 3.3 同一个 405B 作业）； $\mathrm{MTBF}\approx 10^{4}$ s、 $T^{\ast}\approx 77.5$ s（异步 $\delta_0=0.3$ s，见 training 7.4）。平台版本：K8S v1.37 / NVSentinel v1.33.0 / NPD v1.37.0，2026-11-29 核实。**教学假设显式标注**：逐环时延（ $R$ 分解）、节点 drainage 率 $\Lambda$ 、修复时间 $T_{\mathrm{repair}}$ 都是教学假设；凡实测数字（检测 <10 min、追平 <15 min、55.2% MFU、68 min 人工恢复）一律引论文。
+**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡，与 3.3 同一个 405B 作业）； $\mathrm{MTBF}\approx 10^{4}$ s、 $T^{\ast}\approx 77.5$ s（异步 $\delta_0=0.3$ s，见 training 7.4）。平台版本：K8S v1.37 / NVSentinel v1.33.0 / NPD v1.37.0，2026-11-29 核实。**本章数字分两类**：逐环时延（ $R$ 分解）、节点 drainage 率 $\Lambda$ 、修复时间 $T_{\mathrm{repair}}$ 为教学假设；检测 <10 min、追平 <15 min、55.2% MFU、68 min 人工恢复为论文实测。
 
 符号声明（本书符号约定 §4.3）： $R$ = 重启/恢复总成本、 $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ = 单次存档 GPU 停顿、 $T^{\ast}$ = 最优存档间隔——来自 training 7.4 式 (2)-(4)，本章不重推。其余符号按用途区分：
 
-- $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 只指 rank，fleet 规模不用裸 $n$ ）。
+- $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专指 rank，fleet 规模记 $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ ）。
 - $p_{\mathrm{fail}}/\lambda_{\mathrm{fail}}$ = 作业故障率/故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）。
-- $\Lambda$ = fleet 节点 drainage 率（节点/时间，本章局部）、 $T_{\mathrm{repair}}$ = 单节点修复/重供给时间、 $n_{\mathrm{spare}}$ = 备机数、 $n_{\mathrm{occ}}$ = 被占用备机数。
-- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU 区分；本章只给指针 → 8.2，不展开聚合）。
+- $\Lambda$ = fleet 节点 drainage 率（节点/时间）、 $T_{\mathrm{repair}}$ = 单节点修复/重供给时间、 $n_{\mathrm{spare}}$ = 备机数、 $n_{\mathrm{occ}}$ = 被占用备机数。
+- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU 区分；fleet 聚合见 8.2，此处不展开）。
 
-> **说明**（本章与前面章节的分工）：中断统计（466/419/78%/3 次人工）、SDC 间接检出、XID 码表与 recovery action 五档、ECC/row remap 语义、straggler 的 max 语义都已在 training 7.3/7.4、gpu 11.3/9.3 讲过，本章直接引用，不重推。本章新做的是：信号→动作流水线、 $R$ 逐环平台时延、备机池容量计算。
+> **说明**：中断统计（466/419/78%/3 次人工）、SDC 间接检出、XID 码表与 recovery action 五档、ECC/row remap 语义、straggler 的 max 语义见 training 7.3/7.4、gpu 11.3/9.3，本章直接用结论，不重推；恢复总时间 $R$ 的逐环分解与备机池容量是本章的计算重点。
 
 ## 2. 信号侧：诊断结论给编排层什么
 
@@ -29,7 +29,7 @@ gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺
 
 **中断统计**（training 7.3 §2.4，[A]，本章不重推）：Llama-3 405B 54 天窗口 466 次中断（47 计划 + 419 意外），约 78% 归因确认或疑似硬件问题，仅 3 次显著人工干预，有效训练时间 90% 以上。
 
-GPU 类是最大类别——正文数字 58.7%，Table 5 GPU 行求和 268/419 ≈ 64.0%；training 7.3 已核对差异根源（正文数字是原表 % 列之和，% 列首行自身统计方式异常），本书照录两者、不调和。编排含义：硬件是中断主因，所以「信号→动作」流水线的主负载是硬件事件，不是软件 bug。
+GPU 类是最大类别——正文数字 58.7%，Table 5 GPU 行求和 268/419 ≈ 64.0%；差异来自原表 % 列首行统计方式异常（正文数字是 % 列之和），training 7.3 已核对。两数并列，读者引用时注明出处。编排含义：硬件是中断主因，所以「信号→动作」流水线的主负载是硬件事件，不是软件 bug。
 
 **XID 与 recovery action**（gpu 11.3 §4，码表不重推）：所谓 XID，是指 NVIDIA 内核驱动向 kernel log 报告的错误事件编号。关键接口是 **XID 154（GPU Recovery Action Changed）**——它伴随其他 XID 出现，汇总恢复动作，取值五档：None / Drain P2P / Drain and Reset / GPU Reset Required / Node Reboot Required。
 
@@ -214,7 +214,7 @@ R 项约 2.95%、丢失工作项约 0.39%，比值 $2R/T^{\ast} \approx 7.6$ 。
 
 两点说明：Unicron 的 recompute 15 min 是丢失工作重算（ $T/2$ ），不属纯 $R$ ；人工路径的「检测 30 min」远大于自动 poll 的秒级——这正是自动化把 $R_{\mathrm{detect}}$ 从分钟压到秒的价值。Llama3 的自动化率（[A]）：466 次中断仅 3 次人工， $(466-3)/466 \approx 99.4\text{％}$ 自动处理——与 MegaScale >90% 自动恢复按同一算法互证。
 
-goodput vs MFU 辨析（MegaScale [B] §6.3 effective training time 定义；MFU 定义见 training 4.4 §5）：MegaScale/Llama3/ByteCheckpoint 的 effective training time / ETTR 是集群级 goodput（有用训练时间/总时间，即 $G$ ）；MFU（55.2% / 38–43%）是算力利用率（实际 FLOPs / 峰值 FLOPs，定义见 training 4.4 §5）。两者不同维度：MFU 高但频繁重启，goodput 仍低；goodput 高要求 $R$ 小、中断少。fleet goodput 的聚合（多作业、相关故障、fault domain）→ 8.2，本章只给单作业 $R$ 分解与 $G$ 的指针。
+goodput vs MFU 辨析（MegaScale [B] §6.3 effective training time 定义；MFU 定义见 training 4.4 §5）：MegaScale/Llama3/ByteCheckpoint 的 effective training time / ETTR 是集群级 goodput（有用训练时间/总时间，即 $G$ ）；MFU（55.2% / 38–43%）是算力利用率（实际 FLOPs / 峰值 FLOPs，定义见 training 4.4 §5）。两者不同维度：MFU 高但频繁重启，goodput 仍低；goodput 高要求 $R$ 小、中断少。fleet goodput 的聚合（多作业、相关故障、fault domain）见 8.2，本章只覆盖单作业 $R$ 分解与 $G$ 。
 
 本章只讲故障检测到恢复动作这一段，其余内容的去处见下表：
 
@@ -250,12 +250,17 @@ goodput vs MFU 辨析（MegaScale [B] §6.3 effective training time 定义；MFU
 ## 练习
 
 1.（计算 · [10]） $R$ 逐环代入（式 (2)(3)）：本章教学六环 15/30/60/120/10/60 s。
-   (a) 求 $R$ ；
-   (b) $\mathrm{MTBF}=10^{4}$ s 下 R 项浪费率 $R/\mathrm{MTBF}$ ；
-   (c) $T^{\ast}=77.5$ s 下丢失工作项 $(T^{\ast}/2)/\mathrm{MTBF}$ 与比值 $2R/T^{\ast}$ 。
+
+   - (a) 求 $R$ ；
+   - (b) $\mathrm{MTBF}=10^{4}$ s 下 R 项浪费率 $R/\mathrm{MTBF}$ ；
+   - (c) $T^{\ast}=77.5$ s 下丢失工作项 $(T^{\ast}/2)/\mathrm{MTBF}$ 与比值 $2R/T^{\ast}$ 。
+
    校验：(a) 量纲为 s、约 5 min 量级；(c) 比值应 >1（R 主导），与式 (3) 一致。
+
 2.（计算 · [20]）备机容量计算（式 (1)）：教学假设 $\Lambda=1$ 节点/h、 $T_{\mathrm{repair}}=4$ h。(a) 期望占用 $E[n_{\mathrm{occ}}]$ ；(b) 用 Poisson( $E$ ) 估 $n_{\mathrm{spare}}=6/8/10$ 时 $P(n_{\mathrm{occ}}>n_{\mathrm{spare}})$ ；(c) $\Lambda$ 翻倍到 2/h， $n_{\mathrm{spare}}=10$ 的缺口概率如何变。先预测 (c) 缺口涨还是降再算。校验：(a) $E=\Lambda T_{\mathrm{repair}}$ 量纲为节点数；(b) 概率随 $n_{\mathrm{spare}}$ 单调降（Poisson 尾）。
+
 3.（推导 · [30]）证明备机期望占用命题（式 (1)）：(a) 把每个 drainage 事件写成占用指示函数（事件发生后 $T_{\mathrm{repair}}$ 内占 1 台），用期望线性性对事件求和；(b) 取时间平均推 $E[n_{\mathrm{occ}}]=\Lambda T_{\mathrm{repair}}$ ；(c) 说明为何期望只是下界、SLO 要 Poisson 分位数（提示：方差 = 均值，尾不可忽略）；(d) 若 $T_{\mathrm{repair}}$ 不是常数而是分布，式 (1) 是否仍成立（提示：期望线性性不依赖分布形状）。校验：(b) 与式 (1) 一致；(d) 仍成立（只用 $E[T_{\mathrm{repair}}]$ ）。
+
 4.（代码 · [30]）检测环时延仿真（教学用，非优化实现）：用 Python 模拟 $R_{\mathrm{detect}}$ ——故障在 poll 周期内均匀发生，检测时延 = 到下一次 poll 的等待（uniform(0, poll)），其余五环取本章固定值。先写出预测——poll 从 15 s 放到 60 s， $R$ 期望涨多少——再跑。(a) poll=15 s 与 60 s 各采样 10 万次，求 $R$ 期望与 p95；(b) 验证期望增量 = poll 增量的一半（uniform 均值 = poll/2）；(c) 讨论为何 straggler/SDC 的 $R_{\mathrm{detect}}$ 不能用这个 poll 模型（提示：统计窗口 vs 周期 poll）。校验：(b) 期望差 = (60−15)/2 = 22.5 s（容差为采样误差）；(a) p95 随 poll 线性移动。
 
 ## 参考
