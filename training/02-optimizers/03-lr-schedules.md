@@ -8,7 +8,7 @@
 
 四家没有一家用恒定学习率（learning rate, lr；本章正文一律记 lr），而且结构高度一致：warmup 段（千步级，占总步数 0.1%–1% 量级）+ 主体段（恒定或高平台）+ 收尾段（衰减到峰值的 1%–10% 量级）。把日程写成 $\eta_t = \eta_{\max} \cdot s(t)$，问题就拆成三个自由度： $s(t)$ 开头怎么爬（§2）、主体到收尾走什么曲线（§3）、 $\eta_{\max}$ 与 batch $B$ 怎么联动（§4、§5）。
 
-本章口径：日程与 batch 的数字一律按 tokens 计（序列数 × 上下文长度的换算在句内给出）。
+本章的取值约定：日程与 batch 的数字一律按 tokens 计（序列数 × 上下文长度的换算在句内给出）。
 
 ## 2. Warmup 的两个独立论证
 
@@ -22,7 +22,7 @@ $$
 \mathrm{Var}[\psi_t] \approx \frac{\rho_t}{2(\rho_t - 2)(\rho_t - 4)\thinspace \sigma^{2}}, \qquad \rho_t = \rho_{\infty} - \frac{2t \thinspace \beta_2^{t}}{1 - \beta_2^{t}}, \qquad \rho_{\infty} = \frac{2}{1 - \beta_2} - 1 \qquad (1)
 $$
 
-**符号**： $\rho_t$：EMA 等价的简单移动平均窗长（自由度），由「EMA 与 SMA 质心对齐」解出； $\sigma^{2}$：梯度平方的尺度参数。注意 $\rho_1 = 1$ 对任意 $\beta_2$ 精确成立（一行代数可验），且早期 $\rho_t \approx t$。方差随步数收敛的速度由式 (1) 完全决定： $\rho_t \le 4$ 时方差发散（ $\beta_2 = 0.999$ 与 $0.95$ 都在第 4、5 步之间跨过 4）， $\rho_t = 5$ 处的方差比 $\rho_t = 500$ 处大两个数量级以上（原文数值口径）。RAdam 的处置： $\rho_t \le 4$ 时关闭自适应项、退化为 SGD-momentum； $\rho_t \gt 4$ 时给更新乘修正因子
+**符号**： $\rho_t$：EMA 等价的简单移动平均窗长（自由度），由「EMA 与 SMA 质心对齐」解出； $\sigma^{2}$：梯度平方的尺度参数。注意 $\rho_1 = 1$ 对任意 $\beta_2$ 精确成立（一行代数可验），且早期 $\rho_t \approx t$。方差随步数收敛的速度由式 (1) 完全决定： $\rho_t \le 4$ 时方差发散（ $\beta_2 = 0.999$ 与 $0.95$ 都在第 4、5 步之间跨过 4）， $\rho_t = 5$ 处的方差比 $\rho_t = 500$ 处大两个数量级以上（原文数值）。RAdam 的处置： $\rho_t \le 4$ 时关闭自适应项、退化为 SGD-momentum； $\rho_t \gt 4$ 时给更新乘修正因子
 
 $$
 r_t = \sqrt{\frac{(\rho_t - 4)(\rho_t - 2)\thinspace \rho_{\infty}}{(\rho_{\infty} - 4)(\rho_{\infty} - 2)\thinspace \rho_t}} \qquad (2)
@@ -30,7 +30,7 @@ $$
 
  $r_t$ 从 0 单调升到 1（ $\beta_2 = 0.999$ 时 $r_5 \approx 0.017$、 $r_{10} \approx 0.049$ ）。把 $r_t$ 换成 $\min(t, W)/W$，就是 linear warmup 的形状——原文的结论值得直引其意：warmup 是一种方差缩减技术，RAdam 把它从启发式变成有解析形式的方差截断。式 (1) 还附带一个退化判据： $\beta_2 \le 0.6$ 时 $`\rho_{\infty} \le 4`$，方差永不收敛，RAdam 退化为 SGD-momentum。
 
-> **提点**：实践中 LLM 预训练照旧用显式 warmup 而不是 RAdam：RAdam 没有改变 $\hat{v}$ 的测量事实，只是把响应自动化；warmup 长度仍按千步级设置。
+> **说明**：实践中 LLM 预训练照旧用显式 warmup 而不是 RAdam：RAdam 没有改变 $\hat{v}$ 的测量事实，只是把响应自动化；warmup 长度仍按千步级设置。
 
 两个论证给出同一条处方：初始阶段的逐坐标有效步长必须压小。warmup 结束步数 $W$ 的量级经验：OLMo 2 取 2000 步、Llama-3 405B 取 8000 步、DeepSeek-V3 取 2000 步、GPT-3 按 token 计取 375M tokens（各家出处见 §1）——都在总日程的 1% 以内。
 
@@ -50,7 +50,7 @@ $$
 \eta_s = \begin{cases} \eta \cdot s / W, & s \lt W \quad \text{（warmup）} \\ \eta, & W \le s \le T \quad \text{（stable）} \\ \eta \cdot f(s - T), & T \lt s \le S \quad \text{（decay）} \end{cases} \qquad (4)
 $$
 
-**符号**： $f$：从 1 递减的退火函数（MiniCPM 生产训练用指数退火，decay 段 5000 步、约 20B tokens）。WSD 的机制优势不在曲线形状，而在**工程结构**：stable 段可以任意延长，训练到任意 checkpoint 都能分叉出一个 decay 段收尾。MiniCPM 的风洞实验（0.036B 模型）显示三件事：decay 段一开始 loss 骤降、追平同 token 数的 cosine；stable 段 checkpoint 复用续训更久、再 anneal，仍追平对应更长的 cosine；decay 段占总 token 约 10% 足够、2.5% 不足。对照 cosine：cosine 的 $T = S$ 在定死 token 预算时最优（MiniCPM 复现了 Hoffmann et al. 的观察： $T \gt S$ 或 $T \lt S$ 都更差），但它把预算写死在曲线里，改预算就要从头重训。WSD 把「预算决策」推迟到 decay 段开始前。2024 年之后的公开配方里，梯形结构反复出现：MiniCPM 的 WSD（式 (4)）之外，DeepSeek-V3 的「恒定 10T + cosine 4.3T + 常数尾段」（§1）可以读作 WSD 梯形加一条长尾。
+**符号**： $f$：从 1 递减的退火函数（MiniCPM 生产训练用指数退火，decay 段 5000 步、约 20B tokens）。WSD 的机制优势不在曲线形状，而在**工程结构**：stable 段可以任意延长，训练到任意 checkpoint 都能分叉出一个 decay 段收尾。MiniCPM 的风洞实验（0.036B 模型）显示三件事：decay 段一开始 loss 骤降、追平同 token 数的 cosine；stable 段 checkpoint 复用续训更久、再 anneal，仍追平对应更长的 cosine；decay 段占总 token 约 10% 足够、2.5% 不足。对照 cosine：cosine 的 $T = S$ 在固定 token 预算时最优（MiniCPM 复现了 Hoffmann et al. 的观察： $T \gt S$ 或 $T \lt S$ 都更差），但它把预算固定在曲线里，改预算就要从头重训。WSD 把「预算决策」推迟到 decay 段开始前。2024 年之后的公开配方里，梯形结构反复出现：MiniCPM 的 WSD（式 (4)）之外，DeepSeek-V3 的「恒定 10T + cosine 4.3T + 常数尾段」（§1）可以读作 WSD 梯形加一条长尾。
 
 四种曲线的形状对照（归一化 $\eta_{\max} = 1$， $W$ 与 decay 段画得夸张以便辨认）：
 
@@ -68,7 +68,7 @@ $$
     0   W          T         S
 ```
 
-收尾下限 $\eta_{\min}$ 的口径各家不同：GPT-3 与 Llama-2 的 cosine 都收到峰值的 10%（GPT-3 其后恒定在 10%；Llama-2 原文为「decay final learning rate down to 10% of the peak」，[Touvron et al., 2023](../references.md)，[A]，§2）；OLMo 2 的 mid-training 直接把 lr 线性收到 0。收到 0 还是收到一成，目前无公开消融支持统一结论——7.2 的配方表按原样并列两派口径。
+收尾下限 $\eta_{\min}$ 的取值各家不同：GPT-3 与 Llama-2 的 cosine 都收到峰值的 10%（GPT-3 其后恒定在 10%；Llama-2 原文为「decay final learning rate down to 10% of the peak」，[Touvron et al., 2023](../references.md)，[A]，§2）；OLMo 2 的 mid-training 直接把 lr 线性收到 0。收到 0 还是收到一成，目前无公开消融支持统一结论——7.2 的配方表按原样并列这两种做法。
 
 **lr 与训练时长的耦合**有一个记录在案的实证。OLMo 2 把 7B 的峰值 lr 从 $3 \times 10^{-4}$ 扫到 $30 \times 10^{-4}$：更高的 lr 早期 loss 一律更低，但最终被更低的 lr 反超—— $3 \times 10^{-4}$ 对 $6 \times 10^{-4}$ 的交叉点在 200B tokens 之后； $30 \times 10^{-4}$ 在 warmup 期间就出现未能完全恢复的 loss spike，被放弃（[A]，§3.5）。
 
@@ -90,7 +90,7 @@ Adam 类优化器上的常见做法是 sqrt 规则（ $\eta \propto \sqrt{B}$ �
 
 ## 5. Critical batch size：噪声尺度的推导与测量
 
-batch 多大算够？所谓临界 batch（critical batch size），粗略说是「再加 batch、效率折半」的那个量级；McCandlish et al.（[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]）把它变成一个可测量、可推导的量。路线五步：二阶展开取期望、对步长求极小、定义噪声尺度、按 batch 大小分两个 regime（工作区制）讨论、逐段积分成全程权衡——关键一步是二次项把噪声按 1/B 放进期望。设真梯度 $g$、真 Hessian $H$、逐样本梯度协方差 $\Sigma$。batch $B$ 的梯度估计 $G_{\mathrm{est}}$ 满足 $\mathbb{E}[G_{\mathrm{est}}] = g$、 $\mathrm{cov}(G_{\mathrm{est}}) = \Sigma / B$。沿估计梯度走一步 $\theta - \epsilon G_{\mathrm{est}}$，对真损失做二阶展开并取期望：
+batch 多大算够？所谓临界 batch（critical batch size），粗略说是「再加 batch、效率折半」的那个量级；McCandlish et al.（[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]）把它变成一个可测量、可推导的量。路线五步：二阶展开取期望、对步长求极小、定义噪声尺度、按 batch 大小分两个工作区讨论、逐段积分成全程权衡——关键一步是二次项把噪声按 1/B 放进期望。设真梯度 $g$、真 Hessian $H$、逐样本梯度协方差 $\Sigma$。batch $B$ 的梯度估计 $G_{\mathrm{est}}$ 满足 $\mathbb{E}[G_{\mathrm{est}}] = g$、 $\mathrm{cov}(G_{\mathrm{est}}) = \Sigma / B$。顺着估计梯度走一步 $\theta - \epsilon G_{\mathrm{est}}$，对真损失做二阶展开并取期望：
 
 $$
 \mathbb{E}\left[L(\theta - \epsilon \thinspace G_{\mathrm{est}})\right] = L(\theta) - \epsilon \thinspace \lVert g \rVert^{2} + \frac{\epsilon^{2}}{2}\left(g^{\top} H g + \frac{\mathrm{tr}(H\Sigma)}{B}\right) \qquad (6)
@@ -116,9 +116,9 @@ $$
 
 并预言 $`\mathcal{B}_{\mathrm{crit}} \approx \mathcal{B}_{\mathrm{noise}}`$（取训练全程的适当平均； $S_{\min}$、 $E_{\min}$ 为达到给定性能的最少步数与最少样本数）。多任务实测（图像、LM、RL）中，simple noise scale 确实预测了效率折半的 batch 量级（原文 Figure 4 与 Table 1）。
 
-这套推导的适用边界，由原文 §2.4 自列的六条 caveat 圈定，照录要点。(1) 短视界偏差：式 (7) 是单步局部最优，贪心的局部最优不保证全局最优，噪声本身可能有益（此时真正的临界 batch 更小）。(2) 病态条件：大曲率方向上的振荡使式 (7) 不再精确反映单步进展，但式 (9) 的权衡仍预测相对速度。(3) $`\mathcal{B}_{\mathrm{simple}}`$ 的精度以 $H$ 的病态程度为界，不同梯度分量的噪声尺度可以差很多。(4) 假设 lr 取到式 (7) 的最优：实践中 lr 调不到恰最优，且噪声尺度经「温度」依赖 lr（App. C）。(5) 二次近似：三阶项不可忽略时模型失真。(6) 只谈训练损失：泛化 gap（大 batch 训练 loss 好、测试 loss 差）不在框架内，原文引用后续工作称调好超参时未见该 gap。对 LLM 预训练，最要紧的是 (1)(4)：batch 决策被 token 预算与算力预算联合约束，单步局部账必须读成全程账。
+这套推导的适用边界，由原文 §2.4 自列的六条 caveat 圈定，照录要点。(1) 短视界偏差：式 (7) 是单步局部最优，贪心的局部最优不保证全局最优，噪声本身可能有益（此时真正的临界 batch 更小）。(2) 病态条件：大曲率方向上的振荡使式 (7) 不再精确反映单步进展，但式 (9) 的权衡仍预测相对速度。(3) $`\mathcal{B}_{\mathrm{simple}}`$ 的精度以 $H$ 的病态程度为界，不同梯度分量的噪声尺度可以差很多。(4) 假设 lr 取到式 (7) 的最优：实践中 lr 调不到恰最优，且噪声尺度经「温度」依赖 lr（App. C）。(5) 二次近似：三阶项不可忽略时模型失真。(6) 只谈训练损失：泛化 gap（大 batch 训练 loss 好、测试 loss 差）不在框架内，原文引用后续工作称调好超参时未见该 gap。对 LLM 预训练，最要紧的是 (1)(4)：batch 决策被 token 预算与算力预算联合约束，单步的局部计算必须放到全程来看。
 
-**测量**只需要两笔梯度范数账。由 $\mathbb{E}\lVert G_B \rVert^{2} = \lVert g \rVert^{2} + \mathrm{tr}(\Sigma)/B$，在两个 batch 大小 $B_s \lt B_\ell$ 下各测一次梯度范数平方的期望，解二元线性方程组：
+**测量**只需要两次梯度范数计算。由 $\mathbb{E}\lVert G_B \rVert^{2} = \lVert g \rVert^{2} + \mathrm{tr}(\Sigma)/B$，在两个 batch 大小 $B_s \lt B_\ell$ 下各测一次梯度范数平方的期望，解二元线性方程组：
 
 $$
 \mathrm{tr}(\Sigma) = \frac{B_s \thinspace B_\ell}{B_\ell - B_s}\left(\mathbb{E}\lVert G_{B_s} \rVert^{2} - \mathbb{E}\lVert G_{B_\ell} \rVert^{2}\right), \qquad \lVert g \rVert^{2} = \frac{B_\ell \thinspace \mathbb{E}\lVert G_{B_\ell} \rVert^{2} - B_s \thinspace \mathbb{E}\lVert G_{B_s} \rVert^{2}}{B_\ell - B_s} \qquad (10)
@@ -126,11 +126,28 @@ $$
 
 两式相除即 $`\mathcal{B}_{\mathrm{simple}}`$。论文 App. A.1 的实现方案在数据并行训练里几乎零开销：all-reduce 前的各 rank 小 batch 局部梯度与 all-reduce 后的大 batch 全量梯度，各提供一次范数测量，零额外通信。式 (10) 的副产品是梯度估计的相对误差： $`\mathbb{E}\lVert G_{\mathrm{est}} - g \rVert^{2} / \lVert g \rVert^{2} = \mathcal{B}_{\mathrm{simple}}/B`$——噪声尺度就是「估计与真值在 $L^{2}$ 意义下可比」的那个 batch。
 
-**随训练漂移**。噪声尺度随 loss 下降而增长：论文记录 critical batch size 在一次训练全程可涨一个数量级以上，且同 loss 水平下与模型尺寸基本无关；「温度」（口径：McCandlish 论文 App. C 的专门用法，指 lr 与 batch 之比，非物理温度） $T = \epsilon/B$ 一定时，平衡态噪声尺度正比于 $B/\epsilon$。温度口径还给出 ramp 与 decay 的统一读法：decay 段降 $\epsilon$、ramp 段升 $B$，两者都在降温度，所以 batch ramp 与 lr decay 常出现在同一个训练阶段（DSv3 与 GPT-3 的日程都是这个结构）——它们是同一旋钮的两个刻度。独立证据：MiniCPM 在 0.009B–0.17B 模型族上拟合出 C4 上的最优 batch 随 loss 的幂律 $bs = 1.21 \times 10^{9} / L^{6.24}$（[Hu et al., 2024](../references.md)，[A]，§3.2）——loss 越低、最优 batch 越大，方向与噪声尺度漂移一致。这给生产中常见的 batch ramp-up 一个理论背书：batch 随训练进程追赶漂移中的 $`\mathcal{B}_{\mathrm{crit}}`$。三个真实实例。GPT-3 把 batch 从 32k tokens 线性升到全值（前 4–12B tokens，随模型规模而异）[B]。DeepSeek-V3 把 batch 从 3072 升到 15360 条序列（前 469B tokens；seqlen 4K，折算约 12.6M → 62.9M tokens/步）[A]。Llama-3 405B 从 4M tokens（seq 4096）翻倍到 8M（同时 seq 升 8192）、再翻倍到 16M，原文动机句为「早期小 batch 保稳定、随后增大提效率」[A]——第一次翻倍的节点论文文本作「252M tokens」，按 4M tokens/步仅约 63 步，量级可疑（疑为 252B 之误），此处存疑标注；第二个节点 2.87T tokens 按原文。ramp 的位置也有共同规律：DSv3 的 ramp 占前 469B / 14.8T ≈ 3% tokens、GPT-3 占前 4–12B / 260B+ ≈ 2%–5%——追赶噪声尺度的窗口集中在训练前段，因为 $`\mathcal{B}_{\mathrm{crit}}`$ 的早期增长最快。
+**随训练漂移**。噪声尺度随 loss 下降而增长：论文记录 critical batch size 在一次训练全程可涨一个数量级以上，且同 loss 水平下与模型尺寸基本无关；「温度」（指 McCandlish 论文 App. C 的专门用法：lr 与 batch 之比，非物理温度） $T = \epsilon/B$ 一定时，平衡态噪声尺度正比于 $B/\epsilon$。
 
-## 6. 配方规律与 7.2 预告
+温度还给出 ramp 与 decay 的统一读法：decay 段降 $\epsilon$、ramp 段升 $B$，两者都在降温度，所以 batch ramp 与 lr decay 常出现在同一个训练阶段（DSv3 与 GPT-3 的日程都是这个结构）——它们是同一旋钮的两个刻度。
 
-把 §1 的日程与 GPT-3 的缩放表放在一起，两条规律直接可读。GPT-3 Table 2.1（[B]）：从 125M 到 175B，峰值 lr 从 $6.0 \times 10^{-4}$ 单调降到 $0.6 \times 10^{-4}$，batch 从 0.5M tokens 升到 3.2M tokens——「lr 随规模降、batch 随规模涨」的最早系统披露。2024–2025 的数值落点同向：OLMo 2 7B 取 $3 \times 10^{-4}$ / 4M tokens，DeepSeek-V3（671B 总参、37B 激活）取 $2.2 \times 10^{-4}$ / 62.9M tokens，Llama-3 405B 取 $8 \times 10^{-5}$ / 16M tokens。机制上， §5 给了这两条规律一个统一读法：噪声尺度在同 loss 水平下与模型尺寸近似无关、随 loss 下降而涨；更大模型的训练推进到更低的 loss，工作点（working point）因此移向大 batch 区，而 $\epsilon_{\max}$ 受稳定性约束随规模收紧。逐字段的配方对照表（warmup 步数、decay 形状、batch ramp、 $\beta_2$ 、wd、clip、µP 缩放）连同 Qwen3 等更新配方归 7.2 展开。本章的三问——warmup 的必要性、schedule 的形状、 $\eta$ 与 $B$ 的联动——是读那张表的理论框架。
+独立证据：MiniCPM 在 0.009B–0.17B 模型族上拟合出 C4 上的最优 batch 随 loss 的幂律 $bs = 1.21 \times 10^{9} / L^{6.24}$（[Hu et al., 2024](../references.md)，[A]，§3.2）——loss 越低、最优 batch 越大，方向与噪声尺度漂移一致。这给生产中常见的 batch ramp-up 一个理论背书：batch 随训练进程追赶漂移中的 $`\mathcal{B}_{\mathrm{crit}}`$。
+
+三个真实实例。GPT-3 把 batch 从 32k tokens 线性升到全值（前 4–12B tokens，随模型规模而异）[B]。DeepSeek-V3 把 batch 从 3072 升到 15360 条序列（前 469B tokens；seqlen 4K，折算约 12.6M → 62.9M tokens/步）[A]。Llama-3 405B 从 4M tokens（seq 4096）翻倍到 8M（同时 seq 升 8192）、再翻倍到 16M，原文动机句为「早期小 batch 保稳定、随后增大提效率」[A]——第一次翻倍的节点论文文本作「252M tokens」，按 4M tokens/步仅约 63 步，量级可疑（疑为 252B 之误），此处存疑标注；第二个节点 2.87T tokens 按原文。
+
+ramp 的位置也有共同规律：DSv3 的 ramp 占前 469B / 14.8T ≈ 3% tokens、GPT-3 占前 4–12B / 260B+ ≈ 2%–5%——追赶噪声尺度的窗口集中在训练前段，因为 $`\mathcal{B}_{\mathrm{crit}}`$ 的早期增长最快。
+
+## 6. 配方规律：lr 随规模降、batch 随规模涨
+
+把 §1 的日程与 GPT-3 的缩放表放在一起，两条规律直接可读。GPT-3 Table 2.1（[B]）：从 125M 到 175B，峰值 lr 从 $6.0 \times 10^{-4}$ 单调降到 $0.6 \times 10^{-4}$，batch 从 0.5M tokens 升到 3.2M tokens——「lr 随规模降、batch 随规模涨」的最早系统披露。2024–2025 的数值落点同向：OLMo 2 7B 取 $3 \times 10^{-4}$ / 4M tokens，DeepSeek-V3（671B 总参、37B 激活）取 $2.2 \times 10^{-4}$ / 62.9M tokens，Llama-3 405B 取 $8 \times 10^{-5}$ / 16M tokens。机制上， §5 给了这两条规律一个统一读法：噪声尺度在同 loss 水平下与模型尺寸近似无关、随 loss 下降而涨；更大模型的训练推进到更低的 loss，工作点（working point）因此移向大 batch 区，而 $\epsilon_{\max}$ 受稳定性约束随规模收紧。逐字段的配方对照表（warmup 步数、decay 形状、batch ramp、 $\beta_2$ 、wd、clip、µP 缩放）连同 Qwen3 等更新配方见 7.2 展开。本章的三问——warmup 的必要性、schedule 的形状、 $\eta$ 与 $B$ 的联动——是读那张表的理论框架。
+
+想深入的方向，按下表跳转：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| 梯度噪声模型与最优步长的推导 | 2.1 |
+| AdamW 的 bias correction 与超参 | 2.2 |
+| 梯度裁剪与训练稳定性 | 2.4 |
+| 全字段真实配方对照（含 µP 缩放） | 7.2 |
 
 ## 总结
 
@@ -143,22 +160,31 @@ $$
 | linear scaling | 式 (5) | $\eta \propto B$ ⟺ 小步近似 $\nabla l(x, w_{t+j}) \approx \nabla l(x, w_t)$；失效：warmup 期与 $`B \gtrsim \mathcal{B}_{\mathrm{noise}}`$ |
 | sqrt 规则 | §4（经验规则） | sign 型更新 + 噪声按 $1/\sqrt{B}$ 缩放的启发式，边界由噪声尺度控制 |
 | critical batch | 式 (6)–(10) | $`\epsilon_{\mathrm{opt}}(B) = \epsilon_{\max}/(1 + \mathcal{B}_{\mathrm{noise}}/B)`$； $`\mathcal{B}_{\mathrm{simple}} = \mathrm{tr}(\Sigma)/\lVert g \rVert^{2}`$；两 batch 梯度范数测量法；随训练漂移（MiniCPM： $bs \propto L^{-6.24}$） |
-| 配方规律 | GPT-3 Table 2.1 [B]；DSv3 / Llama-3 / OLMo 2 [A] | lr 随规模降、batch 随规模涨；batch ramp 追赶漂移的 $`\mathcal{B}_{\mathrm{crit}}`$；全字段表归 7.2 |
+| 配方规律 | GPT-3 Table 2.1 [B]；DSv3 / Llama-3 / OLMo 2 [A] | lr 随规模降、batch 随规模涨；batch ramp 追赶漂移的 $`\mathcal{B}_{\mathrm{crit}}`$；全字段表见 7.2 |
 
 ## 练习
 
-1.（推导 · [20]）补全式 (7)：对式 (6) 关于 $\epsilon$ 求导置零，解出 $`\epsilon_{\mathrm{opt}}(B)`$ 并回代得 $`\Delta L_{\mathrm{opt}}(B)`$；指出推导用到了哪些近似（二次展开、固定 $H$），以及论文 §2.4 自列的哪一条 caveat 对 LLM 训练最要紧。
-2.（计算 · [20]）RAdam 的窗长账：证明 $\rho_1 = 1$ 对任意 $\beta_2$ 精确成立；分别对 $\beta_2 = 0.999$ 与 $0.95$ 计算 $\rho_t$ 与 $r_t$（ $t = 1, \ldots, 10$ ），验证两者都在第 4、5 步之间跨过 $\rho_t = 4$，并对比两组 $r_{10}$（ $0.049$ vs $0.348$ ）说明小 $\beta_2$ 下修正因子上来的速度差多少——这就是 2.2 §7「 $\beta_2$ = 0.95 缩短二阶矩记忆窗」在 warmup 期的对偶面。校验：两种 β2 下 ρ_1 都精确等于 1，且大 β2 组的 ρ_10 约等于 10（正文「早期 ρ_t 约等于 t」的口径）。
-3.（计算 · [20]）GPT-3 的 lr-batch 缩放：125M（0.5M tokens、 $6.0 \times 10^{-4}$ ）对 175B（3.2M tokens、 $0.6 \times 10^{-4}$ ）：batch 比 6.4 倍，linear 规则预测 lr 比 1/6.4、sqrt 规则预测 $1/\sqrt{6.4}$，实际为 1/10。计算两个预测与实际的差距，并用 §5 的框架解释：为什么规模放大三个数量级后，「规模本身移动了噪声尺度与 $\epsilon_{\max}$ 」比任何固定幂次规则更重要。校验：两个比值都可由 GPT-3 论文缩放表的 125M 行与 175B 行直接读出。
+1.（推导 · [20]）补全式 (7)：对式 (6) 关于 $\epsilon$ 求导置零，解出 $`\epsilon_{\mathrm{opt}}(B)`$ 并回代得 $`\Delta L_{\mathrm{opt}}(B)`$。
+
+   指出推导用到了哪些近似（二次展开、固定 $H$），以及论文 §2.4 自列的哪一条 caveat 对 LLM 训练最要紧。
+
+2.（计算 · [20]）RAdam 的窗长计算：证明 $\rho_1 = 1$ 对任意 $\beta_2$ 精确成立；分别对 $\beta_2 = 0.999$ 与 $0.95$ 计算 $\rho_t$ 与 $r_t$（ $t = 1, \ldots, 10$ ），验证两者都在第 4、5 步之间跨过 $\rho_t = 4$，并对比两组 $r_{10}$（ $0.049$ vs $0.348$ ）说明小 $\beta_2$ 下修正因子上来的速度差多少——这就是 2.2 §7「 $\beta_2$ = 0.95 缩短二阶矩记忆窗」在 warmup 期的对偶面。
+
+   校验：两种 β2 下 ρ_1 都精确等于 1，且大 β2 组的 ρ_10 约等于 10（正文「早期 ρ_t 约等于 t」的说法）。
+
+3.（计算 · [20]）GPT-3 的 lr-batch 缩放：125M（0.5M tokens、 $6.0 \times 10^{-4}$ ）对 175B（3.2M tokens、 $0.6 \times 10^{-4}$ ）：batch 比 6.4 倍，linear 规则预测 lr 比 1/6.4、sqrt 规则预测 $1/\sqrt{6.4}$，实际为 1/10。计算两个预测与实际的差距，并用 §5 的框架解释：为什么规模放大三个数量级后，「规模本身移动了噪声尺度与 $\epsilon_{\max}$ 」比任何固定幂次规则更重要。
+
+   校验：两个比值都可由 GPT-3 论文缩放表的 125M 行与 175B 行直接读出。
+
 4.（推导 · [30]）linear scaling 的误差项：把 $\nabla l(x, w_{t+j})$ 在 $w_t$ 处 Taylor 展开到一阶，写出式 (5) 两轨迹之差的首项，说明 (a) 该误差与 $\eta$、 $k$ 的幂次关系；(b) 为什么 warmup 期（参数快速移动）该近似最先失效。
 
 ## 参考
 
 - [Goyal et al., 2017](../references.md)：Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour，arXiv:1706.02677，[B]（key: linear-scaling）——linear scaling rule 与假设链、gradual warmup（式 (5)）
-- [McCandlish et al., 2018](../references.md)：An Empirical Model of Large-Batch Training，arXiv:1812.06162，[B]（key: critical-batch）——式 (6)–(10)、 $`\mathcal{B}_{\mathrm{noise}}`$ 与 $`\mathcal{B}_{\mathrm{simple}}`$ 的区分、温度口径
+- [McCandlish et al., 2018](../references.md)：An Empirical Model of Large-Batch Training，arXiv:1812.06162，[B]（key: critical-batch）——式 (6)–(10)、 $`\mathcal{B}_{\mathrm{noise}}`$ 与 $`\mathcal{B}_{\mathrm{simple}}`$ 的区分、温度的定义
 - [Liu et al., 2020](../references.md)：On the Variance of the Adaptive Learning Rate and Beyond，arXiv:1908.03265，[A]（key: radam）——式 (1)(2) 与「warmup 是方差缩减」的论证
 - [Hu et al., 2024](../references.md)：MiniCPM: Unveiling the Potential of Small Language Models with Scalable Training Strategies，arXiv:2404.06395，[A]（key: minicpm）——WSD 式 (4)、checkpoint 复用与 10% decay 段实验、最优 batch 幂律
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——warmup + 恒定 + cosine + 常数尾段日程与 batch ramp（§4.2）
 - [Grattafiori et al., 2024](../references.md)：The Llama 3 Herd of Models，arXiv:2407.21783，[A]（key: llama3）——405B 日程与 batch 两次翻倍（§3.4.1；「252M tokens」节点存疑，见 §5）
 - [Team OLMo et al., 2025](../references.md)：2 OLMo 2 Furious，arXiv:2501.00656，[A]（key: olmo2）——7B 日程、lr 扫描交叉点、线性收尾等效（§3.5）
-- [Brown et al., 2020](../references.md)：Language Models are Few-Shot Learners，arXiv:2005.14165，[B]（key: gpt3）——Table 2.1 的 lr/batch 缩放律与 warmup/ramp 口径（App. B）
+- [Brown et al., 2020](../references.md)：Language Models are Few-Shot Learners，arXiv:2005.14165，[B]（key: gpt3）——Table 2.1 的 lr/batch 缩放律与 warmup/ramp 设定（App. B）
