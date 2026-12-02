@@ -18,13 +18,13 @@
 | 节点几何 | 8×H100 SXM 80 GB（gpu 11.1 的主平台，硬件几何不重推）；对照 CPU 节点 96 core | gpu 11.1 §2（指引）；CPU 数值为教学假设 |
 | 负载设定 | 请求 3 GPU 的训练 Pod、请求 1 GPU 的推理 Pod（整数请求）；unhealthy 数取 2（教学假设） | 本章 §5 |
 
-符号声明（本书符号约定 §4.3）： $C_{\mathrm{gpu}}$ = 节点 `nvidia.com/gpu` capacity（通告设备数，静态）； $A_{\mathrm{gpu}}$ = 节点 allocatable（健康通告设备数）； $U_{\mathrm{bad}}$ = unhealthy 设备数； $g_{\mathrm{req}}$ = 单 Pod 的 GPU 请求量（正整数）； $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数（同 inference 9.1 的记号）。全书约定 $n$ 表示 rank 数，本章的 GPU 计数一律带下标、不裸用； $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $\rho$ （排队利用率）、 $u_{\mathrm{GPU}}$ （GPU 利用率，1.2 起用）在全书各有专属含义，本章不作他用；字节数直接写「字节」，不占字母符号。
+符号区分（本书符号约定 §4.3）： $C_{\mathrm{gpu}}$ = 节点 `nvidia.com/gpu` capacity（通告设备数，静态）； $A_{\mathrm{gpu}}$ = 节点 allocatable（健康通告设备数）； $U_{\mathrm{bad}}$ = unhealthy 设备数； $g_{\mathrm{req}}$ = 单 Pod 的 GPU 请求量（正整数）； $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数（同 inference 9.1 的记号）。全书用 $n$ 表示 rank 数，所以这里的 GPU 计数都带下标； $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $\rho$ （排队利用率）、 $u_{\mathrm{GPU}}$ （GPU 利用率，1.2 起用）沿用全书统一含义；字节数直接写「字节」。
 
 > **说明**：本章只讲 K8S 侧的资源模型与注入机制，代码只到配置级（device plugin 配置 / CDI spec 片段 / Pod spec 片段）。MIG/vGPU 硬件分区机制见 gpu 11.1（1.2 讲平台策略）；DRA 四 kinds 与拓扑感知分配见 1.3（本章 §8 只给定位对比）；nvidia-container-toolkit 与 GPU Operator 组件栈见 1.4；XID/ECC 硬件诊断语义见 gpu 11.3（本章只讲 K8S 侧健康上报通道）；故障检测→cordon/drain 编排见 3.4。本章数值全部来自官方披露（[C] 标注）或显式标注的教学假设（本书验证约定 §6.2）；教学配置片段一律标「教学用，非生产配置」。
 
 ## 2. K8S 四个平台概念速览
 
-scheduler 凭什么知道节点有几张 GPU？答案藏在节点 status 的 allocatable 字段里。先把四个平台概念摆出来（原理不展开，细节见 K8S 文档）：
+scheduler 知道节点有几张 GPU，靠的是节点 status 的 allocatable 字段。先把四个平台概念摆出来（原理不展开，细节见 K8S 文档）：
 
 - **Pod**：最小调度单位，一组共享网络命名空间与存储卷的容器。
 - **Deployment**：声明期望副本数，controller 以调谐循环（reconcile loop）把实际状态驱向期望状态。
@@ -35,7 +35,7 @@ scheduler 凭什么知道节点有几张 GPU？答案藏在节点 status 的 all
 
 ## 3. Extended resources：整数计数的语义
 
-`nvidia.com/gpu` 在 K8S API 里属于哪一类资源？所谓扩展资源（extended resources），是指 CPU/memory/ephemeral-storage 之外、由节点自行通告的完全限定名资源：名字形如 `<domain>/<resource>`，`kubernetes.io` 域为保留域，资源内容对 K8S 完全 opaque——K8S 不知道它是什么，只知道节点有若干个（[Kubernetes, device plugins](../references.md)，[C]，2026-11-29 核实）。正例：`nvidia.com/gpu: 8` 表示节点通告 8 个 GPU 计数单位；`example.com/foo: 4` 是 docs 的 dongle 示例。边界反例：`kubernetes.io/gpu: 8` 不合法——保留域不允许自定义；`nvidia.com/gpu: 4.5` 不合法——整数约束（下文）。
+`nvidia.com/gpu` 在 K8S API 里属于扩展资源。所谓扩展资源（extended resources），是指 CPU/memory/ephemeral-storage 之外、由节点自行通告的完全限定名资源：名字形如 `<domain>/<resource>`，`kubernetes.io` 域为保留域，资源内容对 K8S 完全 opaque——K8S 不知道它是什么，只知道节点有若干个（[Kubernetes, device plugins](../references.md)，[C]，2026-11-29 核实）。正例：`nvidia.com/gpu: 8` 表示节点通告 8 个 GPU 计数单位；`example.com/foo: 4` 是 docs 的 dongle 示例。边界反例：`kubernetes.io/gpu: 8` 不合法——保留域不允许自定义；`nvidia.com/gpu: 4.5` 不合法——整数约束（下文）。
 
 整数约束有三条（docs 逐字「Extended resources are only supported as integer resources and cannot be overcommitted. Devices cannot be shared between containers.」）：
 
@@ -65,7 +65,7 @@ spec:
 
 ## 4. Device plugin 框架：注册、ListAndWatch、Allocate
 
-kubelet 不内置任何 GPU 知识——它怎么发现节点上的 8 张 H100？答案是 device plugin 框架：kubelet 导出一个 gRPC 注册服务，厂商 plugin 主动注册自己的资源名与 Unix socket，之后 kubelet 经该 socket 拉设备列表、收健康推送、发分配请求（[Kubernetes, device plugins](../references.md)，[C]；框架 feature state Stable since v1.26，API 版本 v1beta1）。
+kubelet 不内置任何 GPU 知识，发现节点上的 8 张 H100 靠的是 device plugin 框架：kubelet 导出一个 gRPC 注册服务，厂商 plugin 主动注册自己的资源名与 Unix socket，之后 kubelet 经该 socket 拉设备列表、收健康推送、发分配请求（[Kubernetes, device plugins](../references.md)，[C]；框架 feature state Stable since v1.26，API 版本 v1beta1）。
 
 所谓 device plugin，是指实现 device plugin API（v1beta1）、以 DaemonSet 等形式跑在节点上、向 kubelet 注册并服务某类 extended resource 的厂商进程。正例：NVIDIA/k8s-device-plugin 注册资源名 `nvidia.com/gpu`；边界反例：一个只监听 TCP 端口、不在 `/var/lib/kubelet/device-plugins` 下建 Unix socket 的进程注册不上——socket 路径是硬编码的。
 
@@ -125,7 +125,7 @@ $$
 
 全数字代入（本章设定：8×H100 节点，2 卡 unhealthy，教学假设）： $C_{\mathrm{gpu}} = 8$ 、 $U_{\mathrm{bad}} = 2$ ， $A_{\mathrm{gpu}} = 8 - 2 = 6$ 。kubectl describe node 会显示 Capacity `nvidia.com/gpu: 8` 、Allocatable `nvidia.com/gpu: 6` ——两个数不相等是正常状态，不是配置错误。对照 CPU 侧（96 core 节点，kube-reserved 1 core + system-reserved 1 core，教学假设）：CPU allocatable = 96 − 1 − 1 = 94，减项来自系统预留；GPU 的减项只来自 unhealthy。**同一个 allocatable 字段，两类资源的减法来源不同**——把 CPU 的预留直觉搬到 GPU 上，会凭空多扣一个不存在的预留项。
 
-调度拟合是式 (1) 的直接推论。只算 GPU 一项时，一组 Pod 可同时调度到节点，当且仅当整数请求之和不超过 allocatable：
+一组 Pod 装不装得下，是式 (1) 的直接推论。只算 GPU 一项时，一组 Pod 可同时调度到节点，当且仅当整数请求之和不超过 allocatable：
 
 $$
 \sum_{j} g_{\mathrm{req},j} \le A_{\mathrm{gpu}} \qquad (2)
@@ -145,7 +145,7 @@ $$
 
 ## 6. Allocate 注入路径：容器拿到什么
 
-Allocate 返回之后，容器里的进程凭什么能打开 GPU？AllocateResponse 含 0 到多个 ContainerAllocateResponse，每个描述对一个容器的注入指令，字段共五类（[Kubernetes, device plugins](../references.md)，[C]）：annotations、device nodes（设备节点，host 路径 → 容器路径 + 权限）、environment variables、mounts、fully-qualified CDI device names。NVIDIA device plugin 用 `deviceListStrategy` 配置选择哪条注入路径，四策略（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README 逐字）：
+Allocate 返回之后，容器里的进程才打得开 GPU——靠的是 AllocateResponse 里的注入指令。AllocateResponse 含 0 到多个 ContainerAllocateResponse，每个描述对一个容器的注入指令，字段共五类（[Kubernetes, device plugins](../references.md)，[C]）：annotations、device nodes（设备节点，host 路径 → 容器路径 + 权限）、environment variables、mounts、fully-qualified CDI device names。NVIDIA device plugin 用 `deviceListStrategy` 配置选择哪条注入路径，四策略（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README 逐字）：
 
 | 策略 | 注入载体 | 消费方 | 前提 |
 | --- | --- | --- | --- |
@@ -210,7 +210,7 @@ CDI 路径的三条前提（v0.20.2 docs/cdi.md 逐字）：containerd ≥1.7 / 
 
 ## 7. 健康上报与故障标记：从设备到编排的接口
 
-plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实现（NVIDIA plugin 经 NVML 事件/健康查询判定），框架只规定上报通道：ListAndWatchResponse 把设备标为 unhealthy，kubelet 减 allocatable（§5 命题 1）。框架之外，K8S 提供两条读侧接口（[Kubernetes, device plugins](../references.md)，[C]）：
+一张卡坏没坏，由 device plugin 的健康检查判定——这是厂商实现（NVIDIA plugin 经 NVML 事件/健康查询判定），框架只规定上报通道：ListAndWatchResponse 把设备标为 unhealthy，kubelet 减 allocatable（§5 命题 1）。框架之外，K8S 提供两条读侧接口（[Kubernetes, device plugins](../references.md)，[C]）：
 
 - **PodResources API**（kubelet 本地 gRPC，`pod-resources/kubelet.sock`）：`List` 返回已分配设备与 Pod/容器的对应关系（Stable since v1.28）；`GetAllocatableResources` 返回节点可分配设备含 TopologyInfo（NUMA hint，Stable since v1.28，拓扑对齐用法归 1.3）；`Get` 按 Pod/容器查分配（gate 表 KubeletPodResourcesGet Stable 1.36；概念页 banner 写 Beta 1.34，以 gate 表为准）。已分配设备的故障信息经此 API 暴露——监控组件（8.1）与故障编排（3.4）从这里读「哪个 Pod 绑着坏卡」。
 - **ResourceHealthStatus**（gate beta 1.36 默认开）：Pod container status 增 `allocatedResourcesStatus` 字段，暴露设备健康事件（如 over-temperature）——健康信息从节点级计数细化到 Pod 级状态。
@@ -219,7 +219,7 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 
 ## 8. 表达力边界：整数计数 vs DRA 结构化分配
 
-整数计数能表达「2 张同 NUMA 的 GPU」吗？不能——这不是实现缺陷，是计数模型的表达力上界。
+整数计数表达不了「2 张同 NUMA 的 GPU」——这不是实现缺陷，是计数模型的表达力上界。
 
 **命题 2**（整数计数的表达力边界）。extended resource 请求只能表达设备数量，不能表达设备身份与属性组合：存在两个语义不同的设备请求，其 extended resource 表示完全相同。**证明**（三步：构造见证 → 计数同一 → 语义分歧）：
 
@@ -227,7 +227,7 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 2. **计数同一**：两者的 extended resource 表示都是 `nvidia.com/gpu: 2`——计数不携带设备身份，scheduler 无从区分。
 3. **语义分歧**：A 与 B 的合法分配集合不同——8 卡分挂两个 NUMA node（每 socket 4 卡，gpu 11.1 §5 拓扑），跨 NUMA 的两卡满足 A 不满足 B，故 B 的合法分配集合是 A 的真子集；同一计数表示对应不同语义，计数模型表达力不足。∎
 
-推论：凡需要「设备属性过滤」（型号/显存/NUMA/PCIe 拓扑）、「多设备组合约束」（GPU-NIC 对齐）、「设备共享声明」（多 Pod 引用同一设备）的请求，整数计数都表达不了。这正是 DRA（Dynamic Resource Allocation，动态资源分配）要补上的能力：以 ResourceClaim 声明结构化设备请求，driver 经 ResourceSlice 发布带属性的设备池，scheduler 用 CEL 表达式过滤分配（四 kinds 与流程归 1.3）。版本锚（[Kubernetes, DRA](../references.md)，[C]，feature-gates 表核实）：DRA GA 1.34、v1.35 起 gate 常开（不再可关）；DRAExtendedResource GA 1.37——DeviceClass 设 `extendedResourceName` 后，存量 `nvidia.com/gpu` 请求可由 DRA 后端满足，这是计数模型向结构化模型迁移的向后兼容桥。NVIDIA 侧对应 dra-driver-nvidia-gpu（v0.5.1）与 GPU Operator 双轨（ClusterPolicy/GPUCluster），均归 1.3/1.4。
+推论：凡需要「设备属性过滤」（型号/显存/NUMA/PCIe 拓扑）、「多设备组合约束」（GPU-NIC 对齐）、「设备共享声明」（多 Pod 引用同一设备）的请求，整数计数都表达不了。这正是 DRA（Dynamic Resource Allocation，动态资源分配）要补上的能力：以 ResourceClaim 声明结构化设备请求，driver 经 ResourceSlice 发布带属性的设备池，scheduler 用 CEL 表达式过滤分配（四 kinds 与流程归 1.3）。版本事实（[Kubernetes, DRA](../references.md)，[C]，feature-gates 表核实）：DRA GA 1.34、v1.35 起 gate 常开（不再可关）；DRAExtendedResource GA 1.37——DeviceClass 设 `extendedResourceName` 后，存量 `nvidia.com/gpu` 请求可由 DRA 后端满足，这是计数模型向结构化模型迁移的向后兼容桥。NVIDIA 侧对应 dra-driver-nvidia-gpu（v0.5.1）与 GPU Operator 双轨（ClusterPolicy/GPUCluster），均归 1.3/1.4。
 
 > **提点**：计数模型与结构化模型的分工，是「机制与策略分离」的资源版——device plugin 把设备抽象成可数单位（机制），放置策略（同 NUMA、同 rail、同 NVLink 域）是上层自由度。计数模型够用时（整卡训练、单卡推理）它最简单；策略需要设备身份时，才值得为结构化分配付 API 复杂度。
 
@@ -251,7 +251,7 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 | device plugin 框架 Stable v1.26 / API v1beta1；Registration + ListAndWatch + Allocate 必需，GetPreferredAllocation/PreStartContainer 可选；socket 路径硬编码，kubelet 重启须重注册 | §4 接口表 + 流程图 | §4 |
 | 节点 GPU 计数：allocatable = 健康通告设备数，capacity 静态，GPU 无系统预留项（预留仅 CPU/memory/ephemeral-storage） | 式 (1)，命题 1 | §5、练习 1/2 |
 | 8 卡坏 2 → capacity 8 / allocatable 6；3 卡 Pod 落 2 个余 0；CPU 对照 96−2=94 减项来源不同 | 式 (1)(2) 代入 | §5、练习 1 |
-| 只算 GPU 一项：调度拟合当且仅当 Σg_req ≤ allocatable；fleet allocatable = n_GPU − ΣU_bad（32−2=30） | 式 (2)(3) | §5、练习 2 |
+| 只算 GPU 一项：调度得下当且仅当 Σg_req ≤ allocatable；fleet allocatable = n_GPU − ΣU_bad（32−2=30） | 式 (2)(3) | §5、练习 2 |
 | unhealthy 不驱逐已分配 Pod（docs 逐字）；迁移靠 3.4 故障编排 | §5 坑注 | §5、3.4 |
 | Allocate 注入五类字段；deviceListStrategy 四策略 envvar/volume-mounts/cdi-annotations/cdi-cri；CDI spec 1.1.0 vendor JSON → OCI edits（containerEdits schema 七项，prose 四类列举滞后），GA 1.31 | §6 策略表 + 注入图 + 坑注 | §6、练习 3 |
 | CDI 三前提：containerd ≥1.7 / CRI-O ≥1.24、nvidia runtime 非 default、RuntimeClass 显式选择；配置嵌套 flags.plugin 段 | §6 前提段 | §6、1.4 |
@@ -261,9 +261,9 @@ plugin 怎么知道一张卡坏了？device plugin 的健康检查是厂商实�
 ## 练习
 
 1.（计算 · [10]）资源计数代入（式 (1)(3)）：(a) 8 卡节点 2 卡 unhealthy，capacity 与 allocatable 各是多少；(b) allocatable 6 时请求 3 GPU 的 Pod 最多落几个、余量多少；(c) 请求量 1500m 与 3000m 哪个合法、为什么；(d) 4 节点 × 8 卡、仅 1 节点坏 2 卡的 fleet allocatable。校验：(a) capacity 8 不变（docs「Capacity count … will not change」）、allocatable 6；(b) 2 个余 0；(c) 1500m = 1.5 非整数非法、3000m = 3 合法；(d) 32 − 2 = 30，式 (3)。
-2.（推导 · [20]）证明调度拟合推论（式 (2)）：(a) 必要性——从设备独占分配与整数计数出发，论证 Σg_req > A_gpu 时必有 Pod 分不到设备；(b) 充分性——只算 GPU 一项时，论证整数请求之和 ≤ A_gpu 则存在可行分配（提示：kubelet 逐容器 Allocate，设备计数逐一扣减）；(c) 构造反例说明若允许分数请求（如 0.5），「计数扣减」论证在哪一步失效；(d) 写出 U_bad = 0 的特例并说明其含义。校验：(d) 退化为 A_gpu = C_gpu（式 (1) 特例）；(c) 与 §3 整数约束互证——分数请求在 API 层即被拒，到不了 Allocate；(a)(b) 与 docs「PENDING state as long as the resource request cannot be satisfied」一致。
+2.（推导 · [20]）证明调度可行性推论（式 (2)）：(a) 必要性——从设备独占分配与整数计数出发，论证 Σg_req > A_gpu 时必有 Pod 分不到设备；(b) 充分性——只算 GPU 一项时，论证整数请求之和 ≤ A_gpu 则存在可行分配（提示：kubelet 逐容器 Allocate，设备计数逐一扣减）；(c) 构造反例说明若允许分数请求（如 0.5），「计数扣减」论证在哪一步失效；(d) 写出 U_bad = 0 的特例并说明其含义。校验：(d) 退化为 A_gpu = C_gpu（式 (1) 特例）；(c) 与 §3 整数约束互证——分数请求在 API 层即被拒，到不了 Allocate；(a)(b) 与 docs「PENDING state as long as the resource request cannot be satisfied」一致。
 3.（代码 · [30]）CDI 注入路径走读（§6）：给定教学配置 `flags.plugin.deviceListStrategy: cdi-cri` 与 §6 的 CDI JSON 片段，(a) 写出容器请求设备 0 时的完全限定名；(b) 列出 runtime 将执行的 OCI edits（设备级与顶层各哪些设备节点）；(c) 对照 envvar 路：同一分配在 NVIDIA_VISIBLE_DEVICES 里是什么形式的值、由谁消费；(d) 解释为什么 cdi-cri 路要求 nvidia runtime 不得为 default runtime，而 device plugin 自身仍须 runtimeClassName: nvidia。校验：(a) 格式 vendor.com/class=name（K8S docs 示例 vendor.com/gpu=gpudevice1）；(b) containerEdits schema 七项 env/deviceNodes/mounts/hooks/intelRdt/additionalGIDs/netDevices（SPEC.md@v1.1.2 schema；prose L223 四类列举滞后，§6 坑注），/dev/nvidiactl 与 /dev/nvidia-uvm 在顶层；(d) 与 docs/cdi.md 三前提逐条对照。
-4.（推导 · [30]）表达力边界构造（命题 2）：(a) 复述命题 2 的见证构造（请求 A/B 的计数表示与合法分配集合）；(b) 构造第三个请求 C =「2 张 GPU 且显存各 ≥40 GB 且同 NUMA」，说明 extended resources 为什么表达不了、nodeSelector + 标签能部分绕过但缺什么（提示：标签是节点级而非设备级）；(c) 用 DRA 标准属性名（resource.kubernetes.io/numaNode 等）写 DeviceClass CEL 选择器的骨架（只写属性引用与约束形式，完整 API 归 1.3）；(d) 说明 DRAExtendedResource（GA 1.37）如何让存量 nvidia.com/gpu: 2 请求由 DRA 后端满足。校验：(c) 属性名与 K8S DRA 标准设备属性页一致（numaNode/pciBusID/pcieRoot）；(d) DeviceClass.extendedResourceName 字段（[Kubernetes, DRA](../references.md)）；版本锚 GA 1.34/1.35 起常开/DRAExtendedResource GA 1.37。
+4.（推导 · [30]）表达力边界构造（命题 2）：(a) 复述命题 2 的见证构造（请求 A/B 的计数表示与合法分配集合）；(b) 构造第三个请求 C =「2 张 GPU 且显存各 ≥40 GB 且同 NUMA」，说明 extended resources 为什么表达不了、nodeSelector + 标签能部分绕过但缺什么（提示：标签是节点级而非设备级）；(c) 用 DRA 标准属性名（resource.kubernetes.io/numaNode 等）写 DeviceClass CEL 选择器的骨架（只写属性引用与约束形式，完整 API 归 1.3）；(d) 说明 DRAExtendedResource（GA 1.37）如何让存量 nvidia.com/gpu: 2 请求由 DRA 后端满足。校验：(c) 属性名与 K8S DRA 标准设备属性页一致（numaNode/pciBusID/pcieRoot）；(d) DeviceClass.extendedResourceName 字段（[Kubernetes, DRA](../references.md)）；版本事实 GA 1.34/1.35 起常开/DRAExtendedResource GA 1.37。
 
 ## 参考
 

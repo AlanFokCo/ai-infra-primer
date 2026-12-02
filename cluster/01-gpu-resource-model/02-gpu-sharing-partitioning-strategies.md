@@ -14,30 +14,30 @@
 | --- | --- | --- |
 | 平台版本 | K8S v1.37（stable 1.37.2）；NVIDIA/k8s-device-plugin v0.20.2；MPS 支持自 v0.15.0 实验性 | [Kubernetes, device plugins](../references.md) + [NVIDIA, k8s-device-plugin](../references.md)，2026-11-29 核实 |
 | 节点几何 | 8×H100 SXM 80 GB（132 SM / 3.35 TB/s / L2 50 MB），MIG profile 几何见 gpu 11.1 §6 | gpu 11.1（指引，不重推） |
-| 脊负载 | 小型推理/开发服务：常驻显存 8 GB、活跃时占满所分配算力的时间占比 $u_{\mathrm{GPU},i} = 0.08$ （占空比：活跃时间占比）；饱和吞吐 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s | 教学假设（显式标注，非披露值） |
+| 示例负载（全章代入用的同一组负载） | 小型推理/开发服务：常驻显存 8 GB、活跃时占满所分配算力的时间占比 $u_{\mathrm{GPU},i} = 0.08$ （占空比：活跃时间占比）；饱和吞吐 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s | 教学假设（显式标注，非披露值） |
 | 共享配置 | time-slicing replicas=10（README 示例值）；MIG single 7×1g.10gb；MPS replicas=4 | [NVIDIA, k8s-device-plugin](../references.md) README |
 | 异构共享对照 | HAMi v2.11.0（2026-11-04，§6） | [HAMi, HAMi repo](../references.md)，教学参照 |
 
-符号声明（本书符号约定 §4.3）： $n_{\mathrm{replica}}$ = 每 GPU 的共享访问份数（advertise 乘数）； $k$ = 单 GPU 上并发活跃的 replica 数； $u_{\mathrm{GPU}}$ = 物理 GPU 利用率（GPU 忙碌时间占比，0-1；利用率一律带下标书写，不用裸字母 $u$ ——inference 8.5 的 quota 利用率写 $u_{\mathrm{quota}}$ 、9.1 的时价 $u_P/u_D$ 本章均不出现）； $u_{\mathrm{GPU},i}$ = replica i 单独运行所需的 GPU 时间占比（需求）； $`\mathrm{TP}_{\mathrm{solo}}`$ = 单 replica 独占时的饱和吞吐（req/s）； $`\mathrm{TP}_{i}`$ = 共享下 replica i 的实际吞吐； $`\mathrm{Mem}_{\mathrm{gpu}}`$ = 单 GPU 显存容量（GB，按 $10^{9}$ B）； $`\mathrm{Mem}_{\mathrm{req}}`$ = 单 replica 常驻显存需求； $C_{\mathrm{gpu}}$ / $C_{\mathrm{adv}}$ = 共享前物理 GPU 计数 / 共享后通告计数（同 1.1 的 capacity 语义）。
+符号区分（本书符号约定 §4.3）： $n_{\mathrm{replica}}$ = 每 GPU 的共享访问份数（通告乘数）； $k$ = 单 GPU 上并发活跃的 replica 数； $u_{\mathrm{GPU}}$ = 物理 GPU 利用率（GPU 忙碌时间占比，0-1；下标用来区分不同利用率——inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$ 、9.1 的时价是 $u_P/u_D$ ，裸字母 $u$ 在全书另有所指）； $u_{\mathrm{GPU},i}$ = replica i 单独运行所需的 GPU 时间占比（需求）； $`\mathrm{TP}_{\mathrm{solo}}`$ = 单 replica 独占时的饱和吞吐（req/s）； $`\mathrm{TP}_{i}`$ = 共享下 replica i 的实际吞吐； $`\mathrm{Mem}_{\mathrm{gpu}}`$ = 单 GPU 显存容量（GB，按 $10^{9}$ B）； $`\mathrm{Mem}_{\mathrm{req}}`$ = 单 replica 常驻显存需求； $C_{\mathrm{gpu}}$ / $C_{\mathrm{adv}}$ = 共享前物理 GPU 计数 / 共享后通告计数（同 1.1 的 capacity 语义）。
 
-$f_{\mathrm{SM}}$ 、 $f_{\mathrm{mem}}$ = MIG 切片分数（见 gpu 11.1 式 (3)，本章只引用不重推）。全书 $n$ 表示 rank 数、 $n_{\mathrm{GPU}}$ 表示 fleet GPU 总数，本章不作他用； $\rho$ （排队）、 $q_{\mathrm{quota}}$ （配额）、 $G$ （goodput）在全书各有专属含义；字节数直接写「字节」，不占字母符号。
+$f_{\mathrm{SM}}$ 、 $f_{\mathrm{mem}}$ = MIG 切片分数（见 gpu 11.1 式 (3)，本章只引用不重推）。全书 $n$ 表示 rank 数、 $n_{\mathrm{GPU}}$ 表示 fleet GPU 总数； $\rho$ 是排队利用率、 $q_{\mathrm{quota}}$ 是配额、 $G$ 是 goodput，都沿用全书统一含义；字节数直接写「字节」。
 
 > **说明**：MIG 的 GI/CI/切片几何与实例上界是硬件机制，gpu 11.1 §6 已讲，作已知事实，本章不重推硬件切分；vGPU/SR-IOV 硬件虚拟化见 gpu 11.1 §7；MPS 的 CUDA 层机制（control daemon/server 架构、SM 百分比限额）只给指针（[NVIDIA, MPS docs](../references.md)，[C]）；DRA 侧共享声明（ConsumableShares，alpha）见 1.3；共享后的干扰隔离与 SLO 达标率见 7.2，利用率指标采集见 8.1。代码只到配置级（device plugin ConfigMap / MIG strategy / Pod spec 片段）；数值全部来自官方披露或显式教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark；教学配置一律标「教学用，非生产配置」。
 
 ## 2. MIG 硬件分区速览（gpu 11.1，不重推）
 
-平台策略切的是什么？先看硬件侧已经切好的东西（gpu 11.1 §6 已讲，本节只列结论与指针，切片计数与 profile 表不重推）。所谓 MIG（Multi-Instance GPU，多实例 GPU），是指 Ampere 起（compute capability 8.0+）GPU 的硬件分区机制，本章直接用它的四条结论：
+平台策略建立在硬件切分之上（gpu 11.1 §6 已讲，本节只列结论与指针，切片计数与 profile 表不重推）。所谓 MIG（Multi-Instance GPU，多实例 GPU），是指 Ampere 起（compute capability 8.0+）GPU 的硬件分区机制，本章直接用它的四条结论：
 
 1. **两类切片**：SM slice 每片约 1/7（官方印法 roughly），memory slice 每片 1/8（容量 + 带宽 + 内存控制器 + cache 一起切）；L2 随 memory slice 方向切分，逐 profile 数值以官方表为准（gpu 11.1 §6 坑注）。
 2. **两级实例**：GI（GPU Instance）= 切片 + 引擎，是内存保护与带宽 QoS 的边界；CI（Compute Instance）= GI 内 SM 切片的子集，共享所属 GI 的显存与引擎。
 3. **实例上界与空闲显存**（gpu 11.1 命题 2，作已知事实）：GI 数 ≤ min(SM 切片数, memory 切片数) = 7（A30 = 4）；7×1g 组合用满 SM 而显存只用 7/8——第 8 个 memory slice 必然空闲（H100 为 10 GB）。
 4. **隔离等级**（gpu 11.1 Table 3 已列）：MIG 有 SM 性能隔离、内存保护、带宽 QoS、错误隔离；MPS 只有内存保护（SM 按百分比逻辑共享、无错误隔离）；streams 全无。
 
-H100 80 GB 的 profile 数值（gpu 11.1 §6 式 (3) 代入，不重推）：1g.10gb 得 SM 132/7 ≈ 18.9、容量 10 GB、带宽 418.75 GB/s；4g.40gb + 3g.40gb 双实例组合 SM 7/7、显存 8/8 同时用满。平台侧的问题从「硬件怎么切」变成「切好的（或未切的）设备怎么暴露成 K8S 可调度资源」——gpu 11.1 §7 把「K8S device plugin、GPU 调度策略」指向 cluster 维度，本章就是这部分平台内容。
+H100 80 GB 的 profile 数值（gpu 11.1 §6 式 (3) 代入，不重推）：1g.10gb 得 SM 132/7 ≈ 18.9、容量 10 GB、带宽 418.75 GB/s；4g.40gb + 3g.40gb 双实例组合 SM 7/7、显存 8/8 同时用满。平台侧的问题从「硬件怎么切」变成「切好的（或未切的）设备怎么暴露成 K8S 可调度资源」，这正是本章要讲的平台内容。
 
 ## 3. MIG strategy：none / single / mixed 的调度语义
 
-硬件切好之后，scheduler 怎么知道节点上有 56 个「小 GPU」？device plugin 的 `migStrategy` 配置决定暴露方式，三值（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README + GFD README 逐字，2026-11-29 核实）：
+硬件切好之后，scheduler 看到的「小 GPU」数量由 device plugin 的 `migStrategy` 配置决定，三值（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README + GFD README 逐字，2026-11-29 核实）：
 
 | strategy | 暴露的资源名 | 计数语义 | 节点几何假设 |
 | --- | --- | --- | --- |
@@ -68,7 +68,7 @@ flags:
 
 ## 4. time-slicing：replicas 超卖与算力守恒
 
-不切硬件也能共享吗？能——time-slicing 让多个 workload 在同一张卡上交错执行，plugin 把每张卡通告成 $n_{\mathrm{replica}}$ 个计数单位（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，README 逐字）。所谓超卖（oversubscription：通告计数超过物理设备数，不是算力增加），是指 advertise 层把 1 张物理 GPU 记成多份可调度资源：
+不切硬件也能共享：time-slicing 让多个 workload 在同一张卡上交错执行，plugin 把每张卡通告成 $n_{\mathrm{replica}}$ 个计数单位（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，README 逐字）。所谓超卖（oversubscription：通告计数超过物理设备数，不是算力增加），是指通告层把 1 张物理 GPU 记成多份可调度资源：
 
 $$
 C_{\mathrm{adv}} = C_{\mathrm{gpu}} \times n_{\mathrm{replica}} \qquad (1)
@@ -105,9 +105,9 @@ $$
 2. CUDA 对共享 GPU 上的进程给平等时间片（README 逐字「CUDA will simply give an equal share of time to all of the GPU processes across all of the clients」）。教学假设每 replica 单进程，则每 replica 得 $1/k$ 的 GPU 时间， $`\mathrm{TP}_i = \mathrm{TP}_{\mathrm{solo}}/k`$ 。
 3. 非饱和或不等分时各方吞吐只减不增，式 (2) 上界不变。∎
 
-全数字代入（脊负载 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s，教学假设）： $k = 4$ 饱和 replica 各得 ≤ 25 req/s、总和 ≤ 100； $k = 10$ 各得 ≤ 10 req/s。**$n_{\mathrm{replica}}$ 不出现在上界里**——通告 80 个计数与物理吞吐上界无关，超卖改变的是调度层的准入计数，不是机制层的算力供给。
+全数字代入（示例负载 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s，教学假设）： $k = 4$ 饱和 replica 各得 ≤ 25 req/s、总和 ≤ 100； $k = 10$ 各得 ≤ 10 req/s。**$n_{\mathrm{replica}}$ 不出现在上界里**——通告 80 个计数与物理吞吐上界无关，超卖改变的是调度层的准入计数，不是机制层的算力供给。
 
-> **提点**：advertise 是策略层、算力是机制层——time-slicing 只动前者。这与 1.1 §8「计数模型与结构化模型的分工」是同一件事的两面：计数可以任意放大，物理资源守恒不动。
+> **提点**：通告是策略层、算力是机制层——time-slicing 只动前者。这与 1.1 §8「计数模型与结构化模型的分工」是同一件事的两面：计数可以任意放大，物理资源守恒不动。
 
 ### 4.2 争用计算：什么时候超卖是赚的
 
@@ -124,7 +124,7 @@ $$
 1. **必要性**：若 $\sum_i u_{\mathrm{GPU},i} > 1$ ，每墙钟秒需求超过 1 GPU·秒供给，积压随时间线性增长，故必有 replica 的需求得不到满足。
 2. **充分性**：若 $\sum_i u_{\mathrm{GPU},i} \le 1$ ，取权重为 $u_{\mathrm{GPU},i}$ 的流体公平分配，每 replica 恰分得 $u_{\mathrm{GPU},i}$ 的 GPU 时间（供给 1 足够覆盖），需求全部满足。∎
 
-同构需求下式 (3) 即 $k \le 1/u_{\mathrm{GPU},i}$ 。代入脊负载： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 得 $\sum_i u_{\mathrm{GPU},i} = 0.8 \le 1$ ，无争用； $u_{\mathrm{GPU},i} = 0.3$ 得 $\sum_i u_{\mathrm{GPU},i} = 3.0 > 1$ ，必有争用——同一 replicas=10，是否划算由负载占空比决定。
+同构需求下式 (3) 即 $k \le 1/u_{\mathrm{GPU},i}$ 。代入示例负载： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 得 $\sum_i u_{\mathrm{GPU},i} = 0.8 \le 1$ ，无争用； $u_{\mathrm{GPU},i} = 0.3$ 得 $\sum_i u_{\mathrm{GPU},i} = 3.0 > 1$ ，必有争用——同一 replicas=10，是否划算由负载占空比决定。
 
 争用发生时（ $\sum_i u_{\mathrm{GPU},i} > 1$ ），公平分给每 replica $1/k$ 的 GPU 时间，吞吐按比例折减：
 
@@ -132,7 +132,7 @@ $$
 \mathrm{TP}_{i} = \mathrm{TP}_{\mathrm{solo},i} \cdot \min\left(1, \frac{1}{k \cdot u_{\mathrm{GPU},i}}\right) \qquad (4)
 $$
 
-**符号**： $`\mathrm{TP}_{\mathrm{solo},i}`$ = replica i 独占时的吞吐（需求受限时）。全数字代入（脊负载）： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 无争用，物理利用率 $u_{\mathrm{GPU}} = 0.8$ ——10 个各占 8% 时间的服务把一张卡填到 80%，这是统计复用收益； $u_{\mathrm{GPU},i} = 0.3$ 、 $k = 10$ 争用，每 replica 分得 0.1 而需求 0.3，吞吐比 $0.1/0.3 = 1/3$ ，完成时间拉长 3 倍。**超卖的收益与代价都由负载需求定量决定，配置只决定准入份数**。
+**符号**： $`\mathrm{TP}_{\mathrm{solo},i}`$ = replica i 独占时的吞吐（需求受限时）。全数字代入（示例负载）： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 无争用，物理利用率 $u_{\mathrm{GPU}} = 0.8$ ——10 个各占 8% 时间的服务把一张卡填到 80%，这是统计复用收益； $u_{\mathrm{GPU},i} = 0.3$ 、 $k = 10$ 争用，每 replica 分得 0.1 而需求 0.3，吞吐比 $0.1/0.3 = 1/3$ ，完成时间变为 3 倍。**超卖的收益与代价都由负载需求定量决定，配置只决定准入份数**。
 
 ### 4.3 replica 设计上界
 
@@ -144,7 +144,7 @@ $$
 n_{\mathrm{replica}} \le \min\left(\left\lfloor \frac{1}{u_{\mathrm{GPU},i}} \right\rfloor, \left\lfloor \frac{\mathrm{Mem}_{\mathrm{gpu}}}{\mathrm{Mem}_{\mathrm{req}}} \right\rfloor\right) \qquad (5)
 $$
 
-**证明留作练习 3**（路线：争用项由命题 2、显存项由需求预算计数，两项独立取 min）。全数字代入（脊负载 $u_{\mathrm{GPU},i} = 0.08$ 、 $`\mathrm{Mem}_{\mathrm{req}}`$ = 8 GB、H100 $`\mathrm{Mem}_{\mathrm{gpu}}`$ = 80 GB）：争用项 $\lfloor 1/0.08 \rfloor = 12$ ，显存项 $\lfloor 80/8 \rfloor = 10$ ，上界 min(12, 10) = 10——README 示例的 replicas=10 恰是脊负载的显存受限最优值。若 $u_{\mathrm{GPU},i} = 0.3$ ，争用项 $\lfloor 1/0.3 \rfloor = 3$ ，上界降到 3。
+**证明留作练习 3**（路线：争用项由命题 2、显存项由需求预算计数，两项独立取 min）。全数字代入（示例负载 $u_{\mathrm{GPU},i} = 0.08$ 、 $`\mathrm{Mem}_{\mathrm{req}}`$ = 8 GB、H100 $`\mathrm{Mem}_{\mathrm{gpu}}`$ = 80 GB）：争用项 $\lfloor 1/0.08 \rfloor = 12$ ，显存项 $\lfloor 80/8 \rfloor = 10$ ，上界 min(12, 10) = 10——README 示例的 replicas=10 恰是示例负载的显存受限最优值。若 $u_{\mathrm{GPU},i} = 0.3$ ，争用项 $\lfloor 1/0.3 \rfloor = 3$ ，上界降到 3。
 
 > **坑**：把显存项当隔离保证。触发条件：按式 (5) 配 replicas=10 后以为每 replica 有 8 GB 显存配额；现象：time-slicing **无任何显存强制**——每 replica 可见全部 80 GB（README 逐字「each workload has access to the GPU memory」），10×8 = 80 GB 只是需求预算，任一 replica 超分到 16 GB 就把邻居推向 OOM；规避：显存项只用于需求侧预算，要硬配额走 MPS（§5）或 MIG；另注意共享卡是同一 fault domain——GPU 级致命错误（XID 重置等，语义归 gpu 11.3）波及卡上全部 replica（README 逐字「if one workload crashes, they all do」，这里指 GPU 级致命错误，不是单进程普通退出）。
 
@@ -154,9 +154,9 @@ $$
 
 ## 5. MPS：空间共享与配额边界
 
-time-slicing 无隔离，MIG 要硬件支持——中间档位是什么？MPS（Multi-Process Service，多进程服务）让多个进程的 CUDA kernel 在同一 GPU 上**空间并发**（不同进程的 kernel 同时占 SM，而非 time-slicing 的时间交错），device plugin 自 v0.15.0 起实验性支持（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，README WARNING 逐字「As of v0.15.0 of the device plugin, MPS support is considered experimental」；CUDA 层机制归 [NVIDIA, MPS docs](../references.md)，[C]）。
+time-slicing 无隔离，MIG 要硬件支持，中间档位是 MPS（Multi-Process Service，多进程服务）：它让多个进程的 CUDA kernel 在同一 GPU 上**空间并发**（不同进程的 kernel 同时占 SM，而非 time-slicing 的时间交错），device plugin 自 v0.15.0 起实验性支持（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，README WARNING 逐字「As of v0.15.0 of the device plugin, MPS support is considered experimental」；CUDA 层机制归 [NVIDIA, MPS docs](../references.md)，[C]）。
 
-device plugin 的 MPS 由 control daemon 管理，与 time-slicing 的关键差异是**配额强制**（README 逐字语义）：显存按 replica 等分——每 client 上限为总显存的 $1/n_{\mathrm{replica}}$ ；计算容量同样按 replica 限额。代入脊负载：H100 80 GB、replicas=4 → 每 client 显存上限 80/4 = 20 GB、计算上限 1/4 = 25%。配置（教学用，非生产配置）：
+device plugin 的 MPS 由 control daemon 管理，与 time-slicing 的关键差异是**配额强制**（README 逐字语义）：显存按 replica 等分——每 client 上限为总显存的 $1/n_{\mathrm{replica}}$ ；计算容量同样按 replica 限额。代入示例负载：H100 80 GB、replicas=4 → 每 client 显存上限 80/4 = 20 GB、计算上限 1/4 = 25%。配置（教学用，非生产配置）：
 
 ```yaml
 version: v1
@@ -178,11 +178,11 @@ sharing:
 
 ## 6. HAMi：平台侧异构共享
 
-没有 MIG 硬件（消费级卡、Ampere 之前的数据中心卡）还能细粒度共享吗？HAMi（Heterogeneous AI Computing Virtualization Middleware，异构 AI 计算虚拟化中间件）给出平台侧答案：以软件层 vGPU 切片实现显存与算力配额，不依赖硬件分区（[HAMi, HAMi repo](../references.md)，教学参照，Project-HAMi/HAMi v2.11.0，2026-11-04 核实）。其核心 HAMI-core（vCUDA）经 CUDA API 拦截（hijacking）在调用层限制每容器的显存分配与算力使用——隔离发生在软件 API 层而非硬件层，所以能作用于不支持 MIG 的卡，也能给出比 MIG profile 更细的粒度（教学例：30% 算力 + 3 GB 显存的请求）。Volcano 的 GPUVirtualization 特性集成 HAMI-core 做调度侧配额统计（[Volcano, docs](../references.md)，[C]；调度统计见 2.4）。边界注：vGPU/SR-IOV 的**硬件**虚拟化机制见 gpu 11.1 §7，HAMi 是纯平台软件方案，两者隔离强度不可混同——API 拦截挡不住绕过 CUDA API 的直接硬件访问，信任边界弱于 MIG 物理分区。本章只给定位与版本锚，配置与调度细节不在此展开。
+没有 MIG 硬件（消费级卡、Ampere 之前的数据中心卡）时，细粒度共享靠平台软件：HAMi（Heterogeneous AI Computing Virtualization Middleware，异构 AI 计算虚拟化中间件）以软件层 vGPU 切片实现显存与算力配额，不依赖硬件分区（[HAMi, HAMi repo](../references.md)，教学参照，Project-HAMi/HAMi v2.11.0，2026-11-04 核实）。其核心 HAMI-core（vCUDA）经 CUDA API 拦截（hijacking）在调用层限制每容器的显存分配与算力使用——隔离发生在软件 API 层而非硬件层，所以能作用于不支持 MIG 的卡，也能给出比 MIG profile 更细的粒度（教学例：30% 算力 + 3 GB 显存的请求）。Volcano 的 GPUVirtualization 特性集成 HAMI-core 做调度侧配额统计（[Volcano, docs](../references.md)，[C]；调度统计见 2.4）。边界注：vGPU/SR-IOV 的**硬件**虚拟化机制见 gpu 11.1 §7，HAMi 是纯平台软件方案，两者隔离强度不可混同——API 拦截挡不住绕过 CUDA API 的直接硬件访问，信任边界弱于 MIG 物理分区。本章只给定位与版本事实，配置与调度细节不在此展开。
 
 ## 7. 隔离-利用率权衡
 
-三种策略到底差多少？把脊负载（8 GB 常驻、 $u_{\mathrm{GPU},i} = 0.08$ 占空比、活跃时占满所分配算力，教学假设）放到 8×H100 节点上，四种配置逐格算：
+三种策略的差距可以逐格量化：把示例负载（8 GB 常驻、 $u_{\mathrm{GPU},i} = 0.08$ 占空比、活跃时占满所分配算力，教学假设）放到 8×H100 节点上，四种配置逐格算：
 
 ```
 同一张 H100（132 SM / 80 GB），三种平台策略的设备视图
@@ -197,7 +197,7 @@ MIG single（7×1g.10gb）      time-slicing（replicas=10）    MPS（replicas=
  slice 空闲（gpu 11.1 命题 2）   隔离为零                     无错误隔离（gpu 11.1 Table 3）
 ```
 
-| 配置 | 密度（replica/节点） | 物理利用率（脊负载） | 显存使用 | 隔离（SM/显存/带宽/错误） |
+| 配置 | 密度（replica/节点） | 物理利用率（示例负载） | 显存使用 | 隔离（SM/显存/带宽/错误） |
 | --- | --- | --- | --- | --- |
 | 独占全卡（none） | 8 | $u_{\mathrm{GPU}} = 0.08$ /卡 | 8×8 = 64 GB / 640 GB = 10% | 全（整卡独占） |
 | MIG single 7×1g.10gb | 56（7×） | SM 侧 0.08（占空比保持，空间隔离） | 7×8 = 56 GB/卡 = 70%；搁浅 24 GB/卡 = 30% | 有/有/有/有 |
@@ -208,10 +208,10 @@ MIG single（7×1g.10gb）      time-slicing（replicas=10）    MPS（replicas=
 
 time-slicing 行：10 个占空比 0.08 的 replica 在时间轴上串接， $\sum_i u_{\mathrm{GPU},i} = 0.8$ 无争用（命题 2），利用率从独占的 0.08 升到 0.80——**10 倍统计复用收益**，代价是零隔离与显存无强制（§4 坑注）。MPS 行：4 client 空间并发， $\sum_i u_{\mathrm{GPU},i} = 0.32$ ，显存/算力有硬上限但无错误隔离，密度与利用率都居中。
 
-权衡的结构：**隔离强度与统计复用收益反向**。MIG 用物理切片换四重隔离，代价是 profile 粒度搁浅（本例 30% 显存）与占空比负载的低 SM 利用率；time-slicing 用零隔离换满统计复用（利用率上界由 $\sum_i u_{\mathrm{GPU},i}$ 而非切片几何决定）；MPS 居中——配额强制但无错误边界。选型是工程权衡而非可判定命题，给三条带数值的决策规则：
+权衡的结构：**隔离强度与统计复用收益反向**。MIG 用物理切片换四重隔离，代价是 profile 粒度搁浅（本例 30% 显存）与占空比负载的低 SM 利用率；time-slicing 用零隔离换满统计复用（利用率上界由 $\sum_i u_{\mathrm{GPU},i}$ 而非切片几何决定）；MPS 居中——配额强制但无错误边界。选型没有唯一正确答案，是带数值的工程权衡，给三条决策规则：
 
 1. **不可信多租户 / 延迟 SLO 敏感** → MIG：带宽 QoS 与错误隔离是硬需求，30% 显存搁浅是隔离的价格；profile 粒度不合时换 mixed 几何（§3）而非放弃隔离。
-2. **可信批处理 / 开发机 / 突发轻载** → time-slicing：replicas 按式 (5) 取 min(争用项, 显存项)，脊负载得 10；接受零隔离与 GPU 级 fault domain 共担。
+2. **可信批处理 / 开发机 / 突发轻载** → time-slicing：replicas 按式 (5) 取 min(争用项, 显存项)，示例负载得 10；接受零隔离与 GPU 级 fault domain 共担。
 3. **可信进程、需显存硬上限、卡不支持 MIG** → MPS（实验性自担风险）或 HAMi（软件配额，§6）；要错误隔离则回到 MIG 或整卡。
 
 利用率数字的观测约定（DCGM GR_ENGINE 族字段、采样限制）见 8.1，共享后的干扰抑制与 SLO 达标率见 7.2——本章算到配置侧的理论上界为止，不替代实测。
@@ -248,7 +248,7 @@ time-slicing 行：10 个占空比 0.08 的 replica 在时间轴上串接， $\s
 1.（计算 · [10]）通告计数代入（式 (1)、§3）：(a) 8 GPU 节点 time-slicing replicas=10 的通告计数与资源名（renameByDefault=true 时）；(b) MIG single 每卡 7×1g.10gb 的通告计数与三个 GFD 标签值（strategy/count/product 形式）；(c) mixed 每卡 4g.40gb+3g.40gb 的资源名与各自计数，并核对切片守恒；(d) single 节点上请求 nvidia.com/mig-1g.10gb 会发生什么。校验：(a) 80、nvidia.com/gpu.shared（README 示例）；(b) 56，标签形式对照 GFD README 的 A100 示例（count=56、product 含 MIG-1g.5gb、strategy=single）；(c) SM 4+3=7/7、显存 4+4=8/8（gpu 11.1 §6 组合）；(d) 资源名不存在、不命中（§3 边界反例）。
 2.（推导 · [20]）证明命题 1（算力守恒）：(a) 写出每请求 GPU 时间 w 与饱和吞吐的关系 TP_solo = 1/w；(b) 用 GPU 时间供给守恒推导式 (2)，说明上界何时取等；(c) 代入 TP_solo=100 req/s、k=4 与 k=10 的每 replica 上界；(d) 解释为什么 n_replica 不出现在上界中、k=1 时退化为独占。校验：(c) 25 与 10 req/s、总和 100；(b) 公平分依据 README「equal share of time to all of the GPU processes」逐字；(d) k=1 时式 (2) 取等 TP_1 = TP_solo。
 3.（推导 · [30]）证明命题 3（replica 设计上界）并代入：(a) 由命题 2 推争用项 floor(1/u_GPU,i)；(b) 论证显存项 floor(Mem_gpu/Mem_req) 是需求预算上界（无强制）；(c) 说明两项独立、取 min 的构造（任一项越界即违反对应约束），代入 u_GPU=0.08、Mem_req=8 GB、Mem_gpu=80 GB；(d) u_GPU=0.3 时上界变多少、哪一项成为瓶颈；(e) 对照 MPS：显存项的语义从预算变成硬配额，式 (5) 哪部分不变、哪部分加强。校验：(c) min(12,10)=10 与 README 示例 replicas=10 一致；(d) floor(1/0.3)=3，争用项瓶颈；(e) §5 配额强制逐字（等分上限）。
-4.（计算 · [30]）隔离-利用率权衡（§7，脊负载教学假设）：(a) 四种配置的每节点密度与倍数；(b) MIG single 的每卡显存使用率、搁浅量（profile 圆整 + 空闲切片两项）与节点级 unused；(c) time-slicing 与独占的物理利用率对比（u_GPU），并说明 MIG 的 SM 侧利用率为什么仍是 0.08；(d) MPS replicas=4 的显存/算力上限与 sum_u；(e) 为「不可信多租户推理」与「内部开发机」各选一种策略，用 (b)(c) 的数值说明理由。先预测 (c) 中哪种配置利用率最高再算。校验：(a) 8/56/80/32；(b) 56/80=70%、搁浅 7×2+10=24 GB/卡（30%）、节点 640−448=192 GB；(c) 0.80 vs 0.08（10 倍），MIG 占空比保持（§7 读表）；(d) 20 GB、25%、0.32；(e) 与 §7 决策规则一致。
+4.（计算 · [30]）隔离-利用率权衡（§7，示例负载教学假设）：(a) 四种配置的每节点密度与倍数；(b) MIG single 的每卡显存使用率、搁浅量（profile 圆整 + 空闲切片两项）与节点级 unused；(c) time-slicing 与独占的物理利用率对比（u_GPU），并说明 MIG 的 SM 侧利用率为什么仍是 0.08；(d) MPS replicas=4 的显存/算力上限与 sum_u；(e) 为「不可信多租户推理」与「内部开发机」各选一种策略，用 (b)(c) 的数值说明理由。先预测 (c) 中哪种配置利用率最高再算。校验：(a) 8/56/80/32；(b) 56/80=70%、搁浅 7×2+10=24 GB/卡（30%）、节点 640−448=192 GB；(c) 0.80 vs 0.08（10 倍），MIG 占空比保持（§7 读表）；(d) 20 GB、25%、0.32；(e) 与 §7 决策规则一致。
 
 ## 参考
 

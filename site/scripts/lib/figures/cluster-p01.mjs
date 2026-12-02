@@ -247,8 +247,8 @@ function gpuResourceAccount() {
   b.push(`<rect class="sig-bar" style="--i:0.8" x="676.6" y="198" width="6" height="18" rx="2" fill="#cbb98d"/>`);
   b.push(cap(392, 232, 'CPU：kube-reserved 1 + system-reserved 1（教学假设）', { size: 8.5 }));
 
-  // 调度拟合
-  b.push(duo(UID, 'sand', 36, 252, 230, 48, 'Σ g_req ≤ A_gpu = 6', '调度拟合（式 2，只算 GPU 一项）', '', '', { mono: true, nameSize: 12, subSize: 8.5 }));
+  // 调度得下
+  b.push(duo(UID, 'sand', 36, 252, 230, 48, 'Σ g_req ≤ A_gpu = 6', '调度得下（式 2，只算 GPU 一项）', '', '', { mono: true, nameSize: 12, subSize: 8.5 }));
   b.push(duo(UID, 'ok', 306, 252, 190, 48, '3-GPU Pod × 2', '⌊6/3⌋ = 2 · 余量 0', '', '', { mono: true, nameSize: 12, subSize: 8.5 }));
   b.push(duo(UID, 'rose', 536, 252, 148, 48, '第 3 个 Pending', '资源不满足（docs 逐字）', '', '', { nameSize: 11, subSize: 7.5 }));
   b.push(`<path class="dia-edge strong" d="M 266 276 H 306"/>`);
@@ -261,7 +261,7 @@ function gpuResourceAccount() {
   b.push(cap(36, 326, 'fleet（式 3）：4 节点 × 8 卡 = 32 → 32 − 2 = 30 —— 容量规划 / goodput 用 30 而非 32', { mono: true, size: 10 }));
   b.push(callout(36, 340, 648, '坑：unhealthy 不驱逐已分配 Pod（docs 逐字）—— 扣减只挡新 Pod；存量迁移靠 3.4 cordon/drain 故障编排'));
 
-  return scene(720, 380, b, { label: 'GPU 资源计数：capacity 8 减 unhealthy 2 得 allocatable 6，CPU 对照 96 减 2 预留得 94；调度拟合 3 卡 Pod 落 2 个余 0，第 3 个 Pending；fleet 32 减 2 得 30' }).svg();
+  return scene(720, 380, b, { label: 'GPU 资源计数：capacity 8 减 unhealthy 2 得 allocatable 6，CPU 对照 96 减 2 预留得 94；调度得下：3 卡 Pod 落 2 个余 0，第 3 个 Pending；fleet 32 减 2 得 30' }).svg();
 }
 
 /* ============================================================
@@ -400,7 +400,7 @@ function countingVsDra() {
     b.push(`<g class="sig-step" style="--i:${(0.2 + i * 0.15).toFixed(2)}">${chip(dx, 296, w, 26, t, 'var(--paper-raised)', ST.cool, { mono: false, size: 9 })}</g>`);
     dx += w + 16;
   });
-  b.push(cap(52, 340, '版本锚：DRA GA 1.34 · 1.35 起常开；NVIDIA dra-driver v0.5.1 与 Operator 双轨归 1.3/1.4', { size: 8.5, color: 'var(--ink-faint)' }));
+  b.push(cap(52, 340, '版本事实：DRA GA 1.34 · 1.35 起常开；NVIDIA dra-driver v0.5.1 与 Operator 双轨归 1.3/1.4', { size: 8.5, color: 'var(--ink-faint)' }));
 
   b.push(sumbar(36, 360, 648, '向后兼容桥：DRAExtendedResource（GA 1.37）—— DeviceClass 设 extendedResourceName，存量 nvidia.com/gpu 请求由 DRA 后端满足', { size: 9.5 }));
 
@@ -467,7 +467,7 @@ function sharingDeviceViews() {
   b.push(cap(504, 228, '与 TS 互斥 · MIG 卡不支持', { size: 8.5, color: 'var(--seal-deep)' }));
   b.push(cap(504, 242, 'v0.15.0 起实验性 · 仅全 GPU', { size: 7.5 }));
 
-  b.push(cap(36, 286, '设备视图 = advertise 层：MIG single 通告 56（8×7）· TS 通告 80（8×10）· MPS 通告 32（8×4）—— 物理算力不变', { mono: true, size: 9.5 }));
+  b.push(cap(36, 286, '设备视图 = 通告层：MIG single 通告 56（8×7）· TS 通告 80（8×10）· MPS 通告 32（8×4）—— 物理算力不变', { mono: true, size: 9.5 }));
   b.push(cap(36, 304, 'MPS 配额：80/4 = 20 GB/client · 算力 25%；TS 显存项是需求预算非隔离保证（式 5：min(12,10) = 10）', { size: 9.5 }));
   b.push(callout(36, 318, 648, '选型：不可信多租户/延迟 SLO → MIG；可信轻载 → TS；需显存硬上限且无 MIG → MPS/HAMi（§7 三规则）'));
 
@@ -481,7 +481,7 @@ function isolationUtilization() {
   const UID = 'c1e';
   const b = [];
   b.push(defsAll(UID));
-  b.push(cap(36, 28, '隔离-利用率权衡：脊负载 8 GB 常驻 · 占空比 0.08 —— 四配置逐格算（教学假设）', { size: 12, color: 'var(--ink-soft)' }));
+  b.push(cap(36, 28, '隔离-利用率权衡：示例负载 8 GB 常驻 · 占空比 0.08 —— 四配置逐格算（教学假设）', { size: 12, color: 'var(--ink-soft)' }));
   b.push(cap(196, 64, '密度（replica/节点）', { size: 9.5 }));
   b.push(cap(420, 64, '物理利用率 u_GPU', { size: 9.5 }));
   b.push(cap(684, 64, '隔离 SM/显存/带宽/错误', { size: 8, anchor: 'end' }));
@@ -590,13 +590,13 @@ function tsThreeBounds() {
   const UID = 'c1p';
   const b = [];
   b.push(defsAll(UID));
-  b.push(cap(36, 28, 'time-slicing 三个界：总吞吐守恒 · 无争用条件 · replica 上界（脊负载教学假设）', { size: 12.5, color: 'var(--ink-soft)' }));
+  b.push(cap(36, 28, 'time-slicing 三个界：总吞吐守恒 · 无争用条件 · replica 上界（示例负载教学假设）', { size: 12.5, color: 'var(--ink-soft)' }));
 
   // 命题 1：100 req/s 公平分 4 份
   b.push(gradCard(UID, 'warm', 36, 48, 648, 96, ST.warm));
   b.push(cap(52, 70, '命题 1 算力守恒：k 个饱和 replica 分 100 req/s（TP_solo），公平分各 1/k', { size: 10, weight: '650' }));
   for (let i = 0; i < 4; i++) {
-    b.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(1)}" x="${150 + i * 103}" y="82" width="100" height="18" rx="3" fill="${i === 3 ? '#cbb98d' : '#e8c9a8'}"/>`);
+    b.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(1)}" x="${150 + i * 103}" y="82" width="100" height="18" rx="3" fill="#e8c9a8"/>`);
     b.push(cap(200 + i * 103, 95, '25', { mono: true, size: 9, anchor: 'middle' }));
   }
   b.push(cap(140, 95, 'k = 4', { mono: true, size: 9.5, anchor: 'end' }));
@@ -693,11 +693,10 @@ function draAllocationFlow() {
   b.push(easePulse('M 352 100 V 150', 0.4, 1.1));
   b.push(arrowHead(352, 150, 0, 1));
   b.push(cap(366, 130, '② template → claim（per-Pod 生成）', { size: 8.5 }));
-  b.push(`<path class="dia-edge strong" d="M 586 100 V 150"/>`);
-  b.push(easePulse('M 586 100 V 150', 0.8, 1.1));
-  b.push(arrowHead(586, 150, 0, 1));
-  b.push(cap(600, 130, '③ CEL 过滤 slice', { size: 8.5 }));
-  b.push(cap(684, 222, '④ 分配，写 claim.status.allocation', { size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
+  b.push(`<path class="dia-edge strong" d="M 536 100 V 150"/>`);
+  b.push(easePulse('M 536 100 V 150', 0.8, 1.1));
+  b.push(arrowHead(536, 150, 0, 1));
+  b.push(cap(684, 130, '③ CEL 过滤 → ④ 写 allocation', { size: 8.5, anchor: 'end', color: 'var(--seal-deep)' }));
 
   b.push(duo(UID, 'ok', 36, 252, 648, 56, 'kubelet ⇄ driver gRPC', '⑥ NodePrepareResources → CDI 注入设备节点/挂载 → 容器启动；删除时 NodeUnprepareResources 释放', '', '', { nameSize: 12.5, subSize: 9 }));
   b.push(`<path class="dia-edge strong" d="M 360 202 V 252"/>`);
@@ -900,7 +899,7 @@ function affinityMatch() {
   b.push(cap(224, 119, 'GPU0', { mono: true, size: 8, anchor: 'middle' }));
   b.push(`<rect x="252" y="140" width="44" height="30" rx="6" fill="#f8ebe6" stroke="${ST.rose}" stroke-width="1.2"/>`);
   b.push(cap(274, 159, 'GPU2', { mono: true, size: 8, anchor: 'middle' }));
-  b.push(`<path class="dia-edge dash" d="M 224 130 V 140"/>`);
+  b.push(`<path class="dia-edge dash" d="M 224 130 L 274 140"/>`);
   b.push(cap(246, 186, '不满足 ✗', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   b.push(cap(52, 206, '两者计数都是 2 —— 请求语言无法区分 A/B', { size: 8.5, color: 'var(--ink-faint)' }));
 
@@ -973,27 +972,27 @@ function runtimeStackBoot() {
   b.push(arrowHead(256, 230, -1, 0));
   b.push(cap(430, 224, 'OCI spec（edits 已施加）', { size: 8.5, anchor: 'middle' }));
 
-  // 启动路径：热节点
-  b.push(cap(36, 268, '启动路径串行分解（命题 1）：相邻段数据依赖，不可重叠 —— 总时间 = 各段之和', { size: 9.5 }));
+  // 启动路径：热节点（两行统一尺度 7.5 px/s，冷行 83.05 s ≈ 623 px、热行 21.05 s ≈ 158 px）
+  b.push(cap(36, 268, '启动路径串行分解（命题 1）：相邻段数据依赖，不可重叠 —— 总时间 = 各段之和（两行同尺度 1 s = 7.5 px；不足 3 px 的段按 3 px 画）', { size: 9.5 }));
   b.push(cap(36, 286, '热节点 t_boot = 0.2 + 20 + 0.05 + 0.3 + 0.5 = 21.05 s', { mono: true, size: 9.5 }));
   const warmSegs = [[0.2, '#c9c4b8'], [20, 'var(--seal)'], [0.05, '#c9c4b8'], [0.3, '#cbb98d'], [0.5, '#8b867a']];
   let wx = 36;
   warmSegs.forEach(([v, fill], i) => {
-    const w = Math.max(3, v * 26.6);
+    const w = Math.max(3, v * 7.5);
     b.push(`<rect class="sig-bar" style="--i:${(i * 0.15).toFixed(2)}" x="${wx}" y="294" width="${w}" height="18" rx="3" fill="${fill}"/>`);
     wx += w + 3;
   });
-  b.push(cap(310, 307, '镜像拉取 20 s ≈ 95.0%', { size: 9.5, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
+  b.push(cap(117, 307, '镜像拉取 20 s ≈ 95.0%', { size: 9.5, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
   b.push(cap(36, 328, '杠杆在镜像（预热/模型加载归 5.1/5.2）；inject 仅 0.05 s 毫秒级 OCI 编辑；sched/runtime/start 合计 1 s', { size: 8.5 }));
 
-  // 冷节点
+  // 冷节点（同尺度 7.5 px/s：60→450、2→15、21.05→157.9）
   b.push(cap(36, 350, '冷节点 = 60（driver）+ 2（advertise）+ 21.05 = 83.05 s', { mono: true, size: 9.5 }));
-  b.push(`<rect class="sig-bar" style="--i:0.8" x="36" y="358" width="390" height="18" rx="3" fill="#cbb98d"/>`);
-  b.push(cap(231, 371, 'driver 容器加载 + 内核模块初始化 60 s（仅冷节点）', { size: 8.5, anchor: 'middle' }));
-  b.push(`<rect class="sig-bar" style="--i:1.0" x="429" y="358" width="13" height="18" rx="3" fill="#c9c4b8"/>`);
-  b.push(`<rect class="sig-bar" style="--i:1.2" x="445" y="358" width="136.8" height="18" rx="3" fill="#8b867a"/>`);
-  b.push(cap(435, 390, 'advertise 2 s', { size: 8, anchor: 'middle' }));
-  b.push(cap(513, 390, '热路径 21.05 s', { size: 8.5, anchor: 'middle' }));
+  b.push(`<rect class="sig-bar" style="--i:0.8" x="36" y="358" width="450" height="18" rx="3" fill="#cbb98d"/>`);
+  b.push(cap(261, 371, 'driver 容器加载 + 内核模块初始化 60 s（仅冷节点）', { size: 8.5, anchor: 'middle' }));
+  b.push(`<rect class="sig-bar" style="--i:1.0" x="489" y="358" width="15" height="18" rx="3" fill="#c9c4b8"/>`);
+  b.push(`<rect class="sig-bar" style="--i:1.2" x="507" y="358" width="157.9" height="18" rx="3" fill="#8b867a"/>`);
+  b.push(cap(496.5, 390, 'advertise 2 s', { size: 8, anchor: 'middle' }));
+  b.push(cap(586, 390, '热路径 21.05 s', { size: 8.5, anchor: 'middle' }));
 
   b.push(cap(36, 412, 'DRA 轨把 advertise 段换成 ResourceSlice 发布（串行结构相同）；版本门槛两档：containerd ≥1.7 CDI-capable / ≥2.0 默认启用', { size: 9 }));
   b.push(callout(36, 424, 648, 'CDI 模式 nvidia runtime 不得为 default —— DCGM exporter 等 utility pod 同样经 RuntimeClass nvidia 显式选择'));
@@ -1031,7 +1030,7 @@ function componentDependencyDag() {
     P[id] = { x, y, w, h, cx: x + w / 2, cy: y + h / 2 };
   });
 
-  // 九边（σ 逐边前向）：[from, to, delay, vertical]
+  // 九条组件边（σ 逐边前向）+ GFD→节点标签输出边（虚线，不计入九边）：[from, to, delay, vertical]
   const edges = [
     ['dv', 'tk', 0], ['dv', 'dp', 0.2], ['dv', 'dc', 0.4], ['dv', 'mg', 0.6], ['dv', 'gf', 0.8],
     ['tk', 'dp', 1.0, 'v'], ['dp', 'va', 1.2], ['dc', 'ex', 1.4], ['nf', 'gf', 1.6], ['gf', 'lb', 1.8],
@@ -1047,16 +1046,17 @@ function componentDependencyDag() {
     } else {
       const ay = A.cy, cy = C.cy;
       d = `M ${A.x + A.w} ${ay} C ${A.x + A.w + 30} ${ay}, ${C.x - 30} ${cy}, ${C.x} ${cy}`;
-      b.push(`<path class="dia-edge${a === 'dv' ? ' strong' : ''}" d="${d}"/>`);
+      b.push(`<path class="dia-edge${a === 'dv' ? ' strong' : (a === 'gf' && c === 'lb' ? ' dash' : '')}" d="${d}"/>`);
       b.push(easePulse(d, delay, 1.2));
       b.push(arrowHead(C.x, cy, 1, 0));
     }
   });
 
-  b.push(cap(36, 400, 'σ = (NFD, driver, toolkit, device-plugin, DCGM, MIG Manager, GFD, dcgm-exporter, validator) —— 九边全前向 ⇒ 无环', { mono: true, size: 9 }));
+  b.push(cap(440, 350, '输出边', { size: 7.5, anchor: 'middle', color: 'var(--ink-faint)' }));
+  b.push(cap(36, 400, 'σ = (NFD, driver, toolkit, device-plugin, DCGM, MIG Manager, GFD, dcgm-exporter, validator) —— 九条组件边全前向 ⇒ 无环', { mono: true, size: 9 }));
   b.push(callout(36, 414, 648, '反例：device-plugin 先于 driver 升级 → NVML init 失败 → allocatable = 0，GPU Pod 全 pending；驱动重载须先 cordon/drain'));
 
-  return scene(720, 454, b, { label: '组件依赖 DAG：driver 为根消费出 toolkit、device-plugin、DCGM、MIG Manager、GFD，toolkit 先于 device-plugin，DCGM 先于 exporter，NFD 先于 GFD，GFD 产节点标签；拓扑序见证 σ 九边全前向' }).svg();
+  return scene(720, 454, b, { label: '组件依赖 DAG：driver 为根消费出 toolkit、device-plugin、DCGM、MIG Manager、GFD，toolkit 先于 device-plugin，DCGM 先于 exporter，NFD 先于 GFD，GFD 产节点标签（输出边）；拓扑序见证 σ 九条组件边全前向' }).svg();
 }
 
 /* ============================================================
@@ -1167,7 +1167,7 @@ function labelHealth() {
     b.push(arrowHead(c, 76, 1, 0));
   });
   b.push(cap(36, 126, '例：nvidia.com/gpu.product=NVIDIA-H100-80GB-HBM3 · clique = ClusterUUID.CliqueID（ComputeDomain 前提，1.3 §6）', { mono: true, size: 8.5 }));
-  b.push(cap(36, 144, '版本锚：DRA driver 前提 NFD ≥0.18.2 / GFD ≥0.18.0；device-plugin chart 带 NFD v0.19.0', { size: 8.5, color: 'var(--ink-faint)' }));
+  b.push(cap(36, 144, '版本事实：DRA driver 前提 NFD ≥0.18.2 / GFD ≥0.18.0；device-plugin chart 带 NFD v0.19.0', { size: 8.5, color: 'var(--ink-faint)' }));
 
   b.push(cap(36, 172, '健康检查三条路径（粒度从节点级到设备级；治理动作全部归 3.4，本节只列入口）：', { size: 9.5, weight: '650' }));
   const lanes = [
@@ -1321,7 +1321,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '01-gpu-resource-model/04-gpu-operator-runtime-stack',
     replacesBlock: 1,
-    title: '组件依赖 DAG：升级顺序 = 拓扑序（σ 见证九边全前向）',
+    title: '组件依赖 DAG：升级顺序 = 拓扑序（σ 见证九条组件边全前向）',
     svg: componentDependencyDag,
   },
   {

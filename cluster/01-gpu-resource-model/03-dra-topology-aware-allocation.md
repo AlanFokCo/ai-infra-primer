@@ -8,7 +8,7 @@ device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。�
 
 **本章设定**：K8S **1.37**（docs v1.37，最新 stable 1.37.2）；NVIDIA DRA driver **v0.5.1**（kubernetes-sigs/dra-driver-nvidia-gpu）；GPU Operator **v26.7.3**。节点主平台 **HGX H100 8-GPU 双 socket NUMA（Non-Uniform Memory Access，非一致内存访问）**（gpu 7.2 已讲：PCIe Gen5 x16 单向 64 GB/s，inter-socket 有效带宽取教学假设 40 GB/s）；MNNVL（Multi-Node NVLink，多节点 NVLink）平台取 **GB200 NVL72**（36 Grace CPU + 72 Blackwell GPU，72-GPU NVLink 域，[NVIDIA, imex-guide](../references.md)，[C]）。workload 设定：每 rank 1 GPU 的训练作业，H2D（host-to-device，host 内存到 GPU 显存）数据加载密集。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 只表示 rank 数**）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数（fleet 总数一律带下标，不用裸 $n$）； $n_{\mathrm{job}}$ = 作业需求 GPU 数（每 rank 1 GPU 时等于 $n$，本章局部）； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 local / cross 标本地 / 跨 socket NUMA； $f$ = 本地对齐时 H2D 时间占比（本章局部）； $r_{\mathrm{H2D}}$ = 跨 socket 与本地 H2D 有效带宽之比（本章局部，**非** gpu 10.1 收敛比——收敛比在 cluster 写文字或 $r_{\mathrm{sub}}$，见 2.3）； $R_{\mathrm{slow}}$ = 错配后总时间比（本章局部，区别于 training 7.4 $R$ = 重启成本，本章不引用该 $R$）。全书 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，本章不作他用。
+符号区分（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 就是 rank 数）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数（fleet 计数带下标，与 rank 数 $n$ 区分）； $n_{\mathrm{job}}$ = 作业需求 GPU 数（每 rank 1 GPU 时等于 $n$）； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 local / cross 标本地 / 跨 socket NUMA； $f$ = 本地对齐时 H2D 时间占比； $r_{\mathrm{H2D}}$ = 跨 socket 与本地 H2D 有效带宽之比——它是带宽比，不是 gpu 10.1 的收敛比（收敛比记 $r_{\mathrm{sub}}$，见 2.3）； $R_{\mathrm{slow}}$ = 错配后总时间比（training 7.4 的 $R$ 指重启成本，两个 $R$ 含义不同，这里的带 slow 下标）。全书 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，沿用统一含义。
 
 > **说明**：gpu 7.1 §4 的 NVLink 域事实（HGX 8-GPU 域 / NVL72 72-GPU 域）与 gpu 7.2 §5 的 NUMA min 计算（gpu 7.2 式 (4)，本章式 (1) 引用它）只核对引用，不重推。本章讲的是**分配策略**——把「避开跨 socket」从运维约定变成调度器/准入层可执行的约束，以及跨节点 NVLink 域的 CR 编排。
 
@@ -16,7 +16,7 @@ device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。�
 
 ## 2. 从计数到声明：DRA API 与分配流程
 
-先回答一个更基本的问题：device plugin 的整数请求缺了什么？缺的是**设备身份与属性**。整数只回答「几张」，不回答「哪几张、什么关系」；DRA 把设备属性发布成 API 对象，把约束写进请求本身。所谓 DRA，是指 K8S 以 `resource.k8s.io` API group 暴露设备池、以 CEL（Common Expression Language）表达式做设备选择与约束的结构化分配机制（[Kubernetes, k8s-dra](../references.md)，[C]）。
+device plugin 的整数请求缺的是**设备身份与属性**：整数只回答「几张」，不回答「哪几张、什么关系」；DRA 把设备属性发布成 API 对象，把约束写进请求本身。所谓 DRA，是指 K8S 以 `resource.k8s.io` API group 暴露设备池、以 CEL（Common Expression Language）表达式做设备选择与约束的结构化分配机制（[Kubernetes, k8s-dra](../references.md)，[C]）。
 
 版本事实（feature-gates 参考页权威表，2026-11-29 核实）：**DynamicResourceAllocation gate 于 v1.34 GA（Stable），v1.35 起常开（不再可关）**；GA 的 API 是 `resource.k8s.io/v1` 四 kinds。概念页 banner 写「Stable since v1.35」，说的是 gate 常开的版本，与 gate 表 GA=1.34 存在措辞差——本书表述「v1.34 GA、v1.35 起常开」，双引 gate 表与 driver docs（「DRA enabled by default in v1.34 and later」）。GA 不等于全部子特性 GA，子特性各有自己的 gate 时间线：
 
@@ -85,7 +85,7 @@ device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。�
 
 ## 3. NVIDIA DRA driver v0.5.1：成熟度与前提矩阵
 
-v0.5.1、两个 kubelet plugin（gpu-kubelet-plugin + compute-domain-kubelet-plugin）、驱动名 `gpu.nvidia.com`、一节点一 pool——这是 NVIDIA DRA driver 的当前锚（[Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)，教学参照 + 官方实现，tag 2026-11-29 核实）。repo 改名链两跳均 301：NVIDIA/k8s-dra-driver → NVIDIA/k8s-dra-driver-gpu → **kubernetes-sigs/dra-driver-nvidia-gpu**；引用一律用新 org。
+v0.5.1、两个 kubelet plugin（gpu-kubelet-plugin + compute-domain-kubelet-plugin）、驱动名 `gpu.nvidia.com`、一节点一 pool——这是 NVIDIA DRA driver 的当前版本事实（[Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)，教学参照 + 官方实现，tag 2026-11-29 核实）。repo 改过两次名：NVIDIA/k8s-dra-driver → NVIDIA/k8s-dra-driver-gpu → **kubernetes-sigs/dra-driver-nvidia-gpu**，旧地址会重定向到新 org。
 
 能力成熟度（GPU Operator docs maturity 表，明确引 driver v0.5.1，[NVIDIA, gpu-operator-docs](../references.md)，[C]）：
 
@@ -111,7 +111,7 @@ v0.5.1、两个 kubelet plugin（gpu-kubelet-plugin + compute-domain-kubelet-plu
 | NFD（Node Feature Discovery）/ GFD（GPU Feature Discovery） | NFD ≥0.18.2 | GFD ≥0.18.0，须产 `nvidia.com/gpu.clique` 标签 |
 | 硬件 | 数据中心卡 | **Grace Blackwell MNNVL**（HGX GB200 NVL72 / GB300 NVL72） |
 
-DeviceClass 三类按 `type` 属性选择：`gpu.nvidia.com`（全 GPU）/ `mig.nvidia.com`（MIG slice）/ `vfio.gpu.nvidia.com`（VFIO 直通，需 alpha PassthroughSupport）。ResourceSlice 属性面：architecture / brand / productName / uuid / cudaComputeCapability / driverVersion / addressingMode（HMM）/ `resource.kubernetes.io/pciBusID` / `pcieRoot`；MIG 设备加 parentUUID / profile（如 1g.5gb）；capacity 有 memory（如 40Gi），MIG-capable 卡加 multiprocessors/copyEngines 等计数。
+DeviceClass 三类按 `type` 属性选择：`gpu.nvidia.com`（全 GPU）/ `mig.nvidia.com`（MIG slice）/ `vfio.gpu.nvidia.com`（VFIO 直通，需 alpha PassthroughSupport）。ResourceSlice 携带的属性：architecture / brand / productName / uuid / cudaComputeCapability / driverVersion / addressingMode（HMM）/ `resource.kubernetes.io/pciBusID` / `pcieRoot`；MIG 设备加 parentUUID / profile（如 1g.5gb）；capacity 有 memory（如 40Gi），MIG-capable 卡加 multiprocessors/copyEngines 等计数。
 
 静态 MIG 与 DynamicMIG 的分界正好接上 1.2：**静态** = MIG Manager 预配置几何（1.2），DRA 只分配已存在的 slice（GA）；**DynamicMIG**（alpha）= 按 claim 现场建 MIG 几何。Ampere（A100/A30）MIG 模式切换需 GPU reset，DynamicMIG 下会连带 DRA validator / DCGM Exporter pod pending（issue #1580，Operator docs 明示）——所以「动态」不是免费午餐，reset 窗口要算进运维成本。
 
@@ -136,7 +136,7 @@ spec:
 
 ## 4. Topology Manager：NUMA 对齐的准入不变式
 
-跨 socket 的 H2D 拷贝为什么慢？gpu 7.2 §5 已给出 min 瓶颈计算（本章只引用，不重推）：H2D 路径 = host DRAM → CPU 内存控制器 → root complex → PCIe x16 → GPU，host buffer 若分配在另一 socket 的 NUMA node，路径多一跳 inter-socket link，带宽取路径各段最小值：
+跨 socket 的 H2D 拷贝慢在带宽取路径最小值。gpu 7.2 §5 已给出 min 瓶颈计算（本章只引用，不重推）：H2D 路径 = host DRAM → CPU 内存控制器 → root complex → PCIe x16 → GPU，host buffer 若分配在另一 socket 的 NUMA node，路径多一跳 inter-socket link，带宽取路径各段最小值：
 
 $$
 \mathrm{BW}_{\mathrm{H2D}} = \min\left(\mathrm{BW}_{\mathrm{PCIe}},\ \mathrm{BW}_{\mathrm{inter\text{-}socket}}\right) \qquad (1)
@@ -187,7 +187,7 @@ reservedSystemCPUs: "0-1"
 
 ## 5. DRA 拓扑属性：GPU-NIC affinity 的结构化表达
 
-Topology Manager 对齐的是「容器资源落哪个 NUMA」，但「2 张 GPU + 2 张 NIC，每对同 PCIe root」这种**设备间配对约束**怎么写进一个 claim？DRA 的标准设备属性 + 约束原语就是为此设计的（[Kubernetes, k8s-topology-manager](../references.md)，[C]，标准属性页 2026-11-29 核实）。
+Topology Manager 对齐的是「容器资源落哪个 NUMA」；「2 张 GPU + 2 张 NIC，每对同 PCIe root」这种**设备间配对约束**，则靠 DRA 的标准设备属性 + 约束原语写进一个 claim（[Kubernetes, k8s-topology-manager](../references.md)，[C]，标准属性页 2026-11-29 核实）。
 
 三个标准属性（domain `resource.kubernetes.io`）：
 
@@ -299,13 +299,13 @@ $$
 n_{\mathrm{domain}} = \left\lceil \frac{n_{\mathrm{job}}}{n_{\mathrm{GPU,domain}}} \right\rceil \qquad (3)
 $$
 
-**符号**： $n_{\mathrm{job}}$ = 作业需求 GPU 数； $n_{\mathrm{GPU,domain}}$ = 单 NVLink 域 GPU 数（HGX H100 = 8，NVL72 = 72）。全数字代入：NVL72 域是 HGX 8-GPU 域的 $72/8 = 9$ 倍；128-GPU 作业需 $\lceil 128/72 \rceil = 2$ 个域（144 槽位，利用率 $128/144 \approx 88.9\text{％}$）；144-GPU 作业恰 2 域满配。跨域流量必须下 NIC——域内 NVLink 与 NIC 线速的数量级差（H100 上 9×）见 gpu 7.2 §7，不重推；所以「作业尽量落单域」是 2.3 拓扑放置的目标函数输入，本节讲的是域本身的 CR 编排。
+**符号**： $n_{\mathrm{job}}$ = 作业需求 GPU 数； $n_{\mathrm{GPU,domain}}$ = 单 NVLink 域 GPU 数（HGX H100 = 8，NVL72 = 72）。全数字代入：NVL72 域是 HGX 8-GPU 域的 $72/8 = 9$ 倍；128-GPU 作业需 $\lceil 128/72 \rceil = 2$ 个域（144 槽位，利用率 $128/144 \approx 88.9\text{％}$）；144-GPU 作业恰 2 域满配。跨域流量只能走 NIC——域内 NVLink 与 NIC 线速的数量级差（H100 上 9×）见 gpu 7.2 §7，不重推；所以「作业尽量落单域」是 2.3 拓扑放置的目标函数输入，本节讲的是域本身的 CR 编排。
 
 ## 7. 规模、RBAC 与迁移路径
 
-DRA 的控制面开销多大？官方规模实测（cluster-administration/dra 页，[Kubernetes, k8s-dra](../references.md)，[C]）：100 节点、720 长驻 Pod（90% 饱和）+ 80 churn Pod（10% × 10 轮）、job QPS 10 下，KCM（kube-controller-manager）QPS 75 / Burst 150 可达非 DRA 同等指标——claim 控制环不是免费午餐，但官方调参设定下不劣于存量路径。监控抓 `workqueue_adds_total{name="resource_claim"}` 等队列指标。
+DRA 的控制面开销有官方规模实测（cluster-administration/dra 页，[Kubernetes, k8s-dra](../references.md)，[C]）：100 节点、720 长驻 Pod（90% 饱和）+ 80 个频繁创删的 Pod（占 10%，轮转 10 轮）、job QPS 10 下，KCM（kube-controller-manager）QPS 75 / Burst 150 可达非 DRA 同等指标——claim 控制环不是免费午餐，但官方调参设定下不劣于存量路径。监控抓 `workqueue_adds_total{name="resource_claim"}` 等队列指标。
 
-RBAC（Role-Based Access Control）分 persona（docs 为准）：DeviceClass/ResourceSlice 限 admin + driver；claim/template 给 workload operator。adminAccess 请求须 namespace 标签 `resource.kubernetes.io/admin-access: "true"`（1.34 起新标签名，DRAAdminAccess GA 1.36）。运维顺序：drain 节点时 **DRA driver 最后撤**（先撤 workload 再撤 driver，否则 NodeUnprepareResources 无人应答）；driver DaemonSet 配 gRPC liveness probe。
+RBAC（Role-Based Access Control）按角色划分（docs 为准）：DeviceClass/ResourceSlice 限 admin + driver；claim/template 给 workload operator。adminAccess 请求须 namespace 标签 `resource.kubernetes.io/admin-access: "true"`（1.34 起新标签名，DRAAdminAccess GA 1.36）。运维顺序：drain 节点时 **DRA driver 最后撤**（先撤 workload 再撤 driver，否则 NodeUnprepareResources 无人应答）；driver DaemonSet 配 gRPC liveness probe。
 
 迁移桥（存量 device plugin 生态怎么过渡）：**DRAExtendedResource**（GA 1.37）允许 DeviceClass 设 `extendedResourceName`，存量 `nvidia.com/gpu` 整数请求可由 DRA 后端满足——请求语义不变、分配后端换轨。但 NVIDIA 托管 `gpu.nvidia.com` DeviceClass **默认不设** `extendedResourceName=nvidia.com/gpu`（Operator docs 明示），所以 Operator 层面的迁移不是原地混跑，而是 **ClusterPolicy → GPUCluster 双轨互斥切换**（1.4 详展）；选型演进归 10.3。
 
@@ -335,7 +335,7 @@ RBAC（Role-Based Access Control）分 persona（docs 为准）：DeviceClass/Re
 | GPU-NIC affinity：numaNode/pciBusID/pcieRoot 标准属性 + matchAttribute/distinctAttribute；DRADerivedAttributes alpha 1.37 跨 driver 对齐 | §5 yaml + 属性清单 | §5、2.3 |
 | ComputeDomain CR（resource.nvidia.com/v1beta1）→ DaemonSet → Clique CR → channel claim → /dev/nvidia-caps-imex-channels 注入；compute-domain.nvidia.com 是 driver 名非 CR group | §6 五步链 | §6、练习 4 |
 | 默认 numNodes=0 不等齐域成员，完整性归 gang/rendezvous；numNodes 弃用、spec immutable | §6 坑注 | §6、2.1、3.2 |
-| 域规模计算 n_domain = ceil(n_job/72)：128 GPU → 2 域 88.9% 槽位利用率；跨域下 NIC（9× 数量级差，见 gpu 7.2） | 式 (3) | §6、练习 1、2.3 |
+| 域规模计算 n_domain = ceil(n_job/72)：128 GPU → 2 域 88.9% 槽位利用率；跨域走 NIC（9× 数量级差，见 gpu 7.2） | 式 (3) | §6、练习 1、2.3 |
 | 规模实测 100 节点/720+80 Pod/KCM QPS 75 Burst 150；DRAExtendedResource GA 1.37 桥接存量请求，托管 DeviceClass 默认不设桥 | §7 | §7、1.4、10.3 |
 
 ## 练习
@@ -347,7 +347,7 @@ RBAC（Role-Based Access Control）分 persona（docs 为准）：DeviceClass/Re
 
 ## 参考
 
-- [Kubernetes, k8s-dra](../references.md)：K8S DRA docs（key: k8s-dra），[C] 官方规格披露·一手权威，2026-11-29——GA 1.34/1.35 起常开 gate 表、resource.k8s.io/v1 四 kinds、CEL first-fit 字典序、无抢占、pre-scheduled 坑、限额 64/48/32、规模实测 100 节点/720+80 Pod/QPS 75 Burst 150、RBAC persona、adminAccess 标签、DRAExtendedResource 桥（§2/§7）
+- [Kubernetes, k8s-dra](../references.md)：K8S DRA docs（key: k8s-dra），[C] 官方规格披露·一手权威，2026-11-29——GA 1.34/1.35 起常开 gate 表、resource.k8s.io/v1 四 kinds、CEL first-fit 字典序、无抢占、pre-scheduled 坑、限额 64/48/32、规模实测 100 节点/720+80 Pod/QPS 75 Burst 150、RBAC 角色、adminAccess 标签、DRAExtendedResource 桥（§2/§7）
 - [Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)：kubernetes-sigs/dra-driver-nvidia-gpu repo（key: dra-driver-nvidia-gpu），教学参照 + 官方实现，v0.5.1 tag tarball 2026-11-29 完整核实——api/nvidia.com/resource/v1beta1/api.go:27 GroupName、computedomain.go spec immutable/numNodes 弃用/allocationMode、concepts/compute-domains.md 五步链、guides allocating-gpus.md exactly 形态、feature-gates.md 成熟度与互斥表、prerequisites.md 版本矩阵、helm channel DeviceClass 模板（§3/§5/§6）
 - [Kubernetes, k8s-topology-manager](../references.md)：Topology Manager / CPU Manager / DRA 标准设备属性 docs（key: k8s-topology-manager），[C] 官方规格披露·一手权威，2026-11-29——stable 1.27、policy 四档与 admission failure 不重调度、scope container/pod、CPU Manager static Guaranteed 整数独占、prefer-closest-numa-nodes GA 1.32、numaNode/pciBusID/pcieRoot、matchAttribute/distinctAttribute、DRADerivedAttributes alpha 1.37 gpu-nic-numa-alignment 官方例（§4/§5）
 - [NVIDIA, imex-guide](../references.md)：NVIDIA Multi-Node NVLink Systems / IMEX docs（key: imex-guide），[C] 官方规格披露·一手权威，2026-11-29——GB200 NVL72 = 36 Grace + 72 Blackwell、IMEX 定义、nodes_config.cfg admin 填、channel mknod 重启不持久、NVreg_CreateImexChannel0（§1/§6）
