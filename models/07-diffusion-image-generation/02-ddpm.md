@@ -50,7 +50,7 @@ $$
 
 固定后验不是偷工减料：它换来两条解析性质——任意 $t$ 的边缘闭式（§2.2）与以 $x_0$ 为条件的反向闭式（§3.2），前者让训练可并行，后者给反向均值提供了精确的回归靶。学习的全部自由度被集中到 $\mu_\theta$ 一个函数上，这是 DDPM 数学干净的根源。
 
-本章约定：数值例一律取 DDPM 原文配置——CIFAR-10（32 × 32 × 3，d = 3072）、T = 1000，schedule 以 linear 为主、cosine 为对照，正文不再另换设定。
+本章约定：数值例一律取 DDPM 原文配置——CIFAR-10（32 × 32 × 3，d = 3072）、T = 1000，schedule 以 linear 为主、cosine 为对照，全章共用此设定。
 
 ## 2. 前向过程与闭式解
 
@@ -503,7 +503,7 @@ $$
 
 验证第一式（第二式同理）： $\sqrt{\bar\alpha_t} x_t - \sqrt{1 - \bar\alpha_t}\thinspace v = \sqrt{\bar\alpha_t}(\sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\thinspace \varepsilon) - \sqrt{1 - \bar\alpha_t}(\sqrt{\bar\alpha_t}\thinspace \varepsilon - \sqrt{1 - \bar\alpha_t}\thinspace x_0) = \bar\alpha_t x_0 + (1 - \bar\alpha_t) x_0 = x_0$（ $\varepsilon$ 两项相消）。式 (28) 的系数全部落在 $[0, 1]$——对照 $x_0$-prediction 的换算式含 $1/\sqrt{\bar\alpha_t}$，在 $t \to T$ 端（ $\bar\alpha_T = 4 \times 10^{-5}$）把网络误差放大约 157 倍；v-prediction 的换算是无除法的，这是它在蒸馏场景（7.4）数值稳定的原因。
 
-同一网络误差经三种 loss 计的相对权重（设 $e = \varepsilon_\theta - \varepsilon$，换算均按式 (16)(27)(28) 一致进行）：由 $x_0$ 误差与 $\varepsilon$ 误差的关系 $\hat x_0 - x_0 = \sqrt{1 - \bar\alpha_t}/\sqrt{\bar\alpha_t}\thinspace e$ 得 $`\Vert x_0\text{-loss}\Vert = \Vert e\Vert^2 / \mathrm{SNR}_t`$；由式 (27) 与式 (16) 联立得 $\hat v - v = e/\sqrt{\bar\alpha_t}$，即 $\Vert v\text{-loss}\Vert = \Vert e\Vert^2 / \bar\alpha_t$。利用 $`1/\bar\alpha_t = 1 + (1 - \bar\alpha_t)/\bar\alpha_t = 1 + 1/\mathrm{SNR}_t`$，得到一个精确的加法结构：
+同一网络误差经三种 loss 计的相对权重（设 $e = \varepsilon_\theta - \varepsilon$，换算均按式 (16)(27)(28) 一致进行）：由 $x_0$ 误差与 $\varepsilon$ 误差的关系 $\hat x_0 - x_0 = -\sqrt{1 - \bar\alpha_t}/\sqrt{\bar\alpha_t}\thinspace e$ 得 $`\Vert x_0\text{-loss}\Vert = \Vert e\Vert^2 / \mathrm{SNR}_t`$；由式 (27) 与式 (16) 联立得 $\hat v - v = e/\sqrt{\bar\alpha_t}$，即 $\Vert v\text{-loss}\Vert = \Vert e\Vert^2 / \bar\alpha_t$。利用 $`1/\bar\alpha_t = 1 + (1 - \bar\alpha_t)/\bar\alpha_t = 1 + 1/\mathrm{SNR}_t`$，得到一个精确的加法结构：
 
 $$
 \Vert v\text{-loss}\Vert = \Vert e\Vert^2 + \frac{\Vert e\Vert^2}{\mathrm{SNR}_t} = \Vert\varepsilon\text{-loss}\Vert + \Vert x_0\text{-loss}\Vert
@@ -513,7 +513,7 @@ $$
 
 | 直接回归目标 | 同一误差 $e$ 的 loss（相对 $\lVert e \rVert^2$） | 两端行为 |
 | --- | --- | --- |
-| $x_0$ | $`\lVert e \rVert^2 / \mathrm{SNR}_t`$ | $t \to 0$ 端趋于 0（低压）； $t \to T$ 端放大 $1/\mathrm{SNR}$ 倍 |
+| $x_0$ | $`\lVert e \rVert^2 / \mathrm{SNR}_t`$ | $t \to 0$ 端趋于 0（权重小）； $t \to T$ 端放大 $1/\mathrm{SNR}$ 倍 |
 | $\varepsilon$（ $L_{simple}$） | $\lVert e \rVert^2$ | 两端均匀 |
 | $v$ | $`\lVert e \rVert^2 / \bar\alpha_t = \lVert e \rVert^2 (1 + 1/\mathrm{SNR}_t)`$ | $t \to 0$ 端 $\approx \varepsilon$-loss； $t \to T$ 端 $\approx x_0$-loss——各取两者在该端较平的一侧 |
 

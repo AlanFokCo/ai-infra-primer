@@ -104,7 +104,7 @@ $$
 
 **(3) 架构原样复用。** 2.8 §1 的标准配方整块搬来：Pre-LN RMSNorm + RoPE + SwiGLU 的 decoder-only block，无卷积、无 2D 位置编码、无视觉专属组件。规模档 111M → 3.1B。
 
-**(4) 基建零改动。** KV cache（2.4）、温度/top-k/top-p 采样、CFG（条件与无条件两次前向，与 7.4 §4.2 同款构造，只是 score 换成 logits 差）、serving 栈——论文报告接入 vLLM 后吞吐数倍提升（按论文）。P2 积累的全部推理工程直接变成图像生成的工程。
+**(4) 基建零改动。** KV cache（2.4）、温度/top-k/top-p 采样、CFG（条件与无条件两次前向，与 7.4 §4.2 同款构造，只是 score 换成 logits 差）、serving 栈——论文报告接入 vLLM 后吞吐数倍提升（按论文）。2.4/2.8 等章积累的全部推理工程直接变成图像生成的工程。
 
 **代价。** raster 顺序的 $N$ 步严格串行： $256^2$ 是 256 步、 $512^2$ 是 1024 步。KV cache 省的是重复计算，省不掉依赖链；同质量 diffusion 采样在 20–50 步量级且每步是全图并行前向（7.4 §1 的 NFE 成本）。AR 的串行步数与单 token 信息量是绑定的——这正是下面两节（VAR 换顺序、Infinity 换词表）与 mask-predict 族（换解码范式）各自的动机。
 
@@ -158,7 +158,7 @@ $$
 n_t = \left\lceil \gamma\negthinspace\left( \tfrac{t}{T} \right) \cdot N \right\rceil, \qquad \gamma(t) = \cos\negthinspace\left( \frac{\pi t}{2} \right) \qquad (8)
 $$
 
-**符号**： $n_t$：第 $t$ 轮后仍被 mask 的位点数； $N$：总位点数； $\gamma$ 从 $\gamma(0) = 1$ 单调降到 $\gamma(1) = 0$。 $\cos$ 形的读法：前期 $\gamma$ 降得快，每轮有大批位点被确定（此时上下文少，只有高置信位点才敢定下来）；后期降速放缓、小步精修（低置信位点留到上下文充分时再定）。机制上与 AR 的顺序承诺相反：AR 早步的错误没有撤回通道，mask-predict 每轮都保留「收回重出」的权利。
+**符号**： $n_t$：第 $t$ 轮后仍被 mask 的位点数； $N$：总位点数； $\gamma$ 从 $\gamma(0) = 1$ 单调降到 $\gamma(1) = 0$。 $\cos$ 形的读法：前期 $\gamma$ 降得慢，每轮只定下一小批最高置信位点（此时上下文少，只敢定最有把握的）；后期降速加快、大批兑现（低置信位点留到上下文充分时再定）。机制上与 AR 的顺序承诺相反：AR 早步的错误没有撤回通道，mask-predict 每轮都保留「收回重出」的权利。
 
 ```
 轮次   t=0        t=1         t=2                  t=T
@@ -178,7 +178,7 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 
 **(a) 接口。** 单 softmax 覆盖文本 + 32768 个视觉 code + 控制符；7.6 §3 的 cross-attention、7.6 §7.1 的双流 MMDiT 这类「跨模态接口」整体消失——模态对齐不再由架构显式搭桥，而由共享序列里的 next-token 监督自发学成。系统复杂度从「多组件组合」塌缩回「一个 transformer」。
 
-**(b) 序列。** 一张 $512^2$ 图 4096 token，而一段 prompt 通常只有几十 token——两者差两个数量级，视觉统治了序列长度、KV cache 与解码延迟；视频更甚。含义直接：P2 的全部长上下文与推理优化（KV cache 2.4、稀疏/线性注意力 P4、投机采样）从「文本基建」变成「生成质量与成本的第一变量」，这也是 AR 视觉路线对 infra 侧的真实拉力。
+**(b) 序列。** 一张 $512^2$ 图 4096 token，而一段 prompt 通常只有几十 token——两者差两个数量级，视觉统治了序列长度、KV cache 与解码延迟；视频更甚。含义直接：transformer 各章积累的全部长上下文与推理优化（KV cache 2.4、稀疏/线性注意力 4.2/4.3、投机采样）从「文本基建」变成「生成质量与成本的第一变量」，这也是 AR 视觉路线对 infra 侧的真实拉力。
 
 **(c) tokenizer。** 6.3 §6 的判断在此完全落地：离散 tokenizer 的重建保真是全系统的质量上限——LLM 侧的任何改进都穿不过 tokenizer 的有损瓶颈；Emu3 把视频也压进同一 tokenizer，tokenizer 的每一项重建损失摊给三个模态，tokenizer 训练的优先级被推到系统最高位。对照扩散侧：LDM 的两阶段分工（7.6 §1）里 VAE 同样是上限，但连续 latent 的瓶颈软得多（f8 16ch 的保真对多数任务已足够）——离散统一付出的信息瓶颈代价，是 Emu3 路线必须持续偿还的债。
 
@@ -186,7 +186,7 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 
 ## 9. 对照总表：diffusion vs AR vs mask-predict
 
-三条路线摆在一起，各自的结构性长短处是什么？三族路线的结构性差异收进一张表（似然与步数列的推导出处见 7.1–7.5；质量列一律按论文原表、2026-11-12 锁定，跨基准数字不可互比）：
+三条路线摆在一起，各自的结构性长短处是什么？三族路线的结构性差异收进一张表（似然与步数列的推导出处见 7.1–7.5；质量列一律按论文原表、2026-11-12 核实，跨基准数字不可互比）：
 
 | 维度 | Diffusion / FM（SD3、SDXL、Imagen） | AR raster（LlamaGen） | AR next-scale（VAR、Infinity） | mask-predict（MaskGIT、MUSE） |
 | --- | --- | --- | --- | --- |
@@ -197,7 +197,7 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 | 与 LLM 组合性 | 外挂 text encoder + cross-attn / MMDiT 接口（7.6 §3/§7）；权重不共享 | 2.8 block 原样复用；serving/KV/投机采样零改动 | 同左（LLM 基建复用） | 双向 transformer：decoder-only LLM 的 KV cache/投机采样不直接适用 |
 | 质量现状证据（按论文原表） | SD3 8B 人类偏好超 SDXL 系；Imagen 立 DrawBench [B] | ImageNet $256^2$ FID 2.18 @ 3.1B（CFG） | ImageNet $256^2$ FID 1.73 @ 2B（VAR-re 变体；裸 d30 = 1.92） | MaskGIT FID 6.18；MUSE $512^2$ 1.3s / $256^2$ 0.5s（TPUv4），同表 Imagen $256^2$ 9.1s、SD v1.4 $512^2$ 3.7s（A100）[B] |
 
-**选型读法。** (a) 要精确似然与 LLM 基建复用 → AR 两型；(b) 要成熟控制生态与少步采样 → diffusion/FM（步数短板由 7.4 §5 的蒸馏族补）；(c) 要并行解码与编辑原生 → mask-predict。质量列说明一个未固化的格局：单看 ImageNet FID，AR 两型已压过同基准扩散（2.18 / 1.73 对 2.27）；开放 T2I 的人类偏好战场（DrawBench/GenEval 类基准）扩散仍占多数席位，但 Infinity 与 Emu3 的按论文已把高分辨率 T2I 拉进 AR 射程。分野的变量在 tokenizer 与顺序设计，不在「扩散 vs AR」的口号上。
+**选型读法。** (a) 要精确似然与 LLM 基建复用 → AR 两型；(b) 要成熟控制生态与少步采样 → diffusion/FM（步数短板由 7.4 §5 的蒸馏族补）；(c) 要并行解码与编辑原生 → mask-predict。质量列说明一个未固化的格局：单看 ImageNet FID，AR 两型已压过同基准扩散（2.18 / 1.73 对 2.27）；开放 T2I 的人类偏好战场（DrawBench/GenEval 类基准）扩散仍占多数席位，但按论文主张，Infinity 与 Emu3 已把高分辨率 T2I 拉进 AR 射程。分野的变量在 tokenizer 与顺序设计，不在「扩散 vs AR」的口号上。
 
 ## 总结
 
@@ -208,7 +208,7 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 | SDXL base+refiner | base U-Net 2.6B（按论文） | 按 $t$ 轴的专家分工（同构 4.5 MoE 沿 token 轴）；refiner 只吃低噪声段 |
 | Imagen 级联 | 式 (3) | $64 \to 256 \to 1024$ 像素空间三因子分解；noise conditioning augmentation 做误差隔离；T5-only（7.6 §4 消融） |
 | dynamic thresholding | 式 (4) | 分位数 $s$ 自适应压回 $[-1,1]$；像素空间大 $w$ 的前提（推导在 7.4 §4.4） |
-| LlamaGen | 式 (5)；FID 2.18 @ 3.1B（按论文） | VQ f16、 $K = 16384$、256 token；2.8 配方原样复用；精确似然 + P2 基建零改动 |
+| LlamaGen | 式 (5)；FID 2.18 @ 3.1B（按论文） | VQ f16、 $K = 16384$、256 token；2.8 配方原样复用；精确似然 + LLM 基建零改动 |
 | VAR next-scale | 式 (6)；FID 1.73 @ 2B（-re 变体；裸 d30 = 1.92，按论文） | $K = 10$ 尺度、680 token、串行 10 步；coarse-to-fine 同构扩散频谱方向；scaling 幂律 |
 | Infinity bitwise | 式 (7) | 词表 $2^d$、分类头 $O(d \cdot d_{model})$；bit 翻转自纠错治 exposure bias |
 | MaskGIT | 式 (8)；FID 6.18（按论文） | $\gamma(t) = \cos(\pi t / 2)$、confidence remasking；8 轮对 256 步（甜点 8–12 轮，按论文） |

@@ -158,7 +158,7 @@ function ddpmChain() {
 
   // 不对称：训练并行 vs 采样串行
   body.push(zone({ x: 36, y: 264, w: 316, h: 62 }));
-  body.push(cap(52, 288, '训练：x_0 与 t 一步合成 x_t（式 5）', { size: 11 }));
+  body.push(cap(52, 288, '训练：x_0 与 t 一步合成 x_t（式 6）', { size: 11 }));
   body.push(cap(52, 307, '任意 t 并行采出 —— 类似 1.1 teacher forcing', { size: 10.5 }));
   body.push(zone({ x: 368, y: 264, w: 316, h: 62 }));
   body.push(cap(384, 288, '采样：x_T 起 ancestral T 步串行（式 10）', { size: 11 }));
@@ -403,7 +403,7 @@ function nfeQuality() {
   // 曲线族（示意形状，非实测描点；右端同网络质量收敛）
   const curves = [
     { d: 'M 291 190 C 360 148, 400 116, 430 102 C 520 82, 600 74, 690 70', cls: 'dia-edge strong', stroke: '#a9a498' },
-    { d: 'M 211 186 C 260 160, 280 150, 291 144 C 340 122, 400 104, 690 66', cls: 'dia-edge dash', stroke: '#a9a498' },
+    { d: 'M 211 186 C 260 160, 280 150, 291 144 C 340 122, 400 104, 690 66', cls: 'dia-edge dash', stroke: '#8b867a' },
     { d: 'M 211 156 C 260 134, 280 128, 291 122 C 360 100, 480 84, 690 62', cls: 'dia-edge', stroke: '#8b867a' },
     { d: 'M 211 138 C 270 118, 291 112, 330 102 C 430 86, 560 72, 690 58', cls: 'dia-edge strong', stroke: null },
     { d: 'M 211 114 C 270 100, 291 96, 330 90 C 430 78, 560 66, 690 54', cls: 'dia-edge strong', stroke: null },
@@ -427,13 +427,19 @@ function nfeQuality() {
   // 图例（左下空区，线样 + 文字）
   const legend = [
     ['DDPM ancestral（随机）', '#a9a498', false],
-    ['DDIM η=1（虚）/ η=0', '#8b867a', true],
+    ['DDIM η=1（虚）/ η=0（实）', '#8b867a', true],
     ['DPM-Solver K=1 / 2 / 3', null, false],
     ['蒸馏学生（§5）：1–4 步', 'var(--seal)', false],
   ];
   legend.forEach(([s, c, dash], i) => {
     const y = 158 + i * 18;
-    body.push(`<line x1="100" y1="${y - 3}" x2="124" y2="${y - 3}" stroke="${c ?? 'rgb(24 27 32 / 0.45)'}" stroke-width="1.6"${dash ? ' stroke-dasharray="4 3"' : ''}/>`);
+    if (i === 1) {
+      // DDIM 两条曲线同色，以虚/实区分：图例并排画两段线样，避免色/线型交叉错配
+      body.push(`<line x1="100" y1="${y - 3}" x2="111" y2="${y - 3}" stroke="${c}" stroke-width="1.6" stroke-dasharray="4 3"/>`);
+      body.push(`<line x1="114" y1="${y - 3}" x2="125" y2="${y - 3}" stroke="${c}" stroke-width="1.6"/>`);
+    } else {
+      body.push(`<line x1="100" y1="${y - 3}" x2="124" y2="${y - 3}" stroke="${c ?? 'rgb(24 27 32 / 0.45)'}" stroke-width="1.6"${dash ? ' stroke-dasharray="4 3"' : ''}/>`);
+    }
     body.push(cap(130, y, s, { mono: true, size: 9.5 }));
   });
   body.push(cap(100, 140, '同一网络：阶数平移整条曲线', { size: 9.5 }));
@@ -855,8 +861,8 @@ function maskgitRounds() {
   const GW = COLS * CELL + (COLS - 1) * GAP; // 143
   const grids = [
     { x: 36, t: 't = 0', n: 'n = N', committed: [] },
-    { x: 208, t: 't = 1', n: 'n = ⌈γN⌉', committed: [1, 4, 8, 11] },
-    { x: 380, t: 't = 2', n: 'n = ⌈γN⌉', committed: [0, 1, 3, 4, 6, 8, 9, 11, 13] },
+    { x: 208, t: 't = 1', n: 'n = ⌈γN⌉', committed: [4] },
+    { x: 380, t: 't = 2', n: 'n = ⌈γN⌉', committed: [4, 9] },
     { x: 552, t: 't = T', n: 'n = 0', committed: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] },
   ];
   grids.forEach((g, gi) => {
@@ -894,7 +900,8 @@ function maskgitRounds() {
   body.push(cap(216, 171, '已兑现（本轮按置信度保留）', { size: 10 }));
 
   body.push(cap(36, 200, '每轮三步：(a) 被 mask 位点并行预测分布并采样 → (b) 算置信度（可加温度噪声调多样性）→ (c) 置信度最低的一批重新 mask', { size: 10.5 }));
-  body.push(cap(36, 220, '留下的 mask 数由 schedule 定：n_t = ⌈γ(t/T)·N⌉，γ = cos —— 前期 γ 降得快、大批兑现；后期放缓、小步精修（式 8）', { size: 10.5 }));
+  body.push(cap(36, 220, '留下的 mask 数由 schedule 定：n_t = ⌈γ(t/T)·N⌉，γ = cos —— 前期降得慢、每轮只定一小批；后期加快、大批兑现（式 8）', { size: 10.5 }));
+  body.push(cap(700, 171, '14 格示意 N = 256，格数非按 cos 逐点描', { size: 9, anchor: 'end' }));
   body.push(cap(36, 238, 'MaskGIT：8 轮一张 256² 图（甜点 8–12 轮，ImageNet FID 6.18）vs raster AR 256 步严格串行 —— 每轮保留「收回重出」的权利', { size: 10.5 }));
 
   return scene(720, 254, body, { label: 'MaskGIT 迭代并行解码：全 mask 出发，每轮并行预测并按置信度重掩码' }).svg();
@@ -1181,6 +1188,10 @@ function scaleShift() {
   body.push(`<line class="dia-edge" x1="90" y1="210" x2="670" y2="210"/>`);
   body.push(tri(674, 210, 1, 0, 7));
   body.push(cap(670, 228, 'log-SNR →', { size: 10, anchor: 'end' }));
+  // t 纵轴：上 = 噪声端（t=1）、下 = 数据端（t=0），与 log-SNR 横轴配对读
+  body.push(`<line class="dia-edge" x1="90" y1="210" x2="90" y2="70"/>`);
+  body.push(tri(90, 66, 0, -1, 7));
+  body.push(cap(82, 76, 't ↑', { size: 10, anchor: 'end' }));
   // nominal 曲线
   const nom = 'M 110 90 C 250 100, 400 150, 640 196';
   body.push(`<path class="dia-edge strong" d="${nom}" style="stroke:var(--seal)"/>`);

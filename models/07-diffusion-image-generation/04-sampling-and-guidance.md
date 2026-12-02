@@ -20,7 +20,7 @@ return x_0
 
 **符号**：NFE（network function evaluations）：采样全程的网络前向次数——本章统一计量单位（全书约定）； $\sigma_t$：7.2 §5.2 的两个固定选择之一。
 
-1000 次串行前向就是原生 DDPM 的全部生成成本，而且它是串行的——不能并行、不能摊销。本章的全部内容是把这 1000 压到 100、10、4、1 的四条技术路线，外加一条不降成本反而翻倍（每步 2 次 NFE）却决定工业质量的轴线：
+1000 次串行前向就是原生 DDPM 的全部生成成本，而且它是串行的——不能并行、不能摊销。本章把砍成本的三条技术路线（换离散化、换求解器、换模型）与一条不砍成本反而翻倍（每步 2 次 NFE）、却决定工业质量的引导轴线放在一起讲，下表四条并排：
 
 | 路线 | 动什么 | 不动什么 | 代表 | 节 |
 | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ $$
 x_{t-1} = \sqrt{\bar\alpha_{t-1}}\hspace{5mu} \hat x_0 + \sqrt{1 - \bar\alpha_{t-1}}\hspace{5mu} \varepsilon_\theta(x_t, t) \qquad (5)
 $$
 
-**符号**： $\hat x_0 = \hat x_0(x_t, t)$：当前步的去噪估计。读法：「先 extrapolate 到数据端，再按 $t-1$ 的噪声预算重新加回预测噪声」——每一步都过一遍 $x_0$ 空间这个中转站。
+**符号**： $\hat x_0 = \hat x_0(x_t, t)$：当前步的去噪估计。读法：「先预测到数据端，再按 $t-1$ 的噪声预算重新加回预测噪声」——每一步都过一遍 $x_0$ 空间这个中转站。
 
 式 (5) 的结构值得拆一眼：右端两项是「信号方向」与「噪声方向」在以 $\hat x_0$ 为新原点的坐标系里的重新配比，配比只由 $\bar\alpha_{t-1}$ 决定。轨迹完全确定——同一个 $x_T$ 永远生成同一张图。这带来两个工程性质：(i) **可逆与插值**：噪声种子 ↔ 图像是近似双射，可以做 latent 插值与图像反演（把真实图像正向推回噪声端）；(ii) **误差全是截断**：没有随机项帮忙平均掉模型误差，步数与误差的关系是纯数值分析的问题，§3 的求解器军备竞赛由此而来。
 
@@ -237,7 +237,7 @@ $$
 
 用 $\tilde\varepsilon$ 替换 ancestral 或 DDIM 更新里的 $\varepsilon_\theta$ 即得引导采样。这条路线是 Dhariwal & Nichol 的 ADM/ADM-G 的技术核心（[Dhariwal & Nichol, 2021](../references.md)，arXiv:2105.05233，[A]；注意该文标题是 *Diffusion Models Beat GANs on Image Synthesis*，classifier guidance 是其实现这一目标的技术贡献——标题与贡献勿张冠李戴）：论文在类别条件 ImageNet 上以足够大的 $w$ 把类别条件生成质量推过同期 GAN。 $w > 1$ 才有效这件事本身是一条信息：真实的 $p(x \mid y)$（ $w = 1$）不够好，采样器需要的是**比真后验更尖**的分布。§4.3 给它的分布语义。
 
-成本与隐患记三笔：
+成本与隐患有三：
 
 - 要多训一个吃噪声图的分类器，且它的梯度每步进采样环——pipeline 多一个模型。
 - 分类器梯度不保证指向数据流形：它学的是「什么特征让 $y$ 好分」，不是「什么图自然」。大 $w$ 下样本会被推向分类器决策边界的偏好方向，一种温和的 adversarial 效应。
@@ -345,7 +345,7 @@ $$
 \tilde x_0 = \frac{x''_{t-2}\thinspace \sqrt{1-\bar\alpha_t} - \sqrt{1-\bar\alpha_{t-2}}\hspace{5mu} x_t}{\sqrt{\bar\alpha_{t-2}}\thinspace \sqrt{1-\bar\alpha_t} - \sqrt{\bar\alpha_t}\thinspace \sqrt{1-\bar\alpha_{t-2}}} \qquad (24)
 $$
 
-**符号**：推导：把 DDIM 一步式 $x_s = \sqrt{\bar\alpha_s} \hat x_0 + \sqrt{1-\bar\alpha_s}\thinspace (x_t - \sqrt{\bar\alpha_t} \hat x_0)/\sqrt{1-\bar\alpha_t}$ 对 $\hat x_0$ 解出即得；分母为正（ $s < t$ 时 $\bar\alpha_s > \bar\alpha_t$）。论文实现用 v-prediction 参数化（式 (25) 的等价换算，7.2 §5.1）——原因正是 7.2 §5.1 的计算： $\hat x_0$ 换算含 $1/\sqrt{\bar\alpha_t}$ 除法，蒸馏要跨全部 $t$ 回归目标，v 的无除法换算数值更稳。
+**符号**：推导：把 DDIM 一步式 $x_s = \sqrt{\bar\alpha_s} \hat x_0 + \sqrt{1-\bar\alpha_s}\thinspace (x_t - \sqrt{\bar\alpha_t} \hat x_0)/\sqrt{1-\bar\alpha_t}$ 对 $\hat x_0$ 解出即得；分母为正（ $s < t$ 时 $\bar\alpha_s > \bar\alpha_t$）。论文实现用 v-prediction 参数化（7.2 式 (27)、式 (28) 的等价换算，见 7.2 §5.1）——原因正是 7.2 §5.1 的计算： $\hat x_0$ 换算含 $1/\sqrt{\bar\alpha_t}$ 除法，蒸馏要跨全部 $t$ 回归目标，v 的无除法换算数值更稳。
 
 损失即学生对 $\tilde x_0$ 的回归（等价地对 $\tilde v$ 回归）。一轮训练完成 $T \to T/2$；然后把学生拷贝为新教师，重复减半：
 
@@ -489,7 +489,7 @@ $$
 
 3.（计算 · [30]）二阶矩的闭式。(a) 计算 $\int_{\lambda_t}^{\lambda_s} e^{-\lambda} (\lambda - \lambda_t)\thinspace d\lambda$ 的闭式（分部积分）；(b) 代入式 (13) 写出 $K = 2$ 的完整更新式，全部系数用 $\bar\alpha_t, \bar\alpha_s$ 表达；(c) 设格点在 $\lambda$ 坐标均匀、 $\Delta\lambda = \lambda_s - \lambda_t$，验证 $K = 2$ 的局部截断误差为 $O(\Delta\lambda^3)$。校验：(a) 的闭式在步长趋于零时归零；(b) 取 K = 1 时退化为正文的 DDIM 更新。
 
-4.（代码 · [40]）教学用，非优化实现：复用 7.2 练习 4 的二维 swiss-roll 迷你 DDPM。(a) 实现 DDIM 更新式 (5) 与 $\eta$ 滑杆（式 (1) 的生成版）；(b) 在 NFE ∈ {1000, 100, 20} 三档下对比 ancestral、DDIM $\eta = 1$、DDIM $\eta = 0$、DDIM 跳步（式 (6)，50 格点）的样本-数据协方差匹配误差，验证「低 NFE 下确定性占优」的曲线形状（§3.2）；(c) 加二分类条件（左月/右月），实现 CFG 式 (18)，扫 $w \in \lbrace1, 3, 7, 15\rbrace$，画出类内样本方差随 $w$ 的曲线——对应式 (20) 的范数膨胀与多样性塌缩。先写出 (b) 中四条曲线的排序预测，再跑实验对照。校验：(b) 的误差排序在低 NFE 档满足「确定性方法优于随机方法」；(c) 的类内方差曲线随 w 单调下降。
+4.（代码 · [40]）教学用，非优化实现：复用 7.2 练习 4 的二维 swiss-roll 迷你 DDPM。(a) 实现 DDIM 更新式 (5) 与 $\eta$ 滑杆（式 (1) 的生成版）；(b) 在 NFE ∈ {1000, 100, 20} 三档下对比 ancestral、DDIM $\eta = 1$、DDIM $\eta = 0$、DDIM 跳步（式 (6)，格点数随 NFE 档取）的样本-数据协方差匹配误差，验证「低 NFE 下确定性占优」的曲线形状（§3.2）；(c) 加二分类条件（内臂/外臂），实现 CFG 式 (18)，扫 $w \in \lbrace1, 3, 7, 15\rbrace$，画出类内样本方差随 $w$ 的曲线——对应式 (20) 的范数膨胀与多样性塌缩。先写出 (b) 中四条曲线的排序预测，再跑实验对照。校验：(b) 的误差排序在低 NFE 档满足「确定性方法优于随机方法」；(c) 的类内方差曲线随 w 单调下降。
 
 ## 参考
 
