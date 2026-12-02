@@ -286,28 +286,49 @@ function attentionTopology() {
   return p.join('');
 }
 
+/* ============ Part10 升级专用：渐变 defs + 软阴影（与 part10.mjs 同一 ramp） ============ */
+const P10_GRADS = {
+  data: ['#f7edde', '#f0e1c8', '#cbb98d'],
+  proj: ['#ecf0f6', '#dfe6ef', '#aebcd2'],
+  attn: ['#f8ebe6', '#f1d8cf', '#cf9d92'],
+  cache: ['#f5efe2', '#ece0c8', '#cbb98d'],
+  op: ['#f0f0f4', '#e4e4ec', '#b6b6c4'],
+  panel: ['#fbf7ef', '#f4ecdd', '#cbb98d'],
+};
+function p10Defs(uid) {
+  const g = Object.entries(P10_GRADS).map(([k, [a, b]]) => `<linearGradient id='${uid}-${k}' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='${a}'/><stop offset='1' stop-color='${b}'/></linearGradient>`).join('');
+  return `<defs>${g}<filter id='${uid}-sh' x='-20%' y='-20%' width='140%' height='140%'><feDropShadow dx='0' dy='1.5' stdDeviation='2.2' flood-color='#181b20' flood-opacity='0.10'/></filter></defs>`;
+}
+const p10Card = (uid, role, x, y, w, h, rx = 8) =>
+  `<g filter='url(#${uid}-sh)'><rect x='${x}' y='${y}' width='${w}' height='${h}' rx='${rx}' fill='url(#${uid}-${role})' stroke='${P10_GRADS[role][2]}' stroke-width='1.1'/></g>`;
+
 /* ============ 10.1 §2 — STFT → mel 时频面转换 ============ */
 function stftToMel() {
-  const p = [open(300, 'STFT 到 log-mel：波形 → 逐帧幅度谱 → mel 滤波器组加权')];
+  const UID = 'm10a';
+  const p = [open(300, 'STFT 到 log-mel：波形 → 逐帧幅度谱 → mel 滤波器组加权'), p10Defs(UID)];
   p.push(`<text ${CJK_S} x='24' y='26' fill='var(--ink-soft)'>16 kHz · 25 ms 窗 · 10 ms hop → 100 fps；窗长一个旋钮管两个分辨率：Δt·Δf ≈ 1</text>`);
+  // 三段面板
+  p.push(p10Card(UID, 'panel', 24, 44, 208, 196));
+  p.push(p10Card(UID, 'panel', 252, 44, 190, 196));
+  p.push(p10Card(UID, 'panel', 462, 44, 234, 196));
   // 波形
-  let d = 'M 24 130';
-  for (let x = 24; x <= 216; x += 3) {
-    const t = (x - 24) / 192;
+  let d = 'M 36 130';
+  for (let x = 36; x <= 216; x += 3) {
+    const t = (x - 36) / 180;
     const env = Math.exp(-Math.pow((t - 0.45) * 2.4, 2)) * 0.9 + 0.15;
     const y = 130 - 34 * env * Math.sin(t * 34) * Math.cos(t * 9);
     d += ` L ${x} ${y.toFixed(1)}`;
   }
   p.push(`<path d='${d}' fill='none' stroke='var(--ink)' stroke-width='1.3'/>`);
-  p.push(`<line x1='24' y1='130' x2='216' y2='130' stroke='var(--rule)' stroke-width='0.8'/>`);
+  p.push(`<line x1='36' y1='130' x2='216' y2='130' stroke='var(--rule)' stroke-width='0.8'/>`);
   // 三个重叠窗
-  [40, 72, 104].forEach((x, i) => {
+  [44, 76, 108].forEach((x, i) => {
     p.push(`<rect x='${x}' y='72' width='80' height='116' rx='3' fill='none' stroke='var(--ink-faint)' stroke-width='1' stroke-dasharray='3 4'/>`);
-    p.push(`<circle class='sig-step' style='--i:${i}' cx='${x + 6}' cy='66' r='3' fill='var(--seal)'/>`);
+    p.push(`<circle class='sig-step' style='--i:${i * 0.4}' cx='${x + 6}' cy='66' r='3' fill='var(--seal)'/>`);
     p.push(`<text ${MONO_S} x='${x + 14}' y='66' fill='var(--ink-faint)'>w${i}</text>`);
   });
-  p.push(`<text ${MONO_S} x='24' y='208' fill='var(--ink-soft)'>窗 25 ms = 400 样本（重叠）</text>`);
-  p.push(`<text ${MONO_S} x='24' y='224' fill='var(--ink-faint)'>hop 10 ms = 160 → fps = 16000/160 = 100</text>`);
+  p.push(`<text ${MONO_S} x='36' y='208' fill='var(--ink-soft)'>窗 25 ms = 400 样本（重叠）</text>`);
+  p.push(`<text ${MONO_S} x='36' y='224' fill='var(--ink-faint)'>hop 10 ms = 160 → 100 fps</text>`);
   // STFT 帧列（4 帧 × 10 频点，幅度=墨色浓度）
   const mags = [
     [0.9, 0.7, 0.85, 0.4, 0.55, 0.3, 0.2, 0.35, 0.15, 0.1],
@@ -316,39 +337,45 @@ function stftToMel() {
     [0.8, 0.6, 0.75, 0.5, 0.4, 0.3, 0.5, 0.25, 0.3, 0.2],
   ];
   mags.forEach((col, ci) => {
-    const x = 276 + ci * 40;
+    const x = 268 + ci * 40;
     col.forEach((m, bi) => {
-      const y = 141 - bi * 10;
+      const y = 157 - bi * 10;
       p.push(`<rect class='sig-cell' style='--i:${(ci * 0.3 + bi * 0.03).toFixed(2)}' x='${x}' y='${y}' width='26' height='9' rx='1' fill='var(--ink)' fill-opacity='${m}'/>`);
     });
   });
-  p.push(`<text ${MONO_S} x='276' y='166' fill='var(--ink-faint)'>帧 m →（逐帧 DFT）</text>`);
-  p.push(`<text ${MONO_S} x='276' y='182' fill='var(--ink-faint)'>纵轴 k：|X[m,k]|，N/2+1 线性频点</text>`);
-  p.push(flow('M 216 130 C 240 130, 252 100, 276 100', 2.2, 0.2));
-  // mel 三角滤波器组
-  p.push(`<line x1='480' y1='150' x2='700' y2='150' stroke='var(--ink-soft)' stroke-width='1'/>`);
+  p.push(`<text ${MONO_S} x='268' y='182' fill='var(--ink-faint)'>帧 m →（逐帧 DFT，只取幅度）</text>`);
+  p.push(`<text ${MONO_S} x='268' y='198' fill='var(--ink-faint)'>纵轴 k：|X[m,k]| 线性频点</text>`);
+  p.push(`<text ${CJK_S} x='268' y='238' fill='var(--ink-faint)'>相位被丢掉：这条路走不回波形</text>`);
+  p.push(flowE('M 216 130 C 236 130, 248 116, 268 116', 2.2, 0.2));
+  // mel 三角滤波器组（mel 轴等距 → Hz 轴低频密、高频疏）
+  p.push(`<line x1='478' y1='150' x2='692' y2='150' stroke='var(--ink-soft)' stroke-width='1'/>`);
   const tris = [
-    [496, 13], [524, 15], [556, 18], [592, 22], [632, 27], [676, 33],
+    [494, 12], [520, 14], [550, 17], [584, 20], [622, 24], [662, 28],
   ];
   tris.forEach(([cx, hw], i) => {
-    p.push(`<path class='sig-diag' style='--i:${i}' d='M ${cx - hw} 150 L ${cx} 86 L ${cx + hw} 150 Z' fill='var(--seal-wash)' fill-opacity='0.55' stroke='var(--seal)' stroke-width='1'/>`);
+    p.push(`<path class='sig-diag' style='--i:${i * 0.4}' d='M ${cx - hw} 150 L ${cx} 92 L ${cx + hw} 150 Z' fill='var(--seal-wash)' fill-opacity='0.55' stroke='var(--seal)' stroke-width='1'/>`);
   });
-  p.push(`<text ${MONO_S} x='470' y='70' fill='var(--ink-soft)'>mel 滤波器组 M：mel 轴等距、Hz 轴低密高疏</text>`);
-  p.push(`<text ${MONO_S} x='480' y='164' fill='var(--ink-faint)'>f / Hz →</text>`);
-  p.push(flow('M 436 100 C 452 100, 462 118, 484 118', 2.2, 0.9));
+  p.push(`<text ${MONO_S} x='474' y='66' fill='var(--ink-soft)'>mel 滤波器组 M：mel 轴等距</text>`);
+  p.push(`<text ${MONO_S} x='474' y='80' fill='var(--ink-faint)'>Hz 轴低频密、高频疏（按听感重排）</text>`);
+  p.push(`<text ${MONO_S} x='478' y='164' fill='var(--ink-faint)'>f / Hz →</text>`);
+  p.push(flowE('M 428 116 C 444 116, 456 124, 478 124', 2.2, 0.9));
   // 输出
-  p.push(`<rect x='480' y='180' width='222' height='30' rx='3' ${FILL.data} stroke-width='1.1'/>`);
-  p.push(`<text ${MONO_S} x='490' y='199' fill='var(--ink)'>S_mel[m,:] = log(M·|X[m,:]|²)</text>`);
-  p.push(`<text ${CJK_S} x='480' y='226' fill='var(--ink-soft)'>80 通道 log-mel · 100 fps（Whisper 档）</text>`);
-  p.push(`<text ${CJK_S} x='480' y='244' fill='var(--ink-faint)'>log：乘法声强变加法 + 压缩动态范围</text>`);
+  p.push(p10Card(UID, 'data', 476, 180, 216, 30));
+  p.push(`<text ${MONO_S} x='486' y='199' fill='var(--ink)'>S_mel[m,:] = log(M·|X[m,:]|²)</text>`);
+  p.push(`<text ${CJK_S} x='476' y='226' fill='var(--ink-soft)'>80 通道 log-mel · 100 fps（Whisper 档）</text>`);
+  p.push(`<text ${CJK_S} x='24' y='262' fill='var(--ink-soft)'>log：乘法声强变加法 + 压缩动态范围；25 ms 窗 → Δf ≈ 40 Hz、Δt ≈ 25 ms，两个方向都够用（式 3）</text>`);
+  p.push(`<text ${CJK_S} x='24' y='282' fill='var(--ink-faint)'>要回波形只有两条路：codec 的 decoder，或 vocoder 从幅度谱反推相位（10.3 的 HiFi-GAN 系）</text>`);
   p.push('</svg>');
   return p.join('');
 }
 
 /* ============ 10.2 §2.4 — CTC 对齐格点与路径族 ============ */
 function ctcLattice() {
-  const p = [open(340, 'CTC：扩展标签网格上的合法路径族、前向概率与 blank 坍缩')];
-  p.push(`<text ${CJK} x='30' y='28' fill='var(--ink)'>合法路径族：y = ab，T = 3</text>`);
+  const UID = 'm10b';
+  const p = [open(348, 'CTC：扩展标签网格上的合法路径族、前向概率与 blank 坍缩'), p10Defs(UID)];
+  p.push(p10Card(UID, 'panel', 30, 32, 280, 228));
+  p.push(p10Card(UID, 'panel', 340, 32, 356, 228));
+  p.push(`<text ${CJK} x='46' y='28' fill='var(--ink)'>前向 DP：y = ab，T = 3</text>`);
   const x0 = 70, y0 = 50, cw = 62, ch = 32, gx = 10, gy = 8;
   const cellPos = (t, s) => [x0 + (t - 1) * (cw + gx), y0 + (5 - s) * (ch + gy)];
   const sym = { 1: '∅', 2: 'a', 3: '∅', 4: 'b', 5: '∅' };
@@ -359,7 +386,7 @@ function ctcLattice() {
   }
   for (let t = 1; t <= 3; t++) {
     const [x] = cellPos(t, 5);
-    p.push(`<text ${MONO_S} x='${x + cw / 2}' y='${y0 - 10}' fill='var(--ink-faint)' text-anchor='middle'>t=${t}</text>`);
+    p.push(`<text ${MONO_S} x='${x + cw / 2}' y='${y0 - 6}' fill='var(--ink-faint)' text-anchor='middle'>t=${t}</text>`);
   }
   const alpha = { '1,1': '0.30', '1,2': '0.50', '2,1': '.06', '2,2': '0.32', '2,3': '0.10', '2,4': '0.20', '3,1': '.018', '3,2': '.038', '3,3': '.126', '3,4': '0.372', '3,5': '0.06' };
   const endpoints = new Set(['1,1', '1,2', '3,4', '3,5']);
@@ -368,10 +395,10 @@ function ctcLattice() {
     const v = alpha[`${t},${s}`];
     if (v !== undefined) {
       const hot = endpoints.has(`${t},${s}`);
-      p.push(`<rect class='sig-cell' style='--i:${((t - 1) * 0.5 + s * 0.07).toFixed(2)}' x='${x}' y='${y}' width='${cw}' height='${ch}' rx='3' fill='${hot ? 'var(--seal-wash)' : 'var(--paper-raised)'}' stroke='${hot ? 'var(--seal)' : 'var(--rule)'}' stroke-width='1.1'/>`);
+      p.push(`<rect class='sig-cell' style='--i:${((t - 1) * 0.5 + s * 0.07).toFixed(2)}' x='${x}' y='${y}' width='${cw}' height='${ch}' rx='5' fill='${hot ? 'var(--seal-wash)' : 'var(--paper-raised)'}' stroke='${hot ? 'var(--seal)' : 'var(--rule)'}' stroke-width='1.1'/>`);
       p.push(`<text class='sig-cell-text' style='--i:${((t - 1) * 0.5 + s * 0.07).toFixed(2)}' ${MONO_S} x='${x + cw / 2}' y='${y + 20}' fill='${hot ? 'var(--seal-deep)' : 'var(--ink-soft)'}' text-anchor='middle'>${v}</text>`);
     } else {
-      p.push(`<rect x='${x}' y='${y}' width='${cw}' height='${ch}' rx='3' fill='none' stroke='var(--rule)' stroke-dasharray='2 3'/>`);
+      p.push(`<rect x='${x}' y='${y}' width='${cw}' height='${ch}' rx='5' fill='none' stroke='var(--rule)' stroke-dasharray='2 3'/>`);
     }
   }
   // 转移细箭头（DP 合并）
@@ -384,10 +411,12 @@ function ctcLattice() {
   edge(1, 2, 2, 2, false); edge(1, 2, 2, 3, false); edge(1, 2, 2, 4, false);
   edge(2, 2, 3, 2, false); edge(2, 2, 3, 3, false); edge(2, 2, 3, 4, true);
   edge(2, 3, 3, 4, false); edge(2, 4, 3, 4, false); edge(2, 4, 3, 5, false);
-  // 主路径流光：(∅,a,b) — 停留? (1,1)→(2,2)→(3,4)
-  const [p1x, p1y] = cellPos(1, 1), [p2x, p2y] = cellPos(2, 2), [p3x, p3y] = cellPos(3, 4);
-  p.push(flow(`M ${p1x + cw / 2} ${p1y + ch / 2} L ${p2x + cw / 2} ${p2y + ch / 2} L ${p3x + cw / 2} ${p3y + ch / 2}`, 2.6, 0.4));
-  p.push(`<text ${MONO_S} x='${x0}' y='278' fill='var(--ink)'>P(y|x) = α₃(4)+α₃(5) = 0.372+0.060</text>`);
+  // 主路径流光：(∅,a,b)：(1,1)→(2,2)→(3,4)
+  // 流光沿两条粗转移边走（不穿过格内数字）
+  const [a1x, a1y] = cellPos(1, 1), [a2x, a2y] = cellPos(2, 2), [a3x, a3y] = cellPos(3, 4);
+  p.push(flowE(`M ${a1x + cw} ${a1y + ch / 2} C ${a1x + cw + 5} ${a1y + ch / 2}, ${a2x - 5} ${a2y + ch / 2}, ${a2x} ${a2y + ch / 2}`, 1.3, 0.4));
+  p.push(flowE(`M ${a2x + cw} ${a2y + ch / 2} C ${a2x + cw + 5} ${a2y + ch / 2}, ${a3x - 5} ${a3y + ch / 2}, ${a3x} ${a3y + ch / 2}`, 1.3, 1.7));
+  p.push(`<text ${MONO_S} x='46' y='282' fill='var(--ink)'>P(y|x) = α₃(4)+α₃(5) = 0.372+0.060</text>`);
   // 右：五条路径枚举 + B 坍缩
   const rx = 352;
   p.push(`<text ${CJK} x='${rx}' y='28' fill='var(--ink)'>枚举 5 条 → B 坍缩 → 求和</text>`);
@@ -403,56 +432,58 @@ function ctcLattice() {
     row.slice(0, 3).forEach((s, j) => {
       const x = rx + j * 36;
       const blank = s === '∅';
-      p.push(`<rect class='sig-cell' style='--i:${(i * 0.35 + j * 0.08).toFixed(2)}' x='${x}' y='${y}' width='30' height='24' rx='3' fill='${blank ? 'var(--paper-sunk)' : 'var(--seal-wash)'}' stroke='${blank ? 'var(--rule)' : 'var(--seal)'}' stroke-width='1'/>`);
+      p.push(`<rect class='sig-cell' style='--i:${(i * 0.35 + j * 0.08).toFixed(2)}' x='${x}' y='${y}' width='30' height='24' rx='5' fill='${blank ? 'var(--paper-sunk)' : 'var(--seal-wash)'}' stroke='${blank ? 'var(--rule)' : 'var(--seal)'}' stroke-width='1'/>`);
       p.push(`<text class='sig-cell-text' style='--i:${(i * 0.35 + j * 0.08).toFixed(2)}' ${MONO_S} x='${x + 15}' y='${y + 16}' fill='${blank ? 'var(--ink-faint)' : 'var(--seal-deep)'}' text-anchor='middle'>${s}</text>`);
     });
     p.push(`<text ${MONO_S} x='${rx + 122}' y='${y + 16}' fill='var(--ink-faint)'>${row[3]} = ${row[4]}</text>`);
     p.push(`<text ${MONO_S} x='${rx + 268}' y='${y + 16}' fill='var(--ink-soft)'>B→ ab</text>`);
   });
-  p.push(`<text ${MONO_S} x='${rx}' y='278' fill='var(--ink)'>Σ = 0.432 = P(ab|x) — 与 DP 一致</text>`);
-  p.push(`<text ${CJK_S} x='30' y='310' fill='var(--ink-faint)'>枚举 ~C(T,U) 不可行 → 前向 DP 在 O(TU) 精确边缘化；blank 两职：吸收多余帧、阻断重复合并（a∅a → aa）</text>`);
-  p.push(`<text ${CJK_S} x='30' y='328' fill='var(--ink-faint)'>粗线 = 路径 (∅,a, b)：s→s+1 恒合法，s→s+2 仅当 y′_{s+2} ≠ y′_s（跳格过 blank）</text>`);
+  p.push(`<text ${MONO_S} x='${rx}' y='282' fill='var(--ink)'>Σ = 0.432 = P(ab|x) —— 与 DP 一致</text>`);
+  p.push(`<rect x='30' y='294' width='666' height='26' rx='6' fill='var(--seal-wash)' stroke='var(--seal)' stroke-opacity='0.35'/>`);
+  p.push(`<text ${CJK_S} x='42' y='311' fill='var(--seal-deep)'>枚举 ~C(T,U) 不可行 → 前向 DP 在 O(TU) 精确边缘化；blank 两职：吸收多余帧、阻断重复合并（a∅a → aa）</text>`);
+  p.push(`<text ${CJK_S} x='30' y='338' fill='var(--ink-faint)'>粗线 = 路径 (∅,a,b)：s→s+1 恒合法，s→s+2 仅当 y′_{s+2} ≠ y′_s（跳格过 blank）；格内数字 = 前向变量 α</text>`);
   p.push('</svg>');
   return p.join('');
 }
 
 /* ============ 10.4 §6.2 — 全双工 vs 级联的延迟时间轴 ============ */
 function duplexLatency() {
-  const p = [open(300, '全双工与级联方案的端到端延迟预算对照（时间轴）')];
+  const UID = 'm10c';
+  const p = [open(322, '全双工与级联方案的端到端延迟预算对照（时间轴）'), p10Defs(UID)];
   p.push(`<text ${CJK_S} x='24' y='26' fill='var(--ink-soft)'>端到端 = 用户语音帧进麦克风 → 模型声学响应出扬声器（Moshi 原文：理论 160 ms / 实测 200 ms）</text>`);
-  const ms = (ms) => 130 + ms * 0.5;
-  // 级联
+  const ms = (v) => 130 + v * 0.5;
+  // 级联（条长 0.5 px/ms；区间取中点画）
   p.push(`<text ${CJK_S} x='24' y='62' fill='var(--ink)'>级联半双工</text>`);
   const casc = [
-    [0, 500, '端点检测 300–700'],
-    [500, 300, 'LLM TTFT 200–400'],
-    [800, 200, 'TTS 首包 100–300'],
+    [0, 500, '端点检测 300–700 ms'],
+    [500, 300, 'LLM TTFT 200–400 ms'],
+    [800, 200, 'TTS 首包 100–300 ms'],
   ];
   casc.forEach(([s, w, label], i) => {
     p.push(`<text ${CJK_S} x='${(ms(s) + ms(s + w)) / 2}' y='70' fill='var(--ink-faint)' text-anchor='middle'>${label}</text>`);
-    p.push(`<rect class='sig-bar' style='--i:${i}' x='${ms(s)}' y='78' width='${w * 0.5}' height='22' rx='3' ${FILL.op} stroke-width='1.1'/>`);
+    p.push(`<g filter='url(#${UID}-sh)'><rect class='sig-bar' style='--i:${i * 0.2}' x='${ms(s)}' y='78' width='${w * 0.5}' height='22' rx='5' fill='url(#${UID}-op)' stroke='#b6b6c4' stroke-width='1.1'/></g>`);
   });
   p.push(`<text ${MONO_S} x='${ms(1000) + 8}' y='94' fill='var(--ink)'>≈1 s 秒级</text>`);
   p.push(`<text ${CJK_S} x='130' y='120' fill='var(--ink-faint)'>「等整句」串行三次：ASR 等端点、LLM 等首 token、TTS 等首包——差距来自串行结构本身</text>`);
-  // Moshi
+  // Moshi（五段顺序相接：80+15+40+15+20 = 170 ms）
   p.push(`<text ${CJK_S} x='24' y='162' fill='var(--ink)'>Moshi 全双工</text>`);
   const moshi = [
-    [0, 80, '帧缓冲 80'],
-    [80, 15, 'Mimi enc ~15'],
-    [95, 40, 'LM 两级 9 步 ~40'],
-    [135, 15, 'Mimi dec ~15'],
-    [110 + 25, 20, '网络/播放 ~20'],
+    [0, 80],
+    [80, 15],
+    [95, 40],
+    [135, 15],
+    [150, 20],
   ];
   moshi.forEach(([s, w], i) => {
-    p.push(`<rect class='sig-bar' style='--i:${i}' x='${ms(s)}' y='170' width='${w * 0.5}' height='22' rx='3' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/>`);
+    p.push(`<g filter='url(#${UID}-sh)'><rect class='sig-bar' style='--i:${(i * 0.2).toFixed(2)}' x='${ms(s)}' y='170' width='${w * 0.5}' height='22' rx='5' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.1'/></g>`);
   });
   // 段标签：斜引线牵到水平散开的注记（段太窄，直接在下方放不下）
   const lab = [
-    [40, 150, 208, '帧缓冲 80'], [87.5, 232, 226, 'Mimi enc ~15'], [117.5, 320, 208, 'LM 两级 9 步 ~40'], [142.5, 452, 226, 'Mimi dec ~15'], [165, 540, 208, '网络/播放 ~20'],
+    [40, 150, 214, '帧缓冲 80 ms'], [87.5, 240, 214, 'Mimi enc ~15 ms'], [117.5, 350, 214, 'LM 两级 9 步 ~40 ms'], [142.5, 500, 214, 'Mimi dec ~15 ms'], [160, 610, 214, '网络/播放 ~20 ms'],
   ];
   lab.forEach(([cxms, tx, ty, text]) => {
     const x = ms(cxms);
-    p.push(`<line x1='${x}' y1='192' x2='${tx + 4}' y2='${ty - 10}' stroke='var(--rule)' stroke-width='0.8'/>`);
+    p.push(`<line x1='${x}' y1='192' x2='${tx + 4}' y2='${ty - 14}' stroke='var(--rule)' stroke-width='0.8'/>`);
     p.push(`<text ${CJK_S} x='${tx}' y='${ty}' fill='var(--ink-faint)'>${text}</text>`);
   });
   p.push(`<text ${MONO_S} x='${ms(170) + 10}' y='186' fill='var(--seal)'>≈160–200 ms</text>`);
@@ -463,12 +494,13 @@ function duplexLatency() {
     p.push(`<line x1='${x}' y1='${i === 0 ? 244 : 246}' x2='${x}' y2='254' stroke='var(--ink-soft)' stroke-width='${i % 2 === 0 ? 1.2 : 0.7}'/>`);
   }
   p.push(`<circle class='sig-step' style='--i:0' cx='130' cy='250' r='3.2' fill='var(--seal)'/>`);
-  p.push(`<circle class='sig-step' style='--i:1' cx='170' cy='250' r='3.2' fill='var(--seal)'/>`);
-  p.push(`<circle class='sig-step' style='--i:2' cx='210' cy='250' r='3.2' fill='var(--seal)'/>`);
+  p.push(`<circle class='sig-step' style='--i:0.4' cx='170' cy='250' r='3.2' fill='var(--seal)'/>`);
+  p.push(`<circle class='sig-step' style='--i:0.8' cx='210' cy='250' r='3.2' fill='var(--seal)'/>`);
   p.push(`<text ${MONO_S} x='126' y='268' fill='var(--ink-faint)'>0</text>`);
-  p.push(`<text ${MONO_S} x='${210 - 40}' y='268' fill='var(--ink-faint)'>160 ms（2 帧）</text>`);
+  p.push(`<text ${MONO_S} x='210' y='268' fill='var(--ink-faint)' text-anchor='middle'>160 ms（2 帧）</text>`);
   p.push(`<text ${MONO_S} x='626' y='268' fill='var(--ink-faint)' text-anchor='end'>960 ms</text>`);
   p.push(`<text ${CJK_S} x='130' y='292' fill='var(--ink-faint)'>12.5 Hz 帧栅格：攒帧 1 帧 + 生成 1 帧 = 理论 2 帧；帧率砍半 ⇒ 攒帧一项立省一整帧</text>`);
+  p.push(`<text ${CJK_S} x='24' y='312' fill='var(--ink-faint)'>尺度注：条长 0.5 px/ms；级联区间取中点画（端点 500 / TTFT 300 / 首包 200）；Moshi 除帧缓冲外为教学估算</text>`);
   p.push('</svg>');
   return p.join('');
 }
@@ -512,7 +544,7 @@ export const FIGURES = [
   },
   {
     slug: '10-audio-speech/04-speech-llm-and-duplex',
-    afterHeading: /^### 6\.2 延迟预算账/,
+    afterHeading: /^### 6\.2 延迟预算/,
     title: '延迟时间轴：秒级级联 vs 2 帧全双工',
     svg: duplexLatency,
   },

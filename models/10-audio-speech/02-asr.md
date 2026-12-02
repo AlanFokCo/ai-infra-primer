@@ -1,10 +1,10 @@
 # 10.2 语音识别（Automatic Speech Recognition）
 
-> 本章回答一件事：输入是 100 fps 的声学帧序列，输出是约 10 fps 量级的文本标签，两者之间的对齐事先未知——这时 $P(y \mid x)$ 怎么定义、怎么训练、怎么解码？三条结构路线各给一个完整答案：CTC 把对齐枚举为路径集合并精确边缘化（本章给 forward-backward 全推导与可复算数例）；RNN-T 把输出依赖塞进同一格点；AED 用 cross-attention 隐式对齐，换最强的输出先验。随后是四个走读对象：Whisper 的 AED 形态与多任务前缀、流式 chunk attention 的 lookahead 账、2024–2026 开放系统（SenseVoice / FireRedASR / Qwen3-ASR）、LLM-based ASR 与 8.1 connector 的同构 | 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率账） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
+> 本章回答一件事：输入是 100 fps 的声学帧序列，输出是约 10 fps 量级的文本标签，两者之间的对齐事先未知——这时 $P(y \mid x)$ 怎么定义、怎么训练、怎么解码？三条结构路线各给一个完整答案：CTC 把对齐枚举为路径集合并精确边缘化（本章给 forward-backward 全推导与可复算数例）；RNN-T 把输出依赖塞进同一格点；AED 用 cross-attention 隐式对齐，换最强的输出先验。随后是四个走读对象：Whisper 的 AED 形态与多任务前缀、流式 chunk attention 的 lookahead 延迟、2024–2026 开放系统（SenseVoice / FireRedASR / Qwen3-ASR）、LLM-based ASR 与 8.1 connector 的同构 | 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
 
 ## 1. 形式化：长度不匹配是 ASR 的第一约束
 
-先看两条序列的账。声学特征序列 $x = (x_1, \ldots, x_T)$： $T$ 帧 log-mel，按 10.1 的特征账（16 kHz、25 ms 窗、10 ms hop）帧率为 100 fps。标签序列 $y = (y_1, \ldots, y_U)$：字符或子词级文本，按正常语速折算约 10 fps 量级（教学账口径）。ASR 要建模的条件分布写作
+先看两条序列的长度。声学特征序列 $x = (x_1, \ldots, x_T)$： $T$ 帧 log-mel，按 10.1 的特征设定（16 kHz、25 ms 窗、10 ms hop）帧率为 100 fps。标签序列 $y = (y_1, \ldots, y_U)$：字符或子词级文本，按正常语速折算约 10 fps 量级（教学估算）。ASR 要建模的条件分布写作
 
 $$
 P(y \mid x), \qquad U \ll T \qquad (1)
@@ -12,7 +12,7 @@ $$
 
 **符号**： $x_t \in \mathbb{R}^{80}$：第 $t$ 帧 log-mel 向量（80 通道取 Whisper 档，§6.1）； $y_u \in \mathcal{V}$：第 $u$ 个标签， $\mathcal{V}$ 为标签词表； $T$、 $U$：两条序列的长度，训练数据只给 $(x, y)$ 对、不给帧与标签的对应关系。
 
-本章口径：声学侧沿用前一章的 Whisper 特征档（100 fps log-mel）；CTC 的数例统一用同一张三帧概率表；Whisper 走读取其 large-v3 config。后文的开放系统三例只引各自论文数字，不进本章口径。
+本章统一设定：声学侧沿用前一章的 Whisper 特征档（100 fps log-mel）；CTC 的数例统一用同一张三帧概率表；Whisper 走读取其 large-v3 config。后文的开放系统三例只引各自论文数字，不进本章的统一设定。
 
 困难不在「条件」而在「对齐」。1 秒语音约 100 帧，对应约 10 个标签；帧到标签的映射是未知的多对一单调映射。监督信号里缺失的这个中间变量——对齐（alignment）——决定了一个 ASR 模型的结构长什么样。本章的三条路线，正是处理缺失对齐的三种方式：
 
@@ -20,7 +20,7 @@ $$
 2. **RNN-T**：同样显式边缘化，但把「已输出哪些标签」作为状态放进发射概率，解除 CTC 的帧间条件独立（§4）。
 3. **AED**（attention-based encoder-decoder）：不显式建模对齐，让 cross-attention 学出软对齐，输出端用自回归分解 $P(y \mid x) = \prod_u P(y_u \mid y_{\lt u}, x)$——3.2 §7 的 enc-dec 条件生成原样套用（§6）。
 
-还有一笔所有路线都逃不掉的账： $T / U \approx 10$ 的速率差意味着九成声学帧「没有对应标签」。这些帧有三种去处——被显式吸收（CTC/RNN-T 的 blank 帧）、被 attention 软聚合（AED）、在前端被下采样（LLM-based ASR 的 projector，§9）。对照 3.2 §7 的读法：ASR 把「输入固定、输出变化」推到极致——输入连续、输出离散、长度对齐事先未知。enc-dec 仍是标准答案之一；但 CTC/RNN-T 给出了不堆 decoder 栈的另外两种解，而且这两种解天然流式（§7）。
+还有一个所有路线都绕不开的事实： $T / U \approx 10$ 的速率差意味着九成声学帧「没有对应标签」。这些帧有三种去处——被显式吸收（CTC/RNN-T 的 blank 帧）、被 attention 软聚合（AED）、在前端被下采样（LLM-based ASR 的 projector，§9）。对照 3.2 §7 的读法：ASR 把「输入固定、输出变化」推到极致——输入连续、输出离散、长度对齐事先未知。enc-dec 仍是标准答案之一；但 CTC/RNN-T 给出了不堆 decoder 栈的另外两种解，而且这两种解天然流式（§7）。
 
 ## 2. CTC：对全部对齐路径做精确边缘化
 
@@ -44,7 +44,7 @@ $$
 
 **符号**： $\pi \in (\mathcal{V} \cup \lbrace\varnothing\rbrace)^T$：长度为 $T$ 的对齐路径（alignment path）。
 
-注意：独立的是「发射」，不是「表征」。 $P_t$ 由双向 encoder 计算，可以看全 $x$；被砍掉的只是标签之间的依赖通道——给定 $x$，第 5 帧输出什么与第 9 帧输出什么无关。这个假设换来 §2.4 的可分解动态规划；代价在 §2.6 结账。
+注意：独立的是「发射」，不是「表征」。 $P_t$ 由双向 encoder 计算，可以看全 $x$；被砍掉的只是标签之间的依赖通道——给定 $x$，第 5 帧输出什么与第 9 帧输出什么无关。这个假设换来 §2.4 的可分解动态规划；代价在 §2.6 讲清。
 
 ### 2.2 坍缩映射与路径集合
 
@@ -190,7 +190,7 @@ $$
 
 **符号**：右端第二项：标签 $k$ 在第 $t$ 帧的占有后验（对 $y'$ 中所有等于 $k$ 的位置求和）。
 
-式 (15) 是「softmax 预测 − 后验占有」的逐帧交叉熵形式：CTC 训练就是在给每帧分配一份软标签，软标签由当前对齐后验给出。EM 的味道由此而来（E 步 = forward-backward 算占有，M 步 = 帧级 CE）。
+式 (15) 是「softmax 预测 − 后验占有」的逐帧交叉熵形式：CTC 训练就是在给每帧分配一份软标签，软标签由当前对齐后验给出。EM 的结构由此而来（E 步 = forward-backward 算占有，M 步 = 帧级 CE）。
 
 > **坑**：式 (8)(12) 的前向/后向变量都是 $O(T)$ 个概率的连乘—— $T$ 上千时直接下溢，损失与梯度随之报废。规避：实现一律走 log 域（log-sum-exp）或逐帧重标定，ESPnet 等标准实现皆然（[espnet-repo](../references.md)，[A]）。
 
@@ -200,9 +200,11 @@ blank $\varnothing$ 的三个语义角色，全部由 §2.2–2.3 的数学唯�
 
 1. **吸收多余帧**： $T / U \approx 10$，九成帧必须「什么都不输出」——blank 是它们的去处。
 2. **边界分隔**：被 $\varnothing$ 隔开的重复标签不合并（式 (4) 第二例）；没有 blank， $aa$ 这类串在 CTC 框架内无法表示——§2.3 的禁跳规则正是为此存在。
-3. **本帧不作标签承诺**：blank 不是静音、也不是词间空格——静音若出现在词内，多半被模型标成某标签的延续帧；blank 只是对齐簿记的中性吸收态。
+3. **本帧不作标签承诺**：blank 不是静音、也不是词间空格——静音若出现在词内，多半被模型标成某标签的延续帧；blank 只是对齐记录里的中性吸收态。
 
-**peaky 行为**：训练收敛后的 CTC 帧级输出呈「尖峰 + blank 海洋」形态——标签概率集中在少数窄帧段，其余帧几乎全部分配给 $\varnothing$。机制上，这是式 (15) 的自增强动力学。训练初期占有后验弥散，正梯度把概率质量摊给多条可行路径；一旦某条对齐取得多数（帧内 softmax 的竞争使这种对称性破缺几乎必然发生），式 (15) 的正项就集中压向该对齐的帧-标签分配，其余路径的占有进一步萎缩。rich-get-richer，直到后验接近 one-hot。两个直接后果。第一，解码便宜（口径：相对外挂 LM 的联合解码而言）：逐帧贪心 argmax 再过 $\mathcal{B}$ 往往已接近最优，工程上再叠 prefix beam search 与外部 LM。第二，校准差：模型只对「自己选中的那条对齐」有把握，跨对齐的不确定性被边缘化吸收掉了。
+**peaky 行为**：训练收敛后的 CTC 帧级输出呈「尖峰 + blank 海洋」形态——标签概率集中在少数窄帧段，其余帧几乎全部分配给 $\varnothing$。机制上，这是式 (15) 的自增强动力学：训练初期占有后验弥散，正梯度把概率质量摊给多条可行路径；一旦某条对齐取得多数（帧内 softmax 的竞争使这种对称性破缺几乎必然发生），式 (15) 的正项就集中压向该对齐的帧-标签分配，其余路径的占有进一步萎缩。强者愈强，直到后验接近 one-hot。
+
+两个直接后果。第一，解码便宜（这里是相对外挂 LM 的联合解码而言）：逐帧贪心 argmax 再过 $\mathcal{B}$ 往往已接近最优，工程上再叠 prefix beam search 与外部 LM。第二，校准差：模型只对「自己选中的那条对齐」有把握，跨对齐的不确定性被边缘化吸收掉了。
 
 **弱 LM**：条件独立假设（式 (3)）砍掉了标签-标签通道。 $P(y \mid x)$ 对候选转写的排序只来自声学证据，语法约束与同音消歧在模型内部无从表达。外部 LM 以 shallow fusion 回接：解码时按 $\log P_{\mathrm{CTC}}(y \mid x) + \lambda \log P_{\mathrm{LM}}(y)$ 联合打分。这条外接回路，正是 §4 的 RNN-T 与 §6 的 AED 各自内置掉的部件——读懂 CTC 的数学，也就读懂了后续结构为什么都要把输出依赖夺回来。
 
@@ -234,7 +236,7 @@ $$
 
 **符号**： $k \in \mathcal{V} \cup \lbrace\varnothing\rbrace$； $(t, u)$：帧 $t$、已输出 $u$ 个标签的格点； $W^{f}, W^{g}, W^{o}$：joint 的投影与输出矩阵。
 
-口径注记：式 (17) 取现代标准形（tanh 联合，ESPnet 默认）；2012 原文的联合是逐类直接相加 $\exp(f_t^k + g_u^k)$ 归一，无隐层。
+写法说明：式 (17) 取现代标准形（tanh 联合，ESPnet 默认）；2012 原文的联合是逐类直接相加 $\exp(f_t^k + g_u^k)$ 归一，无隐层。
 
 对照式 (2)：发射概率现在依赖 $(t, u)$ 两个坐标—— $u$ 携带标签历史。RNN-T 原文对自身定位的表述是「extends CTC by defining a distribution over output sequences of all lengths, and by jointly modelling both input-output and output-output dependencies」。两个扩展点各有所指：§4.2 的格点结构（每帧可发多标签，故输出长度不受 $T$ 限制），与 prediction network（输出-输出依赖）。
 
@@ -266,7 +268,7 @@ $$
 \alpha(t, u) = \alpha(t-1, u)\thinspace P(\varnothing \mid t-1, u) + \alpha(t, u-1)\thinspace P(y_u \mid t, u-1) \qquad (18)
 $$
 
-**初始化**： $\alpha(1, 0) = 1$；首行 $\alpha(t, 0)$ 只能沿 blank 链累积，首列 $\alpha(1, u)$ 只能沿标签链累积。**终止**：路径最后必须离开最后一帧，
+**初始化**： $\alpha(1, 0) = 1$；首行 $\alpha(t, 0)$ 只能按 blank 迁移逐步累积，首列 $\alpha(1, u)$ 只能按标签迁移逐步累积。**终止**：路径最后必须离开最后一帧，
 
 $$
 P(y \mid x) = \alpha(T, U)\thinspace P(\varnothing \mid T, U) \qquad (19)
@@ -281,7 +283,7 @@ $$
 1. **输出依赖**：CTC 的 $P_t$ 不依赖标签历史（式 (3)）；RNN-T 的 $P(k \mid t, u)$ 经 $g_u$ 依赖全部 $y_{\lt u+1}$。边缘化仍然是精确 DP——依赖被格点状态 $(t, u)$ 马尔可夫化，不需要枚举路径。
 2. **长度约束**：标签迁移不消费帧，一帧可发任意多标签——RNN-T 对任意长度的输出序列都有定义（原文「output sequences of all lengths」），CTC 的 $T \ge U + r$ 约束消失。
 3. **对齐语义**：CTC 路径有合并与 blank 边界规则（§2.2–2.3）；RNN-T 路径是右移/上移的任意交错，无合并语义，对齐与路径一一对应、更直白。
-4. **成本账**：CTC 每帧一次 softmax，共 $O(T)$ 次、每次 $|\mathcal{V}|+1$ 维。RNN-T 每个格点一次 joint softmax，共 $O(TU)$ 次，logit 张量本身是 $[T, U, |\mathcal{V}|+1]$。 $W^{f} f_t$ 与 $W^{g} g_u$ 虽可分别预计算，逐格点的加和与非线性省不掉。 $T, U$ 数千、词表数千时，这块张量的显存是 transducer 训练的著名税。
+4. **成本**：CTC 每帧一次 softmax，共 $O(T)$ 次、每次 $|\mathcal{V}|+1$ 维。RNN-T 每个格点一次 joint softmax，共 $O(TU)$ 次，logit 张量本身是 $[T, U, |\mathcal{V}|+1]$。 $W^{f} f_t$ 与 $W^{g} g_u$ 虽可分别预计算，逐格点的加和与非线性省不掉。 $T, U$ 数千、词表数千时，这块张量的显存是 transducer 训练著名的开销。
 
 若把 prediction network 拿掉（ $g_u$ 为常数）并限制每帧至多一发标签，RNN-T 退化为接近 CTC 的条件独立形式，差异只剩重复标签的合并语义。可以说，CTC 是「发射无状态」的 transducer 特例（练习 4(c)）。
 
@@ -307,15 +309,15 @@ $$
 
 Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]，whisper/model.py 文件级实测）是 AED 路线「结构不变、数据换鲁棒」的标本。骨架是未改动的 encoder-decoder Transformer——3.2 §7 的式 (11)–(13) 原样成立，3.2 已用它做 enc-dec 形态的活例。全部新意在三处：前端约定、多任务前缀、数据规模。
 
-### 6.1 前端与 30 秒窗 padding 账
+### 6.1 前端与 30 秒定长窗
 
-前端是 10.1 特征账的直接实例：全部音频重采样到 16 kHz，提取 80 通道 log-magnitude mel（25 ms 窗、10 ms hop → 100 fps），再按 30 秒定长切段：
+前端是 10.1 特征链的直接实例：全部音频重采样到 16 kHz，提取 80 通道 log-magnitude mel（25 ms 窗、10 ms hop → 100 fps），再按 30 秒定长切段：
 
 $$
 30\ \mathrm{s} \times 100\ \mathrm{fps} = 3000\ \text{mel frames} \hspace{5mu}\to\hspace{5mu} \text{conv stem (stride 2)} \hspace{5mu}\to\hspace{5mu} 1500\ \text{encoder positions} \qquad (20)
 $$
 
-large-v3 档的 HF config 实测： $d_{\mathrm{model}} = 1280$、decoder 32 层、20 头（openai/whisper-large-v3 config.json，2026-11-13 实测）。定长窗的账分两笔。**收益**：batch 形状恒定——3000 帧进、1500 位置出，padding/packing 的工程复杂度归零，68 万小时弱监督数据可以任意乱序成批。**代价**有两半。前半在短音频： $L$ 秒的语音零填充到 30 秒，encoder 计算量中 $(30 - L)/30$ 的比例打在填充帧上，decoder 的 cross-attention K/V 恒为 1500 行同理。后半在长音频：超过 30 秒的录音按段处理、解码侧拼接，切缝处的重复与漏字是这一路线的已知工程问题。
+large-v3 档的 HF config 实测： $d_{\mathrm{model}} = 1280$、decoder 32 层、20 头（openai/whisper-large-v3 config.json，2026-11-13 实测）。定长窗有一项收益、两项代价。**收益**：batch 形状恒定——3000 帧进、1500 位置出，padding/packing 的工程复杂度归零，68 万小时弱监督数据可以任意乱序成批。**代价**的第一半在短音频： $L$ 秒的语音零填充到 30 秒，encoder 计算量中 $(30 - L)/30$ 的比例打在填充帧上，decoder 的 cross-attention K/V 恒为 1500 行同理。第二半在长音频：超过 30 秒的录音按段处理、解码侧拼接，切缝处的重复与漏字是这一路线的已知工程问题。
 
 ### 6.2 special tokens：多任务前缀控制
 
@@ -327,21 +329,27 @@ $$
 
 **符号**： $c$：前缀 token 序列——start-of-transcript、语言 token、任务 token（转写/翻译）、时间戳开关等； $H^{\mathrm{enc}}(x)$：encoder 输出，cross-attention 的 K/V 来源（3.2 §7 式 (12)(13)，K/V 一次计算全程复用）。
 
-这与 T5 式文本任务前缀同一原理（3.2），差别在两类 token 的双重身份。语言 token 本身是监督目标：模型必须从声学证据里猜出语种，其输出概率因此可读作语言识别分类器。no-speech token 同理充当 VAD 信号：官方解码逻辑用 $P(\text{no-speech}) > 0.6$ 且平均 logprob $< -1$ 联合判跳（原文阈值）。「任务控制」与「分类头」被压进同一套词表——这是 AED 形态特有的便宜（口径：指省去一个外接判别头的工程件）：decoder 词表本来就是模型的全部输出接口，不需要外接任何判别头。
+这与 T5 式文本任务前缀同一原理（3.2），差别在两类 token 的双重身份。语言 token 本身是监督目标：模型必须从声学证据里猜出语种，其输出概率因此可读作语言识别分类器。no-speech token 同理充当 VAD 信号：官方解码逻辑用 $P(\text{no-speech}) > 0.6$ 且平均 logprob $< -1$ 联合判跳（原文阈值）。「任务控制」与「分类头」被压进同一套词表——这是 AED 形态特有的便宜（指省去一个外接判别头的工程件）：decoder 词表本来就是模型的全部输出接口，不需要外接任何判别头。
 
 ### 6.3 680k 小时弱监督：鲁棒性的来源
 
-论文的规模主张一句话：「scaled to 680,000 hours of multilingual and multitask supervision」（数据清洗管线与配方属 training 维度，此处只取结论）。机制层面的鲁棒性论证有三层。第一，**覆盖换不变性**：架构上没有任何抗噪/抗口音设计，鲁棒性来自训练分布对录音条件、说话人、语种的覆盖广度。第二，**多任务共享表征**：转写/翻译/语种识别共用一个 encoder（§6.2 的前缀只在 decoder 侧注入），任务间互相正则。第三，**零样本协议倒逼**：不做逐数据集微调，评估即分布外泛化——数据规模是被这个协议「逼」出来的。结构侧的对照也值得记一笔：Whisper 证明 vanilla AED 在足够数据下不需要 CTC 的对齐监督也能学到稳定对齐；§3 的 hybrid 存在的意义，因此主要在数据不充分的中小规模场景。
+论文的规模主张一句话：「scaled to 680,000 hours of multilingual and multitask supervision」（数据清洗管线与配方属 training 维度，此处只取结论）。机制层面的鲁棒性论证有三层：
 
-## 7. 流式识别：chunk attention 与 lookahead 账
+1. **覆盖换不变性**：架构上没有任何抗噪/抗口音设计，鲁棒性来自训练分布对录音条件、说话人、语种的覆盖广度。
+2. **多任务共享表征**：转写/翻译/语种识别共用一个 encoder（§6.2 的前缀只在 decoder 侧注入），任务间互相正则。
+3. **零样本协议倒逼**：不做逐数据集微调，评估即分布外泛化——数据规模是被这个协议「逼」出来的。
 
-AED 想要流式，该改哪里？先看谁天然流式。CTC/RNN-T 的发射是逐帧/逐格点的：encoder 一旦因果化（只看左侧上下文）就天然流式，发射延迟 = 一帧 + encoder 右上下文。AED 有两处非流式：双向 encoder 看全句，cross-attention 覆盖全部 1500 个位置。流式改造的标准件是 chunk attention。帧按块长 $C$ 分组，第 $t$ 帧的 query 只可见键 $j \le \lceil t / C \rceil\thinspace C + L$（ $L$ 为 lookahead 帧数）。写成 2.4 的加性 mask 口径（ $M_{tj} = 0$ 为可见、 $-\infty$ 为屏蔽，加在 attention logit 上）：
+结构侧的对照也值得单独记一条：Whisper 证明 vanilla AED 在足够数据下不需要 CTC 的对齐监督也能学到稳定对齐；§3 的 hybrid 存在的意义，因此主要在数据不充分的中小规模场景。
+
+## 7. 流式识别：chunk attention 与 lookahead 延迟
+
+AED 想要流式，该改哪里？先看谁天然流式。CTC/RNN-T 的发射是逐帧/逐格点的：encoder 一旦因果化（只看左侧上下文）就天然流式，发射延迟 = 一帧 + encoder 右上下文。AED 有两处非流式：双向 encoder 看全句，cross-attention 覆盖全部 1500 个位置。流式改造的标准件是 chunk attention。帧按块长 $C$ 分组，第 $t$ 帧的 query 只可见键 $j \le \lceil t / C \rceil\thinspace C + L$（ $L$ 为 lookahead 帧数）。写成 2.4 的加性 mask 形式（ $M_{tj} = 0$ 为可见、 $-\infty$ 为屏蔽，加在 attention logit 上）：
 
 $$
 M_{tj} = \begin{cases} 0, & j \le \lceil t / C \rceil\thinspace C + L \\ -\infty, & \text{otherwise} \end{cases} \qquad (22)
 $$
 
-延迟账（教学估算，hop = 10 ms）：块尾帧（ $t = cC$）的 encoder 输出只等 $L$ 帧右上下文，算法延迟下界 $\approx L \times 10\ \mathrm{ms}$；块首帧还要等本块填满，上界包络 $\approx (L + C) \times 10\ \mathrm{ms}$。逐帧延迟落在 $[L,\ L + C] \times 10\ \mathrm{ms}$ 区间内—— $L$ 每加一帧换 10 ms 延迟，精度-延迟在这条直线上选点。Whisper 形态的 30 秒定长窗与流式不兼容：窗本身就是 30 秒的右上下文。所以流式系统只有两条路：要么回到 CTC/RNN-T 主干，要么用 §3 的 hybrid（CTC 分支出增量结果、attention 分支周期性修正）。这是工业界常见组合（通用配方级陈述，不绑定具体系统数字）。
+延迟计算（教学估算，hop = 10 ms）：块尾帧（ $t = cC$）的 encoder 输出只等 $L$ 帧右上下文，算法延迟下界 $\approx L \times 10\ \mathrm{ms}$；块首帧还要等本块填满，上界包络 $\approx (L + C) \times 10\ \mathrm{ms}$。逐帧延迟落在 $[L,\ L + C] \times 10\ \mathrm{ms}$ 区间内—— $L$ 每加一帧换 10 ms 延迟，精度-延迟在这条直线上选点。Whisper 形态的 30 秒定长窗与流式不兼容：窗本身就是 30 秒的右上下文。所以流式系统只有两条路：要么回到 CTC/RNN-T 主干，要么用 §3 的 hybrid（CTC 分支出增量结果、attention 分支周期性修正）。这是工业界常见组合（通用配方级陈述，不绑定具体系统数字）。
 
 ## 8. 2024–2026 开放系统三例
 
@@ -363,13 +371,21 @@ $$
 
 8.1 的两条读法原样搬运。第一，**connector 学空间对齐而非内容补全**：声学内容必须在 encoder 里备好，projector 只做坐标变换。FireRedASR 把 AED 款直接当作 LLM 款的表征模块，正是这个赌注的产品形态；§6.3 的 68 万小时，则是把内容备齐的数据形态。第二，**长度不匹配以软形式回归**：§1 的 100 fps vs 10 fps 问题，在 CTC 里由 blank 吸收、在 AED 里由 attention 聚合，在这里由 projector 的帧堆叠硬压缩。压缩比 $k$ 选多少，就是新一轮「token 预算 vs 信息损失」的权衡（10.4 对离散 token vs 连续特征进 LLM 有完整对照）。
 
-收益端与代价端各一笔。收益端：LLM 提供本章四种形态里最强的输出先验——标点、断句、领域术语、语码转换全部交给语言模型的文本先验。CTC 需要外挂 shallow fusion 才能得到的东西，在这里是内置默认值。代价端：LLM 的自回归解码把 §8 SenseVoice 行里被删掉的延迟税又加了回来，且对齐完全隐式——Qwen3-ForcedAligner 作为独立产品存在，恰好说明 LLM-based 形态不免费给出对齐（口径：『免费』指不由生成目标自动附带）。这条链在 10.4 会扩成完整的 speech LLM（理解 + 生成 + 全双工），本章只取「识别」这一读法。
+收益与代价各一项。收益端：LLM 提供本章四种形态里最强的输出先验——标点、断句、领域术语、语码转换全部交给语言模型的文本先验。CTC 需要外挂 shallow fusion 才能得到的东西，在这里是内置默认值。代价端：LLM 的自回归解码把 §8 SenseVoice 行里被删掉的延迟税又加了回来，且对齐完全隐式——Qwen3-ForcedAligner 作为独立产品存在，恰好说明 LLM-based 形态不免费给出对齐（『免费』指不由生成目标自动附带）。这条链在 10.4 会扩成完整的 speech LLM（理解 + 生成 + 全双工），本章只取「识别」这一读法。想深入的方向见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| attention 与加性 mask、KV cache | 2.3 / 2.4 |
+| encoder-decoder 与 cross-attention 推导 | 3.2 |
+| 视觉侧 connector 组件链的对照 | 8.1 |
+| log-mel 特征与帧率的来源 | 10.1 |
+| 识别之后的完整 speech LLM | 10.4 |
 
 ## 总结
 
 | 对象 | 公式 / 结论 | 位置 |
 | --- | --- | --- |
-| ASR 形式化 | $P(y \mid x)$， $U \ll T$（100 fps vs ~10 fps，教学账） | 式 (1) |
+| ASR 形式化 | $P(y \mid x)$， $U \ll T$（100 fps vs ~10 fps，教学估算） | 式 (1) |
 | 条件独立假设 | $P(\pi \mid x) = \prod_t P_t(\pi_t)$ | 式 (3) |
 | 坍缩映射 | $\mathcal{B}$：合并相邻重复、删 blank； $\varnothing$ 阻断合并 | 式 (4) |
 | CTC 边缘化 | $P(y \mid x) = \sum_{\pi \in \mathcal{B}^{-1}(y)} P(\pi \mid x)$；枚举 $\sim \binom{T}{U}$ 不可行 | 式 (6) |
@@ -378,7 +394,7 @@ $$
 | logit 梯度 | $P_t(k) - \gamma_t(k)$：softmax 预测 − 占有后验 | 式 (15) |
 | peaky / 弱 LM | 式 (15) 自增强 → 尖峰 + blank 海洋；条件独立 → shallow fusion 外挂 | §2.6 |
 | CTC+att hybrid | $L = \lambda L_{\mathrm{CTC}} + (1 - \lambda) L_{\mathrm{att}}$（ESPnet） | 式 (16) |
-| RNN-T | $P(k \mid t, u)$ 式 (17)；格点递推式 (18)(19)； $O(TU)$ joint 税 | §4 |
+| RNN-T | $P(k \mid t, u)$ 式 (17)；格点递推式 (18)(19)； $O(TU)$ joint 开销 | §4 |
 | 三家对照 | 对齐 / 输出依赖 / 长度 / 成本 / 流式 / LM 回路 / 精度定性 | §5 表 |
 | Whisper | 3000 帧 → 1500 位置（式 (20)）；前缀控制（式 (21)）；680k hrs 弱监督 | §6 |
 | 流式 | chunk attention（式 (22)，加性 mask）；逐帧延迟 $\approx L \times 10$ ms（块尾下界）至 $(L + C) \times 10$ ms（块首上界），教学估算 | §7 |
@@ -388,7 +404,7 @@ $$
 
 1.（推导 · [20]）logit 梯度。证明式 (15)：先证 $`\partial P(y \mid x) / \partial P_t(k) = \sum_{s: y'_s = k} \alpha_t(s)\thinspace\beta_t(s) / P_t(k)`$（经过 $(t, k)$ 的路径概率去掉 $P_t(k)$ 因子，用式 (14)），再对 logit $z_t(k)$ 用 softmax 求导恒等式链式展开、合并两项。结论：CTC 训练 = 以占有后验为软目标的逐帧交叉熵。
 
-2.（计算 · [20]）窗口与流式账。先写出 (a) 浪费比例的预测再动手算。(a) 按式 (20)：12 秒语音进 Whisper 的 encoder 计算浪费比例是多少？(b) 若 hop 改为 20 ms（50 fps），30 秒窗的 encoder 位置数与 $T/U$ 比率怎么变？(c) 某流式 AED 取 $C = 16$、 $L = 8$，按 §7 的账分别给出块尾下界与块首上界（ms）。校验：(a) 的分子应是填充秒数；(c) 的上下界之差应等于块长乘 hop。
+2.（计算 · [20]）窗口与流式计算。先写出 (a) 浪费比例的预测再动手算。(a) 按式 (20)：12 秒语音进 Whisper 的 encoder 计算浪费比例是多少？(b) 若 hop 改为 20 ms（50 fps），30 秒窗的 encoder 位置数与 $T/U$ 比率怎么变？(c) 某流式 AED 取 $C = 16$、 $L = 8$，按 §7 的计算分别给出块尾下界与块首上界（ms）。校验：(a) 的分子应是填充秒数；(c) 的上下界之差应等于块长乘 hop。
 
 3.（推导 · [30]）后向递推与恒等式。从定义式 (12) 出发：(a) 证明递推式 (13)（提示：按「 $t+1$ 帧占据哪个位置」分三类，合法性条件沿用 §2.3）；(b) 证明 $\sum_{s=1}^{S} \alpha_t(s)\thinspace\beta_t(s) = P(y \mid x)$ 对任意 $t$ 成立（提示：把经过 $(t, s)$ 的完整路径按前缀 × 后缀分解求和，再对 $s$ 求和穷尽全部路径）；(c) 用 §2.4 数例的帧表算出全部 $\beta_2(s)$，在 $t = 2$ 处数值验证恒等式。校验：(c) 的两端数值应逐项相符（对照文中数例的总概率）。
 
