@@ -124,7 +124,7 @@ function ringAllReduce() {
 
   body.push(sealCallout(36, 376, 648, 40, [
     '每 rank 发送合计 2·(d−1)/d·M ≈ 2M bytes（式 2）——带宽项与 d 基本无关，这是 ring 撑到万卡的核心性质',
-    '对照星型基线：rank 0 单点 2(d−1)·M，随 d 线性膨胀（7B bf16 梯度 M ≈ 13 GiB，d=512 时每步约 6.5 TiB）',
+    '对照星型基线：rank 0 单点 2(d−1)·M 随 d 线性膨胀（7B bf16 梯度 M ≈ 13 GiB，d=512 收发各约 6.5 TiB、合计约 13 TiB）',
   ]));
 
   return scene(720, 424, body, { label: 'ring all-reduce：四 rank 顺时针环，scatter-reduce 矩阵对角点亮（r1c0/r2c1/r3c2/r0c3），all-gather 矩阵全亮；每 rank 约 2M 字节，发送系数随 d 逼近 2，星型基线随 d 线性膨胀' }).svg();
@@ -460,17 +460,17 @@ function zeroPlusPlus() {
   body.push(cap(36, 28, 'ZeRO++ 三组件各砍一次集合通信：跨节点通信 3M → 0.75M（4 倍压缩）', { size: 12, color: 'var(--ink-soft)' }));
 
   const cards = [
-    [36, 'warm', '#cbb98d', 'qwZ · 量化权重通信', '前向 AG：FP16 → INT8', 'M → 0.5M'],
-    [256, 'cool', '#aebcd2', 'hpZ · 分层权重分区', '反向 AG 只在节点内做', 'M → 0（节点内副本）'],
-    [476, 'proj', '#9fb0c6', 'qgZ · 量化梯度通信', 'INT4 传输 + 归约前恢复全精度', 'M → 0.25M'],
+    [36, 'warm', '#cbb98d', 'qwZ · 量化权重通信', '前向 AG：FP16 → INT8', 'M → 0.5M', '块量化保训练精度'],
+    [256, 'cool', '#aebcd2', 'hpZ · 分层权重分区', '反向 AG 只在节点内做', 'M → 0（节点内副本）', '节点内留一份副本，拿显存换通信'],
+    [476, 'proj', '#9fb0c6', 'qgZ · 量化梯度通信', 'INT4 传输 + 归约前恢复全精度', 'M → 0.25M', '块量化保训练精度'],
   ];
-  cards.forEach(([x, g, stroke, t, s1, s2]) => {
+  cards.forEach(([x, g, stroke, t, s1, s2, foot]) => {
     const w = x === 476 ? 208 : 200;
     body.push(gradCard(UID, g, x, 56, w, 110, stroke));
     body.push(cap(x + 16, 80, t, { size: 10.5, weight: '650', color: 'var(--ink-soft)' }));
     body.push(cap(x + 16, 104, s1, { size: 9 }));
     body.push(cap(x + 16, 130, s2, { mono: true, size: 11, color: 'var(--seal-deep)' }));
-    body.push(cap(x + 16, 152, '块量化保训练精度', { size: 8, color: 'var(--ink-faint)' }));
+    body.push(cap(x + 16, 152, foot, { size: 8, color: 'var(--ink-faint)' }));
   });
 
   body.push(cap(36, 196, '跨节点通信合计（条长 ∝ M，160 px/M）：', { size: 10 }));
@@ -484,7 +484,7 @@ function zeroPlusPlus() {
 
   body.push(sealCallout(36, 284, 648, 40, [
     '适用：跨节点低带宽集群（云环境以太网常 <100 Gbps），或每卡小 batch（等效 batch 撞收敛上限、卡数又多）',
-    'qgZ 必须归约前恢复全精度——直接在低精度上归约会累积放大误差；节点内带宽富余由 hpZ 的副本显存买来用',
+    'qgZ 必须归约前恢复全精度——直接在低精度上归约会累积放大误差；hpZ 用一份副本的显存把节点内富余带宽用起来',
   ]));
 
   return scene(720, 336, body, { label: 'ZeRO++ 三组件：qwZ 权重 INT8 通信 M 到 0.5M，hpZ 节点内副本 M 到 0，qgZ 梯度 INT4 归约前恢复 M 到 0.25M；跨节点合计 3M 到 0.75M 即 4 倍压缩，条按 160px/M 真比例' }).svg();
@@ -510,7 +510,7 @@ function fsdpUnitLifecycle() {
     { x: 92, w: 150, t: 'unit ℓ−1 计算', g: 'cool', tc: 'var(--ink)' },
     { x: 262, w: 150, t: 'unit ℓ 前向', g: 'seal', tc: 'var(--paper-raised)' },
     { x: 432, w: 100, t: 'ℓ+1 …', g: 'soft', tc: 'var(--ink)' },
-    { x: 556, w: 120, t: 'unit ℓ 反向 vjp', g: 'seal', tc: 'var(--paper-raised)' },
+    { x: 556, w: 88, t: 'unit ℓ 反向 vjp', g: 'seal', tc: 'var(--paper-raised)' },
   ];
   comps.forEach((c, i) => {
     body.push(growBar(UID, c.g, c.x, 76, c.w, 22, (i * 0.35).toFixed(2), 5));
@@ -522,7 +522,7 @@ function fsdpUnitLifecycle() {
   const comms = [
     { x: 100, w: 134, t: 'AG(ℓ) 预取', g: 'warm', tc: 'var(--ink)', note: '与 ℓ−1 计算重叠', nx: 167 },
     { x: 440, w: 96, t: 'AG(ℓ) 再取', g: 'warm', tc: 'var(--ink)', note: '', nx: 0 },
-    { x: 566, w: 110, t: 'RS(ℓ)', g: 'seal', tc: 'var(--paper-raised)', note: '梯度归约并分片', nx: 621 },
+    { x: 648, w: 36, t: 'RS(ℓ)', g: 'seal', tc: 'var(--paper-raised)', note: '梯度归约并分片', nx: 652 },
   ];
   comms.forEach((c, i) => {
     body.push(growBar(UID, c.g, c.x, 126, c.w, 18, (0.4 + i * 0.5).toFixed(2), 5));
@@ -535,11 +535,11 @@ function fsdpUnitLifecycle() {
   const ms = [
     { x: 262, lx: 252, t: 'AG 完成 → 全量就绪' },
     { x: 412, lx: 402, t: '前向完 → 释放（reshard）' },
-    { x: 556, lx: 546, t: '反向完 → RS → 释放' },
+    { x: 644, lx: 684, t: '反向完 → RS → 释放', anchor: 'end' },
   ];
   ms.forEach((m, i) => {
     body.push(`<circle class="sig-cell" style="--i:${(1.0 + i * 0.5).toFixed(2)}" cx="${m.x}" cy="192" r="4.5" fill="var(--seal)"/>`);
-    body.push(cap(m.lx, 210, m.t, { size: 9 }));
+    body.push(cap(m.lx, 210, m.t, { size: 9, anchor: m.anchor || 'start' }));
   });
 
   // 常驻带
@@ -584,8 +584,10 @@ function hybridSharding() {
   const cross = 'M 336 120 H 384';
   body.push(`<path class="dia-edge strong" d="${cross}" stroke="var(--seal)"/>`);
   body.push(easePulse(cross, 0.3, 1.5));
+  body.push(easePulse('M 384 120 H 336', 1.05, 1.5));
   body.push(arrowHead(384, 120, 1, 0));
-  body.push(cap(360, 110, '跨机', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(arrowHead(336, 120, -1, 0));
+  body.push(cap(360, 110, '跨机双向', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   body.push(cap(36, 212, '跨机流量对照（每 GPU，M = 参数量；条长 ∝ 流量，160 px/M）：', { size: 10 }));
   body.push(cap(150, 236, '全复制', { size: 9.5, anchor: 'end' }));
@@ -594,7 +596,7 @@ function hybridSharding() {
   body.push(cap(150, 264, 'hybrid (G=8)', { size: 9.5, anchor: 'end' }));
   body.push(growBar(UID, 'ok', 160, 252, 40, 16, 0.45, 4));
   body.push(cap(208, 264, '≈ 2M/8 = 0.25M', { mono: true, size: 9.5, color: 'var(--ink-soft)' }));
-  body.push(cap(160, 284, '总流量不变，只是 all-gather / reduce-scatter 留在节点内，跨机只剩复制组 all-reduce', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(160, 284, '总流量与全分片同量级（约 3M），只是大部分搬进节点内；跨机只剩复制组 all-reduce', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(sealCallout(36, 298, 648, 26, [
     '分片组 8 卡（一个节点）、全局 512 卡 → 跨机流量降到全复制的约 1/8；这就是「分片组贴节点边界」的算术依据（论文 §3.2.2）',
@@ -624,13 +626,17 @@ function flatParam() {
   body.push(`<path class="dia-edge" d="${a1}"/>`); body.push(easePulse(a1, 0, 1.2)); body.push(arrowHead(270, 74, 1, 0));
 
   // concat + pad 条
-  body.push(gradCard(UID, 'warm', 270, 56, 200, 36, '#cbb98d', 8));
-  body.push(`<rect x="278" y="64" width="70" height="20" rx="3" fill="url(#${UID}-data)"/>`);
-  body.push(`<rect x="350" y="64" width="50" height="20" rx="3" fill="url(#${UID}-data)"/>`);
-  body.push(`<rect x="402" y="64" width="52" height="20" rx="3" fill="url(#${UID}-data)"/>`);
-  body.push(`<rect x="456" y="64" width="8" height="20" rx="2" fill="var(--seal)"/>`);
-  body.push(cap(370, 110, 'flatten + concat + 右端补零（≤ F−1 元素）', { size: 8.5, anchor: 'middle' }));
-  const a2 = 'M 470 74 H 510';
+  body.push(gradCard(UID, 'warm', 270, 56, 210, 36, '#cbb98d', 8));
+  // 内段宽与左侧参数卡 W₁60 / W₂50 / W₃70 逐一同宽，flatten-concat 的等量关系可见
+  body.push(`<rect x="278" y="64" width="60" height="20" rx="3" fill="url(#${UID}-data)"/>`);
+  body.push(`<rect x="340" y="64" width="50" height="20" rx="3" fill="url(#${UID}-data)"/>`);
+  body.push(`<rect x="392" y="64" width="70" height="20" rx="3" fill="url(#${UID}-data)"/>`);
+  body.push(`<rect x="464" y="64" width="8" height="20" rx="2" fill="var(--seal)"/>`);
+  body.push(cap(308, 78, 'W₁', { mono: true, size: 8, anchor: 'middle', color: 'var(--ink-soft)' }));
+  body.push(cap(365, 78, 'W₂', { mono: true, size: 8, anchor: 'middle', color: 'var(--ink-soft)' }));
+  body.push(cap(427, 78, 'W₃', { mono: true, size: 8, anchor: 'middle', color: 'var(--ink-soft)' }));
+  body.push(cap(375, 110, 'flatten + concat + 右端补零（≤ F−1 元素）', { size: 8.5, anchor: 'middle' }));
+  const a2 = 'M 480 74 H 510';
   body.push(`<path class="dia-edge" d="${a2}"/>`); body.push(easePulse(a2, 0.3, 1.2)); body.push(arrowHead(510, 74, 1, 0));
 
   // chunk F=4
@@ -756,17 +762,17 @@ function criticalBudget() {
     '数字上成立，工程上按放不下处理——buffer、NCCL workspace 与 allocator 碎片没有任何裕度',
   ]));
 
-  body.push(cap(36, 234, '两条出路：', { size: 10 }));
+  body.push(cap(36, 234, '出路：显存靠 d 加倍；hybrid 只省跨机流量、不降常驻', { size: 10 }));
   body.push(gradCard(UID, 'ok', 36, 244, 300, 56, '#a9bfa9'));
   body.push(cap(52, 268, 'd 加倍（70B @ 16）', { size: 11, weight: '650', color: 'var(--ink-soft)' }));
-  body.push(cap(52, 288, '三态 65.2 GiB，余量回到 70+ GiB', { size: 9.5 }));
+  body.push(cap(52, 288, '三态 65.2 GiB，扣暂态与激活后余量约 66 GiB', { size: 9.5 }));
   body.push(gradCard(UID, 'cool', 384, 244, 300, 56, '#aebcd2'));
-  body.push(cap(400, 268, '分片组收进节点（hybrid）', { size: 11, weight: '650', color: 'var(--ink-soft)' }));
-  body.push(cap(400, 288, '通信量不变，跨机流量 ÷ 分片组大小（4.3 §1）', { size: 9 }));
+  body.push(cap(400, 268, '再叠 hybrid（若担心跨机通信）', { size: 11, weight: '650', color: 'var(--ink-soft)' }));
+  body.push(cap(400, 288, '常驻仍 16N/d 不降；跨机流量 ÷ 分片组大小（4.3 §1）', { size: 9 }));
 
   body.push(cap(36, 322, '同表下端：7B ZeRO-2 @ 8 对 H100，激活三档——全存 97 GiB（出局）/ selective 17 GiB（装下，+2–7%）/ full ckpt 1 GiB（+30–40%）', { size: 9 }));
 
-  return scene(720, 344, body, { label: '临界算例：70B ZeRO-3 d=8 堆叠条三态 130.4 加暂态 4.9 加激活 5.0 等于 140.3 GiB，对 H200 141 GiB 容量线只剩 0.7 余量，工程按放不下；出路 d 加倍到 65.2 或 hybrid；7B 激活三档 97/17/1 GiB' }).svg();
+  return scene(720, 344, body, { label: '临界算例：70B ZeRO-3 d=8 堆叠条三态 130.4 加暂态 4.9 加激活 5.0 等于 140.3 GiB，对 H200 141 GiB 容量线只剩 0.7 余量，工程按放不下；显存出路是 d 加倍到三态 65.2 GiB、余量约 66 GiB，hybrid 不降常驻只省跨机流量；7B 激活三档 97/17/1 GiB' }).svg();
 }
 
 /* ============================================================
@@ -869,7 +875,7 @@ function mfuDenominator() {
 
   body.push(sealCallout(36, 270, 648, 40, [
     'Llama-3 直报 BF16 MFU 38–43%（隐含峰值 ≈989–1000 TFLOPS）；OLMo 2 不报 MFU/GPU-hours，只给总 FLOPs 与原始日志',
-    '四个开关全部对齐之前，「A 家 MFU 比 B 家高 5 个点」不构成命题',
+    '四个开关全部对齐之前，「A 家 MFU 比 B 家高 5 个点」不能说明谁更高效',
   ]));
 
   return scene(720, 322, body, { label: 'MFU 分母选择：DeepSeek-V3 由 GPU-hours 反推每 GPU 约 3.43e14 FLOPS，除 BF16 峰值 989 得 35%、除 FP8 峰值 1979 得 17%，条按 4px/% 真比例；比较前对齐分子 N/N_act、重算、dense/sparse、精度档四个开关' }).svg();

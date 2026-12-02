@@ -14,7 +14,7 @@ $$
 
 式 (1) 的五项按时间结构分两类。所谓常驻项，是指在整个 step 内不变的占用（三态的分片部分）；所谓暂态项，是指只在 step 的某个区间存在、用完即释放的占用（FSDP 的 unshard 全量参数与梯度、激活、buffer）。峰值出现在反向经过第一个通信组的时刻——4.3 §3 的时序图就是这个峰值的来源。
 
-$M_{\mathrm{buf}}$ 不进公式，理由不是它小，而是它由实现决定：DDP 的梯度 bucket（默认按 25 MiB 分桶，见 4.1）、FSDP 的 all-gather 输出缓冲（已计入暂态项）、NCCL 每个 communicator 的固定 workspace、allocator 圆整与碎片都在其中。工程上按 GiB 级安全余量对待；临界判定时它决定成败（§3 的算例）。
+$M_{\mathrm{buf}}$ 在式 (1) 里占一项，但给不出计算式——它由实现决定：DDP 的梯度 bucket（默认按 25 MiB 分桶，见 4.1）、FSDP 的 all-gather 输出缓冲（已计入暂态项）、NCCL 每个 communicator 的固定 workspace、allocator 圆整与碎片都在其中。所以数值代入时不给它具体数字，工程上按 GiB 级安全余量对待；临界判定时它决定成败（§3 的算例）。
 
 代入一个数：7B 模型在 DDP 基线下三态合计约 104 GiB，单张 H100 已经装不下——分片存在的理由就在这里，逐项字节数在下一节展开。
 
@@ -44,7 +44,7 @@ $M_{\mathrm{buf}}$ 不进公式，理由不是它小，而是它由实现决定�
 
 第二，ZeRO-3 行随 $d$ 线性下降，没有地板——这就是「显存不够就加卡」在公式层面的形态，代价在通信侧（§4）。
 
-第三，1T 那一格可以对照 ZeRO 论文的原句：万亿参数模型在 Adam 类优化器、16-bit 精度下约需 16 TB 状态存储，1024 卡 ZeRO-3 之后每卡约 16 GB（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]，§1）。 $16N$ 的论文原始出处，与上表末行（ $d$=1024 时 14.6 GiB）按同一算法计算。
+第三，1T 那一格可以对照 ZeRO 论文的原句：万亿参数模型在 Adam 类优化器、16-bit 精度下约需 16 TB 状态存储，1024 卡 ZeRO-3 之后每卡约 16 GB（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]，§1）。这就是 $16N$ 的论文原始出处：论文按十进制记 16 TB ÷ 1024 ≈ 16 GB，本书按 GiB（2^30 bytes）读同一笔字节数，得到 §3 表末行（ $d$=1024）的 14.6 GiB——同一算法、不同单位读法。
 
 这张表还有一层时间维度的读法。它是静态计算，假设一步之内只有分片部分驻留。实际上 ZeRO-3 / FSDP 全分片档的参数以「分片常驻 + 全量暂态」交替存在，峰值必须把暂态加回来（4.3 式 (2)）。逐层包装时，暂态相当于一份全量参数（bf16）的约 $(2 + n_{\mathrm{pf}})/L$；层数越深，占比越小——深模型反而让全分片的近似更干净。
 
@@ -78,7 +78,7 @@ GPU 侧先定单位：H100 SXM 标称 80 GB HBM3，H200 141 GB HBM3e，B200 192 
 
 - 合计： $130.4 + 4.9 + 5.0 = 140.3$ GiB，对标称 141 GiB 只剩约 0.7 GiB 余量——buffer、NCCL workspace 与 allocator 碎片没有任何裕度。
 
-结论：数字上成立，工程上按放不下处理。两条出路： $d$ 加倍（70B @ 16：三态 65.2 GiB，余量回到 70+ GiB）；或把分片组收进节点内做 hybrid（4.3 §1，通信量不变，跨机流量除以分片组大小）。
+结论：数字上成立，工程上按放不下处理。显存的出路是把 $d$ 加倍（70B @ 16：三态 65.2 GiB，扣掉暂态与激活后余量约 66 GiB）。若还担心跨机通信，可以再叠 hybrid（4.3 §1）；但 hybrid 不是显存出路——常驻显存由分片组大小决定，分片组仍是 8 卡时照样 130.4 GiB，它省的只是跨机流量（除以分片组大小）。
 
 同一张表的下端也值得走一遍——这次咬人的是激活项，不是三态项。7B 在 H100 上用 ZeRO-2 @ 8：三态 24.4 GiB，余量约 55 GiB。激活取 Llama-3.1-8B 几何（ $h$=4096、 $a$=32、 $s$=4096、 $L$=32）。1.4 的逐算子计算是每 token 每层约 $7.9 \times 10^{5}$ bytes；全存一条 4096 序列即约 97 GiB，接近余量的两倍——全存直接出局。
 
@@ -95,7 +95,7 @@ selective recompute 把每层激活从系数 $34 + 5as/h = 194$ 压到 34（1.4 
 | DP / DDP | $\approx 4N$ | 梯度 all-reduce $2 \cdot \frac{d-1}{d} \cdot 2N$ |
 | ZeRO-1 | $\approx 4N$ | 梯度 reduce-scatter $2N$ + 更新后参数 all-gather $2N$（与 DP 的 all-reduce 等量；与 ZeRO-2 的差别只在梯度是否持久分片，不在通信） |
 | ZeRO-2 / FSDP `reshard=False` | $\approx 4N$ | 梯度 reduce-scatter $2N$ + 更新后参数 all-gather $2N$ |
-| ZeRO-3 / FSDP `reshard=True` | $\approx 6N$ | 前向参数 all-gather $2N$ + 反向再 all-gather $2N$ + 梯度 reduce-scatter $2N$（ $3\Psi$ 对 $2\Psi$，即 ×1.5） |
+| ZeRO-3 / FSDP `reshard=True` | $\approx 6N$ | 前向参数 all-gather $2N$ + 反向再 all-gather $2N$ + 梯度 reduce-scatter $2N$（ $3\Psi$ 对 $2\Psi$，即 ×1.5；Ψ 为论文参数量记号，见 4.2） |
 | hybrid / HSDP（分片组 $d_s$ 收进节点） | 跨机部分 $\approx 2M/d_s$（ $M$ = 梯度字节数 = $2N$） | 4.3 式 (1)：all-gather 与 reduce-scatter 留节点内，跨机只剩复制组 all-reduce |
 
 两条修正设定。其一，梯度累积摊薄的只是梯度归约项：micro-batch 内不通信，累加边界一次归约（1.5 与 4.3 §5 的 `set_requires_gradient_sync`）。DP 档的 $4N$ 可整体除以 $m$——梯度本就全量驻留，没有额外代价。分片档只有梯度 reduce-scatter 那一项除以 $m$；参数取回（ZeRO-3/FSDP 的前向 + 反向 all-gather，每 micro-batch 共 $4N$）不摊薄。免通信变体还要另付一份未分片全量梯度缓冲（ $2N$ bytes，FSDP 论文 §3.3.4 的两变体设定）。
@@ -112,7 +112,7 @@ selective recompute 把每层激活从系数 $34 + 5as/h = 194$ 压到 34（1.4 
 
 Llama-3 的实测记录正是这个机制：16K GPU 配置把 DP 组从 64 扩到 128，为保全局 tokens/batch 不变，每 DP 组的 batch 从 32 降到 16，MFU 从 43% 掉到 41%（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.2）。ZeRO-3 的 ×1.5 与 hybrid 的 $1/d_s$ 两档，就是这条曲线上的两个修正手柄。
 
-通信量还有一条只在大尺度出现的修正：集合通信的有效带宽随参与 rank 数下降。原因是 straggler 与网络干涉——全局尺度的 all-reduce 达不到小组的效率。FSDP 论文用它论证 hybrid sharding 的另一重收益：复制组的 all-reduce 只在小世界内运行，实测好过全局尺度（[Zhao et al., 2023](../references.md)，[A]，§3.2.2）。前面的换算用的是名义带宽；大度数下的实际通信时间要把这个折扣乘回去。它不改变字节数，只改变字节 ÷ 带宽的时间。
+通信量还有一条只在大尺度出现的修正：集合通信的有效带宽随参与 rank 数下降。原因是 straggler 与网络干扰——全局尺度的 all-reduce 达不到小组的效率。FSDP 论文用它论证 hybrid sharding 的另一重收益：复制组的 all-reduce 只在小世界内运行，实测好过全局尺度（[Zhao et al., 2023](../references.md)，[A]，§3.2.2）。前面的换算用的是名义带宽；大度数下要把这个折扣除回带宽里，实际通信时间因此变长。它不改变字节数，只改变字节 ÷ 带宽的时间。
 
 同一组数字换 ZeRO-3 档再走一遍，就能看清 ×1.5 落在哪。7B、 $d$=512 时通信量涨到约 $42 \times 10^{9}$ bytes，50 GB/s 下要 0.84 s——已经超过 0.82 s 的计算时间，通信与计算完全重叠也藏不下，这一档在该规模下不成立。
 
@@ -128,7 +128,7 @@ $$
 
 **符号**：分子按模型 FLOPs 计：每 token $6N$（dense；MoE 换 $N_{\mathrm{act}}$，models 1.2 式 (5)），不含重计算多付的前向。这里有一个直接的后果：full checkpoint 下硬件实际执行约 $8N$/token，而 MFU 分子仍记 $6N$——开重算时 MFU 系统性低估硬件占用，差额恰为那 1/3。
 
-分母取所用精度的 dense 峰值；sparse 峰值是营销数字的 2 倍，不作分母。反例：拿 sparse 峰值当分母，同一训练的 MFU 会凭空放大一倍——dense 之外没有合法分母。该约定源自 Chowdhery et al. 的用法，Llama-3 herd 论文明确采用（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.2）。
+分母取所用精度的 dense 峰值。sparse 峰值是 dense 的 2 倍，属营销数字，不作分母：拿它当分母，分母大一倍、同一训练的 MFU 就凭空缩小一半——dense 之外没有合法分母。该约定源自 Chowdhery et al. 的用法，Llama-3 herd 论文明确采用（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.2）。
 
 **Llama-3：直报 BF16 MFU**。herd 论文 Table 4 给出 405B 预训练三个阶段的逐配置数字（[A]）：
 
@@ -164,7 +164,7 @@ DeepSeek-V3 的缺口在芯片内：通信内核占用 SM（H800 共 132 个 SM�
 
 4. 分母按哪个精度档——BF16 与 FP8 再差 2 倍。
 
-此外，MFU 的时间平均窗口（逐阶段报还是全程平均、含不含 warmup 与评估间隙）各家不一。四个开关全部对齐之前，「A 家 MFU 比 B 家高 5 个点」不构成命题。
+此外，MFU 的时间平均窗口（逐阶段报还是全程平均、含不含 warmup 与评估间隙）各家不一。四个开关全部对齐之前，「A 家 MFU 比 B 家高 5 个点」不能说明谁更高效。
 
 > **坑**：引用别家 MFU 而不核对分母的精度档——同一训练按两档峰值算出的 MFU 差一倍。规避：先过一遍上面的四个设定开关。
 
@@ -198,7 +198,7 @@ DeepSeek-V3 的缺口在芯片内：通信内核占用 SM（H800 共 132 个 SM�
 
 树上每个节点的判定都只有一行计算。显存侧：把式 (1) 的五项在候选配置上逐项相加，与目标卡的标称容量比大小。通信侧：把 §4 的字节数除以有效带宽，与该配置的单步计算时间比大小。两次比较都通过的配置才可行——§3 的临界算例与 §4 的 512 卡反例，各是一次否决的示范。
 
-真实集群上还有第三组约束没有进树：拓扑（分片组能否收进节点）、故障率（大 $d$ 下中断频率随规模涨，7.4 的 MTBF 计算）、全局 batch 下限（每 DP 组 batch 太小时，通信与收敛两端同时恶化——2.3 的 critical batch 与 §4 的通信量计算在此合流）。这些约束不改变计算的形式，只是给可行区间再加几个下界。
+真实集群上还有第三组约束没有进树：拓扑（分片组能否收进节点）、故障率（大 $d$ 下中断频率随规模涨，7.4 的 MTBF 计算）、全局 batch 下限（每 DP 组 batch 太小时，通信与收敛两端同时恶化——2.3 的 critical batch 与 §4 的通信量计算在此合流）。这些约束不改变计算的形式，只是给可行区间再夹几个界。
 
 本章各主题的深入去处：
 
@@ -225,9 +225,7 @@ DeepSeek-V3 的缺口在芯片内：通信内核占用 SM（H800 共 132 个 SM�
 
 ## 练习
 
-1.（计算 · [20]）按 §3 的方法补全 405B 的临界分析：取 126 层、hidden 16384 的几何（Llama-3 405B，herd 论文 Table 3）， $d$=64、逐层包装、 $n_{\mathrm{pf}} = 1$、micro-batch 4096×1、full checkpoint，算三态 + 暂态 + 激活的合计（GiB），判定 H100 80 GiB 与 H200 141 GiB 上的余量，并给出 $M_{\mathrm{buf}}$ 可占的上界。
-
-校验：三态项与第 2 节表中 405B 行、d=64 格一致。
+1.（计算 · [20]）按 §3 的方法补全 405B 的临界分析：取 126 层、hidden 16384 的几何（Llama-3 405B，herd 论文 Table 3）， $d$=64、逐层包装、 $n_{\mathrm{pf}} = 1$、micro-batch 4096×1、full checkpoint，算三态 + 暂态 + 激活的合计（GiB），判定 H100 80 GiB 与 H200 141 GiB 上的余量，并给出 $M_{\mathrm{buf}}$ 可占的上界。校验：三态项与第 2 节表中 405B 行、d=64 格一致。
 
 2.（计算 · [20]）通信显性化点：7B、全局 batch 400 万 token、有效吞吐 400 TFLOPS、跨机带宽 50 GB/s，求 DP 通信恰好等于计算时间的度数 $d^{\ast}$（通信按 $4N$、与 $d$ 无关）；再把策略换成 ZeRO-3 重算 $d^{\ast}$，解释差异。校验：把求得的度数代回，两档的通信时间与计算时间应分别相等。
 
@@ -241,6 +239,6 @@ DeepSeek-V3 的缺口在芯片内：通信内核占用 SM（H800 共 132 个 SM�
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——14.8T tokens / 2.664M H800 GPU-hours / 每万亿 token 180K GPU-hours（Table 1）； $N_{\mathrm{act}} = 37 \times 10^{9}$ ；2048 H800 集群（§3.1）；MFU 未报，反推设定为本章 §5 注记
 - [Team OLMo et al., 2025](../references.md)：2 OLMo 2 Furious，arXiv:2501.00656，[A]（key: olmo2）——不报 MFU 的对照方式：6ND 总 FLOPs 表（Table 6）、Jupiter 集群每节点 8×400 Gb/s IB（§6.1）、吞吐实例（Figure 15）
 - [Rajbhandari et al., 2020](../references.md)：ZeRO: Memory Optimizations Toward Training Trillion Parameter Models，arXiv:1910.02054，[A]（key: zero）—— $2\Psi$ / $3\Psi$ 通信量（§7.2）、1T ≈ 16 TB / 1024 卡 ≈ 16 GB 的原始设定（§1）
-- [Zhao et al., 2023](../references.md)：PyTorch FSDP，arXiv:2304.11277，[A]（key: fsdp）——hybrid 跨机流量公式（§3.2.2，本章 4.3 式 (1) 转引）
+- [Zhao et al., 2023](../references.md)：PyTorch FSDP，arXiv:2304.11277，[A]（key: fsdp）——hybrid 跨机流量公式（§3.2.2，本书 4.3 式 (1) 转引）
 - [Korthikanti et al., 2022](../references.md)：Reducing Activation Recomputation in Large Transformer Models，arXiv:2205.05198，[A]（key: megatron-sp）——激活逐算子计算 $sbh(34 + 5as/h)$（本章经 1.4 引用其结论）
 - [Touvron et al., 2023](../references.md)：Llama 2，arXiv:2307.09288，[A]（key: llama2）——70B 几何（80 层、hidden 8192）出处

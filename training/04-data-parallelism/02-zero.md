@@ -66,7 +66,7 @@ ZeRO-1: 本地 ─────► reduce-scatter ────► 1/d 分区更�
 
 ## 3. ZeRO-2（+ $P_g$ ）：再切梯度
 
-ZeRO-1 还有一个浪费：每个 rank 仍要实例化全量梯度缓冲（ $2N$ ），才能喂给归约。ZeRO-2 把梯度也按分区管理（论文 §5.2）。逻辑很直接：rank $r$ 最终只需要第 $r$ 分区的归约梯度，所以**非己分区的梯度块在归约完成后立即释放**。反向每算出一批梯度，按 bucket 聚成块、reduce-scatter 到 owner rank，其余 rank 的这部分缓冲随即作废，不再需要等到整个反向结束。梯度显存从 $2N$ 降到 $2N/d$ ，加一个 bucket 粒度的工作缓冲：
+ZeRO-1 还有一个浪费：每个 rank 仍要实例化全量梯度缓冲（ $2N$ ），才能喂给归约。ZeRO-2 把梯度也按分区管理（论文 §5.2）。逻辑很直接：rank $r$ 最终只需要第 $r$ 分区的归约梯度，所以**非己分区的梯度块在归约完成后立即释放**。反向每算出一批梯度，按 bucket 聚成块、reduce-scatter 到 owner rank（owner = 负责该分区的 rank），其余 rank 的这部分缓冲随即作废，不再需要等到整个反向结束。梯度显存从 $2N$ 降到 $2N/d$ ，加一个 bucket 粒度的工作缓冲：
 
 $$
 \mathrm{Mem}_2 = 2N + \frac{2N}{d} + \frac{12N}{d} = 2N + \frac{14N}{d} \qquad (2)
@@ -133,17 +133,17 @@ $$
 
 ### 4.4 与 gradient accumulation 的交互：参数通信恒不摊薄
 
-1.5 / 4.1 的 `no_sync` 把 DP 的梯度同步从每 micro-batch 一轮压到每 optimizer step 一轮，通信总量除以 $m$ 。这个省法依赖一个前提：全量梯度缓冲就在本地， $m$ 次反向的累加是纯本地操作（1.1 的 `.grad` 原地累加语义）。分片之后，这个前提变成显存与通信的交换面。梯度侧与参数侧要分开看。
+1.5 / 4.1 的 `no_sync` 把 DP 的梯度同步从每 micro-batch 一轮压到每 optimizer step 一轮，通信总量除以 $m$ 。这个省法依赖一个前提：全量梯度缓冲就在本地， $m$ 次反向的累加是纯本地操作（1.1 的 `.grad` 原地累加语义）。分片之后，这个前提不再免费：要在显存与通信之间做交换。梯度侧与参数侧要分开看。
 
 **梯度归约：÷ $m$ 可行，代价是 $2N$ 全量梯度缓冲。**FSDP 论文把累加分成两个变体（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]，§3.3.4）。with-communication 变体照常跨 rank 归约，各 rank 保存分片梯度；without-communication 变体不跨 rank 归约，各 rank 保存**未分片**的全量梯度，通信推迟到累加边界一次付清——后者是「用显存换通信」。
 
 映射到 ZeRO 各阶。ZeRO-1 的全量梯度缓冲本来就在其显存占用（ $4N + 12N/d$ 含 $2N$ 梯度）内：累加照旧本地进行，归约与参数 all-gather 推迟到边界，÷ $m$ 摊薄与 DP + `no_sync` 同构。
 
-ZeRO-2/3 的**保梯度显存配置**（DeepSpeed stage3 形态）走的是 with-communication 路线：归约随每个 micro-batch 发生，在 owner 的分片上原地累加。stage3 的实现就是这个形态——分区梯度在 `__param_id_to_grad_partition` 里跨 micro-batch 累加，边界处收尾 `finalize_gradient_accumulation_boundary`。每 micro-batch 付一次梯度 RS（ $N$ 元素），每 step $mN$ 。要 ÷ $m$ ，就得回到全量缓冲形态，把 ZeRO-2/3 省下的梯度显存整个让回。
+ZeRO-2/3 的**保住梯度省显存效果的配置**（DeepSpeed stage3 形态）走的是 with-communication 路线：归约随每个 micro-batch 发生，在 owner 的分片上原地累加。stage3 的实现就是这个形态——分区梯度在 `__param_id_to_grad_partition` 里跨 micro-batch 累加，边界处收尾 `finalize_gradient_accumulation_boundary`。每 micro-batch 付一次梯度 RS（ $N$ 元素），每 step $mN$ 。要 ÷ $m$ ，就得回到全量缓冲形态，把 ZeRO-2/3 省下的梯度显存整个让回。
 
-**参数取回：任何配置下都不摊薄。**ZeRO-3 的前向 AG + 反向 AG 是每个 micro-batch 的硬需求（数据不同、参数都要用，§4.1 时序）， $m$ 个 micro-batch 恒付 $2mN$ 元素，与梯度侧选哪种缓冲形态无关。ZeRO-1/2 参数常驻，无此项。
+**参数取回：任何配置下都不摊薄。**ZeRO-3 的前向 AG + 反向 AG 是每个 micro-batch 的硬需求（数据不同、参数都要用，§4.1 时序）， $m$ 个 micro-batch 始终要付 $2mN$ 元素，与梯度侧选哪种缓冲形态无关。ZeRO-1/2 参数常驻，无此项。
 
-合起来的结论如下。DP + `no_sync` 每 step 通信 $2N$ 元素。ZeRO-3 在保梯度显存配置（DeepSpeed stage3 形态）下，每 step $3mN$ （每个 micro-batch 各付 $3N$ ），等效 batch 相同时是 DP 的 $1.5m$ 倍。就算梯度侧改走 without-communication 变体，参数取回的 $2mN$ 也纹丝不动。式 (3) 的 1.5 按**每个 micro-batch** 计；做大 batch 训练时，这条换算必须带上。工程对策不是少吃通信，而是把单 step 的计算拉长（大 $b$ 、小 $m$ ）让通信占比下降，或者上 ZeRO++ 把单次通信本身砍小（§5.3）。
+合起来的结论如下。DP + `no_sync` 每 step 通信 $2N$ 元素。ZeRO-3 在保住梯度省显存效果的配置（DeepSpeed stage3 形态）下，每 step $3mN$ （每个 micro-batch 各付 $3N$ ），等效 batch 相同时是 DP 的 $1.5m$ 倍。就算梯度侧改走 without-communication 变体，参数取回的 $2mN$ 也纹丝不动。式 (3) 的 1.5 按**每个 micro-batch** 计；做大 batch 训练时，这条换算必须带上。工程对策不是少吃通信，而是把单 step 的计算拉长（大 $b$ 、小 $m$ ）让通信占比下降，或者上 ZeRO++ 把单次通信本身砍小（§5.3）。
 
 ## 5. ZeRO-Offload 与 ZeRO-Infinity：把状态搬出 GPU
 
@@ -194,11 +194,11 @@ ZeRO-3 的 $3N$ 还能再压。ZeRO++（[Wang et al., 2023](../references.md)，
 
 3. **qgZ（量化梯度通信）**：梯度归约换成 all-to-all 式的新范式——梯度按块量化到 INT4 传输、**归约之前恢复全精度**（直接在低精度上做归约会累积放大误差，这是不能简单量化 reduce-scatter 的原因）；并利用节点内带宽远高于节点间的事实，先节点内归约再跨节点，跨节点量 $M \to 0.25M$ 。
 
-合计跨节点通信从 $3M$ 压到 $0.75M$ （ $0.5 + 0 + 0.25$ ），即相对 ZeRO-3 的 4 倍跨节点压缩（论文摘要/§1 的设定）。适用场景论文 §1.1 点名了两个。第一，跨节点链路低带宽的集群：云环境里跨节点常是 100 Gbps 以下的以太网（论文设定）。第二，每卡小 batch：等效 batch 撞收敛上限、卡数又多的情形，与 §4.4 的累加计算同源。节点内的带宽富余，则被 hpZ 的副本显存买来用。
+合计跨节点通信从 $3M$ 压到 $0.75M$ （ $0.5 + 0 + 0.25$ ），即相对 ZeRO-3 的 4 倍跨节点压缩（论文摘要/§1 的设定）。适用场景论文 §1.1 点名了两个。第一，跨节点链路低带宽的集群：云环境里跨节点常是 100 Gbps 以下的以太网（论文设定）。第二，每卡小 batch：等效 batch 撞收敛上限、卡数又多的情形，与 §4.4 的累加计算同源。hpZ 用一份副本的显存，把节点内富余的带宽用起来。
 
 ## 6. DeepSpeed 实现结构
 
-ZeRO 的官方实现是 DeepSpeed（[DeepSpeed, deepspeedai/DeepSpeed repo](../references.md)，[A]；组织已由 microsoft/DeepSpeed 更名为 deepspeedai/DeepSpeed，旧名 301 重定向；下列路径与类名核实于 2026-11-17）。先看配置接口。`zero_optimization.stage` 取 1/2/3：`deepspeed/runtime/zero/config.py` 的 `ZeroStageEnum` 里，`1 = optimizer_states`、`2 = gradients`、`3 = weights`，枚举名即「这一阶新切什么」。`offload_optimizer` 与 `offload_param` 各挂 `{device: cpu|nvme}` ，是 Offload/Infinity 的落地开关。stage 3 的取回粒度由 `stage3_prefetch_bucket_size`（默认 $5 \times 10^{7}$ 元素）与 `stage3_param_persistence_threshold`（默认 $10^{5}$ ）控制。
+ZeRO 的官方实现是 DeepSpeed（[DeepSpeed, deepspeedai/DeepSpeed repo](../references.md)，[A]；组织已由 microsoft/DeepSpeed 更名为 deepspeedai/DeepSpeed，旧名自动跳转到新名；下列路径与类名核实于 2026-11-17）。先看配置接口。`zero_optimization.stage` 取 1/2/3：`deepspeed/runtime/zero/config.py` 的 `ZeroStageEnum` 里，`1 = optimizer_states`、`2 = gradients`、`3 = weights`，枚举名即「这一阶新切什么」。`offload_optimizer` 与 `offload_param` 各挂 `{device: cpu|nvme}` ，是 Offload/Infinity 的落地开关。stage 3 的取回粒度由 `stage3_prefetch_bucket_size`（默认 $5 \times 10^{7}$ 元素）与 `stage3_param_persistence_threshold`（默认 $10^{5}$ ）控制。
 
 **Stage 1/2**（`deepspeed/runtime/zero/stage_1_and_2.py`，类 `DeepSpeedZeroOptimizer`）：梯度按 ipg bucket 聚合，`average_tensor` 默认走 reduce-scatter 分支（构造参数 `reduce_scatter=True`）把每桶梯度归约到 owner rank；owner 在自己的 fp32 分片上更新，再把更新后的参数分片 all-gather 回全员——§2-3 的算法逐项落地。
 
@@ -236,7 +236,7 @@ for layer in reversed(layers):                  # 反向
 
 ## 7. 配置决策：各阶 × 模型规模 × 卡数
 
-论文 Table 1 的推算数字先行（ $K = 12$ 、每 rank 模型状态 GB、以 32 GB V100 为基准，粗体系本书标注的「装得下」）：
+论文 Table 1 的推算数字先行（ $K = 12$ 、每 rank 模型状态 GB、以 32 GB V100 为基准，加粗数字是本书标注的「装得下」）：
 
 | 模型 | $d$ | DP | ZeRO-1 | ZeRO-2 | ZeRO-3 |
 | --- | --- | --- | --- | --- | --- |
