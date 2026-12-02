@@ -246,6 +246,21 @@ chunk 流水（§4）把暴露时间压到「末 chunk + aux + poll 间隔」：
 
 点对点直传适合集群内 P/D 低延迟交接，存储中转适合跨集群前缀共享与故障域隔离；PD 原理（goodput / xPyD 配比 / 传输 vs 重算临界）在 8.2，传输带宽在 8.3，系统级对照与选型在 8.4。
 
+本章只讲 SGLang 的分布式配置面与 PD 接口实现，其余内容的去处见下表：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| PD 原理：goodput / xPyD 配比 / 传输 vs 重算临界 | 8.2 |
+| 传输带宽全表与 nixl agent / descriptor 语义 | 8.3 |
+| DeepInfer 架构与 Wide-EP 部署 / 生产 EPLB 配置 | 7.1 / 7.4 |
+| vLLM 分布式与 PD connector 读代码 | 5.3 / 5.4 |
+| 三引擎系统对照与选型 | 8.4 |
+| overlap 调度与 FutureMap 机制 | 6.2 |
+| 基数树与两级池实现 | 6.1 |
+| EP failover 与弹性 | 8.5 |
+| 权重更新与显存释放接口 | 9.3 |
+| piecewise 编译机制与 replay 命题 | 3.4 |
+
 ## 总结
 
 | 论断 | 公式 / 证据 | 回指 |

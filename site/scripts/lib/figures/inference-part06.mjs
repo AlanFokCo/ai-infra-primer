@@ -254,59 +254,61 @@ function radixTree() {
   const nodes = [];
   body.push(gradDefs(UID, RAMP));
 
-  body.push(cap(36, 24, '基数树：命中就共享，分歧就分裂，驱逐先挑最旧的叶子', { size: 12.5, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, '压缩基数树：命中就共享，分歧就分裂，驱逐先挑最旧的叶子', { size: 12.5, color: 'var(--ink-soft)' }));
 
-  body.push(zone({ x: 36, y: 36, w: 360, h: 288, label: '基数树（page=1 · value = KV 索引）' }));
-  const mk = (id, x, y, title, kind = 'locked') => {
-    const n = { id, x, y, w: 70, h: 32, right: [x + 70, y + 16], left: [x, y + 16], top: [x + 35, y], bottom: [x + 35, y + 32] };
+  body.push(zone({ x: 36, y: 36, w: 360, h: 288, label: '压缩 trie（page=1 · value = KV 索引）' }));
+  const mk = (id, x, y, title, kind = 'locked', w = 70) => {
+    const n = { id, x, y, w, h: 32, right: [x + w, y + 16], left: [x, y + 16], top: [x + w / 2, y], bottom: [x + w / 2, y + 32] };
     nodes.push(n);
     if (kind === 'evicted') {
-      body.push(`<rect x="${x}" y="${y}" width="70" height="32" rx="12" fill="none" stroke="var(--ink-faint)" stroke-width="1.2" stroke-dasharray="3 3"/>`);
-      body.push(cap(x + 35, y + 20, title, { mono: true, size: 11, anchor: 'middle', color: 'var(--ink-faint)' }));
+      body.push(`<rect x="${x}" y="${y}" width="${w}" height="32" rx="12" fill="none" stroke="var(--ink-faint)" stroke-width="1.2" stroke-dasharray="3 3"/>`);
+      body.push(cap(x + w / 2, y + 20, title, { mono: true, size: 11, anchor: 'middle', color: 'var(--ink-faint)' }));
     } else {
       const g = kind === 'locked' ? 'warm' : 'cool';
-      body.push(gradCard(UID, g, x, y, 70, 32, kind === 'locked' ? 'var(--seal)' : STROKE[g], 12));
-      body.push(cap(x + 35, y + 20, title, { mono: true, size: 11, anchor: 'middle', color: 'var(--ink)' }));
+      body.push(gradCard(UID, g, x, y, w, 32, kind === 'locked' ? 'var(--seal)' : STROKE[g], 12));
+      body.push(cap(x + w / 2, y + 20, title, { mono: true, size: 11, anchor: 'middle', color: 'var(--ink)' }));
     }
     return n;
   };
+  // 压缩 trie（2.2 §3）：单孩子路径合并成一段，盒 = node.key（边标）。
+  // 终态：R1=[s,a,b,c] 先插；R2 分裂 [s,a,b,c]→[s,a,b]+[c]；R3 分裂 [s,a,b]→[s,a]+[b]
   const rt = mk('rt', 170, 64, 'root', 'free');
-  const s = mk('s', 170, 116, 's');
-  const a = mk('a', 170, 168, 'a');
-  const b = mk('b', 100, 220, 'b');
-  const e = mk('e', 240, 220, 'e', 'free');
-  const c = mk('c', 60, 272, 'c', 'evicted');
-  const d = mk('d', 140, 272, 'd');
-  [[rt, s, 0, false], [s, a, 0.3, false], [a, b, 0.6, false], [a, e, 0, true], [b, c, 0, true], [b, d, 0.9, false]].forEach(([f, t, dl, dash], i) => {
+  const sa = mk('sa', 160, 124, '[s,a]', 'locked', 90);
+  const b = mk('b', 100, 196, '[b]');
+  const e = mk('e', 245, 196, '[e]', 'free');
+  const c = mk('c', 55, 268, '[c]', 'evicted');
+  const d = mk('d', 135, 268, '[d]');
+  [[rt, sa, 0, false], [sa, b, 0.6, false], [sa, e, 0, true], [b, c, 0, true], [b, d, 0.9, false]].forEach(([f, t, dl, dash], i) => {
     body.push(edge(f, t, { nodes, portFrom: f.bottom, portTo: t.top, pulse: !dash, dur: 1.1, delay: dl, dash, uid: UID, eid: `e${i}` }));
     if (!dash) body.push(arrowHead(t.top[0], t.top[1], 0, 1));
   });
-  body.push(cap(246, 134, '锁住 lock_ref=1', { size: 7.5, color: 'var(--seal-deep)' }));
-  body.push(cap(246, 186, '锁住 lock_ref=1', { size: 7.5, color: 'var(--seal-deep)' }));
-  body.push(cap(176, 238, '锁住 lock_ref=1', { size: 7.5, color: 'var(--seal-deep)' }));
-  body.push(cap(95, 316, '已驱逐：LRU 最旧', { size: 7.5, anchor: 'middle' }));
-  body.push(cap(175, 316, 'R2 在跑：锁住', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(250, 80, '盒 = key 段（边标）', { size: 7.5 }));
+  body.push(cap(250, 94, '单孩子路径合并（2.2 §3）', { size: 7.5 }));
+  body.push(cap(258, 144, '锁住 lock_ref=1', { size: 7.5, color: 'var(--seal-deep)' }));
+  body.push(cap(178, 216, '锁住 lock_ref=1', { size: 7.5, color: 'var(--seal-deep)' }));
+  body.push(cap(90, 316, '已驱逐：LRU 最旧', { size: 7.5, anchor: 'middle' }));
+  body.push(cap(170, 316, 'R2 在跑：锁住', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   body.push(zone({ x: 420, y: 40, w: 264, h: 210, label: 'evict（L559）：最旧的叶子先走' }));
   body.push(cap(436, 76, '① 可驱逐叶子入堆（按最后访问时间）', { size: 8.5 }));
   body.push(cap(436, 94, '② 弹出最旧的 c → free_segment 还索引', { size: 8.5 }));
   body.push(cap(436, 112, '③ _delete_leaf(c)：索引归池，拓扑留下', { size: 8.5 }));
-  body.push(cap(436, 130, '④ 父 b 还有孩子 d → 不是叶子，不入堆', { size: 8.5 }));
+  body.push(cap(436, 130, '④ 父 [b] 还有孩子 [d] → 不是叶子，不入堆', { size: 8.5 }));
   body.push(cap(436, 148, '⑤ 父变成叶子且没锁 → 才入堆候选', { size: 8.5 }));
   body.push(callout(436, 162, 232, '命题 1：锁住的节点不会被驱逐', { h: 24, size: 9 }));
   body.push(cap(436, 204, 'inc_lock_ref 从叶一路锁到 root', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(436, 222, '只锁叶：祖先成可驱逐叶 → KV 索引悬空', { size: 8 }));
 
   body.push(zone({ x: 36, y: 330, w: 648, h: 84, label: 'match_prefix（L369）与 _split_node（L684）' }));
-  body.push(cap(52, 366, 'R2 到达：匹配 s,a,b 后在 c/d 分歧 → 分裂 b：new_node.value = child.value[:split].clone()（只拷索引切片）', { size: 9 }));
-  body.push(cap(52, 384, 'R3 到达：device_prefix_len = 2（s,a）= 2.2 式 (2) 的 δ；省 2Nδ + 2L·d_model·δ²（gallop + 二分，C 级切片比较）', { size: 9 }));
+  body.push(cap(52, 366, 'R2 到达：匹配 [s,a,b,c] 前 3 token 后在 c/d 分歧 → 分裂压缩节点为 [s,a,b]+[c]：new_node.value = child.value[:split].clone()（只拷索引切片）', { size: 9 }));
+  body.push(cap(52, 384, 'R3 到达：匹配 [s,a,b] 前 2 token 后在 b/e 分歧 → 分裂为 [s,a]+[b]；device_prefix_len = 2 = 2.2 式 (2) 的 δ，省 2Nδ + 2L·d_model·δ²（gallop + 二分）', { size: 9 }));
   body.push(cap(52, 402, 'insert 归还的是请求自算的重复段 [protected, prefix_len)：顺序命中归还 0，并发同前缀竞态才归还自算段', { size: 9 }));
 
   body.push(callout(36, 428, 648, 'RadixKey = token_ids + extra_key（LoRA / 命名空间）+ cache_salt：token 相同而 extra_key 不同，永不共享前缀', { h: 26, size: 9.5 }));
   body.push(cap(36, 474, 'page_aligned 把键长截到 page_size 整数倍：page=1 原样；page>1 的尾部损失与 b 对齐相同（2.2 §2）', { size: 9, color: 'var(--ink-faint)' }));
   body.push(cap(36, 492, 'evicted = value is None：索引已归池、只剩拓扑；入叶集三条件：非 evicted、lock_ref=0、孩子全部已 evicted', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 506, body, { label: '基数树：共享前缀 s a 后分裂 b 为 c d 两叶，R3 命中 s a；LRU 堆逐最旧叶 c 驱逐索引归池，lock_ref 从叶到根保护正在跑的请求' }).svg();
+  return scene(720, 506, body, { label: '压缩基数树：共享前缀合并成 s a 段，R2 把 s a b c 分裂成 s a b 与 c，R3 把 s a b 分裂成 s a 与 b 命中 2 token；LRU 堆逐最旧叶 c 驱逐索引归池，lock_ref 从叶到根保护正在跑的请求' }).svg();
 }
 
 /* ============================================================
@@ -340,9 +342,10 @@ function overlapTimeline() {
     body.push(`<rect class="dia-bar dia-bar-ink" x="${x}" y="152" width="150" height="18" rx="3"/>`);
   });
   body.push(easePulse('M 140 161 H 590', 0.3, 3));
-  [['post(j−2) + sched(j)', 140], ['post(j−1) + sched(j+1)', 290], ['post(j) + sched(j+2)', 440]].forEach(([t, x], i) => {
+  [['post(j−2)+sched(j)+等待', 140], ['post(j−1)+sched(j+1)+等待', 290], ['post(j)+sched(j+2)+等待', 440]].forEach(([t, x], i) => {
     body.push(card2(UID, x, 184, 150, 22, t, null, { g: 'cool', ts: 8 }));
   });
+  body.push(cap(52, 220, 'CPU 卡 = 整拍窗口：工作 1 ms + sync 等待 4.13 ms', { size: 8, color: 'var(--ink-faint)' }));
   [290, 440].forEach((x, i) => {
     body.push(`<line x1="${x}" y1="148" x2="${x}" y2="210" stroke="var(--seal)" stroke-width="1" stroke-dasharray="3 3"/>`);
     body.push(cap(x, 224, `launch fwd(j${i === 0 ? '' : '+1'})`, { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)', mono: true }));
@@ -356,7 +359,7 @@ function overlapTimeline() {
   body.push(cap(36, 344, '零开销 = GPU 零空闲，不是 CPU 零等待：pop_and_process 先 sync copy_done，CPU 被钉到 GPU 节奏（等待 ≈ 4.13 ms）', { size: 9, color: 'var(--ink-faint)' }));
   body.push(cap(36, 362, '例外：grammar 请求的 sample 延迟 launch；prefill 提前处理闸门保 TTFT —— 零开销是默认路径的论断', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 376, body, { label: 'overlap 时序对照：normal 循环 GPU 每两步之间空一段 CPU 时间，overlap 循环把上一批后处理与下一批调度填进 GPU 前向期间，GPU 连续零空闲' }).svg();
+  return scene(720, 376, body, { label: 'overlap 时序对照：normal 循环 GPU 每两步之间空一段 CPU 时间，overlap 循环把上一批后处理与下一批调度填进 GPU 前向期间，GPU 连续零空闲；CPU 卡是整拍窗口，含 sync 等待' }).svg();
 }
 
 /* ============================================================
@@ -509,20 +512,29 @@ function pdBootstrap() {
   body.push(cap(601, 330, '⑩ PREBUILT → DECODE（不进 forward）', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(callout(120, 344, 480, 'KV 数据面不经 bootstrap server：RDMA 直接写到预分配好的目的槽位', { h: 24, size: 9 }));
 
-  body.push(cap(52, 392, 'KVPoll 五态（base/conn.py L142）：', { size: 9 }));
-  [['Failed', 52, 70], ['Bootstrapping', 130, 104], ['WaitingForInput', 242, 116], ['Transferring', 366, 96], ['Success', 470, 70]].forEach(([t, x, w], i) => {
-    const g = i === 4 ? 'warm' : i === 0 ? 'cool' : 'mid';
+  body.push(cap(52, 392, 'KVPoll 五态（base/conn.py L142）：正常路径四态链 + Failed 中止汇', { size: 9 }));
+  [['Bootstrapping', 52, 104], ['WaitingForInput', 172, 116], ['Transferring', 304, 96], ['Success', 416, 70]].forEach(([t, x, w], i) => {
+    const g = i === 3 ? 'warm' : 'mid';
     body.push(gradCard(UID, g, x, 400, w, 26, STROKE[g], 6));
-    body.push(cap(x + w / 2, 417, t, { mono: true, size: 8, anchor: 'middle', color: i === 4 ? 'var(--seal-deep)' : 'var(--ink)' }));
-    if (i < 4) body.push(arrowHead(x + w + 6, 413, 1, 0));
+    body.push(cap(x + w / 2, 417, t, { mono: true, size: 8, anchor: 'middle', color: i === 3 ? 'var(--seal-deep)' : 'var(--ink)' }));
+    if (i < 3) body.push(arrowHead(x + w + 6, 413, 1, 0));
   });
-  body.push(cap(684, 417, 'Failed 任意态可达（abort / 超时）', { size: 8, anchor: 'end' }));
+  // Failed 是 abort 汇：各态底沿虚线汇入母线，单箭头指入 Failed；无出向转移
+  body.push(gradCard(UID, 'cool', 240, 452, 70, 26, STROKE.cool, 6));
+  body.push(cap(275, 469, 'Failed', { mono: true, size: 8, anchor: 'middle', color: 'var(--ink)' }));
+  [104, 230, 352, 451].forEach((x) => {
+    body.push(`<path class="dia-edge dash" d="M ${x} 426 V 440"/>`);
+  });
+  body.push(`<path class="dia-edge dash" d="M 104 440 H 451"/>`);
+  body.push(`<path class="dia-edge dash" d="M 275 440 V 452"/>`);
+  body.push(arrowHead(275, 452, 0, 1));
+  body.push(cap(322, 469, 'Failed 从任意状态可达（abort / 超时），是汇不是源', { size: 8 }));
 
-  body.push(callout(36, 440, 648, '准入不变式：inflight + allocatable ≥ 每条 inflight 请求的最大 input+output —— transfer queue 已持 KV 页，不可 retract', { h: 26, size: 9.5 }));
-  body.push(cap(36, 486, '第一个输出 token 已在 prefill 侧采样，id / logprobs 经 aux 传来；decode 第一次真实 forward 已是第二个 token 的 DECODE 步', { size: 9, color: 'var(--ink-faint)' }));
-  body.push(cap(36, 504, 'publish_pending_metadata：对 ready 标志 all-reduce MIN —— 全 rank 一起发布或都不发布，abort 不留半等待（decode.py L3614）', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(callout(36, 492, 648, '准入不变式：inflight + allocatable ≥ 每条 inflight 请求的最大 input+output —— transfer queue 已持 KV 页，不可 retract', { h: 26, size: 9.5 }));
+  body.push(cap(36, 538, '第一个输出 token 已在 prefill 侧采样，id / logprobs 经 aux 传来；decode 第一次真实 forward 已是第二个 token 的 DECODE 步', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 556, 'publish_pending_metadata：对 ready 标志 all-reduce MIN —— 全 rank 一起发布或都不发布，abort 不留半等待（decode.py L3614）', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 518, body, { label: 'PD bootstrap 时序：sender 注册 room、receiver 查询撮合，decode 预分配槽位并发目的索引，prefill 逐 chunk RDMA 直写，poll 成功后 prefill 释放 KV、decode 以 PREBUILT 进 DECODE' }).svg();
+  return scene(720, 570, body, { label: 'PD bootstrap 时序：sender 注册 room、receiver 查询撮合，decode 预分配槽位并发目的索引，prefill 逐 chunk RDMA 直写，poll 成功后 prefill 释放 KV、decode 以 PREBUILT 进 DECODE；KVPoll 正常路径四态链，Failed 为任意态可达的中止汇' }).svg();
 }
 
 /* ============================================================
@@ -534,7 +546,7 @@ function chunkPipeline() {
   body.push(gradDefs(UID, RAMP));
 
   body.push(cap(36, 24, 'chunk 流水：每个 chunk 的 KV 传输，藏进下一个 chunk 的前向计算里', { size: 12.5, color: 'var(--ink-soft)' }));
-  body.push(cap(36, 42, 'T = 32768 · c_chunk = 8192 → 4 chunk × 549 MiB；同一时间比例：11.5 ms = 100 px，传输条恰好盖住下一个 chunk 的前向条', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 42, 'T = 32768 · c_chunk = 8192 → 4 chunk × 549 MiB；前向条示意、非同一比例：prefill 是 compute-bound（6.2 §4），11.5 ms 传输 ≪ 单 chunk 前向，传输条加宽才可见', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(cap(52, 81, 'prefill SM', { size: 9 }));
   body.push(cap(52, 111, 'RDMA NIC', { size: 9 }));
@@ -543,12 +555,11 @@ function chunkPipeline() {
     const x = 140 + i * 100;
     body.push(cap(x + 50, 62, `chunk ${i} fwd`, { size: 8, anchor: 'middle', mono: true }));
     body.push(`<rect class="dia-bar dia-bar-ink" x="${x}" y="68" width="100" height="18" rx="3"/>`);
-    body.push(cap(x + 150, 128, `chunk ${i} KV`, { size: 8, anchor: 'middle', mono: true }));
-    body.push(`<g class="sig-bar" style="--i:${(0.2 + i * 0.3).toFixed(1)}"><rect class="dia-bar dia-bar-warm" x="${x + 100}" y="98" width="100" height="18" rx="3"/></g>`);
-    body.push(`<line x1="${x + 100}" y1="64" x2="${x + 100}" y2="120" stroke="var(--seal)" stroke-width="1" stroke-dasharray="3 3"/>`);
+    body.push(cap(x + 104, 128, `chunk ${i} KV`, { size: 8, anchor: 'middle', mono: true }));
+    body.push(`<g class="sig-bar" style="--i:${(0.2 + i * 0.3).toFixed(1)}"><rect class="dia-bar dia-bar-warm" x="${x + 100}" y="98" width="8" height="18" rx="3"/></g>`);
+    body.push(`<line x1="${x + 100}" y1="64" x2="${x + 100}" y2="118" stroke="var(--seal)" stroke-width="1" stroke-dasharray="3 3"/>`);
   }
   body.push(easePulse('M 140 77 H 540', 0, 2.6));
-  body.push(easePulse('M 240 107 H 640', 0.4, 2.6));
   body.push(`<rect class="dia-bar dia-bar-seal" x="140" y="138" width="40" height="14" rx="3"/>`);
   body.push(cap(160, 134, 'prealloc', { size: 7.5, anchor: 'middle', mono: true }));
   body.push(`<path class="dia-edge dash" d="M 180 145 H 640"/>`);
@@ -565,7 +576,7 @@ function chunkPipeline() {
   body.push(cap(36, 338, '页粒度：b=64 → 512 页 × 61 层 = 31232 个描述符（细粒度拷贝坑）；mooncake 用 group_concurrent_contiguous 把连续页聚成大块', { size: 9, color: 'var(--ink-faint)' }));
   body.push(cap(36, 356, '兜底：末 chunk checksum 覆盖发送范围；P/D 的 TP 宽度不一致时 should_verify_kv_checksum=False（跳过而非误报）', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 370, body, { label: 'chunk 流水时序：prefill 逐 chunk 前向，RDMA 网卡错一拍发送各 chunk KV，传输藏进下一 chunk 计算，decode 预分配后 poll 成功进 DECODE' }).svg();
+  return scene(720, 370, body, { label: 'chunk 流水时序（前向条示意、非同一比例）：prefill 逐 chunk 前向，RDMA 网卡错一拍发送各 chunk KV，传输远短于前向、藏进下一 chunk 计算，decode 预分配后 poll 成功进 DECODE' }).svg();
 }
 
 /* ============================================================
@@ -1014,14 +1025,15 @@ function sendBytes() {
   body.push(cap(36, 24, '发送字节几乎全是 KV 本体：aux 只占百万分之六', { size: 12.5, color: 'var(--ink-soft)' }));
 
   body.push(cap(52, 77, 'KV 本体', { size: 9 }));
+  body.push(cap(130, 58, '全发情形（T_hit=0）', { size: 8, color: 'var(--ink-faint)' }));
   body.push(`<rect class="dia-bar dia-bar-ink" x="130" y="64" width="515" height="16" rx="3"/>`);
   body.push(cap(652, 77, '2.14 GiB', { mono: true, size: 8.5 }));
   body.push(cap(52, 103, 'aux', { size: 9 }));
   body.push(`<g class="sig-bar" style="--i:0.5"><rect class="dia-bar dia-bar-seal" x="130" y="92" width="2" height="16" rx="1"/></g>`);
   body.push(cap(140, 103, '14.4 KB ≈ 6×10⁻⁶ —— 真比例不足 1 px，这里画 2 px 才看得见', { size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(130, 126, '尺度注：KV 条按 2.14 GiB = 515 px；aux 真比例 0.003 px，取最小可见宽 2 px', { size: 8, color: 'var(--ink-faint)' }));
+  body.push(cap(130, 126, '尺度注：KV 条 = 全发 2.14 GiB = 515 px；下方发送范围与时间 = 命中 8192 后 1.61 GiB，两情形不同；aux 真比例 0.003 px，画 2 px 才可见', { size: 8, color: 'var(--ink-faint)' }));
 
-  body.push(tile(UID, 36, 142, 208, '发送范围（T=32768，命中 8192）', '24576 token × 70272 B', { vsize: 10 }));
+  body.push(tile(UID, 36, 142, 208, '发送范围（T=32768，命中 8192）', '24576 × 70272 B ≈ 1.61 GiB', { vsize: 10 }));
   body.push(tile(UID, 256, 142, 208, '整条 400 Gbps = 50 GB/s', 't_send ≈ 34.5 ms', { g: 'warm', vsize: 12 }));
   body.push(tile(UID, 476, 142, 208, '每卡份额 6.25 GB/s', 't_send ≈ 276 ms', { g: 'warm', vsize: 12, seal: true }));
 
@@ -1031,12 +1043,12 @@ function sendBytes() {
   body.push(cap(52, 253, '6.25 GB/s', { mono: true, size: 8.5 }));
   body.push(`<rect class="dia-bar dia-bar-soft" x="130" y="242" width="400" height="14" rx="3"/>`);
   body.push(cap(538, 253, '276 ms（8 GPU 共享 400 Gbps）', { size: 8.5 }));
-  body.push(cap(130, 274, '条长按时间真比例（276 : 34.5 = 8 : 1）', { size: 8, color: 'var(--ink-faint)' }));
+  body.push(cap(130, 274, '条长按时间真比例（276 : 34.5 = 8 : 1）；两时间均按命中后 1.61 GiB 计，非上方全发 2.14 GiB', { size: 8, color: 'var(--ink-faint)' }));
 
   body.push(callout(36, 290, 648, '页粒度决定描述符数：b=64 → 512 页 × 61 层 = 31232 个；mooncake 把连续页聚成大块，一段一个描述符', { h: 26, size: 9.5 }));
   body.push(cap(36, 336, 'checksum 覆盖发送范围；P/D 的 TP 宽度不一致时跳过校验（digest 范围与本地切片不可比），不是误报', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 354, body, { label: '发送字节构成：KV 本体二点一四 GiB 占绝对主导，首 token 元数据十四点四 KB 只占百万分之六；传输时间按带宽真比例对照，页描述符靠聚合连续页减少' }).svg();
+  return scene(720, 354, body, { label: '发送字节构成：全发情形 KV 本体二点一四 GiB 占绝对主导，首 token 元数据十四点四 KB 只占百万分之六；命中八千一百九十二后发送一点六一 GiB，传输时间按带宽真比例对照，页描述符靠聚合连续页减少' }).svg();
 }
 
 /* ============================================================
@@ -1345,7 +1357,7 @@ export const FIGURES = [
     dim: 'inference',
     slug: '06-sglang/01-sglang-architecture',
     afterHeading: /^## 4\. /,
-    title: '基数树：命中共享 / 分歧分裂 / 最旧叶先驱逐 × 锁保护',
+    title: '压缩基数树：命中共享 / 分歧分裂 / 最旧叶先驱逐 × 锁保护',
     svg: radixTree,
   },
   {
