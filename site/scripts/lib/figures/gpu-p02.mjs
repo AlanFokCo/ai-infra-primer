@@ -33,71 +33,75 @@ const arrowHead = (x, y, dx, dy) => {
 function hbmStack() {
   const UID = 'g2a';
   const body = [];
-  const nodes = [];
+  body.push(gradDefs(UID, [['die', '#f7edde', '#f0e1c8'], ['base', '#eef1f4', '#e2e7ec'], ['ch', '#e9edf2', '#d9e1ea'], ['fac', '#f4f0e3', '#ece4d0'], ['res', '#c4503f', '#a83228'], ['panel', '#fbf7ef', '#f4ecdd']]));
 
-  body.push(cap(36, 24, 'HBM3 栈几何 → 3352 GB/s：5 栈 × 16 通道 × 5.238 Gbps × 64 bit ÷ 8 —— 宽总线换带宽', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, 'HBM3 栈几何 → 3352 GB/s：5 栈 × 16 通道 × 5.238 Gbps × 64 bit ÷ 8 —— 宽总线换带宽', { size: 12, color: 'var(--ink-soft)' }));
 
-  // 侧视：8-high DRAM + base logic die + TSV
-  body.push(zone({ x: 36, y: 44, w: 250, h: 216, label: '侧视：8-high DRAM die + base logic die' }));
+  // 侧视：8 层 DRAM die + base logic die + TSV（渐变卡 + 缓动脉冲）
+  body.push(gradCard(UID, 'panel', 36, 48, 250, 214, '#cbb98d'));
+  body.push(cap(52, 70, '侧视：8 层 DRAM die + 底部 logic die', { size: 9.5, color: 'var(--ink-faint)' }));
   for (let i = 0; i < 8; i++) {
-    const y = 68 + i * 18;
-    body.push(`<g class="dia-node dia-node-data"><rect x="52" y="${y}" width="160" height="14" rx="4"/></g>`);
-    if (i === 0) body.push(cap(58, y + 11, 'DRAM die 7', { mono: true, size: 8 }));
-    if (i === 7) body.push(cap(58, y + 11, 'DRAM die 0', { mono: true, size: 8 }));
+    const y = 80 + i * 16;
+    body.push(`<rect x="52" y="${y}" width="150" height="12" rx="4" fill="url(#${UID}-die)" stroke="#cbb98d" stroke-width="0.8"/>`);
+    if (i === 0) body.push(cap(58, y + 10, 'DRAM die 7', { mono: true, size: 8 }));
+    if (i === 7) body.push(cap(58, y + 10, 'DRAM die 0', { mono: true, size: 8 }));
   }
-  body.push(cap(132, 140, '⋮', { size: 11, anchor: 'middle' }));
-  body.push(`<g class="dia-node dia-node-op"><rect x="52" y="216" width="160" height="24" rx="6"/></g>`);
-  body.push(cap(58, 232, 'base logic die（PHY/测试）', { size: 8.5 }));
-  body.push(`<line class="dia-edge strong" x1="192" y1="68" x2="192" y2="240"/>`);
-  body.push(pathPulse('M 192 68 V 240', { dur: 2.0, delay: 0.2 }));
-  body.push(cap(238, 140, 'TSV', { mono: true, size: 9 }));
-  body.push(cap(238, 154, '垂直互连', { size: 8.5 }));
+  body.push(cap(127, 148, '⋮', { size: 11, anchor: 'middle' }));
+  body.push(`<line class="dia-edge strong" x1="210" y1="80" x2="210" y2="208"/>`);
+  body.push(easePulse('M 210 80 V 208', 0.2, 2.0));
+  body.push(cap(222, 140, 'TSV', { mono: true, size: 9 }));
+  body.push(cap(222, 154, '垂直互连', { size: 8.5 }));
+  body.push(gradCard(UID, 'base', 52, 214, 160, 26, '#aebcd2', 6));
+  body.push(cap(60, 231, 'base logic die（PHY/测试）', { size: 8.5 }));
   body.push(cap(161, 254, 'microbump → 硅中介层（CoWoS）', { size: 8.5, anchor: 'middle' }));
-  body.push(`<path class="dia-edge dash" d="M 161 260 V 272"/>`);
-  body.push(cap(161, 284, 'GPU die（MC×10，每栈 2 个）', { size: 9, anchor: 'middle' }));
+  body.push(`<path class="dia-edge dash" d="M 161 258 V 270"/>`);
+  body.push(cap(161, 282, 'GPU die（MC×10，每栈 2 个）', { size: 9, anchor: 'middle' }));
 
-  // 顶视：16 channel × 64 bit → 2 MC
-  body.push(zone({ x: 320, y: 44, w: 364, h: 160, label: '顶视（每栈）：1024-bit = 16 channel × 64 bit' }));
+  // 顶视：16 channel × 64 bit → 2 MC（渐变子卡）
+  body.push(gradCard(UID, 'panel', 320, 48, 364, 160, '#aebcd2'));
+  body.push(cap(336, 70, '顶视（每栈）：1024-bit = 16 channel × 64 bit', { size: 9.5, color: 'var(--ink-faint)' }));
   for (let r = 0; r < 2; r++) {
     for (let c = 0; c < 8; c++) {
       const k = r * 8 + c;
-      const x = 336 + c * 44, y = 76 + r * 36;
-      body.push(`<g class="dia-node dia-node-cache"><rect x="${x}" y="${y}" width="40" height="30" rx="6"/></g>`);
+      const x = 336 + c * 44, y = 80 + r * 36;
+      body.push(`<rect x="${x}" y="${y}" width="40" height="30" rx="6" fill="url(#${UID}-ch)" stroke="#9fb0c6" stroke-width="0.9"/>`);
       body.push(cap(x + 20, y + 19, `ch${k}`, { mono: true, size: 8.5, anchor: 'middle' }));
     }
   }
-  body.push(cap(510, 160, 'ch0–7 → MC 0（512-bit）', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(510, 176, 'ch8–15 → MC 1（512-bit）', { mono: true, size: 9, anchor: 'middle' }));
-  body.push(cap(336, 194, '每 channel 再分 2 个 pseudo-channel（各 32 bit），全栈 32 个', { size: 8.5 }));
+  body.push(cap(510, 164, 'ch0–7 → MC 0（512-bit）', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(510, 180, 'ch8–15 → MC 1（512-bit）', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(336, 198, '每 channel 再分 2 个 pseudo-channel（各 32 bit），全栈 32 个', { size: 8.5 }));
 
-  // 带宽四因子乘积链
+  // 带宽四因子乘积链（渐变卡 + 左名右值 + 缓动脉冲）
   const fac = [
-    ['f0', 36, 110, '5 栈', 'n_stack（披露）'],
-    ['f1', 166, 120, '16 ch/栈', 'n_ch（Micron 互证）'],
-    ['f2', 306, 140, '5.238 Gbps/pin', '2619 MHz DDR ×2'],
-    ['f3', 466, 110, '64 bit/ch', 'w_ch（每通道口径）'],
-  ].map(([id, x, w, title, sub]) => {
-    const n = node({ id, x, y: 300, w, h: 56, role: 'proj', title, sub, mono: true, titleSize: 12, subSize: 8.5 });
-    nodes.push(n); body.push(n.svg);
-    return n;
+    [36, 110, '5 栈', '栈数（披露）'],
+    [166, 120, '16 ch/栈', '每栈通道数（Micron 互证）'],
+    [306, 140, '5.238 Gbps/pin', '2619 MHz DDR ×2'],
+    [466, 110, '64 bit/ch', '每通道位宽'],
+  ];
+  fac.forEach(([x, w, title, sub]) => {
+    body.push(gradCard(UID, 'fac', x, 300, w, 56, '#c6c0af'));
+    body.push(`<text class="dia-title dia-mono" x="${x + w / 2}" y="324" text-anchor="middle" font-size="12">${title}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="${x + w / 2}" y="342" text-anchor="middle" font-size="8.5">${sub}</text>`);
   });
-  const res = node({ id: 'res', x: 596, y: 300, w: 88, h: 56, role: 'attn', title: '3352', sub: 'GB/s（式 2）', mono: true, titleSize: 15, subSize: 8.5 });
-  nodes.push(res); body.push(res.svg);
-  for (let i = 0; i < 3; i++) {
-    body.push(edge(fac[i], fac[i + 1], { nodes, pulse: true, dur: 1.1, delay: i * 0.3, uid: UID, eid: `m${i}` }));
-    body.push(arrowHead(fac[i + 1].left[0], fac[i + 1].left[1], 1, 0));
-    body.push(cap((fac[i].right[0] + fac[i + 1].left[0]) / 2, 318, '×', { size: 11, anchor: 'middle', color: 'var(--ink-faint)' }));
-  }
-  body.push(edge(fac[3], res, { nodes, pulse: true, dur: 1.1, delay: 0.9, uid: UID, eid: 'm3' }));
-  body.push(arrowHead(res.left[0], res.left[1], 1, 0));
-  body.push(cap(586, 318, '÷8', { size: 10, anchor: 'middle', color: 'var(--ink-faint)' }));
+  body.push(gradCard(UID, 'res', 596, 300, 88, 56, '#a83228'));
+  body.push(cap(640, 326, '3352', { mono: true, size: 15, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
+  body.push(cap(640, 344, 'GB/s（式 2）', { mono: true, size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
+  const gaps = [[146, 166], [286, 306], [446, 466], [576, 596]];
+  gaps.forEach(([a, b], i) => {
+    body.push(edge([a, 328], [b, 328], { pulse: true, dur: 1.1, delay: i * 0.3, uid: UID, eid: `m${i}` }));
+    body.push(arrowHead(b, 328, 1, 0));
+    body.push(cap((a + b) / 2, 318, i === 3 ? '÷8' : '×', { size: 10, anchor: 'middle', color: 'var(--ink-faint)' }));
+  });
 
-  body.push(cap(52, 380, '总线宽 5×16×64 = 5120-bit —— 与 Table 3「Memory Interface 5120-bit HBM3」逐字一致', { mono: true, size: 10 }));
-  body.push(cap(52, 398, '等价每栈口径式 (3)：BW = n_stack·f_pin·1024/8 同值（1024 = n_ch·w_ch，两式不混代）', { mono: true, size: 10 }));
-  body.push(cap(52, 416, '坑：1024 代入含 n_ch 的式 (1) 把通道数算两遍 ⇒ 高估 16×（53.6 TB/s 荒谬值是自检信号）', { size: 10, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 434, 'vendor 互证：6.4 Gbps → 819.2 GB/s/栈（Samsung 逐字）；H200 6 栈 / 6.25 Gbps 反推 → 4.8 TB/s', { size: 10 }));
+  // 底部设计化 callout（取代 monospace dump）
+  body.push(cap(52, 380, '总线宽 5×16×64 = 5120-bit —— 与 Table 3「Memory Interface 5120-bit HBM3」逐字一致', { size: 9.5 }));
+  body.push(cap(52, 398, '等价每栈写法式 (3)：BW = n_stack·f_pin·1024/8 同值（1024 = n_ch·w_ch，两式不混代）', { size: 9.5 }));
+  body.push(`<rect x="36" y="410" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 427, '坑：1024 代入含 n_ch 的式 (1) 把通道数算两遍 ⇒ 高估 16×（53.6 TB/s 荒谬值是自检信号）', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 452, 'vendor 互证：6.4 Gbps → 819.2 GB/s/栈（Samsung 逐字）；H200 6 栈 / 6.25 Gbps 反推 → 4.8 TB/s', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 452, body, { label: 'HBM3 栈几何：侧视 8 层 DRAM die 经 TSV 到 base logic die，顶视 16 通道分属两个 MC；带宽等于 5 栈乘 16 通道乘 5.238 Gbps 乘 64 bit 除 8' }).svg();
+  return scene(720, 466, body, { label: 'HBM3 栈几何：侧视 8 层 DRAM die 经 TSV 到 base logic die，顶视 16 通道分属两个 MC；带宽等于 5 栈乘 16 通道乘 5.238 Gbps 乘 64 bit 除 8' }).svg();
 }
 
 /* ============================================================
@@ -277,52 +281,57 @@ function lineSector() {
 function regOperand() {
   const UID = 'g2e';
   const body = [];
-  const nodes = [];
+  body.push(gradDefs(UID, [['bank', '#f4f0e3', '#ece4d0'], ['okg', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['col', '#eef1f4', '#e2e7ec'], ['exec', '#f8ebe6', '#f1d8cf'], ['panel', '#fbf7ef', '#f4ecdd']]));
 
-  body.push(cap(36, 24, 'register operand 供给（教学模型：假设 4 bank，官方 bank 数未披露）—— operand collector 把收集与发射解耦', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, 'register operand 供给（教学模型：假设 4 bank，官方 bank 数未披露）—— operand collector 把收集与发射解耦', { size: 12, color: 'var(--ink-soft)' }));
 
-  body.push(zone({ x: 36, y: 44, w: 648, h: 104, label: 'register file 分区（每 processing block 64 KB）' }));
+  body.push(gradCard(UID, 'panel', 36, 48, 648, 104, '#cbb98d'));
+  body.push(cap(52, 70, 'register file 分区（每 processing block 64 KB）', { size: 9.5, color: 'var(--ink-faint)' }));
   for (let c = 0; c < 4; c++) {
     const x = 52 + c * 160;
-    body.push(`<g class="dia-node dia-node-data"><rect x="${x}" y="76" width="150" height="56" rx="8"/></g>`);
-    body.push(cap(x + 75, 96, `bank ${c}`, { mono: true, size: 10.5, anchor: 'middle' }));
-    body.push(cap(x + 75, 116, `r${c},r${c + 4},r${c + 8},…`, { mono: true, size: 9, anchor: 'middle' }));
+    body.push(gradCard(UID, 'bank', x, 80, 150, 56, '#c6c0af', 8));
+    body.push(cap(x + 75, 102, `bank ${c}`, { mono: true, size: 10.5, anchor: 'middle' }));
+    body.push(cap(x + 75, 122, `r${c},r${c + 4},r${c + 8},…`, { mono: true, size: 9, anchor: 'middle' }));
   }
 
-  // 两个教学实例
+  // 两个教学实例（无冲突绿 / 冲突朱砂）
   body.push(cap(52, 186, 'FMA 读 r1, r2, r3：', { mono: true, size: 10 }));
   [1, 2, 3].forEach((b, i) => {
-    const n = node({ id: `na${i}`, x: 250 + i * 80, y: 170, w: 70, h: 26, role: 'norm', title: `bank ${b}`, mono: true, titleSize: 10 });
-    nodes.push(n); body.push(n.svg);
+    const x = 250 + i * 80;
+    body.push(gradCard(UID, 'okg', x, 170, 70, 26, '#a9bfa9', 8));
+    body.push(cap(x + 35, 187, `bank ${b}`, { mono: true, size: 10, anchor: 'middle' }));
   });
   body.push(cap(500, 186, '各一个 → 无冲突，operand 一拍取齐', { size: 9.5, color: 'var(--ink-soft)' }));
   body.push(cap(52, 226, '改读 r4, r8, r12：', { mono: true, size: 10 }));
-  const hot = [0, 1, 2].map((i) => {
-    const n = node({ id: `nb${i}`, x: 250 + i * 80, y: 210, w: 70, h: 26, role: 'attn', title: 'bank 0', mono: true, titleSize: 10 });
-    nodes.push(n); body.push(n.svg);
-    return n;
+  [0, 1, 2].forEach((i) => {
+    const x = 250 + i * 80;
+    body.push(gradCard(UID, 'bad', x, 210, 70, 26, '#cf9d92', 8));
+    body.push(cap(x + 35, 227, 'bank 0', { mono: true, size: 10, anchor: 'middle', color: 'var(--seal-deep)' }));
   });
   body.push(cap(500, 226, '全在 bank 0 → 3 路冲突，读出要 3 拍', { size: 9.5, color: 'var(--seal-deep)' }));
 
-  const col = node({ id: 'col', x: 250, y: 252, w: 300, h: 48, role: 'op', title: 'operand collector（缓冲）', sub: '跨周期收集齐 3 源 operand', titleSize: 12, subSize: 9 });
-  nodes.push(col); body.push(col.svg);
-  hot.forEach((h, i) => {
-    body.push(edge(h, col, { nodes, portFrom: h.bottom, portTo: col.top, pulse: true, dur: 1.2, delay: 0.3 + i * 0.3, uid: UID, eid: `c${i}` }));
+  body.push(gradCard(UID, 'col', 250, 252, 300, 48, '#aebcd2'));
+  body.push(`<text class="dia-title" x="400" y="272" text-anchor="middle" font-size="12">operand collector（缓冲）</text>`);
+  body.push(`<text class="dia-sub" x="400" y="290" text-anchor="middle" font-size="9">跨周期收集齐 3 源 operand</text>`);
+  [0, 1, 2].forEach((i) => {
+    body.push(edge([285 + i * 80, 236], [400, 252], { pulse: true, dur: 1.2, delay: 0.3 + i * 0.3, uid: UID, eid: `c${i}` }));
   });
-  body.push(arrowHead(col.top[0], col.top[1], 0, 1));
+  body.push(arrowHead(400, 252, 0, 1));
   body.push(cap(52, 272, '收集未完成 → 该指令等待；', { size: 9.5 }));
   body.push(cap(52, 288, '调度器先发别的就绪指令', { size: 9.5 }));
 
-  const dp = node({ id: 'dp', x: 250, y: 320, w: 140, h: 36, role: 'op', title: 'dispatch', sub: 'operand 齐', mono: true, titleSize: 11, subSize: 8 });
-  const ex = node({ id: 'ex', x: 430, y: 320, w: 150, h: 36, role: 'attn', title: '执行管线', titleSize: 11.5 });
-  nodes.push(dp, ex); body.push(dp.svg, ex.svg);
-  body.push(edge(col, dp, { nodes, portFrom: col.bottom, portTo: dp.top, pulse: true, dur: 1.1, delay: 1.6, uid: UID, eid: 'd' }));
-  body.push(arrowHead(dp.top[0], dp.top[1], 0, 1));
-  body.push(edge(dp, ex, { nodes, pulse: true, dur: 1.1, delay: 2.0, uid: UID, eid: 'x' }));
-  body.push(arrowHead(ex.left[0], ex.left[1], 1, 0));
+  body.push(gradCard(UID, 'col', 250, 320, 140, 36, '#aebcd2', 8));
+  body.push(`<text class="dia-title dia-mono" x="320" y="336" text-anchor="middle" font-size="11">dispatch</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="320" y="350" text-anchor="middle" font-size="8">operand 齐</text>`);
+  body.push(gradCard(UID, 'exec', 430, 320, 150, 36, '#cf9d92', 8));
+  body.push(`<text class="dia-title" x="505" y="342" text-anchor="middle" font-size="11.5">执行管线</text>`);
+  body.push(edge([400, 300], [320, 320], { pulse: true, dur: 1.1, delay: 1.6, uid: UID, eid: 'd' }));
+  body.push(arrowHead(320, 320, 0, 1));
+  body.push(edge([390, 338], [430, 338], { pulse: true, dur: 1.1, delay: 2.0, uid: UID, eid: 'x' }));
+  body.push(arrowHead(430, 338, 1, 0));
 
   body.push(cap(52, 376, '2048 B/cycle 是 4 条 FMA 满发射的 operand 需求上界（无冲突假设，1.2 式 2）；bank 冲突把有效供给压到其下', { size: 10 }));
-  body.push(cap(52, 394, 'disclosed 减压路径：wgmma 的 B 操作数从 shared 经描述符直喂 Tensor Core、跳过 register 中转（1.3 §4）', { size: 10 }));
+  body.push(cap(52, 394, '已披露的减压路径：wgmma 的 B 操作数从 shared 经描述符直喂 Tensor Core、跳过 register 中转（1.3 §4）', { size: 10 }));
 
   return scene(720, 410, body, { label: 'register operand 供给教学模型：四个 bank 分区，读 r1 r2 r3 无冲突一拍取齐，读 r4 r8 r12 同 bank 三路冲突三拍；operand collector 缓冲收集后 dispatch' }).svg();
 }
@@ -333,46 +342,52 @@ function regOperand() {
 function spillCost() {
   const UID = 'g2f';
   const body = [];
-  const nodes = [];
+  body.push(gradDefs(UID, [['reg', '#f7edde', '#f0e1c8'], ['loc', '#eef1f4', '#e2e7ec'], ['hbm', '#e9edf2', '#d9e1ea'], ['seal', '#c4503f', '#a83228'], ['warm', '#cbb98d', '#b3a077']]));
 
-  body.push(cap(36, 24, 'register spill 双代价：带宽账 × 延迟账（32 warps × 1000 迭代 × 每线程每迭代 spill 4 reg）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, 'register spill 双代价：带宽侧 × 延迟侧（32 warps × 1000 迭代 × 每线程每迭代 spill 4 reg）', { size: 12, color: 'var(--ink-soft)' }));
 
-  const reg = node({ id: 'reg', x: 36, y: 56, w: 150, h: 48, role: 'data', title: 'register', sub: '片上 · 4055 GB/s/SM', titleSize: 12, subSize: 8.5 });
-  const loc = node({ id: 'loc', x: 250, y: 56, w: 180, h: 48, role: 'cache', title: 'local memory', sub: '逻辑线程私有 · 物理在 HBM', titleSize: 12, subSize: 8.5 });
-  const hbm = node({ id: 'hbm', x: 494, y: 56, w: 190, h: 48, role: 'data', title: 'HBM backing', sub: '与 global 同延迟带宽', titleSize: 12, subSize: 8.5 });
-  nodes.push(reg, loc, hbm); body.push(reg.svg, loc.svg, hbm.svg);
-  body.push(edge(reg, loc, { nodes, pulse: true, dur: 1.2, delay: 0, uid: UID, eid: 's' }));
-  body.push(arrowHead(loc.left[0], loc.left[1], 1, 0));
+  body.push(gradCard(UID, 'reg', 36, 56, 150, 48, '#cbb98d'));
+  body.push(`<text class="dia-title" x="111" y="76" text-anchor="middle" font-size="12">register</text>`);
+  body.push(`<text class="dia-sub dia-mono" x="111" y="94" text-anchor="middle" font-size="8.5">片上 · 4055 GB/s/SM</text>`);
+  body.push(gradCard(UID, 'loc', 250, 56, 180, 48, '#aebcd2'));
+  body.push(`<text class="dia-title" x="340" y="76" text-anchor="middle" font-size="12">local memory</text>`);
+  body.push(`<text class="dia-sub" x="340" y="94" text-anchor="middle" font-size="8.5">逻辑线程私有 · 物理在 HBM</text>`);
+  body.push(gradCard(UID, 'hbm', 494, 56, 190, 48, '#9fb0c6'));
+  body.push(`<text class="dia-title" x="589" y="76" text-anchor="middle" font-size="12">HBM backing</text>`);
+  body.push(`<text class="dia-sub" x="589" y="94" text-anchor="middle" font-size="8.5">与 global 同延迟带宽</text>`);
+  body.push(edge([186, 80], [250, 80], { pulse: true, dur: 1.2, delay: 0, uid: UID, eid: 's' }));
+  body.push(arrowHead(250, 80, 1, 0));
   body.push(cap(218, 48, 'st.local', { mono: true, size: 8.5, anchor: 'middle' }));
-  body.push(edge(loc, hbm, { nodes, pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: 'h' }));
-  body.push(arrowHead(hbm.left[0], hbm.left[1], 1, 0));
+  body.push(edge([430, 80], [494, 80], { pulse: true, dur: 1.2, delay: 0.4, uid: UID, eid: 'h' }));
+  body.push(arrowHead(494, 80, 1, 0));
   const back = 'M 589 104 V 122 H 340 V 104';
   body.push(`<path class="dia-edge dash" d="${back}"/>`);
-  body.push(pathPulse(back, { dur: 2.0, delay: 0.9 }));
+  body.push(easePulse(back, 0.9, 2.0));
   body.push(arrowHead(340, 104, 0, -1));
   body.push(cap(465, 136, 'ld.local（读回）—— 本来零 HBM 流量的 register 数据，每次用都走一遍 L1/L2/HBM', { size: 9, anchor: 'middle' }));
 
   body.push(cap(52, 162, '流量：32 线程 × 4 reg × 4 B × 读写 2 = 1024 B/warp/迭代 → ×32 warp ×1000 迭代 = 32.768 MB', { mono: true, size: 10 }));
   body.push(cap(52, 180, 'spill 访存是 coalesced 的：连续 32-bit 字由连续 thread ID 访问，同相对地址完全合并（代价在流量本身）', { size: 9.5 }));
 
-  body.push(cap(52, 208, '带宽账 t_BW = M_spill ÷ 份额（式 2）：', { size: 10 }));
+  body.push(cap(52, 208, '带宽侧 t_BW = M_spill ÷ 份额（式 2）：', { size: 10 }));
   body.push(cap(240, 227, '32.768 MB ÷ 25.4 GB/s', { mono: true, size: 9, anchor: 'end' }));
-  body.push(`<rect class="dia-bar dia-bar-seal" x="250" y="216" width="${1.29 * 220}" height="16" rx="3"/>`);
-  body.push(cap(250 + 1.29 * 220 + 8, 228, '≈ 1.29 ms', { mono: true, size: 10, weight: '650' }));
-  body.push(cap(52, 254, '延迟账 t_lat = ⌈n_spill/MLP⌉ · t_HBM（式 1，全 miss 最坏）：', { size: 10 }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="250" y="216" width="${1.29 * 220}" height="16" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(250 + 1.29 * 220 + 8, 228, '≈ 1.29 ms', { mono: true, size: 10, weight: '650', color: 'var(--seal-deep)' }));
+  body.push(cap(52, 254, '延迟侧 t_lat = ⌈n_spill/MLP⌉ · t_HBM（式 1，全 miss 最坏）：', { size: 10 }));
   body.push(cap(240, 273, 'MLP 4：⌈4/4⌉ = 1 批', { mono: true, size: 9, anchor: 'end' }));
-  body.push(`<rect class="dia-bar dia-bar-warm" x="250" y="262" width="${0.262 * 220}" height="16" rx="3"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="250" y="262" width="${0.262 * 220}" height="16" rx="3" fill="url(#${UID}-warm)"/>`);
   body.push(cap(250 + 0.262 * 220 + 8, 274, '≈ 0.262 ms', { mono: true, size: 10 }));
   body.push(cap(240, 297, 'MLP 1：⌈4/1⌉ = 4 批', { mono: true, size: 9, anchor: 'end' }));
-  body.push(`<rect class="dia-bar dia-bar-warm" x="250" y="286" width="${1.05 * 220}" height="16" rx="3"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="250" y="286" width="${1.05 * 220}" height="16" rx="3" fill="url(#${UID}-warm)"/>`);
   body.push(cap(250 + 1.05 * 220 + 8, 298, '≈ 1.05 ms', { mono: true, size: 10 }));
 
-  body.push(cap(52, 326, '两口径独立、实际耗时取其大者 —— MLP 1→4 延迟暴露降 4 倍（1.4 ILP 账在 spill 侧的直接应用）', { size: 10 }));
-  body.push(cap(52, 344, '带宽侧从 register 4055 GB/s/SM 掉到 HBM 份额 25.4 GB/s/SM，约 160 倍落差（recap 1.2 §3）', { size: 10 }));
-  body.push(cap(52, 362, '坑：压 R_th 提 occupancy 压到触发 spill 得不偿失 —— 检测看 PTX .local 与 Nsight local 流量，显著上升即回退', { size: 10, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 380, '每线程 local 上限 512 KB；L2 缓存 register spill、工作集小常命中 L1（40.7 cycles），实际暴露低于式 (1)', { size: 10 }));
+  body.push(cap(52, 326, '两侧独立、实际耗时取其大者 —— MLP 1→4 延迟暴露降 4 倍（1.4 ILP 计算在 spill 侧的直接应用）', { size: 10 }));
+  body.push(cap(52, 344, '带宽侧从 register 4055 GB/s/SM 掉到 HBM 份额 25.4 GB/s/SM，约 160 倍落差（1.2 §3 比值）', { size: 10 }));
+  body.push(`<rect x="36" y="354" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 371, '坑：压 R_th 提 occupancy 压到触发 spill 得不偿失 —— 检测看 PTX .local 与 Nsight local 流量，显著上升即回退', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 394, '每线程 local 上限 512 KB；L2 缓存 register spill、工作集小常命中 L1（40.7 cycles），实际暴露低于式 (1)', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 396, body, { label: 'spill 双代价：register 值经 st.local 落到 HBM backing 再 ld.local 读回；32.768 MB 流量带宽账 1.29 ms，延迟账随 MLP 为 0.262 或 1.05 ms' }).svg();
+  return scene(720, 408, body, { label: 'spill 双代价：register 值经 st.local 落到 HBM backing 再 ld.local 读回；32.768 MB 流量带宽侧 1.29 ms，延迟侧随 MLP 为 0.262 或 1.05 ms' }).svg();
 }
 
 /* ============================================================
@@ -381,40 +396,44 @@ function spillCost() {
 function boundFlow() {
   const UID = 'g2g';
   const body = [];
-  const nodes = [];
+  body.push(gradDefs(UID, [['inp', '#f7edde', '#f0e1c8'], ['dec', '#eef1f4', '#e2e7ec'], ['cb', '#ecf2ec', '#dfe9df'], ['mb', '#f7edde', '#f0e1c8'], ['lb', '#f8ebe6', '#f1d8cf']]));
 
-  body.push(cap(36, 24, '三区判定：compute / memory / latency-bound —— latency-bound 不是第三条 roof，是 roof 之下的区域', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '三区判定：compute / memory / latency-bound —— latency-bound 不是第三条 roof，是 roof 之下的区域', { size: 12, color: 'var(--ink-soft)' }));
 
-  const inp = node({ id: 'inp', x: 36, y: 56, w: 220, h: 52, role: 'data', title: '实测 (I_ach, F_ach)', sub: '+ occupancy / 在飞并发 C', mono: true, titleSize: 12, subSize: 9 });
-  const d1 = node({ id: 'd1', x: 36, y: 140, w: 220, h: 48, role: 'op', title: 'I_ach ≥ R（≈295）？', sub: 'ridge 左右', mono: true, titleSize: 12, subSize: 8.5 });
-  const d2 = node({ id: 'd2', x: 36, y: 220, w: 220, h: 48, role: 'op', title: 'C ≥ L_req（≈208 sectors）？', sub: '并发够不够', mono: true, titleSize: 11, subSize: 8.5 });
-  nodes.push(inp, d1, d2); body.push(inp.svg, d1.svg, d2.svg);
-  body.push(edge(inp, d1, { nodes, portFrom: inp.bottom, portTo: d1.top, pulse: true, dur: 1.1, delay: 0, uid: UID, eid: 'i' }));
-  body.push(arrowHead(d1.top[0], d1.top[1], 0, 1));
-  body.push(edge(d1, d2, { nodes, portFrom: d1.bottom, portTo: d2.top, pulse: true, dur: 1.1, delay: 0.5, uid: UID, eid: 'n' }));
-  body.push(arrowHead(d2.top[0], d2.top[1], 0, 1));
+  const card = (g, x, y, w, h, stroke, title, sub, tsize, mono, tcolor) => {
+    body.push(gradCard(UID, g, x, y, w, h, stroke));
+    body.push(`<text class="dia-title${mono ? ' dia-mono' : ''}" x="${x + w / 2}" y="${y + (sub ? h / 2 - 4 : h / 2 + 5)}" text-anchor="middle" font-size="${tsize}"${tcolor ? ` fill="${tcolor}"` : ''}>${title}</text>`);
+    if (sub) body.push(`<text class="dia-sub" x="${x + w / 2}" y="${y + h / 2 + 16}" text-anchor="middle" font-size="9">${sub}</text>`);
+  };
+  card('inp', 36, 56, 220, 52, '#cbb98d', '实测 (I_ach, F_ach)', '+ occupancy / 在飞并发 C', 12, true);
+  card('dec', 36, 140, 220, 48, '#aebcd2', 'I_ach ≥ R（≈295）？', 'ridge 左右', 12, true);
+  card('dec', 36, 220, 220, 48, '#aebcd2', 'C ≥ L_req（≈208 sectors）？', '并发够不够', 11, true);
+  body.push(edge([146, 108], [146, 140], { pulse: true, dur: 1.1, delay: 0, uid: UID, eid: 'i' }));
+  body.push(arrowHead(146, 140, 0, 1));
+  body.push(edge([146, 188], [146, 220], { pulse: true, dur: 1.1, delay: 0.5, uid: UID, eid: 'n' }));
+  body.push(arrowHead(146, 220, 0, 1));
   body.push(cap(156, 208, '否', { size: 9.5 }));
 
-  const cb = node({ id: 'cb', x: 360, y: 56, w: 324, h: 52, role: 'norm', title: 'compute-bound 区', sub: '看 u_F：指令 mix / MMA 利用率（5.2 / 6.1）', titleSize: 12.5, subSize: 9 });
-  const mb = node({ id: 'mb', x: 360, y: 140, w: 324, h: 52, role: 'cache', title: 'memory-bound 区', sub: '看 u_B：coalescing / 流量 / 融合（4.1 / 4.3 / 5.4）', titleSize: 12.5, subSize: 9 });
-  const lb = node({ id: 'lb', x: 360, y: 220, w: 324, h: 52, role: 'attn', title: 'latency-bound 区', sub: '提 occupancy / ILP（3.4 / 1.4）或 tiling 降延迟（4.3）', titleSize: 12.5, subSize: 9 });
-  nodes.push(cb, mb, lb); body.push(cb.svg, mb.svg, lb.svg);
-  body.push(edge(d1, cb, { nodes, portFrom: d1.right, portTo: cb.left, pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'y1' }));
-  body.push(arrowHead(cb.left[0], cb.left[1], 1, 0));
+  card('cb', 360, 56, 324, 52, '#a9bfa9', 'compute-bound 区', '看 u_F：指令 mix / MMA 利用率（5.2 / 6.1）', 12.5, false);
+  card('mb', 360, 140, 324, 52, '#cbb98d', 'memory-bound 区', '看 u_B：coalescing / 流量 / 融合（4.1 / 4.3 / 5.4）', 12.5, false);
+  card('lb', 360, 220, 324, 52, '#cf9d92', 'latency-bound 区', '提 occupancy / ILP（3.4 / 1.4）或 tiling 降延迟（4.3）', 12.5, false, 'var(--seal-deep)');
+  body.push(edge([256, 164], [360, 82], { pulse: true, dur: 1.2, delay: 0.3, uid: UID, eid: 'y1' }));
+  body.push(arrowHead(360, 82, 1, 0));
   body.push(cap(300, 112, '是', { size: 9.5, anchor: 'middle' }));
-  body.push(edge(d2, mb, { nodes, portFrom: d2.right, portTo: mb.left, pulse: true, dur: 1.2, delay: 0.9, uid: UID, eid: 'y2' }));
-  body.push(arrowHead(mb.left[0], mb.left[1], 1, 0));
+  body.push(edge([256, 244], [360, 166], { pulse: true, dur: 1.2, delay: 0.9, uid: UID, eid: 'y2' }));
+  body.push(arrowHead(360, 166, 1, 0));
   body.push(cap(300, 192, '是', { size: 9.5, anchor: 'middle' }));
   const no2 = 'M 146 268 V 292 H 522 V 272';
   body.push(`<path class="dia-edge strong" d="${no2}"/>`);
-  body.push(pathPulse(no2, { dur: 1.8, delay: 1.3 }));
+  body.push(easePulse(no2, 1.3, 1.8));
   body.push(arrowHead(522, 272, 0, -1));
   body.push(cap(156, 286, '否', { size: 9.5 }));
 
-  body.push(cap(52, 322, '式 (7)：F_ach = I·BW·min(1, C/L_req) —— C < L_req 点落斜线下方（latency-bound）；C ≥ L_req 被斜线封顶（memory-bound）', { mono: true, size: 10 }));
-  body.push(cap(52, 340, 'Nsight 签名：long_scoreboard 主导且 not_selected ≈ 0，与 C < L_req 是同一件事的两个投影（recap 1.4 §7）', { size: 10 }));
+  body.push(`<rect x="36" y="310" width="648" height="26" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
+  body.push(cap(48, 327, '式 (7)：F_ach = I·BW·min(1, C/L_req) —— C < L_req 点落斜线下方；C ≥ L_req 被斜线封顶', { mono: true, size: 10, weight: '650' }));
+  body.push(cap(52, 352, 'Nsight 签名：long_scoreboard 主导且 not_selected ≈ 0，与 C < L_req 是同一件事的两个投影（1.4 §7）', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 356, body, { label: '三区判定流程：实测点先判强度对 ridge，再判在飞并发对所需并发，分别落 compute-bound、memory-bound、latency-bound 三区' }).svg();
+  return scene(720, 366, body, { label: '三区判定流程：实测点先判强度对 ridge，再判在飞并发对所需并发，分别落 compute-bound、memory-bound、latency-bound 三区' }).svg();
 }
 
 /* ============================================================
@@ -423,8 +442,12 @@ function boundFlow() {
 function rooflineMeasured() {
   const UID = 'g2h';
   const body = [];
+  body.push(`<defs><linearGradient id="${UID}-area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9edf2"/><stop offset="1" stop-color="#f7edde"/></linearGradient><filter id="${UID}-sh" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="1" stdDeviation="1.6" flood-color="#181b20" flood-opacity="0.18"/></filter></defs>`);
 
-  body.push(cap(36, 24, '实测 roofline（log-log · 示意非按数值比例）：点到 roof 的垂直距离 = 利用率损失（三点教学假设口径）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '实测 roofline（log-log · 示意非按数值比例）：点到 roof 的垂直距离 = 利用率损失（三点教学假设）', { size: 12, color: 'var(--ink-soft)' }));
+
+  // roof 之下区域淡渐变填充（视觉层级：roof 主链路最重）
+  body.push(`<path d="M 100 330 L 430 90 L 680 90 L 680 330 Z" fill="url(#${UID}-area)" opacity="0.5"/>`);
 
   // 坐标轴
   body.push(`<line class="dia-edge strong" x1="100" y1="330" x2="100" y2="60"/>`);
@@ -445,32 +468,33 @@ function rooflineMeasured() {
   body.push(`<line class="dia-edge dash" x1="430" y1="90" x2="430" y2="330"/>`);
   body.push(cap(430, 362, 'R ≈ 295', { mono: true, size: 9.5, anchor: 'middle' }));
   body.push(cap(560, 84, 'F_peak = 989.5（compute 平台）', { size: 9.5, anchor: 'middle' }));
-  body.push(cap(560, 70, 'compute-bound 区', { size: 9.5, anchor: 'middle' }));
+  body.push(cap(560, 70, 'compute-bound 区', { size: 9.5, anchor: 'middle', weight: '650' }));
   body.push(cap(150, 150, '斜率 = BW = 3.35 TB/s', { mono: true, size: 9.5 }));
   body.push(cap(150, 166, 'memory-bound 斜线区', { size: 9.5 }));
-  body.push(cap(440, 300, 'latency-bound = roof 之下的区域（非第三条 roof）', { size: 9.5 }));
+  body.push(cap(440, 300, 'latency-bound = roof 之下的区域（非第三条 roof）', { size: 9.5, color: 'var(--seal-deep)' }));
 
   // A：compute-bound，loss 29.3%
   body.push(`<line class="dia-edge dash" x1="540" y1="150" x2="540" y2="90"/>`);
-  body.push(`<circle cx="540" cy="150" r="5" fill="var(--seal)"/>`);
-  body.push(cap(548, 124, 'loss 29.3%', { mono: true, size: 9 }));
+  body.push(`<g filter="url(#${UID}-sh)"><circle cx="540" cy="150" r="5" fill="var(--seal)"/></g>`);
+  body.push(cap(548, 124, 'loss 29.3%', { mono: true, size: 9, color: 'var(--seal-deep)' }));
   body.push(cap(548, 166, 'A (I=400, F=700)', { mono: true, size: 9 }));
   body.push(cap(548, 180, 'u_F = 70.7%', { mono: true, size: 9 }));
 
   // B / C：同强度 I=2.5，memory-bound 贴斜线 vs latency-bound 斜线下方
   body.push(`<line class="dia-edge dash" x1="170" y1="279" x2="170" y2="310"/>`);
-  body.push(`<circle cx="170" cy="288" r="5" fill="var(--seal)"/>`);
+  body.push(`<g filter="url(#${UID}-sh)"><circle cx="170" cy="288" r="5" fill="var(--seal)"/></g>`);
   body.push(`<circle cx="170" cy="310" r="5" fill="none" stroke="var(--seal)" stroke-width="1.6"/>`);
-  body.push(pathPulse('M 170 310 V 288', { dur: 1.6, delay: 1.0 }));
+  body.push(easePulse('M 170 310 V 288', 1.0, 1.6));
   body.push(cap(182, 284, 'B (I=2.5, F=7.125)', { mono: true, size: 9 }));
   body.push(cap(182, 298, 'u_B = 85.1%（memory-bound）', { mono: true, size: 9 }));
   body.push(cap(182, 316, 'C (I=2.5, F=4.19)', { mono: true, size: 9 }));
-  body.push(cap(182, 328, 'u = 50%（latency-bound）', { mono: true, size: 9 }));
+  body.push(cap(182, 328, 'u = 50%（latency-bound）', { mono: true, size: 9, color: 'var(--seal-deep)' }));
 
-  body.push(cap(52, 380, '三点读法（式 11）：A loss 29.3% 在算力侧（指令 mix/MMA 间隙）；B loss 14.9% 在带宽侧（coalescing/调度间隙）；C loss 50% 在并发侧', { size: 10 }));
-  body.push(cap(52, 398, '层级 roofline：同一 kernel 对 L1/L2/DRAM 各一条斜线；tiling 提复用把点移向更高 ceiling、算法强度不变（Nsight §2.9）', { size: 10 }));
+  body.push(`<rect x="36" y="372" width="648" height="26" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
+  body.push(cap(48, 389, '三点读法（式 11）：A loss 29.3% 在算力侧（指令 mix/MMA 间隙）；B loss 14.9% 在带宽侧（coalescing/调度间隙）；C loss 50% 在并发侧', { size: 10, weight: '650' }));
+  body.push(cap(52, 412, '层级 roofline：同一 kernel 对 L1/L2/DRAM 各一条斜线；tiling 提复用把点移向更高 ceiling、算法强度不变（Nsight §2.9）', { size: 9.5, color: 'var(--ink-faint)' }));
 
-  return scene(720, 414, body, { label: '实测 roofline 示意：A 点 compute-bound 距平台 loss 29.3%，B 点贴 memory 斜线 u_B 85.1%，C 点同强度并发减半落斜线下方 u 50%，提并发把 C 拉回 B' }).svg();
+  return scene(720, 424, body, { label: '实测 roofline 示意：A 点 compute-bound 距平台 loss 29.3%，B 点贴 memory 斜线 u_B 85.1%，C 点同强度并发减半落斜线下方 u 50%，提并发把 C 拉回 B' }).svg();
 }
 
 // 缓动脉冲（spline 配速：端点慢中段快），沿手工路径；reduced-motion 由 CSS 隐藏 dia-pulse
@@ -724,6 +748,349 @@ function bypassPaths() {
   return scene(720, 410, body, { label: 'global 访存主路径 L1 到 L2 之外两条旁路：constant memory 64 KB 经每 SM 常量缓存，uniform 同址一次广播对分歧串行 32 次差 32 倍；只读数据经每 SM 只读缓存 4 Tex，ld.global.nc 与 __ldg 路由，不参与写一致性' }).svg();
 }
 
+/* ============================================================
+ * 2.1 §4（afterHeading）— ECC：SECDED 存储开销 + Sideband vs Inline 总线
+ * ============================================================ */
+function eccSideband() {
+  const UID = 'g2m';
+  const body = [];
+  body.push(gradDefs(UID, [['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['data', '#a9bfa9', '#8fae8f'], ['seal', '#c4503f', '#a83228'], ['warm', '#f7edde', '#f0e1c8']]));
+
+  body.push(cap(36, 28, 'ECC 校验位：存储开销固有 12.5%，但 Sideband 放置让数据总线不搬校验位 —— 3352 GB/s 不打折', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(cap(36, 60, 'SECDED 教学实例 d=64：最少 7 位校验 + 1 位总偶 = 8 位 → 存储开销 8/64 = 12.5%', { size: 10 }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="36" y="70" width="256" height="16" rx="3" fill="url(#${UID}-warm)" stroke="#cbb98d" stroke-width="0.8"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="295" y="70" width="32" height="16" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(164, 82, '64 数据 bit', { mono: true, size: 9, anchor: 'middle' }));
+  body.push(cap(311, 82, '8', { mono: true, size: 9, anchor: 'middle', color: 'var(--paper-raised)' }));
+  body.push(cap(340, 82, '校验 bit（多存 12.5%）', { size: 9, color: 'var(--seal-deep)' }));
+
+  // Sideband vs Inline 两面板
+  body.push(gradCard(UID, 'ok', 36, 104, 316, 128, '#a9bfa9'));
+  body.push(cap(52, 126, 'Sideband（H100 采用）', { size: 11, weight: '650' }));
+  body.push(cap(336, 126, '100%', { mono: true, size: 10, anchor: 'end', color: 'var(--ink-soft)' }));
+  body.push(`<rect x="52" y="138" width="284" height="16" rx="3" fill="url(#${UID}-data)"/>`);
+  body.push(cap(194, 150, '数据总线 64 bit 全搬数据', { size: 9, anchor: 'middle', color: 'var(--paper-raised)' }));
+  body.push(`<rect x="52" y="162" width="90" height="14" rx="3" fill="url(#${UID}-seal)" opacity="0.85"/>`);
+  body.push(cap(150, 173, '校验位在独立区域，不占总线', { size: 9 }));
+  body.push(cap(52, 200, '有效数据带宽 = 3352 GB/s（不打折）', { mono: true, size: 9.5 }));
+  body.push(cap(52, 218, '代价：额外的存储区域与走线', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(gradCard(UID, 'bad', 368, 104, 316, 128, '#cf9d92'));
+  body.push(cap(384, 126, 'Inline（对照）', { size: 11, weight: '650', color: 'var(--seal-deep)' }));
+  body.push(cap(668, 126, '88.9%', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(`<rect x="384" y="138" width="252" height="16" rx="3" fill="url(#${UID}-data)"/>`);
+  body.push(`<rect x="636" y="138" width="32" height="16" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(510, 150, '72 bit 总线只有 64 bit 是数据', { size: 9, anchor: 'middle', color: 'var(--paper-raised)' }));
+  body.push(cap(384, 173, '校验位与数据共用同一存储与总线', { size: 9 }));
+  body.push(cap(384, 200, '有效数据带宽 = 3352 × 64/72 ≈ 88.9%', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 218, '11.1% 的总线搬运量花在检查位上', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(`<rect x="36" y="248" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 265, 'Sideband 省的是总线开销，不是存储开销——独立区域仍要存校验位；带宽开销取决于放置方式', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 292, '片上 L2/L1/register file 同受 SECDED 保护；Memory Row Remapping 坏行在 boot 时以预留好行替换（wp p.38）', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 306, body, { label: 'ECC SECDED 教学实例 64 数据 bit 加 8 校验 bit 存储开销 12.5%；Sideband 校验位独立区域数据总线全搬数据 3352 不打折，Inline 72 bit 总线只有 64 bit 数据有效带宽 88.9%' }).svg();
+}
+
+/* ============================================================
+ * 2.1 §5（afterHeading）— MC 库存 + interleaving 铺满 vs camping 单通道
+ * ============================================================ */
+function mcInterleave() {
+  const UID = 'g2n';
+  const body = [];
+  body.push(gradDefs(UID, [['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['seal', '#c4503f', '#a83228'], ['cool', '#e9edf2', '#d9e1ea']]));
+
+  body.push(cap(36, 28, '地址映射决定标称带宽能不能用满：interleaving 铺满 80 通道，camping 挤在一个通道', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 56, 'H100 SXM5：10 个 512-bit 内存控制器（每栈 2 个）；full GH100 为 12 个 / 6 栈', { size: 10 }));
+
+  const strip = (x, y, mode) => {
+    for (let i = 0; i < 16; i++) {
+      const fill = mode === 'good' ? (i % 2 ? '#a9bfa9' : '#8fae8f') : (i === 3 ? `url(#${UID}-seal)` : '#d8d5cc');
+      body.push(`<rect x="${x + i * 18}" y="${y}" width="16" height="16" rx="3" fill="${fill}"/>`);
+    }
+  };
+  body.push(gradCard(UID, 'ok', 36, 76, 316, 116, '#a9bfa9'));
+  body.push(cap(52, 98, '顺序流 + interleaving', { size: 11, weight: '650' }));
+  strip(52, 110, 'good');
+  body.push(cap(52, 146, '连续地址打散到 80 通道并行（示意 16 格）', { size: 9 }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="52" y="158" width="284" height="14" rx="3" fill="#a9bfa9"/>`);
+  body.push(cap(52, 184, '有效带宽 ≈ 3352 GB/s（铺满）', { mono: true, size: 9.5 }));
+
+  body.push(gradCard(UID, 'bad', 368, 76, 316, 116, '#cf9d92'));
+  body.push(cap(384, 98, 'stride 20 KB → camping', { size: 11, weight: '650', color: 'var(--seal-deep)' }));
+  strip(384, 110, 'bad');
+  body.push(cap(384, 146, '全部访问落同一通道，其余空闲', { size: 9 }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="384" y="158" width="3.6" height="14" rx="2" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(396, 169, '41.9 GB/s = 峰值 1/80', { mono: true, size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 184, '单通道服务率 f_pin·w_ch/8 封顶', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(`<rect x="36" y="208" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 225, '简化线性模型（g=256 B）：stride = 80×256 = 20480 B = 20 KB 全落单通道；实际 hash 闭源，此为最坏上界', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 252, 'camping 也发生在 L2 分区层（2.2）；访问模式侧的 coalescing 判定归 4.1', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 266, body, { label: '10 个 512-bit MC；interleaving 把顺序流打散铺满 80 通道得 3352 GB/s，stride 20 KB camping 全落单通道仅 41.9 GB/s 为峰值 1/80' }).svg();
+}
+
+/* ============================================================
+ * 2.1 §6（afterHeading）— 容量三数：raw / usable / nvidia-smi
+ * ============================================================ */
+function capacityGauges() {
+  const UID = 'g2o';
+  const body = [];
+  body.push(gradDefs(UID, [['raw', '#e9edf2', '#d9e1ea'], ['use', '#f7edde', '#f0e1c8'], ['smi', '#ecf2ec', '#dfe9df'], ['seal', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, '容量三个数各有来历：raw 栈几何 ≠ usable 出货标称 ≠ nvidia-smi 二进制报值', { size: 12, color: 'var(--ink-soft)' }));
+
+  const S = 1.6, X = 150;
+  const rows = [
+    ['H100 SXM5', 80, 80, null, 'raw = usable = 80'],
+    ['H200 SXM', 144, 141, null, '差额 3 GB'],
+    ['HGX B200', 192, 180, 192.2, '179 GiB ≈ 192.2 GB'],
+  ];
+  rows.forEach(([name, raw, use, smi, note], i) => {
+    const y = 64 + i * 62;
+    body.push(cap(36, y + 12, name, { size: 10, weight: '650' }));
+    body.push(`<rect class="sig-bar" style="--i:${(i * 0.15).toFixed(2)}" x="${X}" y="${y}" width="${raw * S}" height="12" rx="3" fill="url(#${UID}-raw)"/>`);
+    body.push(cap(X + raw * S + 6, y + 10, `raw ${raw}`, { mono: true, size: 8.5 }));
+    body.push(`<rect class="sig-bar" style="--i:${(i * 0.15 + 0.1).toFixed(2)}" x="${X}" y="${y + 16}" width="${use * S}" height="12" rx="3" fill="url(#${UID}-use)"/>`);
+    body.push(cap(X + use * S + 6, y + 26, `usable ${use}`, { mono: true, size: 8.5 }));
+    if (smi) {
+      body.push(`<rect class="sig-bar" style="--i:${(i * 0.15 + 0.2).toFixed(2)}" x="${X}" y="${y + 32}" width="${smi * S}" height="12" rx="3" fill="url(#${UID}-smi)"/>`);
+      body.push(cap(X + smi * S + 6, y + 42, `smi ${smi}`, { mono: true, size: 8.5 }));
+    }
+    body.push(cap(560, y + 26, note, { size: 9, color: 'var(--ink-faint)' }));
+  });
+
+  body.push(`<rect x="36" y="252" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 269, 'nvidia-smi 按 GiB（2^30）报：179×2^30 ≈ 192.2 GB（十进制）≈ raw 192，不是 usable 180——跨章核对先统一单位', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 296, '差额为出货预留容量（用途未披露）；容量装得下什么模型归 models 1.2 / 2.4', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 310, body, { label: '容量三数：H100 raw=usable=80；H200 raw144 usable141 差 3；HGX B200 raw192 usable180 nvidia-smi 179 GiB≈192.2 GB 接近 raw；GiB 二进制与 GB 十进制须统一' }).svg();
+}
+
+/* ============================================================
+ * 2.3 §3（afterHeading）— shared 32 bank 几何 + 三模式有效带宽
+ * ============================================================ */
+function sharedBanks() {
+  const UID = 'g2p';
+  const body = [];
+  body.push(gradDefs(UID, [['bank', '#f4f0e3', '#ece4d0'], ['ok', '#a9bfa9', '#8fae8f'], ['warm', '#cbb98d', '#b3a077'], ['seal', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, 'shared 32 bank × 4 B = 128 B/cycle 峰值；访问模式决定拿到几成', { size: 12, color: 'var(--ink-soft)' }));
+  for (let i = 0; i < 32; i++) {
+    body.push(`<rect x="${36 + i * 20}" y="48" width="18" height="16" rx="3" fill="url(#${UID}-bank)" stroke="#c6c0af" stroke-width="0.6"/>`);
+  }
+  body.push(cap(36, 80, '32 个 bank：连续 32-bit 字映射到连续 bank，每 bank 每周期 32 bit', { size: 9, color: 'var(--ink-faint)' }));
+
+  const modes = [
+    ['stride-1（连续）', '32 线程落 32 个 bank', 128, 'ok', '128 B/cycle'],
+    ['stride-2（隔一字）', '落 16 个 bank、每 bank 2 地址', 64, 'warm', '64 B/cycle'],
+    ['stride-32（列访问）', '全落 bank 0 → 32 路冲突', 4, 'seal', '4 B/cycle'],
+  ];
+  modes.forEach(([name, desc, bw, g, val], i) => {
+    const y = 100 + i * 56;
+    body.push(cap(36, y + 12, name, { size: 10, weight: '650', color: g === 'seal' ? 'var(--seal-deep)' : undefined }));
+    body.push(cap(36, y + 28, desc, { size: 9, color: 'var(--ink-faint)' }));
+    body.push(`<rect class="sig-bar" style="--i:${(i * 0.2).toFixed(2)}" x="250" y="${y + 4}" width="${bw * 2.2}" height="16" rx="3" fill="url(#${UID}-${g})"/>`);
+    body.push(cap(250 + bw * 2.2 + 8, y + 16, val, { mono: true, size: 9.5, color: g === 'seal' ? 'var(--seal-deep)' : 'var(--ink-soft)' }));
+  });
+  body.push(cap(36, 282, '全线程同一地址 → broadcast 一拍（例外，读广播 / 写由其一）', { size: 9.5 }));
+
+  body.push(`<rect x="36" y="296" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 313, 'stride-32 全落 bank 0 → 4 B/cycle @1.83 GHz = 7.3 GB/s，低于 HBM 每 SM 份额 25.4——最坏 bank 冲突比 HBM 还慢', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 340, '完整判定（stride 饱和、64-bit、swizzle）归 4.2；计数器 l1tex__data_bank_conflicts_pipe_lsu.sum', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 354, body, { label: 'shared 32 bank 每 bank 4 B 峰值 128 B/cycle；stride-1 无冲突 128、stride-2 二路 64、stride-32 全落 bank 0 仅 4 B/cycle 合 7.3 GB/s 低于 HBM 份额 25.4；同地址 broadcast 一拍' }).svg();
+}
+
+/* ============================================================
+ * 2.3 §4（afterHeading）— 常量 64 KB：uniform broadcast vs 分歧 + 判据
+ * ============================================================ */
+function constDecision() {
+  const UID = 'g2q';
+  const body = [];
+  body.push(gradDefs(UID, [['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['seal', '#c4503f', '#a83228'], ['chip', '#f4f0e3', '#ece4d0']]));
+
+  body.push(cap(36, 28, '常量内存 64 KB（每 SM 常量缓存工作集 8 KB）：只适合小、只读、warp 内 uniform', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(gradCard(UID, 'ok', 36, 56, 316, 104, '#a9bfa9'));
+  body.push(cap(52, 78, '全 warp 读同一地址（uniform）', { size: 10.5, weight: '650' }));
+  body.push(cap(336, 78, '1 次', { mono: true, size: 10, anchor: 'end', color: 'var(--ink-soft)' }));
+  body.push(`<rect class="sig-bar" style="--i:0" x="52" y="90" width="8" height="14" rx="3" fill="#a9bfa9"/>`);
+  body.push(cap(68, 101, '一次访问，broadcast 给 32 线程', { size: 9 }));
+  body.push(cap(52, 130, '适合系数表、超参、kernel 配置', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(gradCard(UID, 'bad', 368, 56, 316, 104, '#cf9d92'));
+  body.push(cap(384, 78, '32 个不同地址（分歧）', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
+  body.push(cap(668, 78, '串行 32 次', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="384" y="90" width="256" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
+  body.push(cap(648, 101, '32×', { mono: true, size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 130, 'per-thread 查找表是反例，不如 global coalesced', { size: 9, color: 'var(--ink-faint)' }));
+
+  ['数据小 ≤64 KB', '只读', 'warp 内 uniform'].forEach((t, i) => {
+    const x = 36 + i * 150;
+    body.push(gradCard(UID, 'chip', x, 180, 140, 30, '#c6c0af', 8));
+    body.push(cap(x + 70, 199, t, { size: 9.5, anchor: 'middle' }));
+  });
+  body.push(gradCard(UID, 'bad', 486, 180, 198, 30, '#cf9d92', 8));
+  body.push(cap(585, 199, '缺一个 → 换路径', { size: 9.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+
+  body.push(`<rect x="36" y="226" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 243, 'per-thread 数据走 global/L1，block 共享走 shared；常量路径在层级中的位置见 2.2 §7', { size: 10, color: 'var(--seal-deep)' }));
+
+  return scene(720, 266, body, { label: '常量内存 64 KB 每 SM 工作集 8 KB；uniform 同址一次 broadcast 对分歧 32 地址串行 32 次差 32 倍；判据数据小只读 warp 内 uniform，缺一个换路径' }).svg();
+}
+
+/* ============================================================
+ * 2.3 §5（afterHeading）— 纹理：命中省带宽不省延迟 + 现代边界
+ * ============================================================ */
+function texPath() {
+  const UID = 'g2r';
+  const body = [];
+  body.push(gradDefs(UID, [['ok', '#ecf2ec', '#dfe9df'], ['bad', '#f8ebe6', '#f1d8cf'], ['chip', '#f4f0e3', '#ece4d0']]));
+
+  body.push(cap(36, 28, '纹理缓存为 2D 空间局部性优化；命中省 DRAM 带宽、不省 fetch 延迟', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(gradCard(UID, 'ok', 36, 56, 316, 92, '#a9bfa9'));
+  body.push(cap(52, 80, '命中省 DRAM 带宽 ✓', { size: 11, weight: '650' }));
+  body.push(cap(52, 102, 'cache hit 减少 DRAM 带宽需求', { size: 9 }));
+  body.push(cap(52, 122, '2D 邻近的 warp 线程性能最好', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(gradCard(UID, 'bad', 368, 56, 316, 92, '#cf9d92'));
+  body.push(cap(384, 80, '不省 fetch 延迟 ✗', { size: 11, weight: '650', color: 'var(--seal-deep)' }));
+  body.push(cap(384, 102, 'constant-latency 设计，命中不降延迟', { size: 9 }));
+  body.push(cap(384, 122, '与 L1 命中直接降延迟（40.7 cycles）不同', { size: 9, color: 'var(--ink-faint)' }));
+
+  ['寻址 Border/Clamp/Wrap/Mirror', '过滤 Point/Linear 硬件插值', '对象 texture / surface 字节寻址'].forEach((t, i) => {
+    const x = 36 + i * 216;
+    body.push(gradCard(UID, 'chip', x, 164, 206, 30, '#c6c0af', 8));
+    body.push(cap(x + 103, 183, t, { size: 8.5, anchor: 'middle' }));
+  });
+
+  body.push(`<rect x="36" y="210" width="648" height="40" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 226, '现代边界：H100/Blackwell 上非纹理 load 用纹理指令无收益；只读数据走 __ldg / ld.global.nc', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(48, 242, '旧代码「纹理加速」说法在 Hopper 不成立，迁移时按只读路径重写；真纹理/硬件插值场景仍适用', { size: 9.5, color: 'var(--seal-deep)' }));
+
+  return scene(720, 264, body, { label: '纹理缓存 2D 空间局部性，命中省 DRAM 带宽但不省 fetch 延迟（constant-latency），与 L1 降延迟不同；寻址过滤对象三件套；现代 GPU 非纹理 load 无收益只读走 __ldg' }).svg();
+}
+
+/* ============================================================
+ * 2.4 §3（afterHeading）— ridge 分子分母两条乘法链
+ * ============================================================ */
+function ridgeChains() {
+  const UID = 'g2s';
+  const body = [];
+  body.push(gradDefs(UID, [['num', '#f7edde', '#f0e1c8'], ['den', '#e9edf2', '#d9e1ea'], ['res', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, 'ridge ≈295 = 两条独立硬件乘法链的商，不是拟合参数', { size: 12, color: 'var(--ink-soft)' }));
+
+  const chain = (g, y, items, result, rsub) => {
+    let x = 36;
+    items.forEach((t, i) => {
+      const w = 120;
+      body.push(gradCard(UID, g, x, y, w, 44, g === 'num' ? '#cbb98d' : '#9fb0c6', 8));
+      body.push(`<text class="dia-title dia-mono" x="${x + w / 2}" y="${y + 26}" text-anchor="middle" font-size="11">${t}</text>`);
+      if (i < items.length - 1) {
+        body.push(cap(x + w + 10, y + 26, '×', { size: 11, anchor: 'middle', color: 'var(--ink-faint)' }));
+      }
+      x += w + 20;
+    });
+    body.push(edge([x - 20, y + 22], [x, y + 22], { pulse: true, dur: 1.2, delay: y === 70 ? 0 : 0.4, uid: UID, eid: `r${y}` }));
+    body.push(arrowHead(x, y + 22, 1, 0));
+    body.push(gradCard(UID, g, x, y, 150, 44, g === 'num' ? '#cbb98d' : '#9fb0c6', 8));
+    body.push(`<text class="dia-title dia-mono" x="${x + 75}" y="${y + 20}" text-anchor="middle" font-size="12" font-weight="650">${result}</text>`);
+    body.push(`<text class="dia-sub dia-mono" x="${x + 75}" y="${y + 36}" text-anchor="middle" font-size="8.5">${rsub}</text>`);
+  };
+  body.push(cap(36, 62, '分子：BF16 dense 峰值算力', { size: 9.5, color: 'var(--ink-faint)' }));
+  chain('num', 70, ['132 SM', '4096 FLOP/cyc', '1.83 GHz'], '989.43', 'TFLOPS → datasheet 989.5');
+  body.push(cap(36, 142, '分母：HBM 带宽（2.1 式 (1)）', { size: 9.5, color: 'var(--ink-faint)' }));
+  chain('den', 150, ['5 栈 ×16 ch', '5.238 Gbps', '64 bit ÷8'], '3352.32', 'GB/s → datasheet 3.35 TB/s');
+
+  const convN = 'M 606 92 C 668 92, 668 248, 530 248';
+  const convD = 'M 606 172 C 644 172, 644 248, 530 248';
+  body.push(`<path class="dia-edge" d="${convN}"/>`);
+  body.push(`<path class="dia-edge" d="${convD}"/>`);
+  body.push(easePulse(convN, 0.8, 1.6));
+  body.push(easePulse(convD, 1.0, 1.6));
+  body.push(arrowHead(530, 248, -1, 0));
+  body.push(gradCard(UID, 'res', 330, 224, 200, 48, '#a83228'));
+  body.push(cap(430, 244, 'R = 989.5/3.35 ≈ 295', { mono: true, size: 13, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
+  body.push(cap(430, 262, 'FLOP/byte（ridge）', { mono: true, size: 9, anchor: 'middle', color: 'var(--paper-raised)' }));
+
+  body.push(cap(36, 300, 'wp 989.4 / datasheet 989.5 为舍入路径漂移（真值 989.43）；换 SKU 时两条链各自重代，ridge 随之确定', { size: 9, color: 'var(--ink-faint)' }));
+
+  return scene(720, 314, body, { label: 'ridge 分子 132 SM 乘 4096 FLOP/cycle 乘 1.83 GHz 得 989.43 TFLOPS，分母 5 栈乘 16 通道乘 5.238 Gbps 乘 64 bit 除 8 得 3352.32 GB/s，商约 295 FLOP/byte' }).svg();
+}
+
+/* ============================================================
+ * 2.4 §4（afterHeading）— 归一化方向相反 + 160:10:1 / 52:7:1
+ * ============================================================ */
+function normalizeScope() {
+  const UID = 'g2t';
+  const body = [];
+  body.push(gradDefs(UID, [['priv', '#f7edde', '#f0e1c8'], ['shr', '#e9edf2', '#d9e1ea'], ['seal', '#c4503f', '#a83228']]));
+
+  body.push(cap(36, 28, '比较各层带宽先归一化：私有层 ×132 向上聚合，共享层 ÷132 向下摊份额', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(gradCard(UID, 'priv', 36, 56, 316, 76, '#cbb98d'));
+  body.push(cap(52, 80, '私有层 register/shared/L1', { size: 11, weight: '650' }));
+  body.push(cap(52, 100, '每 SM 带宽 × n_SM=132 → 芯片聚合', { size: 9.5 }));
+  body.push(cap(52, 118, 'register 4055/SM → ≈535 TB/s', { mono: true, size: 9, color: 'var(--ink-faint)' }));
+  body.push(`<path class="dia-edge strong" d="M 300 116 V 76"/>`);
+  body.push(arrowHead(300, 76, 0, -1));
+  body.push(gradCard(UID, 'shr', 368, 56, 316, 76, '#9fb0c6'));
+  body.push(cap(384, 80, '共享层 L2/HBM', { size: 11, weight: '650' }));
+  body.push(cap(384, 100, '芯片带宽 ÷ n_SM=132 → 每 SM 份额', { size: 9.5 }));
+  body.push(cap(384, 118, 'HBM 3352 → 25.4 GB/s/SM', { mono: true, size: 9, color: 'var(--ink-faint)' }));
+  body.push(`<path class="dia-edge strong" d="M 632 76 V 116"/>`);
+  body.push(arrowHead(632, 116, 0, 1));
+
+  body.push(cap(36, 156, '片上比值（按每 SM 同单位）：', { size: 10 }));
+  [['register 160', 200, '#cf9d92'], ['shared 10', 50, '#cbb98d'], ['HBM 1', 16, '#9fb0c6']].forEach(([lab, w, c], i) => {
+    const x = 36 + i * 220;
+    body.push(`<rect class="sig-bar" style="--i:${(i * 0.15).toFixed(2)}" x="${x}" y="166" width="${w}" height="14" rx="3" fill="${c}" opacity="0.85"/>`);
+    body.push(cap(x, 194, lab, { mono: true, size: 9 }));
+  });
+  body.push(cap(36, 216, '片外比值（按芯片级同单位）：HBM : NVLink 单向 : PCIe 单向 ≈ 52 : 7 : 1', { size: 10 }));
+
+  body.push(`<rect x="36" y="230" width="648" height="40" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 246, '混比差 132×：register 4055/SM 直接对 HBM 3352 芯片级得「只快 1.2×」，正确比值 160:1', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(48, 262, 'NVLink 900 GB/s 是双向，与 HBM 3352（单向）比须先统一到单向 450', { size: 9.5, color: 'var(--seal-deep)' }));
+
+  return scene(720, 284, body, { label: '归一化方向相反：私有层乘 132 得芯片聚合 register 535 TB/s，共享层除 132 得每 SM 份额 HBM 25.4；片上 160:10:1 片外 52:7:1；混比差 132 倍，NVLink 双向须统一单向' }).svg();
+}
+
+/* ============================================================
+ * 2.4 §6（afterHeading）— 两工具两视角 + 两个换算坑
+ * ============================================================ */
+function measureTools() {
+  const UID = 'g2u';
+  const body = [];
+  body.push(gradDefs(UID, [['nv', '#e9edf2', '#d9e1ea'], ['ns', '#f7edde', '#f0e1c8']]));
+
+  body.push(cap(36, 28, '两个工具两个视角：nvbandwidth 测拷贝天花板，Nsight Compute 测 kernel 达成值', { size: 12, color: 'var(--ink-soft)' }));
+
+  body.push(gradCard(UID, 'nv', 36, 56, 316, 96, '#9fb0c6'));
+  body.push(cap(52, 80, 'nvbandwidth · 硬件库存', { size: 11, weight: '650' }));
+  body.push(cap(52, 100, 'CE / SM 两类拷贝引擎', { size: 9 }));
+  body.push(cap(52, 116, 'spin kernel + events 排除 enqueue', { size: 9 }));
+  body.push(cap(52, 132, '3 采样取中位数；顺序流天花板', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(gradCard(UID, 'ns', 368, 56, 316, 96, '#cbb98d'));
+  body.push(cap(384, 80, 'Nsight Compute · 负载侧', { size: 11, weight: '650' }));
+  body.push(cap(384, 100, 'SpeedOfLight 读 u_F / u_B', { size: 9 }));
+  body.push(cap(384, 116, 'memory chart 分解带宽损失', { size: 9 }));
+  body.push(cap(384, 132, 'gpu__time_duration 单 kernel 时长', { size: 9, color: 'var(--ink-faint)' }));
+
+  body.push(cap(36, 176, '顺序：先 nvbandwidth 拿天花板（分母可靠）→ 再 Nsight 拿达成值 → 式 (9) 算利用率 → §5 判区', { size: 9.5 }));
+
+  body.push(`<rect x="36" y="192" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 209, 'D2D 同卡拷贝报 X：HBM 实搬读 M + 写 M = 2M，核对峰值须用 2X/3352，否则利用率低估一半', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(`<rect x="36" y="226" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
+  body.push(cap(48, 243, 'bidirectional 报值是并发反向下的每方向带宽、非双向总和：NVLink 900 双向须每方向 ×2 核对', { size: 9.5, color: 'var(--seal-deep)' }));
+
+  return scene(720, 266, body, { label: 'nvbandwidth 测拷贝天花板（CE/SM、spin+events、3 采样中位数），Nsight Compute 测 kernel 达成值（SpeedOfLight u_F/u_B、memory chart）；D2D 拷贝核对须乘 2 读+写，双向报值是每方向非总和' }).svg();
+}
+
 /* ============ 注册表 ============ */
 export const FIGURES = [
   {
@@ -765,7 +1132,7 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '02-memory-hierarchy/03-onchip-storage-registers',
     afterHeading: /^## 6\. /,
-    title: 'spill 双代价账：带宽 1.29 ms × 延迟 0.262–1.05 ms（MLP 4/1）',
+    title: 'spill 双代价：带宽 1.29 ms × 延迟 0.262–1.05 ms（MLP 4/1）',
     svg: spillCost,
   },
   {
@@ -809,5 +1176,68 @@ export const FIGURES = [
     afterHeading: /^## 7\. /,
     title: '两条旁路：常量 broadcast 1 次 vs 分歧 32 次；只读缓存不参与写一致性',
     svg: bypassPaths,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/01-hbm-and-memory-subsystem',
+    afterHeading: /^## 4\. /,
+    title: 'ECC：SECDED 存储开销 12.5%；Sideband 总线不打折 vs Inline 88.9%',
+    svg: eccSideband,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/01-hbm-and-memory-subsystem',
+    afterHeading: /^## 5\. /,
+    title: '地址映射：interleaving 铺满 80 通道 vs camping 单通道 1/80',
+    svg: mcInterleave,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/01-hbm-and-memory-subsystem',
+    afterHeading: /^## 6\. /,
+    title: '容量三数：raw 栈几何 / usable 出货标称 / nvidia-smi 二进制报值',
+    svg: capacityGauges,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/03-onchip-storage-registers',
+    afterHeading: /^## 3\. /,
+    title: 'shared 32 bank：stride-1/2/32 有效带宽 128/64/4 B/cycle',
+    svg: sharedBanks,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/03-onchip-storage-registers',
+    afterHeading: /^## 4\. /,
+    title: '常量 64 KB：uniform 1 次 broadcast vs 分歧 32 次；三判据',
+    svg: constDecision,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/03-onchip-storage-registers',
+    afterHeading: /^## 5\. /,
+    title: '纹理：命中省带宽不省 fetch 延迟；现代非纹理 load 无收益',
+    svg: texPath,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/04-bandwidth-accounting-roofline',
+    afterHeading: /^## 3\. /,
+    title: 'ridge ≈295：分子 989.5 与分母 3.35 两条硬件乘法链的商',
+    svg: ridgeChains,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/04-bandwidth-accounting-roofline',
+    afterHeading: /^## 4\. /,
+    title: '归一化方向相反：私有 ×132 / 共享 ÷132；160:10:1 与 52:7:1',
+    svg: normalizeScope,
+  },
+  {
+    dim: 'gpu',
+    slug: '02-memory-hierarchy/04-bandwidth-accounting-roofline',
+    afterHeading: /^## 6\. /,
+    title: '测量两工具：nvbandwidth 天花板 vs Nsight 达成值；×2 与每方向坑',
+    svg: measureTools,
   },
 ];
