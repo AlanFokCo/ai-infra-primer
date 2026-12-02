@@ -39,7 +39,7 @@ Llama-3 的数据侧是同一结构的企业版（§4 与课程一节有它的�
 
 三条并集共删约 22% tokens，聚合基准分反而升了约 1 个百分点。Llama-3 的启发式清单结构相同（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.1.1）：重复 n-gram 覆盖率删日志和报错类的长行；脏词计数补域名黑名单漏掉的成人站；token 分布与全语料的 KL 散度删离群 token 过多的文档。
 
-**质量分类器**把「这篇像不像高质量来源」做成二分类题。DCLM 在 1B-1x 规模上横评了七种方案（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]，Table 4）。居首的是 fastText 二分类器：正例取 OpenHermes-2.5 指令数据加 ELI5 高分帖，负例取 RefinedWeb 复现版的随机网页抽样，训练集约 40 万文档、两类各半；Core 均分 30.2。
+**质量分类器**把「这篇像不像高质量来源」做成二分类题。DCLM 在 1B-1x 规模上横评了七种方案（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]，Table 4）——1B 参数，1x 指按 Chinchilla 最优 token 量（约 20× 参数）训练，2x 即 token 量翻倍。居首的是 fastText 二分类器：正例取 OpenHermes-2.5 指令数据加 ELI5 高分帖，负例取 RefinedWeb 复现版的随机网页抽样，训练集约 40 万文档、两类各半；Core（DCLM 的核心基准套件）均分 30.2。
 
 后面依次是 top-k 平均 logit 打分 29.2、perplexity 过滤 29.0、AskLLM 28.6、BGE 嵌入线性分类器 27.2、SemDedup 27.1、PageRank 前 20% 26.1。阈值上，保留前 10% 优于 15% 与 20%（Table 5）。
 
@@ -136,7 +136,7 @@ $$
 
 **符号**： $\lambda_t \in \mathbb{R}^{k}$：当步各域的平均超额损失（截断到非负）； $\eta$：域权重的步长； $c$：平滑系数（实现取 $10^{-3}$ ）； $u = (1/k) \cdot \mathbf{1}$：均匀分布。
 
-第一行是指数梯度上升（exponentiated gradient），乘性更新天然保证权重非负。第二行先归一化，再向均匀分布掺入 $c$，防止任何域权重塌缩到零。轨迹平均 $\bar{\alpha} = (1/T) \sum_t \alpha_t$ 作为输出（Nemirovski 式平均，论文写法）。
+第一个更新式是指数梯度上升（exponentiated gradient），乘性更新天然保证权重非负。第二个更新式先归一化，再向均匀分布掺入 $c$，防止任何域权重塌缩到零。轨迹平均 $\bar{\alpha} = (1/T) \sum_t \alpha_t$ 作为输出（Nemirovski 式平均，论文写法）。
 
 实证结果：280M 代理学出的权重直接用于 8B 主模型（参数差 30 倍），The Pile 上平均 few-shot 准确率比默认配比基线高 6.5 个百分点，达到基线同等水平只需 1/2.6 的步数（代理与主模型同规模时加速比为 4 倍）。注意 DoReMi 的产出是**权重**而不是过滤规则：它回答「每个域吃多少」，不回答「域内留谁」——与上文过滤段正交。
 
@@ -166,7 +166,7 @@ $$
 \eta_{\mathrm{pad}} = \frac{\mathbb{E}[L]}{T} \qquad (7)
 $$
 
-- **顺序拼接 pack**（文档逐条填入，跨界截断或续入下一条）：每个序列至多浪费跨界处的一段文档残尾。设文档长度均值 $\mathbb{E}[L]$ 、切割点在文档内近似均匀，每条序列平均浪费约 $\mathbb{E}[L]/2$ 个 token（一个序列只含一个上边界）：
+- **顺序拼接 pack**（文档逐条填入，跨界截断或续入下一条）：每个序列至多浪费跨界处的一段文档残尾。设文档长度均值 $\mathbb{E}[L]$ 、切割点在文档内近似均匀，每条序列平均浪费约 $\mathbb{E}[L]/2$ 个 token（每条序列至多在尾部截断一篇文档）：
 
 $$
 \eta_{\mathrm{pack}} \approx 1 - \frac{\mathbb{E}[L]}{2T} \qquad (8)

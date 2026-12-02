@@ -23,8 +23,8 @@ mid-training 不是凭空加出来的阶段。GLM-4.5 的预训练本身已分�
 **与 post-training 的分界判据**。GLM-4.5 的 mid-training 已混入 instruction data，所以数据形态不能当分界。真正的判据是另外三条：
 
 1. **loss**：mid-training 全程仍是 next-token 续训；post-training 换成 response-only 条件似然（masking 见 3.2）或偏好 / RL 目标（第 8–9 章）；
-2. **schedule 连续性**：mid-training 走在预训练同一条 LR schedule 的收尾段上——GLM-4.5 的 cosine 末端、DeepSeek-V3 扩窗 LR $7.3 \times 10^{-6}$ 恰等于预训练末 LR（§4.3 原文 "matching the final learning rate from the pre-training stage"）、Llama-3 annealing 段 LR 线性归 0；post-training 另起 warmup 与小 LR（见 9.1）；
-3. **量级**：mid-training 以十亿至数千亿 tokens 计（10^9–10^12 下沿；本书实例：DSv3 约 126B、Llama-3 约 800B）；SFT 以百万样本计，RL 以 prompts 与 rollout 计。
+2. **schedule 连续性**：mid-training 走在预训练同一条 LR schedule 的收尾段上——GLM-4.5 的 cosine 末端、DeepSeek-V3 扩窗 LR $7.3 \times 10^{-6}$ 恰等于预训练末 LR（§4.3 原文 "matching the final learning rate from the pre-training stage"）、Llama-3 annealing 段 LR 线性归 0；post-training 另起 schedule 与小 LR（SFT 配方见 9.1；RL 侧的 warmup 记录见第 9 章）；
+3. **量级**：mid-training 以十亿至数千亿 tokens 计（10^9–10^12；本书实例：DSv3 约 126B、Llama-3 约 800B）；SFT 以百万样本计，RL 以 prompts 与 rollout 计。
 
 命名以 GLM-4.5 为锚，各家的结构大同小异。Llama-3 不用 mid-training 一词，对应物是 §3.4.2 的长上下文段加 §3.4.3 的 annealing——所谓 annealing，是指训练收尾段把 LR 一路退到 0、同时上采样高质量数据的做法：最后 40M tokens 上把 LR 线性退到 0，保持 128K 窗，上采样极高质量数据源，并对 checkpoint 做 Polyak 平均（§3.4.3，[A]）。herd §3.1.3 还把 annealing 用成数据价值评估工具：取 50% 进度处的 8B 模型，用 40B tokens、30% 新数据权重做退火，替代逐数据源的 scaling law 实验。annealing 的 schedule 形态（linear-to-0 与 cosine / WSD 末段的分工）见 2.3；它在尾段扮演两个角色——能力收尾与数据试纸。
 

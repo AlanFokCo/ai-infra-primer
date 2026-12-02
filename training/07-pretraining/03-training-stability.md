@@ -8,7 +8,7 @@
 
 训练崩溃之前，机器先发出了警告。GLM-130B 的训练日志里有一条少见的带逐步记录的实证：「a training collapse usually lags behind a 'spike' in gradient norm by a few training steps」（[Zeng et al., 2022](../references.md)，arXiv:2210.02414，[A]，§3）。翻译过来：梯度范数先突刺，数步之后 loss 才崩溃。grad norm 突刺是先行指标，不是崩溃的同义词。
 
-OLMo 2 在自己的基线 OLMo-0424 上独立看到了同一形态（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3 开头的问题清单）：loss 突刺之前，往往先有更剧烈的 grad norm 突刺；模型越大，突刺越频繁；grad norm 的慢速爬升与突刺频率正相关。两条曲线合流之后，训练走向发散。
+OLMo 2 在自己的基线 OLMo-0424 上独立看到了同一形态（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3 开头的问题清单）：loss 突刺之前，往往先有更剧烈的 grad norm 突刺；模型越大，突刺越频繁；grad norm 的慢速爬升与突刺频率正相关。grad norm 与 loss 先后突刺之后，训练走向发散。
 
 先行性直接决定检测器架在哪里：架在梯度端，比架在 loss 端早数步。判据本身只需要一行滚动统计。设被监控序列为 $x_t$（grad norm、loss 或其他标量指标），取最近 $W$ 步的滚动均值 $`\bar{x}_t^{(W)}`$ 与滚动标准差 $`\sigma_t^{(W)}`$，标准化偏离定义为
 
@@ -20,7 +20,7 @@ $$
 
 $k = 7$ 的误报率可以先算。标准正态的右尾 $`\Pr(s \gt 7) \approx 1.3 \times 10^{-12}`$，一万步里期望误报约 $10^{-8}$ 次——高斯假设下几乎永不误报。真实梯度序列是重尾的，但 $k = 7$ 仍把日常抖动与 spike 分得足够开。OLMo 2 全章的消融收益（ §6 的 0.40 → 0.03 等数字）都用这个判据报告。
 
-窗口 $W$ 的选择两边都有代价。 $W$ 大，基线稳，但跟不上 phase 切换——warmup 结束、schedule 拐点这类系统性漂移会被误报成 spike。 $W$ 小， $\sigma_t^{(W)}$ 的估计噪声大。OLMo 2 的 $W = 1000$ 是在 7B/13B 全量训练上跑通的工作点，不是定理。换 schedule 形态（如 WSD 的 decay 拐点，2.3）时，基线窗要跨过拐点重估（本书工程设定）。
+窗口 $W$ 的选择两边都有代价。 $W$ 大，基线稳，但跟不上 phase 切换——warmup 结束、schedule 拐点这类系统性漂移会被误报成 spike。 $W$ 小， $\sigma_t^{(W)}$ 的估计噪声大。OLMo 2 的 $W = 1000$ 是在 7B/13B 全量训练上跑通的工作点，不是定理。换 schedule 形态（如 WSD 的 decay 拐点，2.3）时，拐点之后基线窗要重立（本书工程设定）。
 
 > **坑**：基线窗跨过 warmup 段——系统性斜升被当成 spike，现象是 phase 交界处的告警风暴。规避：基线从 warmup 结束后起算（练习 4 复现此现象）。
 
@@ -130,7 +130,7 @@ $$
 \mathrm{RMS}(\theta^{\ast}) \approx \sqrt{\frac{\eta}{2\lambda}} \cdot \mathrm{RMS}(u) \qquad (4)
 $$
 
-代入 $\eta = 8 \times 10^{-5}$、 $\lambda = 0.1$、 $\mathrm{RMS}(u) = 0.3$： $\mathrm{RMS}(\theta^{\ast}) \approx \sqrt{4 \times 10^{-4}} \times 0.3 \approx 6 \times 10^{-3}$，与 $0.02$ 的初始化同量级。结论：wd 把参数幅度固定在 $\sqrt{\eta / \lambda}$ 决定的尺度上，而不是放任漂移。监控含义：param norm 持续爬升，意味着 $\mathrm{RMS}(u)$ 在涨（梯度尺度漂移）或 wd 等效变弱——它是对「LR / wd 是否被悄悄改动」的独立校验。诚实边界：式 (4) 依赖不相关假设与平稳性，属本书推导的工程近似（文献中有同类平衡关系的独立研究，本书 references 未收录，不引为出处）；练习 1 讨论假设放松后的修正方向。
+代入 $\eta = 8 \times 10^{-5}$、 $\lambda = 0.1$、 $\mathrm{RMS}(u) = 0.3$： $\mathrm{RMS}(\theta^{\ast}) \approx \sqrt{4 \times 10^{-4}} \times 0.3 \approx 6 \times 10^{-3}$，与 $0.02$ 的初始化同量级。结论：wd 把参数幅度固定在 $\sqrt{\eta / \lambda}$ 决定的尺度上，而不是放任漂移。监控含义：param norm 持续爬升，意味着 $\mathrm{RMS}(u)$ 在涨（梯度尺度漂移）或 wd 等效变弱——它是对「LR / wd 是否被悄悄改动」的独立校验。诚实边界：式 (4) 依赖不相关假设与平稳性，属本书推导的工程近似，不引为出处；练习 1 讨论假设放松后的修正方向。
 
 ## 4. 检测流水线：从判据到动作
 

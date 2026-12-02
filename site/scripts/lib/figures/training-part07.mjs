@@ -162,6 +162,7 @@ function filterRank() {
     body.push(`<rect class="sig-bar" style="--i:${(0.2 + i * 0.15).toFixed(2)}" x="470" y="${y - 9}" width="${w.toFixed(1)}" height="12" rx="3" fill="url(#${UID}-${hot ? 'seal' : 'cool'})"/>`);
     body.push(cap(470 + w + 6, y, v.toFixed(1), { mono: true, size: 9, color: hot ? 'var(--seal-deep)' : 'var(--ink-soft)' }));
   });
+  body.push(cap(376, 278, '1B-1x = 1B 参数 × Chinchilla 最优 token 量（约 20× 参数）；2x 翻倍', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(cap(376, 296, '条长 =（Core 分 − 25）× 28 px（截断尺度）；保留前 10% 优于 15%/20%', { size: 8.5 }));
 
   body.push(`<rect x="36" y="324" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
@@ -181,7 +182,7 @@ function lshBanding() {
 
   // 左：签名网格 14 桶 × 8 位
   body.push(gradCard(UID, 'panel', 36, 48, 250, 192, S.panel));
-  body.push(cap(52, 70, '112 哈希 = 14 桶 × 8 位（FineWeb §3.4）', { size: 9.5, color: 'var(--ink-soft)' }));
+  body.push(cap(52, 70, '文档 A：112 哈希 = 14 桶 × 8 位（FineWeb §3.4）', { size: 9.5, color: 'var(--ink-soft)' }));
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 14; c++) {
       const hot = c === 5;
@@ -190,7 +191,7 @@ function lshBanding() {
       else body.push(`<rect class="dia-mx-warm" x="${x}" y="${y}" width="12" height="12" rx="3"/>`);
     }
   }
-  body.push(cap(52, 222, '这一桶 8 位全同 → 判候选重复对', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 222, '与文档 B 的同桶 8 位逐位全同 → 判候选重复对', { size: 9.5, color: 'var(--seal-deep)' }));
 
   // 右：S 曲线 P = 1-(1-s^8)^14
   body.push(gradCard(UID, 'panel', 310, 48, 374, 192, S.panel));
@@ -220,7 +221,7 @@ function lshBanding() {
   body.push(cap(48, 289, '阈值附近的漏检与误检由 b、r 两个旋钮显式控制 —— 近似且可调，是相对精确去重的核心卖点', { size: 10, color: 'var(--seal-deep)' }));
   body.push(cap(36, 316, '判重后传递聚类每簇留一篇；逐快照独立去重产 20T，全局去重到 4T 反伤性能（§3）；m=112、J=0.75 处估计 std ≈ 0.041', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 330, body, { label: 'MinHash/LSH：112 哈希分 14 桶×8 位， highlighted 桶全同判候选；S 曲线 P=1-(1-s^8)^14 标 0.5/0.75/0.9 三点，阈值由 b,r 控制' }).svg();
+  return scene(720, 330, body, { label: 'MinHash/LSH：112 哈希分 14 桶×8 位，highlighted 桶与另一篇签名同桶逐位全同判候选；S 曲线 P=1-(1-s^8)^14 标 0.5/0.75/0.9 三点，阈值由 b,r 控制' }).svg();
 }
 
 /* ============================================================
@@ -418,7 +419,7 @@ function muPWidth() {
 
   // 右：SP vs µP 示意
   body.push(gradCard(UID, 'panel', 400, 48, 284, 186, S.panel));
-  body.push(cap(416, 70, '同一组超参，loss 随宽度（示意，纵轴 loss）', { size: 9.5, color: 'var(--ink-soft)' }));
+  body.push(cap(416, 70, '每条线 = 一组固定超参（纵轴 loss，示意）', { size: 9.5, color: 'var(--ink-soft)' }));
   // µP：loss 随宽度单调下降、互不交叉
   body.push(`<line class="dia-edge" x1="420" y1="146" x2="668" y2="146"/>`);
   body.push(`<path d="M430 96 C500 104, 580 112, 660 118" fill="none" stroke="var(--seal)" stroke-width="2" stroke-linecap="round"/>`);
@@ -522,7 +523,7 @@ function spikeLead() {
   body.push(cap(680, 244, '训练步 →', { size: 9, anchor: 'end' }));
 
   // 三段过程
-  const phases = [['先行：grad norm 突刺', '监控要抓这一段', 'warm'], ['爆发：loss spike', '干预要在这一段之前', 'sealwash'], ['收尾：自行恢复或崩溃', '两条曲线合流 → 发散', 'cool']];
+  const phases = [['先行：grad norm 突刺', '监控要抓这一段', 'warm'], ['爆发：loss spike', '干预要在这一段之前', 'sealwash'], ['收尾：自行恢复或崩溃', 'grad norm 与 loss 先后突刺 → 发散', 'cool']];
   phases.forEach(([t, s, g], i) => {
     const x = 36 + i * 224;
     body.push(gradCard(UID, g, x, 256, 200, 44, S[g], 8));
@@ -747,8 +748,8 @@ function distCkpt() {
 
   // 中：逻辑全量张量元数据卡
   body.push(cap(250, 72, '逻辑全量张量 · 元数据', { size: 10.5, color: 'var(--ink-soft)' }));
-  body.push(gradCard(UID, 'cool', 250, 82, 224, 152, S.cool));
-  const meta = ['key: "layer3.w"', 'global_shape = [4096, 4096]', 'shard0: offset [0:1024, :]', 'shard1: offset [1024:2048, :]', 'shard2 / shard3: …'];
+  body.push(gradCard(UID, 'cool', 250, 82, 224, 176, S.cool));
+  const meta = ['key: "layer3.w"', 'global_shape = [4096, 4096]', 'shard0: offset [0:1024, :]', 'shard1: offset [1024:2048, :]', 'shard2: offset [2048:3072, :]', 'shard3: offset [3072:4096, :]'];
   meta.forEach((m, i) => body.push(cap(266, 110 + i * 25, m, { mono: true, size: 10, color: 'var(--ink)' })));
 
   // 右：加载网格 DP=2
@@ -762,16 +763,17 @@ function distCkpt() {
   body.push(`<text class="dia-title dia-mono" x="614" y="218" text-anchor="middle" font-size="11.5">rank1′</text>`);
   body.push(`<text class="dia-sub" x="614" y="236" text-anchor="middle" font-size="9">← shard2 + shard3</text>`);
 
-  // 保存流：各 rank 只写本地片
+  // 保存流：各 rank 只写本地片 —— rank i 箭头指向 shard i 行
   ranks.forEach((r, i) => {
-    body.push(edge(r.right, [250, 110 + i * 25], { pulse: true, dur: 2.0, delay: i * 0.25, uid: UID, eid: `w${i}` }));
-    body.push(arrowHead(250, 110 + i * 25, 116, 110 + i * 25 - r.right[1]));
+    const ty = 160 + i * 25;
+    body.push(edge(r.right, [250, ty], { pulse: true, dur: 2.0, delay: i * 0.25, uid: UID, eid: `w${i}` }));
+    body.push(arrowHead(250, ty, 116, ty - r.right[1]));
   });
-  // 加载流：按目标网格重规划，跨旧分片边界拼装
-  body.push(edge([474, 118], [538, 118], { pulse: true, dur: 2.2, delay: 1.1, uid: UID, eid: 'r0', strong: true }));
-  body.push(arrowHead(538, 118, 1, 0));
-  body.push(edge([474, 200], [538, 222], { pulse: true, dur: 2.2, delay: 1.35, uid: UID, eid: 'r1', strong: true }));
-  body.push(arrowHead(538, 222, 64, 22));
+  // 加载流：按目标网格重规划，跨旧分片边界拼装（起点对齐所读 shard 对）
+  body.push(edge([474, 172], [538, 118], { pulse: true, dur: 2.2, delay: 1.1, uid: UID, eid: 'r0', strong: true }));
+  body.push(arrowHead(538, 118, 64, -54));
+  body.push(edge([474, 222], [538, 222], { pulse: true, dur: 2.2, delay: 1.35, uid: UID, eid: 'r1', strong: true }));
+  body.push(arrowHead(538, 222, 1, 0));
   body.push(cap(506, 42, '按目标网格重规划', { size: 9.5, anchor: 'middle' }));
 
   body.push(cap(36, 308, '保存：各 rank 只写自己的本地片（SPMD）；加载：读计划按新网格声明全局区间，rank0′ 跨旧分片边界拼装 shard0 + shard1', { size: 9.5 }));
@@ -881,7 +883,7 @@ function threeBands() {
   const bands = [
     ['warm', 'pre-training', '4K–8K', '通用语料 · 随机截断 packing · 14.8T（DSv3）/ 15.6T（Llama-3 主阶段）', 'NTP · cosine/WSD 主升段 · LR 峰值平台'],
     ['sealwash', 'mid-training', '32K–256K', '数学/代码/repo/长文档上采样 · best-fit packing · DSv3 ≈126B / Llama-3 ≈800B', 'NTP · 同一条 schedule 收尾 · LR 接预训练末值'],
-    ['cool', 'post-training', '视任务', '指令 + 偏好对 + RL rollout · SFT 以百万样本计', '条件似然 / RL · 另起 warmup 与小 LR（第 9 章）'],
+    ['cool', 'post-training', '视任务', '指令 + 偏好对 + RL rollout · SFT 以百万样本计', '条件似然 / RL · 另起 schedule 与小 LR（第 9 章）'],
   ];
   bands.forEach(([g, name, win, data, loss], i) => {
     const y = 52 + i * 80;
@@ -897,7 +899,7 @@ function threeBands() {
   });
 
   body.push(cap(36, 306, 'mid vs post 分界三判据（§2）：数据形态不能当分界 —— mid-training 已混入 instruction data', { size: 9.5, color: 'var(--ink-soft)' }));
-  const crit = ['loss 仍是 next-token', 'schedule 连续（同一条 LR）', '量级 10⁹–10¹² 下沿'];
+  const crit = ['loss 仍是 next-token', 'schedule 连续（同一条 LR）', '量级 10⁹–10¹²'];
   crit.forEach((c, i) => {
     const x = 36 + i * 224;
     body.push(gradCard(UID, 'green', x, 316, 200, 32, S.green, 8));

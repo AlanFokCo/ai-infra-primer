@@ -18,7 +18,7 @@
 | dataloader 游标 | 全局已消费样本数（consumed samples 计数） | 数据被重复消费或跳过，exactly-once 断裂 |
 | schedule 相位 | 全局 step、LR schedule 相位、batch ramp 进度 | LR 从错的相位继续（等价于一次无意的 LR 跳变，7.3 §3 的 LR 监控行会立刻报警） |
 
-RNG 单列三处的原因在实现层。`torch.get_rng_state()` 只拿 CPU generator；CUDA 侧每张卡有独立 generator（`torch.cuda.get_rng_state_all()` 返回逐卡列表）；python `random`（以及用了它的话还有 numpy）是第三条独立序列。哪路随机性挂在哪条序列上随实现而变——CUDA 上的 dropout 用 CUDA generator，数据 shuffle 常用 CPU / python 侧序列——审计自己的栈是本书设定的纪律。共同点是：少存任何一路，续训后的随机性就从「同一序列的继续」变成「另一条序列」。
+RNG 单列三处的原因在实现层。`torch.get_rng_state()` 只拿 CPU generator；CUDA 侧每张卡有独立 generator（`torch.cuda.get_rng_state_all()` 返回逐卡列表）；python `random`（以及用了它的话还有 numpy）是第三条独立序列。哪路随机性挂在哪条序列上随实现而变——CUDA 上的 dropout 用 CUDA generator，数据 shuffle 常用 CPU / python 侧序列——所以用前要审计自己的栈。共同点是：少存任何一路，续训后的随机性就从「同一序列的继续」变成「另一条序列」。
 
 > **坑**：只存 CPU 的 generator、漏掉逐卡 CUDA 状态——续训后 dropout mask 换成另一条序列，轨迹从恢复点悄悄分叉且 loss 照常下降。规避：三路 RNG 全存（上表第 3 行）。
 
@@ -52,7 +52,7 @@ $$
 
 代入 405B 计算： $14 \times 405 \times 10^{9} \approx 5.7 \times 10^{12}$ bytes（SI 单位约 5.7 TB）。分片保存时（FSDP / ZeRO 家族每 rank 只持自己那片，4.3 / 4.2），16384 卡下每卡写 $5.7 \times 10^{12} / 16384 \approx 3.5 \times 10^{8}$ bytes ≈ 0.35 GB；8192 卡下约 0.69 GB。这组数落在 herd 论文「每 GPU 的模型状态 1MB 到 4GB」的范围内（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.3.1）；该带同时覆盖 8B 到 405B 的模型族与不同分片度，本书的核对数值与其相容。
 
-三个变体注记。第一，只服务推理 / 评测的发布 checkpoint 不含优化器态， $2N$（bf16）或 $4N$（fp32）即可。第二，fp32 master 与工作参数同时在场时，存 master 即精确推出工作参数（1.3 式 (2) 的 $`w_t = \mathrm{round}_{16}(\theta_t)`$：对同一 fp32 值重舍入是确定的幂等映射）；反向不可精确恢复——bf16 工作参数的低位信息在 master 里才有。生产栈通常都存。第三，DeepSeek-V3 把两阶矩以 BF16 存储（2.2 §7 已核，其 §3.3.3 设定），该变体下 $B_{\mathrm{ckpt}} = 2N + 4N + 2N + 2N = 10N$ 。
+三个变体注记。第一，只服务推理 / 评测的发布 checkpoint 不含优化器态， $2N$（bf16）或 $4N$（fp32）即可。第二，fp32 master 与工作参数同时在场时，存 master 即精确推出工作参数（1.3 式 (2) 的 $`w_t = \mathrm{round}_{16}(\theta_t)`$：对同一 fp32 值重舍入是确定的幂等映射）；反向不可精确恢复——bf16 舍入丢掉的低位只存在于 master。生产栈通常都存。第三，DeepSeek-V3 把两阶矩以 BF16 存储（2.2 §7 已核，其 §3.3.3 设定），该变体下 $B_{\mathrm{ckpt}} = 2N + 4N + 2N + 2N = 10N$ 。
 
 写盘要花多少时间？先看存储侧的数字：herd 的训练存储是 Tectonic 文件系统上的专用 fabric——240 PB 容量、7500 台 SSD 服务器、可持续吞吐 2 TB/s、峰值 7 TB/s（§3.3.1，[A]）。5.7 TB 全量按 2 TB/s 可持续吞吐写，下界约 2.8 s。
 
@@ -112,7 +112,7 @@ herd 论文的披露止于需求侧：bursty writes 的数字（每 GPU 1MB-4GB�
 
 **优化器侧**：warmup 的存在理由（2.3 的双重论证）是冷启动时 $\hat{v}$ 的估计方差大、bias correction 未消化——两者都是**早期步数**的现象。bias correction 因子 $1 - \beta_2^{t}$ 在 $\beta_2 = 0.95$、 $t = 1000$ 处已与 1 相差 $e^{-51}$ 量级；RAdam 的方差自由度 $\rho_t$ 在大 $t$ 处趋于 $2/(1-\beta_2) - 1 = 39$，远离发散区。续训时 $m$、 $v$、 $t$ 全部从 checkpoint 恢复（ §1），优化器状态是「热」的。warmup 针对的病在恢复点根本不存在，重跑 warmup 反而人为引入一段 LR 凹陷。
 
-**对照情形**：若优化器状态被丢弃（换优化器、换精度格式、checkpoint 只存了参数）， $m = v = 0$ 的冷启动条件重新成立，此时 7.3 §5.3 的重新 warmup 才登场。一句话判别：**warmup 冷却的是优化器状态，不是参数**；状态热则免 warmup，状态丢则重 warmup（本书论证，基于 2.2 / 2.3 的已有结论）。
+**对照情形**：若优化器状态被丢弃（换优化器、换精度格式、checkpoint 只存了参数）， $m = v = 0$ 的冷启动条件重新成立，此时 7.3 §5.3 的重新 warmup 才登场。一句话判别：**warmup 补的是优化器状态的「冷」，不是参数的「冷」**；状态热则免 warmup，状态丢则重 warmup（本书论证，基于 2.2 / 2.3 的已有结论）。
 
 **数据侧**：exactly-once 的恢复靠 §1 的全局游标——按（seed, consumed_samples）重建 sampler 并跳过已消费段，任何样本不被重复也不被跳过。DP 度数变化时全局游标语义不变（ §3 的解耦），per-rank 偏移则失效。这条与 resharding 的组合，是「换卡数续训」能成立的关键一环。
 
