@@ -206,12 +206,13 @@ function scalingFrontier() {
 
 /* ============ 2.1 §2 — residual stream 总线：归一化读、加法写 ============ */
 function residualBus() {
-  const w = 720, h = 300;
-  const p = [svgOpen(w, h, 'residual stream 贯穿整机：子层经归一化读、经加法写，stream 只加不覆盖')];
-  p.push(`<text ${MONO} x='36' y='28' fill='var(--ink)'>x ← x + f(LN(x))：每个子层归一化读、加法写</text>`);
+  const w = 720, h = 348;
+  const p = [svgOpen(w, h, 'residual stream 贯穿整机：子层归一化读、加法写，stream 只加不覆盖，任意中间态可读出')];
+  p.push(`<defs><linearGradient id="rb-data" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3f1ea"/><stop offset="1" stop-color="#e8e4d8"/></linearGradient><linearGradient id="rb-norm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ecf2ec"/><stop offset="1" stop-color="#dfe9df"/></linearGradient><linearGradient id="rb-attn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f9eeea"/><stop offset="1" stop-color="#f1d8cf"/></linearGradient><linearGradient id="rb-op" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0f0f4"/><stop offset="1" stop-color="#e4e4ec"/></linearGradient><linearGradient id="rb-proj" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ecf0f6"/><stop offset="1" stop-color="#dfe6ef"/></linearGradient><filter id="rb-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2.2" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`);
+  p.push(`<text ${CJK_S} x='36' y='26' fill='var(--ink-soft)'>residual stream：一条只加不覆盖的总线 —— 每个子层归一化读、加法写（x ← x + f(LN(x))）</text>`);
 
-  // 入口 embedding
-  p.push(`<rect x='30' y='116' width='132' height='28' rx='3' fill='#f1efe8' stroke='#c6c0af' stroke-width='1.1'/>`);
+  // 入口 embedding（渐变卡 + 软阴影）
+  p.push(`<rect filter='url(#rb-sh)' x='30' y='116' width='132' height='28' rx='6' fill='url(#rb-data)' stroke='#c6c0af' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='96' y='134' fill='var(--ink)' text-anchor='middle'>x^(0) = E_x（查表）</text>`);
 
   // stream 主干（虚线流动 = 残差通路）
@@ -219,29 +220,26 @@ function residualBus() {
   p.push(`<line class='sig-dashflow' x1='162' y1='130' x2='700' y2='130' stroke='var(--seal)' stroke-width='1.4'/>`);
   p.push(
     `<circle class='sig-flow' r='2.6' fill='var(--seal)'>` +
-    `<animateMotion dur='3.2s' begin='0s' repeatCount='indefinite' path='M 162 130 H 700'/>` +
+    `<animateMotion dur='3.2s' begin='0s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='M 162 130 H 700'/>` +
     `</circle>`
   );
 
   // 两个旁挂子层（attn / ffn），各自由 tap 读、⊕ 写回
   const lobes = [
-    { tap: 230, wr: 300, name: 'Attn_l', fill: '#f6e9e5', stroke: '#cf9d92', read: true },
-    { tap: 420, wr: 490, name2: true, fill: '#eeeef2', stroke: '#b6b6c4', label: 'FFN_l' },
+    { tap: 230, wr: 300, grad: 'rb-attn', stroke: '#cf9d92', read: true },
+    { tap: 420, wr: 490, grad: 'rb-op', stroke: '#b6b6c4', read: false },
   ];
   lobes.forEach((lb, i) => {
     const name = lb.read ? 'Attn_l' : 'FFN_l';
-    // 读：stream → RMSNorm → 子层
     p.push(`<line x1='${lb.tap}' y1='130' x2='${lb.tap}' y2='154' stroke='#a9a498' stroke-width='1.2'/>`);
-    p.push(`<rect x='${lb.tap - 32}' y='154' width='64' height='22' rx='3' fill='#e9efe9' stroke='#a9bfa9' stroke-width='1.1'/>`);
+    p.push(`<rect filter='url(#rb-sh)' x='${lb.tap - 32}' y='154' width='64' height='22' rx='5' fill='url(#rb-norm)' stroke='#a9bfa9' stroke-width='1.1'/>`);
     p.push(`<text ${MONO_S} x='${lb.tap}' y='169' fill='var(--ink)' text-anchor='middle'>RMSNorm</text>`);
     p.push(`<line x1='${lb.tap}' y1='176' x2='${lb.tap}' y2='200' stroke='#a9a498' stroke-width='1.2'/>`);
-    p.push(`<rect x='${lb.tap - 37}' y='200' width='74' height='24' rx='3' fill='${lb.fill}' stroke='${lb.stroke}' stroke-width='1.1'/>`);
+    p.push(`<rect filter='url(#rb-sh)' x='${lb.tap - 37}' y='200' width='74' height='24' rx='5' fill='url(#${lb.grad})' stroke='${lb.stroke}' stroke-width='1.1'/>`);
     p.push(`<text ${MONO_S} x='${lb.tap}' y='216' fill='var(--ink)' text-anchor='middle'>${name}</text>`);
-    // 写：子层 → ⊕
     p.push(`<path d='M ${lb.tap + 37} 212 H ${lb.wr} V 141' fill='none' stroke='#a9a498' stroke-width='1.2'/>`);
     p.push(`<circle cx='${lb.wr}' cy='130' r='9' fill='var(--paper)' stroke='var(--ink-soft)' stroke-width='1.3'/>`);
     p.push(`<text ${MONO} x='${lb.wr}' y='135' fill='var(--ink)' text-anchor='middle'>+</text>`);
-    // 机制流光：读进子层、写回 stream
     p.push(
       `<circle class='sig-flow' r='2.4' fill='var(--seal)'>` +
       `<animateMotion dur='2.4s' begin='${(0.3 + i * 0.9).toFixed(1)}s' repeatCount='indefinite' ` +
@@ -253,45 +251,49 @@ function residualBus() {
   p.push(`<text ${MONO_S} x='313' y='122' fill='var(--ink-faint)'>写：+（不覆盖）</text>`);
 
   // layer 括框
-  p.push(`<rect x='182' y='96' width='340' height='144' rx='4' fill='none' stroke='var(--rule)' stroke-width='1' stroke-dasharray='4 4'/>`);
+  p.push(`<rect x='182' y='96' width='340' height='144' rx='6' fill='none' stroke='var(--rule)' stroke-width='1' stroke-dasharray='4 4'/>`);
   p.push(`<text ${MONO_S} x='512' y='110' fill='var(--ink-faint)' text-anchor='end'>decoder layer ℓ × L = 32</text>`);
   p.push(`<text ${MONO} x='538' y='135' fill='var(--ink-faint)'>…</text>`);
 
   // 收尾：final norm + 输出头
-  p.push(`<rect x='552' y='116' width='80' height='28' rx='3' fill='#e9efe9' stroke='#a9bfa9' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#rb-sh)' x='552' y='116' width='80' height='28' rx='6' fill='url(#rb-norm)' stroke='#a9bfa9' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='592' y='134' fill='var(--ink)' text-anchor='middle'>RMSNorm</text>`);
   p.push(arrowHead(646, 130, 'right'));
-  p.push(`<rect x='650' y='117' width='58' height='26' rx='3' fill='#e9edf3' stroke='#aebcd2' stroke-width='1.1'/>`);
+  p.push(`<rect filter='url(#rb-sh)' x='650' y='117' width='58' height='26' rx='6' fill='url(#rb-proj)' stroke='#aebcd2' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='679' y='134' fill='var(--ink)' text-anchor='middle'>W_U</text>`);
   p.push(`<text ${MONO_S} x='679' y='160' fill='var(--ink-faint)' text-anchor='middle'>→ z [B,T,V]</text>`);
 
-  // 底行：展开式与推论
-  p.push(`<text ${MONO} x='36' y='268' fill='var(--ink)'>x^(L) = x^(0) + Σ a_ℓ + Σ f_ℓ —— 2L+1 项之和（式 2）</text>`);
-  p.push(`<text ${CJK_S} x='36' y='290' fill='var(--ink-soft)'>同一总线：读都过 LN、写都是加；任意中间态 ×W_U 即可读（logit lens 前提，4.7）</text>`);
+  // 底部：展开式沉底条 + 双栏读/写 + 朱砂 callout
+  p.push(`<rect x='36' y='256' width='648' height='26' rx='6' fill='var(--paper-sunk)' stroke='var(--rule)'/>`);
+  p.push(`<text ${MONO_S} x='48' y='273' fill='var(--ink)' font-weight='650'>x^(L) = x^(0) + Σ a_ℓ + Σ f_ℓ —— 输出是 2L+1 个 d 维向量之和（式 2）</text>`);
+  p.push(`<text ${CJK_S} x='36' y='300' fill='var(--ink-soft)'>读都过 LN、写都是加；任意中间态 ×W_U 即可读出一个合法词表分布（logit lens 前提，4.7）</text>`);
+  p.push(`<rect x='36' y='312' width='648' height='26' rx='6' fill='var(--seal-wash)' stroke='var(--seal)' stroke-opacity='0.35'/>`);
+  p.push(`<text ${CJK_S} x='48' y='329' fill='var(--seal-deep)'>只加不覆盖 ⇒ 反向传播含单位阵项，深层梯度通路不因层数而断；删掉和中某一项 = 关掉某个子层（activation patching）</text>`);
   p.push('</svg>');
   return p.join('');
 }
 
-/* ============ 2.2 §2 — BPE：逐轮 merge 与频次账本 ============ */
+/* ============ 2.2 §2 — BPE：逐轮 merge 与频次记录 ============ */
 function bpeMerges() {
-  const w = 720, h = 320;
-  const p = [svgOpen(w, h, 'BPE 逐轮把最高频相邻对焊成新符号，语料总长随之缩减')];
+  const w = 720, h = 352;
+  const p = [svgOpen(w, h, 'BPE 逐轮把最高频相邻对焊成新符号，语料总长随之缩减，merge 可组合成层级结构')];
+  p.push(`<defs><linearGradient id="bm-paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbf9f3"/><stop offset="1" stop-color="#f1efe8"/></linearGradient><linearGradient id="bm-seal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f9eeea"/><stop offset="1" stop-color="#f1d8cf"/></linearGradient><linearGradient id="bm-bar" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f7edde"/><stop offset="1" stop-color="#ece0c8"/></linearGradient><filter id="bm-sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1" stdDeviation="1.6" flood-color="#181b20" flood-opacity="0.10"/></filter></defs>`);
   p.push(`<text ${CJK_S} x='32' y='26' fill='var(--ink-soft)'>语料：low ×5 · lower ×2 · newest ×6 · widest ×3（§2 手算例）——每轮取加权频次最高的相邻对焊成新符号</text>`);
 
   // 单元格绘制辅助：slot i 起点 x = 110 + 29*i
   const cell = (x, y, txt, cls = '', delay = 0) => {
     const st = cls ? ` class='${cls}' style='--i:${delay}'` : '';
     const seal = cls.includes('sig-cell');
-    p.push(`<rect${st} x='${x}' y='${y}' width='26' height='24' rx='2' fill='${seal ? 'var(--seal-wash)' : 'var(--paper)'}' stroke='${seal ? 'var(--seal)' : 'var(--rule)'}' stroke-width='1'/>`);
+    p.push(`<rect${st} x='${x}' y='${y}' width='26' height='24' rx='4' fill='${seal ? 'url(#bm-seal)' : 'url(#bm-paper)'}' stroke='${seal ? 'var(--seal)' : '#c6c0af'}' stroke-width='1'/>`);
   };
   const cellText = (x, y, txt, cls = '', delay = 0) => {
     const st = cls ? ` class='${cls}' style='--i:${delay}'` : '';
     p.push(`<text${st} ${MONO} x='${x + 13}' y='${y + 17}' fill='${cls ? 'var(--seal-deep)' : 'var(--ink)'}' text-anchor='middle'>${txt}</text>`);
   };
-  // 合并格（跨 n 个 slot）
+  // 合并格（跨 n 个 slot，渐变 + 软阴影）
   const merged = (x, y, n, txt, delay) => {
     const wdt = 26 * n + 3 * (n - 1);
-    p.push(`<rect class='sig-cell' style='--i:${delay}' x='${x}' y='${y}' width='${wdt}' height='24' rx='2' fill='var(--seal-wash)' stroke='var(--seal)' stroke-width='1.2'/>`);
+    p.push(`<rect class='sig-cell' style='--i:${delay}' filter='url(#bm-sh)' x='${x}' y='${y}' width='${wdt}' height='24' rx='4' fill='url(#bm-seal)' stroke='var(--seal)' stroke-width='1.2'/>`);
     p.push(`<text class='sig-cell-text' style='--i:${delay}' ${MONO} x='${x + wdt / 2}' y='${y + 17}' fill='var(--seal-deep)' text-anchor='middle'>${txt}</text>`);
   };
 
@@ -347,8 +349,8 @@ function bpeMerges() {
   p.push(`<path d='M 108 250 Q 152 256 195 250' fill='none' stroke='var(--seal)' stroke-width='1.1'/>`);
   p.push(`<text ${CJK_S} x='32' y='306' fill='var(--ink-faint)'>编码新词按 rank 序套用：lowest → low + est（未见词 = 已见子词的组合）</text>`);
 
-  // 右：merge 账本
-  p.push(`<text ${MONO_S} x='430' y='50' fill='var(--ink-faint)'>merge 账本：频次 = 语料缩短量</text>`);
+  // 右：merge 记录（频次 = 语料缩短量）
+  p.push(`<text ${MONO_S} x='430' y='50' fill='var(--ink-faint)'>merge 记录：频次 = 语料缩短量</text>`);
   p.push(`<text ${MONO_S} x='432' y='68' fill='var(--ink-faint)'>#</text>`);
   p.push(`<text ${MONO_S} x='456' y='68' fill='var(--ink-faint)'>merge</text>`);
   p.push(`<text ${MONO_S} x='532' y='68' fill='var(--ink-faint)'>n(a,b)</text>`);
@@ -368,11 +370,13 @@ function bpeMerges() {
     p.push(`<text${cls} ${MONO_S} x='532' y='${y}' fill='var(--ink)'>${row.n}</text>`);
     const bw = row.len * 1.25;
     const bcls = i === 0 ? '' : ` class='sig-bar' style='--i:${(row.d * 3).toFixed(1)}'`;
-    p.push(`<rect${bcls} x='598' y='${y - 10}' width='${bw.toFixed(1)}' height='12' rx='2' fill='#f1efe8' stroke='#c6c0af' stroke-width='1'/>`);
+    p.push(`<rect${bcls} x='598' y='${y - 10}' width='${bw.toFixed(1)}' height='12' rx='3' fill='url(#bm-bar)' stroke='#c6c0af' stroke-width='1'/>`);
     p.push(`<text ${MONO_S} x='${598 + bw + 6}' y='${y}' fill='var(--ink-faint)'>${row.len}</text>`);
   });
-  p.push(`<text ${CJK_S} x='430' y='226' fill='var(--ink-soft)'>79 → 47：四轮 merge 砍掉约 40% 符号</text>`);
+  p.push(`<text ${CJK_S} x='430' y='226' fill='var(--ink-soft)'>79 → 47：四轮 merge 砍掉约 40% 符号（条长 ∝ 语料总长）</text>`);
   p.push(`<text ${CJK_S} x='430' y='246' fill='var(--ink-faint)'>词表每轮 +1，直到预算 V（GPT-2：256 + 50000 + 1）</text>`);
+  p.push(`<rect x='32' y='316' width='656' height='26' rx='6' fill='var(--seal-wash)' stroke='var(--seal)' stroke-opacity='0.35'/>`);
+  p.push(`<text ${CJK_S} x='44' y='333' fill='var(--seal-deep)'>merge 可组合：es 再和 t 焊成 est —— token 因此带层级结构，未见词分解为已见子词（subword 泛化的根据）</text>`);
   p.push('</svg>');
   return p.join('');
 }
@@ -477,7 +481,7 @@ export const FIGURES = [
   {
     slug: '02-transformer-anatomy/02-tokenization-and-embeddings',
     afterHeading: /^## 2\. BPE：频率驱动的 merge/,
-    title: 'BPE 逐轮 merge 与频次账本',
+    title: 'BPE 逐轮 merge 与频次记录',
     svg: bpeMerges,
   },
   // 注：2.7「梯度通路」插入图已退役——part02.mjs 的场景图（Post-LN vs Pre-LN 接线对照 +

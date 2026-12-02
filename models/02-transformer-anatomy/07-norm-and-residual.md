@@ -4,19 +4,19 @@
 
 ## 1. LayerNorm：公式与两个不变性
 
-先登记「为什么必须有归一化」这个问题本身。2.1 式 (2) 说 stream 是 $2L+1$ 个向量之和。前向看，没有归一化时 stream 的二阶矩随层数漂移（§5.2 的随机游走口径给出 $\Theta(\sqrt{L})$ 增长），logits 的尺度跟着漂；反向看，本章 §5 的引理会证明归一化 Jacobian 的增益反比于输入范数。归一化器就是 stream 上的自动增益控制（automatic gain control）：前向把输出二阶矩固定在 $\sqrt{d}$，反向按输入范数自动缩放梯度。本章全部结果都挂在这两条上。
+先把「为什么必须有归一化」这个问题本身写明。2.1 式 (2) 说 stream 是 $2L+1$ 个向量之和。前向看，没有归一化时 stream 的二阶矩随层数漂移（§5.2 的随机游走估算给出 $\Theta(\sqrt{L})$ 增长），logits 的尺度跟着漂；反向看，本章 §5 的引理会证明归一化 Jacobian 的增益反比于输入范数。归一化器就是 stream 上的自动增益控制（automatic gain control）：前向把输出二阶矩固定在 $\sqrt{d}$，反向按输入范数自动缩放梯度。本章全部结果都挂在这两条上。
 
-口径声明：本章的尺度代入一律取 d = 4096；深度对照写明 L 取值（32、128、1000 三层档，分别对应现役开源模型、深度对照与 DeepNorm 的极端验证）；toy 维数只为手算演示，逐处标注。
+数值设定：本章的尺度代入一律取 d = 4096；深度对照写明 L 取值（32、128、1000 三层档，分别对应现役开源模型、深度对照与 DeepNorm 的极端验证）；toy 维数只为手算演示，逐处标注。
 
-层归一化（LayerNorm）对单个位置的特征向量做归一化（[Ba et al., 2016](../references.md)，arXiv:1607.06450，[B]）。取 $x \in \mathbb{R}^{d}$（residual stream 在某一位置上的切片，2.1 式 (1) 的逐位置口径）：
+层归一化（LayerNorm）对单个位置的特征向量做归一化（[Ba et al., 2016](../references.md)，arXiv:1607.06450，[B]）。取 $x \in \mathbb{R}^{d}$（residual stream 在某一位置上的切片，2.1 式 (1) 的逐位置形态）：
 
 $$
 \mathrm{LN}(x) = \gamma \odot \hat{x} + \beta, \qquad \hat{x} = \frac{x - \mu}{\sigma}, \qquad \mu = \frac{1}{d} \sum_{i=1}^{d} x_i, \qquad \sigma^{2} = \frac{1}{d} \sum_{i=1}^{d} \left( x_i - \mu \right)^{2} \qquad (1)
 $$
 
-**符号**： $\mu, \sigma^{2}$：沿特征维 $d$ 的均值与方差（实现中加 $\epsilon$ 防除零）； $\gamma, \beta \in \mathbb{R}^{d}$：逐特征可学增益（gain）与偏置； $\odot$：逐分量乘； $\hat{x}$：归一化核，满足 $`\sum_i \hat{x}_i = 0`$、 $\lVert \hat{x} \rVert_{2} = \sqrt{d}$。
+**符号**： $\mu, \sigma^{2}$：在特征维 $d$ 上的均值与方差（实现中加 $\epsilon$ 防除零）； $\gamma, \beta \in \mathbb{R}^{d}$：逐特征可学增益（gain）与偏置； $\odot$：逐分量乘； $\hat{x}$：归一化核，满足 $`\sum_i \hat{x}_i = 0`$、 $\lVert \hat{x} \rVert_{2} = \sqrt{d}$。
 
-代入一个 4 维 toy（口径声明的 toy 档）把这条公式走到底：`x = (0, 0, 4, 4)` 的均值为 2、方差为 4、标准差为 2，归一化核为 `(-1, -1, 1, 1)`，其范数恰为 2——正是「根号 d」在 d = 4 时的值。
+代入一个 4 维 toy（数值设定的 toy 档）把这条公式走到底：`x = (0, 0, 4, 4)` 的均值为 2、方差为 4、标准差为 2，归一化核为 `(-1, -1, 1, 1)`，其范数恰为 2——正是「根号 d」在 d = 4 时的值。
 
 LN 对上游表达施加两个精确的不变性（invariance），它影响优化几何的结构来源就在这里。
 
@@ -34,13 +34,13 @@ $$
 W' = \delta W \ (\delta > 0): \quad h' = \delta h; \qquad W'' = W + 1_d a^{\top}: \quad h'' = h + \left( a^{\top} x \right) 1_d \qquad (3)
 $$
 
-第一式归入式 (2) 的缩放半条，LN 不变；第二式里 $a \in \mathbb{R}^{n}$ 任意， $a^{\top} x$ 是标量， $h$ 被加上一个沿 $1_d$ 方向的标量倍平移，归入式 (2) 的平移半条，LN 同样不变。合起来：「整个矩阵的径向缩放」与「 $1_d a^{\top}$ 平移」这两个参数方向被 LN 商掉—— $\hat{h}$ 沿这两个方向分段常数，相应梯度分量恒为零（ $\gamma, \beta$ 之后的通路除外）。参数空间中不产生函数变化的方向被自动剔除，学习发生在商空间上；被商掉的尺度自由度由可学的 $\gamma$ 显式还回——还回多少交给数据决定，这正是 $\gamma$ 的存在理由。
+第一式归入式 (2) 的缩放半条，LN 不变；第二式里 $a \in \mathbb{R}^{n}$ 任意， $a^{\top} x$ 是标量， $h$ 被加上一个在 $1_d$ 方向上的标量倍平移，归入式 (2) 的平移半条，LN 同样不变。合起来：「整个矩阵的径向缩放」与「 $1_d a^{\top}$ 平移」这两个参数方向被 LN 商掉—— $\hat{h}$ 在这两个方向上分段常数，相应梯度分量恒为零（ $\gamma, \beta$ 之后的通路除外）。参数空间中不产生函数变化的方向被自动剔除，学习发生在商空间上；被商掉的尺度自由度由可学的 $\gamma$ 显式还回——还回多少交给数据决定，这正是 $\gamma$ 的存在理由。
 
 一个直接推论：LN 之后的线性层，其权重范数的径向增长不改变函数——训练中 $\lVert W \rVert$ 的漂移是「自由」的，函数只感知 $W$ 的方向。这把权重范数与有效步长解耦：对 LN 保护的层，权重衰减（weight decay）的作用对象从函数本身变成有效学习率——范数越大，同一 $\eta$ 下函数方向的相对变化越小。偏置 $\beta$ 的角色对称：它是有意打破平移商的那只手，把被减均值吃掉的逐特征直流分量（DC 分量）以可学形式还回。
 
 ## 2. 为什么序列建模不用 BatchNorm
 
-卷积网络的默认归一化是 BatchNorm，序列建模为什么不用它？先把它的统计量写出来看。批归一化（BatchNorm）的统计轴是 batch × 位置：对每个特征通道 $i$，
+卷积网络的默认归一化是 BatchNorm。序列建模不用它，原因写在它的统计量里，先写出来看。批归一化（BatchNorm）的统计轴是 batch × 位置：对每个特征通道 $i$，
 
 $$
 \mu_{i}^{\mathrm{BN}} = \frac{1}{BT} \sum_{b=1}^{B} \sum_{t=1}^{T} x_{b,t,i}, \qquad \left( \sigma_{i}^{\mathrm{BN}} \right)^{2} = \frac{1}{BT} \sum_{b=1}^{B} \sum_{t=1}^{T} \left( x_{b,t,i} - \mu_{i}^{\mathrm{BN}} \right)^{2} \qquad (4)
@@ -68,7 +68,7 @@ LN 把统计轴换成特征维 $d$： $\mu, \sigma$ 只在单位置的 $d$ 个�
 
 ## 3. RMSNorm：去掉 re-centering 丢了什么
 
-去掉减均值这一步，归一化还剩多少效力？RMSNorm 把 LN 的两步统计砍成一步（[Zhang & Sennrich, 2019](../references.md)，arXiv:1910.07467，[B]）：
+RMSNorm 把 LN 的两步统计砍成一步，去掉的是减均值（[Zhang & Sennrich, 2019](../references.md)，arXiv:1910.07467，[B]）：
 
 $$
 \mathrm{RMSNorm}(x) = \gamma \odot \frac{x}{\mathrm{RMS}(x)}, \qquad \mathrm{RMS}(x) = \sqrt{\frac{1}{d} \sum_{i=1}^{d} x_i^{2} + \epsilon} \qquad (5)
@@ -86,10 +86,12 @@ $$
 
 与式 (1) 对照，丢掉的是减均值这一步（re-centering）。数学上丢掉的东西可以逐项列出：
 
-1. **加性常量不变性消失**。式 (2) 的平移半条不再成立： $\mathrm{RMS}(x + c \cdot 1_d) \neq \mathrm{RMS}(x)$，沿 $1_d$ 方向的分量（全部特征共享的 DC 分量）被保留并参与归一化。
+1. **加性常量不变性消失**。式 (2) 的平移半条不再成立： $\mathrm{RMS}(x + c \cdot 1_d) \neq \mathrm{RMS}(x)$，在 $1_d$ 方向上的分量（全部特征共享的 DC 分量）被保留并参与归一化。
 2. **$1_d$ 方向不再被投影清零**。LN 的 $\hat{x}$ 恒活在 $d-1$ 维零均值子空间；RMSNorm 的输出不在该子空间内，stream 的 DC 分量随训练自由漂移。
 
-为什么丢掉这两样仍够用？RMSNorm 论文的核心论证可以概括为 re-scaling only（[B]）：LN 起实质作用的部分是**尺度控制**而非中心化。§5 的 Jacobian 引理给出机制：梯度行为的旋钮是「归一化输出范数被固定在 $\sqrt{d}$」这一点，RMSNorm 完整保留。DC 分量只是一个固定方向上的内容，下游线性投影可以学着忽略它（把 $W$ 沿 $1_d$ 方向的响应调到近零即可），不需要归一化器代劳。实证上 RMSNorm 与原 LN 训练动态相当，在 Transformer 上无质量损失（[B]），同时省掉一次对 $d$ 的均值归约：LN 需要均值与方差两笔相互依赖的归约（或一遍 Welford 双累积），RMSNorm 只需平方和一笔。这笔节省在 FLOPs 上相对 matmul 项可忽略，收益在访存趟数与 kernel 融合（少一个同步点，练习 3 把这笔账算出来）。Llama-3.1（RMSNorm + Pre-LN，[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、OLMo-2（[A]）、Qwen3（[A]）当前全部默认 RMSNorm。
+丢掉这两样仍够用，原因是 RMSNorm 论文的核心论证可以概括为 re-scaling only（[B]）：LN 起实质作用的部分是**尺度控制**而非中心化。§5 的 Jacobian 引理给出机制：梯度行为的旋钮是「归一化输出范数被固定在 $\sqrt{d}$」这一点，RMSNorm 完整保留。DC 分量只是一个固定方向上的内容，下游线性投影可以学着忽略它（把 $W$ 在 $1_d$ 方向上的响应调到近零即可），不需要归一化器代劳。
+
+实证上 RMSNorm 与原 LN 训练动态相当，在 Transformer 上无质量损失（[B]），同时省掉一次对 $d$ 的均值归约：LN 需要均值与方差两次相互依赖的归约（或一遍 Welford 双累积），RMSNorm 只需平方和一次。这项节省在 FLOPs 上相对 matmul 项可忽略，收益在访存趟数与 kernel 融合（少一个同步点，练习 3 把这项节省算出来）。Llama-3.1（RMSNorm + Pre-LN，[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、OLMo-2（[A]）、Qwen3（[A]）当前全部默认 RMSNorm。
 
 **zero-centered 增益变体**。Gemma 2/3 把增益参数化为「相对恒等映射的偏差」（[Gemma Team, 2024](../references.md)，arXiv:2408.00118，[A]；Qwen3-Next 同式，其 hybrid 结构归 4.4 / 5.3 展开）：
 
@@ -152,7 +154,7 @@ $$
 J_{\mathrm{LN}}(x) = \frac{\partial \hat{x}}{\partial x} = \frac{1}{\sigma} \left( P - \frac{1}{d} \hat{x} \hat{x}^{\top} \right) \qquad (10)
 $$
 
-读结构。 $\hat{x}$ 本身在零均值子空间里（ $P\hat{x} = \hat{x}$）且 $\lVert \hat{x} \rVert = \sqrt{d}$，故 $\hat{x}\hat{x}^{\top}/d$ 是沿 $\hat{x}$ 方向的单位投影。于是 $J_{\mathrm{LN}}$ 在 $1_d$ 与 $\hat{x}$ 两个方向上特征值为 0（rank $d - 2$），在与两者正交的 $d - 2$ 维子空间上恰为 $(1/\sigma) I$。谱范数：
+读结构。 $\hat{x}$ 本身在零均值子空间里（ $P\hat{x} = \hat{x}$）且 $\lVert \hat{x} \rVert = \sqrt{d}$，故 $\hat{x}\hat{x}^{\top}/d$ 是在 $\hat{x}$ 方向上的单位投影。于是 $J_{\mathrm{LN}}$ 在 $1_d$ 与 $\hat{x}$ 两个方向上特征值为 0（rank $d - 2$），在与两者正交的 $d - 2$ 维子空间上恰为 $(1/\sigma) I$。谱范数：
 
 $$
 \lVert J_{\mathrm{LN}}(x) \rVert_{2} = \frac{1}{\sigma} = \frac{\sqrt{d}}{\lVert x - \mu \rVert} = O\left( \frac{\sqrt{d}}{\lVert x \rVert} \right) \qquad (11)
@@ -165,7 +167,7 @@ $$
 ### 5.2 两种摆放的 stream 范数行为
 
 - **Post-LN**：每层输出被 LN 重标定， $\lVert x_l \rVert \approx \sqrt{d}$（不计 $\gamma$），与层号 $l$ 无关。最后一层 FFN 处 LN 的输入范数为 $\Theta(\sqrt{d})$ 量级，不随 $L$ 收缩。
-- **Pre-LN**：stream 只加不除（2.1 式 (2)）。初始化时各子层输出近似零均值、互不相关，随机游走口径：
+- **Pre-LN**：stream 只加不除（2.1 式 (2)）。初始化时各子层输出近似零均值、互不相关，按随机游走估算：
 
 $$
 \left\lVert x^{(L)} \right\rVert^{2} \approx \left\lVert x^{(0)} \right\rVert^{2} + \sum_{i=1}^{2L} \left\lVert f_i \right\rVert^{2} = \Theta\left( L d \right) \qquad (12)
@@ -173,7 +175,7 @@ $$
 
 即 $\lVert x^{(L)} \rVert = \Theta(\sqrt{Ld})$：Pre-LN 最终 LN 的输入范数随深度按 $\sqrt{L}$ 增长（ $2L$ 为子层总数，每层 attention + FFN 各一）。式 (12) 顺带解释了 final norm 为什么必须存在：没有它，末层 stream 范数 $\Theta(\sqrt{Ld})$ 直接乘进 logits，输出尺度随深度漂移；final RMSNorm 把输出头看到的范数拉回 $\sqrt{d}$。
 
-两条行为合起来就是 §5.3 的分叉：Post-LN 的 LN 输入范数被锁在 $\Theta(\sqrt{d})$，引理 (11) 的增益因子为 $O(1)$；Pre-LN 的最终 LN 输入随 $\sqrt{L}$ 变粗，增益因子为 $O(1/\sqrt{L})$。同一引理、两个工作点。
+两条行为合起来就是 §5.3 的分叉：Post-LN 的 LN 输入范数固定在 $\Theta(\sqrt{d})$，引理 (11) 的增益因子为 $O(1)$；Pre-LN 的最终 LN 输入随 $\sqrt{L}$ 变粗，增益因子为 $O(1/\sqrt{L})$。同一引理、两个工作点。
 
 ### 5.3 Theorem 1（精确表述）与推导骨架
 
@@ -188,12 +190,12 @@ $$
 推导骨架（三步；完整链见原文 §3 与附录）：
 
 1. **末层 FFN 梯度的外积分解**。 $\partial \tilde{L} / \partial W^{2,L}$ 是外积：上游行向量 $\delta$（经最终 LN 回传到 FFN 输出端）与 FFN 第一层激活 $h$ 的外积，故 $\lVert \partial \tilde{L} / \partial W^{2,L} \rVert_F = \lVert \delta \rVert \cdot \lVert h \rVert$。
-2. **引理 (11) 进入 $\delta$，Chernoff 界进入 $h$**。从 logits 回传到末层 FFN 输出端的链是 $g = \partial \tilde{L} / \partial z$ → 过输出头 $W_U$ → 过最终 LN： $\delta = J_{\mathrm{LN}}(x_{\mathrm{in}})^{\top} W_U^{\top} g$。原文假设下损失侧导数按 $O(1)$ 口径取——CE 的 $g = p - y$ 既非高斯也非零均值，随机性不从这一路来； $\lVert W_U^{\top} g \rVert$ 为 $O(\sqrt{d})$ 量级。 $\sqrt{\ln d}$ 因子来自外积的另一腿：FFN 隐层的 ReLU 预激活逐单元近似独立，对 $d$ 个单元取极大的 Chernoff 界给出逐单元 $O(\sqrt{\ln d})$ 的高概率上界，于是 $\lVert h \rVert = O(\sqrt{d \ln d})$；再与 $\lVert \delta \rVert$ 相乘、F-norm 维数累计给出 $d$ 因子。
+2. **引理 (11) 进入 $\delta$，Chernoff 界进入 $h$**。从 logits 回传到末层 FFN 输出端的链是 $g = \partial \tilde{L} / \partial z$ → 过输出头 $W_U$ → 过最终 LN： $\delta = J_{\mathrm{LN}}(x_{\mathrm{in}})^{\top} W_U^{\top} g$。原文假设下损失侧导数按 $O(1)$ 取——CE 的 $g = p - y$ 既非高斯也非零均值，随机性不从这一路来； $\lVert W_U^{\top} g \rVert$ 为 $O(\sqrt{d})$ 量级。 $\sqrt{\ln d}$ 因子来自外积的另一腿：FFN 隐层的 ReLU 预激活逐单元近似独立，对 $d$ 个单元取极大的 Chernoff 界给出逐单元 $O(\sqrt{\ln d})$ 的高概率上界，于是 $\lVert h \rVert = O(\sqrt{d \ln d})$；再与 $\lVert \delta \rVert$ 相乘、F-norm 维数累计给出 $d$ 因子。
 3. **代入 §5.2 的范数**。Post-LN： $\lVert x_{\mathrm{in}} \rVert = \Theta(\sqrt{d})$， $\sqrt{d}/\lVert x_{\mathrm{in}} \rVert = O(1)$，上界 $O(d\sqrt{\ln d})$ 与 $L$ 无关；Pre-LN： $\lVert x_{\mathrm{in}} \rVert = \Theta(\sqrt{Ld})$，因子变成 $O(1/\sqrt{L})$，上界 $O(d\sqrt{\ln d / L})$——深度每翻四倍，末层梯度上界减半。
 
 量级对照： $d = 4096$ 时 $\sqrt{\ln d} \approx 2.9$，Pre-LN 相对 Post-LN 的上界比是 $1/\sqrt{L}$—— $L = 32$ 时约 $5.7$ 倍， $L = 128$ 时约 $11$ 倍：深度越深，两种摆放在初始化处的末层梯度差越多，这正是 Post-LN 在深模型上先撑不住的定量形态。
 
-为什么定理恰好落在「最后一层 FFN」：这是梯度链上**恰好只过一次最终 LN Jacobian** 的位置—— $W^{2,L}$ 的梯度经式 (13) 骨架的三步完全由引理 (11) 与 §5.2 的范数决定，可以写成干净的上界。往浅层走一层，链上就多出中间各层的 Jacobian 乘积与残差分支的混合项，不再能被单一范数因子吸收——这正是其余各层结论只能给扩展分析、给不了同形式定理的原因。
+为什么定理恰好落在「最后一层 FFN」：这是梯度链上**恰好只过一次最终 LN Jacobian** 的位置—— $W^{2,L}$ 的梯度经式 (13) 骨架的三步完全由引理 (11) 与 §5.2 的范数决定，可以写成干净的上界。往浅层走一层，链上就多出中间各层的 Jacobian 乘积与残差分支的混合项，不再能被单一范数因子吸收——这正是其余各层结论只能给扩展分析、给不了同样形式定理的原因。
 
 定理只覆盖最后一层 FFN。其余各层的行为在原文 supplementary 的 extended analysis（非正式推导）：**Post-LN 的参数梯度靠近输出端大、向输入端逐层衰减**——机制是 Post-LN 的反向在每一层都要过一次 $J_{\mathrm{LN}}$，而式 (10) 在 $\hat{x}$ 方向上特征值为零、其余方向带 $1/\sigma$ 缩放，上游信号每过一层被重投影削弱一次，抵达浅层时已衰减；Pre-LN 因式 (8) 的恒等项直达各层、全程只在末端过一次 LN，各层梯度量级大致均匀。方向再强调一次：衰减朝向输入端，不是「浅层爆炸」。
 
@@ -204,7 +206,13 @@ $$
 1. **绝对量级**。末层 FFN 梯度上界 $O(d\sqrt{\ln d})$ 不含任何 $1/\sqrt{L}$ 的自动衰减； $d = 4096$ 时这是个大数。训练第一步若直接吃全量学习率 $\eta$，输出侧若干层收到远超健康尺度的参数更新。
 2. **逐层不均**。梯度从输出端到输入端跨若干数量级，单一全局 $\eta$ 无法同时适配：按输出端来定，浅层几乎不学；按浅层来定，输出端第一步就把 LN 的输入统计（ $\mu, \sigma$）打飞。LN 输入分布剧变又反过来改写所有下游梯度——正反馈式发散。
 
-学习率预热（warmup：前 $w$ 步把 $\eta$ 从 0 线性升至目标值）是对这两条的直接回应：把最初几百步的有效更新压到 LN 统计能适应的尺度内，前向分布稳定后再放开。换个角度说，初始化时逐层安全的学习率本该是 $\eta_l \propto 1 / \lVert \partial \tilde{L} / \partial \theta_l \rVert$——逐层不同、输出端最小。warmup 用一个时变全局 $\eta(t)$ 近似这个逐层条件；梯度范数的层间比例随训练推进趋于稳定，几百步之后单一 $\eta$ 重新变得可行。warmup 的必要性由式 (13) 的 $L$ 无关上界与逐层不均共同支撑——末层上界是定理、逐层剖面是扩展分析，合起来是结构性结论，不是调参技巧：Post-LN 深堆叠不配 warmup 在初始化处即发散（Xiong et al. 实验：深 Post-LN 无 warmup 发散、配 warmup 可训、Pre-LN 无 warmup 直接可训，[B]）。Pre-LN 的 $1/\sqrt{L}$ 自带「越深越保守」的初始化梯度尺度，恒等通路又把各层梯度拉匀，warmup 由此可省——Llama-3.1、Qwen3 的 RMSNorm + Pre-LN 继承的正是这个结论。OLMo 2 走的是输出侧变体：reordered norm， $x \leftarrow x + \mathrm{RMSNorm}(f(x))$，norm 只作用于分支输出、不碰 stream（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，Table 3 与 §3.3.2）。恒等通路与式 (8) 对它保留，§5.3 的 Pre-LN 侧结论相应成立。式 (13) 与「近输出端大、向输入端衰减」的剖面是后续章节的公共引用点：P5 各家配方对照、4.4 hybrid 架构的 norm 摆放讨论都回到这里。
+学习率预热（warmup：前 $w$ 步把 $\eta$ 从 0 线性升至目标值）是对这两条的直接回应：把最初几百步的有效更新压到 LN 统计能适应的尺度内，前向分布稳定后再放开。换个角度说，初始化时逐层安全的学习率本该是 $\eta_l \propto 1 / \lVert \partial \tilde{L} / \partial \theta_l \rVert$——逐层不同、输出端最小。warmup 用一个时变全局 $\eta(t)$ 近似这个逐层条件；梯度范数的层间比例随训练推进趋于稳定，几百步之后单一 $\eta$ 重新变得可行。
+
+warmup 的必要性由式 (13) 的 $L$ 无关上界与逐层不均共同支撑——末层上界是定理、逐层剖面是扩展分析，合起来是结构性结论，不是调参技巧：Post-LN 深堆叠不配 warmup 在初始化处即发散（Xiong et al. 实验：深 Post-LN 无 warmup 发散、配 warmup 可训、Pre-LN 无 warmup 直接可训，[B]）。
+
+Pre-LN 的 $1/\sqrt{L}$ 自带「越深越保守」的初始化梯度尺度，恒等通路又把各层梯度拉匀，warmup 由此可省——Llama-3.1、Qwen3 的 RMSNorm + Pre-LN 继承的正是这个结论。OLMo 2 走的是输出侧变体：reordered norm， $x \leftarrow x + \mathrm{RMSNorm}(f(x))$，norm 只作用于分支输出、不碰 stream（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，Table 3 与 §3.3.2）。恒等通路与式 (8) 对它保留，§5.3 的 Pre-LN 侧结论相应成立。
+
+式 (13) 与「近输出端大、向输入端衰减」的剖面是后续章节的公共引用点：各家案例的配方对照、4.4 hybrid 架构的 norm 摆放讨论都回到这里。
 
 ## 6. DeepNorm：把 Post-LN 修到 1000 层
 
@@ -234,7 +242,7 @@ $$
 s_{ts} = g \cdot \left\langle \frac{q_t}{\lVert q_t \rVert_{2}}, \frac{k_s}{\lVert k_s \rVert_{2}} \right\rangle \qquad (15)
 $$
 
-**符号**： $g$：可学标量增益，初始化值依赖训练语料的序列长度（取词数的 97.5 分位数，原文 eq (3)，Table 5 消融该分位数选择）。原文口径下 logit 的硬上界就是 $|g|$ 本身（余弦有界， $|\langle \hat{q}, \hat{k} \rangle| \le 1$）——原文消融中掉分最多的一项正是去掉 $g$：没有它 logits 被压在 $[-1, 1]$，softmax 分不开谁该被注意。
+**符号**： $g$：可学标量增益，初始化值依赖训练语料的序列长度（取词数的 97.5 分位数，原文 eq (3)，Table 5 消融该分位数选择）。原文形式下 logit 的硬上界就是 $|g|$ 本身（余弦有界， $|\langle \hat{q}, \hat{k} \rangle| \le 1$）——原文消融中掉分最多的一项正是去掉 $g$：没有它 logits 被压在 $[-1, 1]$，softmax 分不开谁该被注意。
 
 现代变体（Gemma 3、OLMo 2）把「 $\ell_2$ 归一化 + $g$」换成 RMSNorm，并**保留** $1/\sqrt{d_k}$ 缩放（OLMo 2 的 `q_norm` / `k_norm`，2.3 §8 代码走读，[A]）：
 
@@ -250,9 +258,9 @@ $$
 |s| \le \frac{\lVert q \rVert \thinspace \lVert k \rVert}{\sqrt{d_k}} = \sqrt{d_k} \qquad (16)
 $$
 
-式 (16) 的硬封顶是现代变体的**逐 head 口径**（Gemma 3 的粒度；原文形式的上界是 $|g|$ 本身）： $d_k = 128$ 时 logit 幅度被锁定在 11.3 以内。全维变体（OLMo 2）下，拆分后每 head 范数只在平均意义上为 $\sqrt{d_k}$（ $\sum_h \lVert q_h \rVert^{2} = d$），逐 head 最坏界松到 $H\sqrt{d_k}$——封顶仍成立，但按典型值而非逐 head 硬界理解。可学增益会把上界乘上 $\gamma^{2}$，但**增长本身被关进了参数里**：logit 失控从「激活统计的自由漂移」变成「增益向量的学习问题」，尺度小、可监控。
+式 (16) 的硬封顶是现代变体的**逐 head 形态**（Gemma 3 的粒度；原文形式的上界是 $|g|$ 本身）： $d_k = 128$ 时 logit 幅度被锁定在 11.3 以内。全维变体（OLMo 2）下，拆分后每 head 范数只在平均意义上为 $\sqrt{d_k}$（ $\sum_h \lVert q_h \rVert^{2} = d$），逐 head 最坏界松到 $H\sqrt{d_k}$——封顶仍成立，但按典型值而非逐 head 硬界理解。可学增益会把上界乘上 $\gamma^{2}$，但**增长本身被关进了参数里**：logit 失控从「激活统计的自由漂移」变成「增益向量的学习问题」，尺度小、可监控。
 
-失控的速度可以量化：2.3 式 (7) 的口径下 logit 标准差正比于 $\lVert q \rVert \thinspace \lVert k \rVert / \sqrt{d_k}$， $q, k$ 范数同乘 $g$ 则 logit 幅度乘 $g^{2}$。初始化时 std $\approx 1$； $g^{2} \approx \sqrt{d_k} = 11.3$、即 $g \approx 3.4$ 时 std 回到 11 量级——即 2.3 §3.2 未缩放情形（ $\sigma_s \approx 11$、行内最大差距 $\Delta \approx 40$ nat、 $p_{\max} \approx 0.8\text{–}0.94$）的饱和区，梯度再被饱和亏空压制。式 (16) 把这个自由度从激活统计中拿走，饱和回归的唯一通道只剩增益 $\gamma$ 的学习。
+失控的速度可以量化：2.3 式 (7) 的设定下 logit 标准差正比于 $\lVert q \rVert \thinspace \lVert k \rVert / \sqrt{d_k}$， $q, k$ 范数同乘 $g$ 则 logit 幅度乘 $g^{2}$。初始化时 std $\approx 1$； $g^{2} \approx \sqrt{d_k} = 11.3$、即 $g \approx 3.4$ 时 std 回到 11 量级——即 2.3 §3.2 未缩放情形（ $\sigma_s \approx 11$、行内最大差距 $\Delta \approx 40$ nat、 $p_{\max} \approx 0.8\text{–}0.94$）的饱和区，梯度再被饱和亏空压制。式 (16) 把这个自由度从激活统计中拿走，饱和回归的唯一通道只剩增益 $\gamma$ 的学习。
 
 这就是 attention logits 爆炸的结构性解法，与 2.3 的初始化缩放互补： $\sqrt{d_k}$ 管出生，QK-Norm 管终生。采用记录：Henry et al. 原文（[B]）；ViT-22B 为同路线的早期大规模实例；OLMo 2 的全维变体（[A]，见上）；**Gemma 3 以 QK-norm 取代 Gemma 2 的 soft-capping**（原文表述为直接替代，[Gemma Team, 2025](../references.md)，arXiv:2503.19786，[A]），且在每个子层前后各放一次 RMSNorm（pre + post RMSNorm）——即 $`x + \mathrm{RMSNorm}_{\mathrm{post}}(\mathrm{Attn}(\mathrm{RMSNorm}_{\mathrm{pre}}(x)))`$ 的双层夹法。归属边界再划一次：Gemma 2 没有 QK-norm，它的 logit 稳定器只有 §8 的 soft-capping。
 
@@ -278,7 +286,7 @@ Gemma 2 的两处取值：attention logits $c = 50.0$，最终输出 logits $c =
 | Gemma 3 | zero-centered RMSNorm | pre + post | QK-norm（取代 soft-capping） | [A] |
 | GPT-2（活化石对照） | LayerNorm | Pre-LN + 末尾 final LN（GPT-2 §2.2） | 无 | [W] |
 
-GPT-2 一行是老配方的活化石：LayerNorm（非 RMSNorm）+ Pre-LN + 末尾 final LN。GPT-2 §2.2 的原文表述即「LN 移到每个子块的输入端、末尾再加一层 LN」（[Radford et al., 2019](../references.md)，[W]；layer_norm_epsilon = $10^{-5}$，config 口径）——结构上正是本章式 (9) 的 Pre-LN 行加 final norm 收尾，在结构上绕开了 Post-LN 路线的 warmup 困境（§5.4）。它与现代配方的差异在 norm 种类（LayerNorm vs RMSNorm）而非摆放；nanoGPT 的教学配方与其逐项对照见 2.8。Qwen3-Next 的 zero-centered norm 与其 hybrid 结构在 4.4 / 5.3 展开。实现锚点：transformers repo 的 `LlamaRMSNorm`（`src/transformers/models/llama/modeling_llama.py`，[HuggingFace, modeling_llama.py](../references.md)，[A]）是式 (5) 的逐行对应。教学版（教学用，非优化实现）与官方实现的对应关系：
+GPT-2 一行是老配方的活化石：LayerNorm（非 RMSNorm）+ Pre-LN + 末尾 final LN。GPT-2 §2.2 的原文表述即「LN 移到每个子块的输入端、末尾再加一层 LN」（[Radford et al., 2019](../references.md)，[W]；layer_norm_epsilon = $10^{-5}$，config 字段）——结构上正是本章式 (9) 的 Pre-LN 行加 final norm 收尾，在结构上绕开了 Post-LN 路线的 warmup 困境（§5.4）。它与现代配方的差异在 norm 种类（LayerNorm vs RMSNorm）而非摆放；nanoGPT 的教学配方与其逐项对照见 2.8。Qwen3-Next 的 zero-centered norm 与其 hybrid 结构在 4.4 / 5.3 展开。实现锚点：transformers repo 的 `LlamaRMSNorm`（`src/transformers/models/llama/modeling_llama.py`，[HuggingFace, modeling_llama.py](../references.md)，[A]）是式 (5) 的逐行对应。教学版（教学用，非优化实现）与官方实现的对应关系：
 
 ```python
 import torch
@@ -292,7 +300,19 @@ def rmsnorm(x, weight, eps=1e-6):             # x: [B, T, d]；教学用，非�
 
 > **坑**：在低精度 dtype 下直接做平方均值归约——尾数位不够时归约误差被 rsqrt 放大进每个分量，表现为激活尺度的系统性偏移。归约与除法先升 fp32、再降回输入 dtype，是各官方实现的共同写法。
 
+本章的引理与剖面是后续各章的公共引用点，想深入的读者按下表跳转：
+
+| 想深入的方向 | 章节 |
+| --- | --- |
+| QK-Norm 代码走读（q_norm / k_norm） | 2.3 §8 |
+| residual stream 可加展开 | 2.1 |
+| hybrid 架构的 norm 摆放 | 4.4 |
+| Qwen3-Next 的 zero-centered norm 与 hybrid 结构 | 4.4 / 5.3 |
+| 张量并行与 all-reduce | training 5.1 |
+
 ## 总结
+
+本章的心智模型：归一化器是 stream 上的自动增益控制——前向把输出二阶矩固定在 √d，反向按输入范数反比缩放梯度。LN 有两个精确不变性，RMSNorm 只保留尺度控制这个有效成分，丢掉减均值。LN 的摆放决定恒等通路的存亡：Pre-LN 的梯度经 I 项直达每一层，Post-LN 被逐层重投影削弱，末层上界 O(d√ln d) 与深度无关——warmup 是数学必然，不是调参技巧。QK-Norm 与 soft-capping 把训练中的 logit 增长封顶，归属各家配方不同。下表汇总本章论断与公式数值，供查阅。
 
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
@@ -304,14 +324,17 @@ def rmsnorm(x, weight, eps=1e-6):             # x: [B, T, d]；教学用，非�
 | LN Jacobian 引理 | $J = \frac{1}{\sigma}(P - \hat{x}\hat{x}^{\top}/d)$，式 (10)(11) | rank $d-2$； $\lVert J \rVert = O(\sqrt{d}/\lVert x \rVert)$：反向增益反比输入范数 |
 | Xiong Theorem 1 | 式 (13) | Post-LN $O(d\sqrt{\ln d})$ 与 $L$ 无关 / Pre-LN $O(d\sqrt{\ln d / L})$；扩展分析：Post-LN 近输出大、向输入衰减（非浅层爆炸）⟹ warmup 数学必然 |
 | DeepNorm | $\alpha = (2L)^{1/4}$、 $\beta = (8L)^{-1/4}$（encoder-only / decoder-only 同式），式 (14)(14a) | 更新界条件 $2L(v^{2}+w^{2})/\alpha^{2}=1$ 出 $\alpha/\beta = \Theta(\sqrt{L})$； $\alpha\beta = 1/\sqrt{2}$ 是解的后果；warmup 写成架构常数 |
-| QK-Norm | 原文 $s = g\langle q/\lVert q \rVert, k/\lVert k \rVert \rangle$（逐 head ℓ2 + 可学 $g$，式 (15)）；现代变体 RMSNorm + $1/\sqrt{d_k}$，式 (15a)(16) | 上界：原文 $\|g\|$ 本身；变体 $\sqrt{d_k}$（逐 head 口径，OLMo 2 全维变体最坏 $H\sqrt{d_k}$）；Gemma 3 取代 Gemma 2 的 soft-capping |
+| QK-Norm | 原文 $s = g\langle q/\lVert q \rVert, k/\lVert k \rVert \rangle$（逐 head ℓ2 + 可学 $g$，式 (15)）；现代变体 RMSNorm + $1/\sqrt{d_k}$，式 (15a)(16) | 上界：原文 $\|g\|$ 本身；变体 $\sqrt{d_k}$（逐 head 形态，OLMo 2 全维变体最坏 $H\sqrt{d_k}$）；Gemma 3 取代 Gemma 2 的 soft-capping |
 | soft-capping | $z' = c\tanh(z/c)$，attn 50.0 / final 30.0，式 (17) | 仅 Gemma 2；导数处处非零 vs clip 界外零梯度；Gemma 3 已弃用 |
 
 ## 练习
 
 1.（推导 · [20]）补全式 (10)：从 $\hat{x} = (x-\mu)/\sigma$ 出发，依次写出 $\partial\mu/\partial x$、 $\partial\sigma/\partial x$、 $\partial\hat{x}/\partial x$ 三步；验证 $J_{\mathrm{LN}} \thinspace 1_d = 0$ 与 $J_{\mathrm{LN}} \thinspace \hat{x} = 0$，据此说明 $J_{\mathrm{LN}}$ 的秩恰为 $d-2$（ $d \ge 3$）；再证在与 $\lbrace1_d, \hat{x}\rbrace$ 正交的子空间上 $J_{\mathrm{LN}}$ 的作用恰为 $(1/\sigma) I$。
+
 2.（推导 · [30]）把式 (8) 推广到含归一化的情形：(a) 对 Pre-LN 写出 $\partial L / \partial x_l$ 的完整表达式（提示：恒等项仍在，但子层贡献项里每个 $f_i$ 的 Jacobian 左乘 $J_{\mathrm{LN}}(x_i)$）；(b) 对 Post-LN 说明为什么不存在含 $I$ 的类似分解（提示： $x_L$ 不能写成 $x_l$ 加若干项）；(c) 由 (a)(b) 解释 extended analysis「Pre-LN 各层梯度大致均匀、Post-LN 向输入端衰减」。
-3.（计算 · [30]）先预测再算：动笔前先猜——LN 相对 RMSNorm 多花的量，占一层 FFN 的百分比落在哪个量级？RMSNorm vs LN 的账：对 $d = 4096$，数一遍两变体各自需要几遍对 $d$ 的归约（reduction）与几次逐元素乘加；取 $L = 32$（每层 2 个 norm + 1 个 final norm）、 $T = 8192$、 $B = 1$，估 LN 相对 RMSNorm 多花的 FLOPs，并与一层 SwiGLU FFN 的 $6\thinspace d\thinspace d_{\mathrm{ff}} T$（ $d_{\mathrm{ff}} = 14336$）对比求百分比；据此说明这笔省的收益主要在访存趟数与 kernel 融合而非 FLOPs。校验：两变体的归约趟数与逐元素计数可对照 modeling_llama.py 的 `LlamaRMSNorm` 与 torch 文档的 LayerNorm 逐行复核。
+
+3.（计算 · [30]）先预测再算：动笔前先猜——LN 相对 RMSNorm 多花的量，占一层 FFN 的百分比落在哪个量级？RMSNorm vs LN 的计算：对 $d = 4096$，数一遍两变体各自需要几遍对 $d$ 的归约（reduction）与几次逐元素乘加；取 $L = 32$（每层 2 个 norm + 1 个 final norm）、 $T = 8192$、 $B = 1$，估 LN 相对 RMSNorm 多花的 FLOPs，并与一层 SwiGLU FFN 的 $6\thinspace d\thinspace d_{\mathrm{ff}} T$（ $d_{\mathrm{ff}} = 14336$）对比求百分比；据此说明这笔省的收益主要在访存趟数与 kernel 融合而非 FLOPs。校验：两变体的归约趟数与逐元素计数可对照 modeling_llama.py 的 `LlamaRMSNorm` 与 torch 文档的 LayerNorm 逐行复核。
+
 4.（推导 + 论证 · [30]）soft-capping 与饱和：设 logit $z$ 的上游梯度为 $g$。写出经式 (17) 后的梯度 $g'$；取 $c = 50.0$，求使 $|g'/g| < 0.01$ 的 $|z|$；据此给出「梯度不归零但渐弱」的精确含义，并解释为什么 $c$ 不能取得远小于训练期 logit 的典型幅度（提示：2.3 §3 的饱和分析会以另一种形式回来）。
 
 ## 参考
