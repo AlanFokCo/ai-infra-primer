@@ -18,7 +18,7 @@ H100 SXM 的 datasheet 印显存带宽 3.35 TB/s，whitepaper Table 3 印 3352 G
 | 对比 | H200 SXM（141 GB / 4.8 TB/s）、HGX B200（180 GB / 7.7 TB/s）、GB200 每 GPU（186 GB / 8 TB/s） | 四份 datasheet，[C] |
 | 反推 | H200/B200 的 $f_{\mathrm{pin}}$ 与栈数：官方未逐项披露，由带宽/容量反推，逐处标「反推」 | §3 / §6 自洽核对 |
 
-单位约定：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s（datasheet 十进制）；GiB 按 $2^{30}$ B（nvidia-smi 二进制，§6）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 的 50 MB 按 whitepaper 印法（归 2.2）。符号（spec §4.3）： $n_{\mathrm{stack}}$ = 栈数； $n_{\mathrm{ch}}$ = 每栈通道数； $f_{\mathrm{pin}}$ = pin rate（每 pin 每秒传输次数）； $w_{\mathrm{ch}}$ = **每通道**位宽（HBM3 = 64 bit）； $\mathrm{BW}$ = 带宽。bytes 不占字母，B/KB/MB/GB/TB 是单位符号豁免。
+单位约定：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s（datasheet 十进制）；GiB 按 $2^{30}$ B（nvidia-smi 二进制，§6）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 的 50 MB 按 whitepaper 印法（归 2.2）。符号（本书符号约定 §4.3）： $n_{\mathrm{stack}}$ = 栈数； $n_{\mathrm{ch}}$ = 每栈通道数； $f_{\mathrm{pin}}$ = pin rate（每 pin 每秒传输次数）； $w_{\mathrm{ch}}$ = **每通道**位宽（HBM3 = 64 bit）； $\mathrm{BW}$ = 带宽。bytes 不占字母，B/KB/MB/GB/TB 是单位符号豁免。
 
 > **说明**：本章只讲 HBM 带宽的微架构来源（栈几何逐项推导）、ECC 开销、内存控制器地址映射与容量库存，无代码走读（纯硬件机制章）。带宽的测量方法（nvbandwidth）、层级带宽-延迟-容量全表与 roofline 归 2.4；访存合并判定归 4.1；缓存层级归 2.2；生产侧 ECC 计数与 XID 故障归 11.3。各处去向见章末 lookup 表。
 
@@ -53,16 +53,16 @@ HBM3 栈（侧视：8-high DRAM die + base logic die）
 三个结构事实，各给出处：
 
 - **die 堆叠高度**：8-high / 12-high（Samsung「12H, 8H」、SK hynix「8,12Hi」逐字）；供 H200 的 24 GB 栈是 8-high（Micron 逐字「24GB 8-high HBM3E is shipping with NVIDIA H200」）。每 die 容量 = 栈容量 ÷ 高度：24 GB ÷ 8 = 3 GB/die（24 Gb）；H100 的 16 GB 栈按 8-high 反推为 8 × 2 GB/die（16 Gb）。
-- **channel 划分**：HBM3 每栈 16 个独立 channel、每 channel 64 bit，合计 1024 个 IO（Micron 逐字「HBM3E offers 16 independent channels and 32 pseudo channels」+「1024 IO pins」）。上一代 HBM2e 同为 1024 bit/stack，但划分为 8 channel × 128 bit（HBM2/2e 标准；本波一手核实聚焦 HBM3/3e）——HBM3 把通道数翻倍、每通道宽度减半，通道粒度更细，能独立并行的访问流更多。full GH100 两种栈都支持（whitepaper 逐字「6 HBM3 or HBM2e stacks」）。
+- **channel 划分**：HBM3 每栈 16 个独立 channel、每 channel 64 bit，合计 1024 个 IO（Micron 逐字「HBM3E offers 16 independent channels and 32 pseudo channels」+「1024 IO pins」）。上一代 HBM2e 同为 1024 bit/stack，但划分为 8 channel × 128 bit（HBM2/2e 标准；本书核实聚焦 HBM3/3e）——HBM3 把通道数翻倍、每通道宽度减半，通道粒度更细，能独立并行的访问流更多。full GH100 两种栈都支持（whitepaper 逐字「6 HBM3 or HBM2e stacks」）。
 - **pseudo-channel**：每个 64-bit channel 再分 2 个可独立调度的 pseudo-channel（各 32 bit），全栈 32 个（Micron 32 pseudo channels 逐字）。它让同一物理 channel 内两路访问并行推进，提高小粒度随机访问的并行度——不必等整个 channel 服务完一路再服务下一路。
 
-> **说明**：HBM3e 不是独立的 JEDEC 标准编号，而是 vendor 的速度档位——Samsung HBM3E 9.2 Gbps、SK hynix HBM3E 9.6 Gbps、Micron 大于 9.2 Gbps，都是 HBM3 家族的速度档（[JEDEC, HBM3](../references.md)，[C]）。JEDEC JESD238A 才是 HBM3 标准编号，原文在本波核实中遭 403 bot 拦截，几何经成员官方产品页互证，精确 URL 留 W4（同 PCI-SIG 通道）。
+> **说明**：HBM3e 不是独立的 JEDEC 标准编号，而是 vendor 的速度档位——Samsung HBM3E 9.2 Gbps、SK hynix HBM3E 9.6 Gbps、Micron 大于 9.2 Gbps，都是 HBM3 家族的速度档（[JEDEC, HBM3](../references.md)，[C]）。JEDEC JESD238A 才是 HBM3 标准编号；原文访问受限（403 拦截），几何经成员官方产品页互证。
 
 世代对比表（vendor 披露值；每栈带宽 = pin rate × 1024/8，即式 (3) 取 $n_{\mathrm{stack}} = 1$ 的特例）：
 
 | 世代 | channel 划分 | 每栈总线 | pin rate（vendor） | 每栈带宽 | 栈容量 |
 | --- | --- | --- | --- | --- | --- |
-| HBM2e | 8 ch × 128 bit | 1024 bit | —（上一代，本波不展开） | — | — |
+| HBM2e | 8 ch × 128 bit | 1024 bit | —（上一代，本书不展开） | — | — |
 | HBM3 | 16 ch × 64 bit | 1024 bit | 6.4 Gbps（Samsung） | 819 GB/s | 16 / 24 GB |
 | HBM3E | 16 ch × 64 bit | 1024 bit | 9.2（Samsung）/ 9.6（SK hynix）Gbps | 1180 / 1229 GB/s | 24–36 GB |
 
@@ -167,7 +167,7 @@ partition camping 指访问模式集中映射到少数通道/分区，使该子�
 
 **命题 3**（camping 带宽上界）。简化线性 interleaving 模型下，若全部访问落在同一通道，有效带宽至多为单通道带宽 $f_{\mathrm{pin}} w_{\mathrm{ch}}/8$，占峰值的 $1/(n_{\mathrm{stack}} n_{\mathrm{ch}})$。**证明**：单通道服务率上限即 $f_{\mathrm{pin}} w_{\mathrm{ch}}/8$（式 (1) 的单通道项）；全部请求在该通道排队，完成率不超过其服务率；与峰值之比 $= 1/(n_{\mathrm{stack}} n_{\mathrm{ch}})$。∎
 
-全数字实例：取 $g = 256$ B（假设值），stride = $80 \times 256 = 20480$ B = 20 KB——访问序列每笔的通道号相同，全落一个通道。单通道带宽 $5.238 \times 10^{9} \times 64/8 = 41.9$ GB/s，只有峰值 3352 GB/s 的 $1/80$ = 1.25%。这就是「标称 3.35 TB/s、实测几十 GB/s」的定量代价。
+全数字实例：取 $g = 256$ B（假设值），stride = $80 \times 256 = 20480$ B = 20 KB——访问序列里每次访问的通道号相同，全落一个通道。单通道带宽 $5.238 \times 10^{9} \times 64/8 = 41.9$ GB/s，只有峰值 3352 GB/s 的 $1/80$ = 1.25%。这就是「标称 3.35 TB/s、实测几十 GB/s」的定量代价。
 
 两句边界：其一，实际地址 hash 属闭源，细粒度 interleaving 加 hash 正是为缓解 camping——简化模型给的是最坏上界，不是断言 H100 在 stride 20 KB 时必然 camping；其二，camping 也发生在 L2 分区层（H100 两分区，最坏容量与带宽份额减半），归 2.2；访问模式侧的 coalescing 判定（哪些访问合并成哪些 sector）归 4.1，本节只讲映射侧机制。
 
@@ -188,7 +188,7 @@ partition camping 指访问模式集中映射到少数通道/分区，使该子�
 
 单位换算（GiB ↔ GB）：nvidia-smi 按二进制 GiB 报， $179 \times 2^{30} = 1.922 \times 10^{11}$ B ≈ 192.2 GB（十进制）——与 raw 192 对上，而不是 datasheet usable 180（[Zand et al., 2026](../references.md)，arXiv:2610.41919，[B] 实测；同文 B300 报 269 GiB ≈ 288.8 GB，同样 ≈ raw 288 对 usable 270）。所以 nvidia-smi 报值接近 raw 栈容量，datasheet usable 是 SKU 标称——做容量计算先问拿的是哪个数，跨章核对用同表同单位（2.4 以 inference 1.3 同表 HGX B200 180 GB 为准）。容量装得下什么模型（权重/KV/激活的计算）归 models 1.2 / 2.4，本章只给硬件库存与单位。
 
-本章给出的内容（下游回链接口）：式 (1)(3) 带宽来源 + 命题 1 误代守卫（§3）、ECC SECDED 开销（§4）、MC 映射与 camping 上界（§5）、容量三数表（§6）。2.4 回顾式 (1) 作 HBM 带宽微架构来源、核对 inference 1.3 datasheet 表（增量 = 层级总表 + 测量方法 + roofline）；2.2 回顾 MC/通道库存作 cache miss 路径的终点；4.1 回顾 interleaving/sector 机制作 coalescing 判定的硬件侧；11.3 回顾 ECC 保护作故障分类。1.1 §4 世代对比表的 HBM 行数值以本章 SKU 表为来源。
+本章给出的内容（后面章节会用到）：式 (1)(3) 带宽来源 + 命题 1 误代守卫（§3）、ECC SECDED 开销（§4）、MC 映射与 camping 上界（§5）、容量三数表（§6）。2.4 回顾式 (1) 作 HBM 带宽微架构来源、核对 inference 1.3 datasheet 表（增量 = 层级总表 + 测量方法 + roofline）；2.2 回顾 MC/通道库存作 cache miss 路径的终点；4.1 回顾 interleaving/sector 机制作 coalescing 判定的硬件侧；11.3 回顾 ECC 保护作故障分类。1.1 §4 世代对比表的 HBM 行数值以本章 SKU 表为来源。
 
 | 想深入的方向 | 章节 |
 | --- | --- |
@@ -230,7 +230,7 @@ ECC 的存储开销是码族固有的（SECDED 教学实例 12.5%），但 H100 
 
 - [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威，2026-11-25 dam-cdn PDF 一手核实——Table 3（5 HBM3 stacks / 5120-bit HBM3 / Memory Data Rate 2619 MHz DDR / Memory Bandwidth 3352 GB/sec / 80 GB / 10 个 512-bit MC）、Fig 6（full GH100 6 栈 / 12 控制器）、「6 HBM3 or HBM2e stacks」逐字、ECC Memory Resiliency 节（p.38）：SECDED 码族逐字 + Sideband ECC vs Inline ECC 逐字 + L2/L1/register file SECDED 清单 + Memory Row Remapping
 - [NVIDIA, datasheet](../references.md)：NVIDIA H100 / H200 / HGX H100-H200 / Blackwell 官方 datasheet（key: nvidia-datasheet），[C] 官方规格披露·一手权威，2026-11-25——H100 SXM 80 GB / 3.35 TB/s、H200 SXM 141 GB / 4.8 TB/s、HGX B200 180 GB / 7.7 TB/s、GB200 186 GB / 8 TB/s、H100 NVL 94 GB / 3.9 TB/s 勿混
-- [JEDEC, HBM3](../references.md)：JEDEC HBM3 规范 JESD238A + 成员官方互证（key: jedec-hbm3），[C] 官方规格披露·一手权威，2026-11-25——Micron「16 independent channels and 32 pseudo channels」+「1024 IO pins」+「24GB 8-high HBM3E is shipping with NVIDIA H200」、Samsung HBM3 6.4 Gbps → 819 GB/s / HBM3E 9.2 Gbps → 1180 GB/s / 12H 8H、SK hynix HBM3E 9.6 Gbps → 1.23 TB/s；HBM3e = vendor 速度档非独立 JEDEC 编号；JEDEC 原文 403 bot 拦截，精确 URL 留 W4
+- [JEDEC, HBM3](../references.md)：JEDEC HBM3 规范 JESD238A + 成员官方互证（key: jedec-hbm3），[C] 官方规格披露·一手权威，2026-11-25——Micron「16 independent channels and 32 pseudo channels」+「1024 IO pins」+「24GB 8-high HBM3E is shipping with NVIDIA H200」、Samsung HBM3 6.4 Gbps → 819 GB/s / HBM3E 9.2 Gbps → 1180 GB/s / 12H 8H、SK hynix HBM3E 9.6 Gbps → 1.23 TB/s；HBM3e = vendor 速度档非独立 JEDEC 编号；JEDEC 原文访问受限（403 拦截）
 - [NVIDIA, Blackwell brief](../references.md)：NVIDIA Blackwell Architecture Technical Brief（key: blackwell-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——B200「Up to 192 GB HBM3e」= raw 栈容量（8 × 24 GB），非出货 usable
 - [NVIDIA, Blackwell tuning guide](../references.md)：NVIDIA Blackwell Tuning Guide（key: blackwell-tuning-guide），[C] 官方规格披露·一手权威，2026-11-25——B200 HBM3/HBM3e up to 180 GB（usable 互证）
 - [Zand et al., 2026](../references.md)：Matching Workloads to Blackwell: Power-Resolved Benchmarking of NVIDIA B200 and B300 across HPC and AI Workloads（key: b200-power-bench），arXiv:2610.41919，[B] 有 paper 无官方代码，2026-11-25——nvidia-smi HBM3e 179 GiB / 269 GiB ≈ raw 192 / 288 GB（十进制）vs datasheet/brief usable 180 / 270 GB（180 出自 datasheet、270 出自 brief 对照表，datasheet 无 B300 行；§6 三数实测注）

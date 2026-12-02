@@ -10,11 +10,11 @@
 2. shared 的 bank 结构与容量配置各有哪些档位与上限（§3）。
 3. spill 的带宽与延迟代价怎么算，什么时候「压 register 提 occupancy」反而得不偿失（§6）。
 
-本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1/1.2）；B200 CC 10.0 资源库存相同（64K regs / 228 KB shared / 256 KB combined，见 1.2），本章结论跨两代同形。单位约定：片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；显存 GB = $10^{9}$ B、带宽 GB/s 按 $10^{9}$ B/s（2.1 单位）。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1/1.2）；B200 CC 10.0 资源库存相同（64K regs / 228 KB shared / 256 KB combined，见 1.2），本章结论跨两代相同。单位约定：片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；显存 GB = $10^{9}$ B、带宽 GB/s 按 $10^{9}$ B/s（2.1 单位）。
 
 > **说明**：精确延迟 cycles（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B]），不是 H100 官方规格。周期 ↔ 时间换算取 TC-boost 1830 MHz（BF16 kernel，同 1.4），register operand 带宽计算按 1.2 的 FP32-boost 1980 MHz——两个 clock 各归其精度类，不混用（1.1 §3 坑注）。shared 峰值 GB/s 换算按 1.2 的 1.98 GHz（§7 表 253 GB/s），最坏例与延迟换算同取 1.83 GHz（§3 stride-32 例 7.3 GB/s）——两 clock 下最坏 shared 均低于 HBM 每 SM 份额 25.4 GB/s，结论同向。
 
-符号声明（spec §4.3，见 1.2）： $R_{\mathrm{th}}$ = registers/thread； $R_{\mathrm{file}}$ = 每 SM register file 容量（65536 个 32-bit register）； $S_{\mathrm{sh}}$ = shared bytes/block； $S_{\mathrm{total}}$ = 每 SM shared 总量（carveout 最大档 228 KB = 233472 B）； $M_{\mathrm{spill}}$ = spill 总流量字节（本章局部符号，读写合计）； $n_{\mathrm{spill}}$ = 单 warp 每轮 spill load 条数； $\mathrm{MLP}$ = memory-level parallelism，每 warp 在飞独立 load 数（1.4 $\mathrm{ILP}$ 的访存说法）； $k$ = bank 冲突重数； $t_{\mathrm{HBM}}$ = 478.8 cycles（实测 [B]）。bytes 不占字母，B/KB/MB/GB 是单位符号豁免。
+符号声明（本书符号约定 §4.3，见 1.2）： $R_{\mathrm{th}}$ = registers/thread； $R_{\mathrm{file}}$ = 每 SM register file 容量（65536 个 32-bit register）； $S_{\mathrm{sh}}$ = shared bytes/block； $S_{\mathrm{total}}$ = 每 SM shared 总量（carveout 最大档 228 KB = 233472 B）； $M_{\mathrm{spill}}$ = spill 总流量字节（本章局部符号，读写合计）； $n_{\mathrm{spill}}$ = 单 warp 每轮 spill load 条数； $\mathrm{MLP}$ = memory-level parallelism，每 warp 在飞独立 load 数（1.4 $\mathrm{ILP}$ 的访存说法）； $k$ = bank 冲突重数； $t_{\mathrm{HBM}}$ = 478.8 cycles（实测 [B]）。bytes 不占字母，B/KB/MB/GB 是单位符号豁免。
 
 > **说明**：本章只讲片上存储的容量、机制与 spill 代价。shared bank conflict 的完整判定规则与 swizzle 规避归 4.2（本章只立 bank 结构与一个最坏实例）；occupancy 的编程模型侧精确计算（分配粒度、launch bounds、occupancy API）归 3.4；层级带宽-延迟-容量全表（加 HBM/NVLink/PCIe）与带宽测量归 2.4；常量/纹理路径在缓存层级中的位置已在 2.2 §7 介绍，本章给其容量与编程语义；TMA/异步拷贝与 DSMEM 的 kernel 用法归 4.4。代码 scope：机制片段级（§3 shared 配置片段）。各处去向见章末 lookup 表。
 
@@ -67,7 +67,7 @@ stride-32 的 32 路冲突把有效带宽压到峰值的 $1/32$： $128/32 = 4$ 
 - **动态 opt-in**：`cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` 显式抬高每 block 动态 shared 上限，launch 第三参传字节数；每 block 用户可寻址上限 227 KB（CUDA 预留 1 KB，Blackwell tuning guide 逐字，Hopper 同）。
 - **carveout**：`cudaFuncAttributePreferredSharedMemoryCarveout` 设 shared/L1 切分偏好（整数百分比或 Default/MaxL1/MaxShared 枚举），是 hint 非保证——driver 可选不同配置，百分比向上圆整到最近档位（PG 逐字，档位 {0, 8, 16, 32, 64, 100, 132, 164, 196, 228} KB 见 1.2）。
 
-代码片段（教学用，非优化实现；机制片段级，PG 示例同形）：
+代码片段（教学用，非优化实现；机制片段级，与 PG 示例同结构）：
 
 ```cuda
 // 动态 shared 96 KB opt-in（机制例证，非优化实现）
@@ -110,7 +110,7 @@ broadcast 机制（legacy Programming Guide 逐字：「A request is then split 
 
 register 预算不够时，数据被写到 local memory。Programming Guide 逐字定义：「Register spilling means that values currently stored on-chip in registers must be written out to global memory and then read back later to make space for other values.」local memory 是线程私有存储，「The 'local' label refers to its logical scope, not its physical location」——物理位置在 global memory 空间（HBM backing），「local memory accesses have the same latency and bandwidth as global memory accesses」（均 PG §2.3.3 逐字，[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。触发条件三类（PG 逐字）：编译期无法确定常量索引的数组、过大的结构/数组、register 超预算（即 spill）。每线程 local memory 上限 512 KB（PG compute capabilities 表逐字）。
 
-spill 的访存是 coalesced 的：local memory 按「连续 32-bit 字由连续 thread ID 访问」排布，warp 内各线程访问同一相对地址（同一数组下标/结构成员）时完全合并（PG 逐字）——一条 warp spill load 搬 $32 \times 4 = 128$ B = 4 sector，与 coalesced global load 同形（4.1）。所以 spill 的代价不在散乱访存，而在**流量本身**：本来零 HBM 流量的 register 数据，现在每次用都要走一遍 L1/L2/HBM 路径。
+spill 的访存是 coalesced 的：local memory 按「连续 32-bit 字由连续 thread ID 访问」排布，warp 内各线程访问同一相对地址（同一数组下标/结构成员）时完全合并（PG 逐字）——一条 warp spill load 搬 $32 \times 4 = 128$ B = 4 sector，与 coalesced global load 形式相同（4.1）。所以 spill 的代价不在散乱访存，而在**流量本身**：本来零 HBM 流量的 register 数据，现在每次用都要走一遍 L1/L2/HBM 路径。
 
 检测与控制的官方手段：编译侧用 `-ptx`/`-keep` 看 PTX 汇编——spill 变量以 `.local` 声明、以 `ld.local`/`st.local` 访问（legacy PG 逐字；PTX 指令语义见 [NVIDIA, PTX ISA](../references.md)，[C]）；profiling 侧 Nsight memory chart 的 local 路径与 spill 请求计数器（`derived__shared_spilling_requests` 是 shared spill 计数器，local spill 看 memory chart local 流量，[NVIDIA, Nsight Compute](../references.md)，[C]）。控制旋钮：`-maxrregcount`、`__launch_bounds__`、`__maxnreg__`（PG 逐字）——三者都是压 $R_{\mathrm{th}}$，方向与 occupancy 收益一致、与 spill 风险相反（1.2 §3 权衡）。
 
@@ -159,7 +159,7 @@ $$
 
 读表的方式同 2.2 §4：每往下一层，容量大一个量级以上（256 KB → 50 MB → 80 GB），延迟逐级抬升（管线内 → 29 → 263 → 478.8 cycles），没有「又快又大」的层。数据放置的决策因此是：**线程私有热数据 → register；block 内共享 → shared；全 warp uniform 只读 → 常量；流式只读 → L1/L2 主路径或只读旁路；其余 → HBM**。spill 是这条放置链的失败模式——register 装不下的值被强制降到 HBM backing 的 local，跨越整个层级（§6 双代价）。tiling 把 HBM 访问换成 shared/register 访问（4.3），本质是把工作集往这张表的上层搬；搬动的预算约束（tile 几何 ↔ $S_{\mathrm{sh}}$ / $R_{\mathrm{th}}$）与收益计算（强度 $O(1) \to O(T)$）归 4.3，occupancy 侧的精确取舍归 3.4。
 
-本章给出的内容（下游回链接口）：register 容量/分区与 bank/operand collector 教学模型（§2）、shared bank 结构与配置三旋钮（§3）、常量 64 KB broadcast 判据（§4）、纹理/surface 机制与现代边界（§5）、spill 双代价式 (1)(2) + 命题 1（§6）、片上层级总结表（§7）。4.2 回顾 §3 bank 几何作 conflict 判定的硬件侧；3.4 回顾 §3 配置旋钮与 §6 spill 风险作 occupancy 精确计算的输入；2.4 回顾 §7 表作层级全表的片上部分；4.3 回顾 §2 放置原则作 tile 预算的出发点。
+本章给出的内容（后面章节会用到）：register 容量/分区与 bank/operand collector 教学模型（§2）、shared bank 结构与配置三旋钮（§3）、常量 64 KB broadcast 判据（§4）、纹理/surface 机制与现代边界（§5）、spill 双代价式 (1)(2) + 命题 1（§6）、片上层级总结表（§7）。4.2 回顾 §3 bank 几何作 conflict 判定的硬件侧；3.4 回顾 §3 配置旋钮与 §6 spill 风险作 occupancy 精确计算的输入；2.4 回顾 §7 表作层级全表的片上部分；4.3 回顾 §2 放置原则作 tile 预算的出发点。
 
 | 想深入的方向 | 章节 |
 | --- | --- |

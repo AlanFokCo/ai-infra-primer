@@ -954,7 +954,7 @@ function texPath() {
 
   body.push(gradCard(UID, 'ok', 36, 56, 316, 92, '#a9bfa9'));
   body.push(cap(52, 80, '命中省 DRAM 带宽 ✓', { size: 11, weight: '650' }));
-  body.push(cap(52, 102, 'cache hit 减少 DRAM 带宽需求', { size: 9 }));
+  body.push(cap(52, 102, '命中减少 DRAM 带宽需求', { size: 9 }));
   body.push(cap(52, 122, '2D 邻近的 warp 线程性能最好', { size: 9, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'bad', 368, 56, 316, 92, '#cf9d92'));
   body.push(cap(384, 80, '不省 fetch 延迟 ✗', { size: 11, weight: '650', color: 'var(--seal-deep)' }));
@@ -1017,7 +1017,7 @@ function ridgeChains() {
   body.push(cap(430, 244, 'R = 989.5/3.35 ≈ 295', { mono: true, size: 13, anchor: 'middle', color: 'var(--paper-raised)', weight: '650' }));
   body.push(cap(430, 262, 'FLOP/byte（ridge）', { mono: true, size: 9, anchor: 'middle', color: 'var(--paper-raised)' }));
 
-  body.push(cap(36, 300, 'wp 989.4 / datasheet 989.5 为舍入路径漂移（真值 989.43）；换 SKU 时两条链各自重代，ridge 随之确定', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 300, 'wp 989.4 / datasheet 989.5 为舍入路径漂移（真值 989.43）；换 SKU 时两条链各自重新代入，ridge 随之确定', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 314, body, { label: 'ridge 分子 132 SM 乘 4096 FLOP/cycle 乘 1.83 GHz 得 989.43 TFLOPS，分母 5 栈乘 16 通道乘 5.238 Gbps 乘 64 bit 除 8 得 3352.32 GB/s，商约 295 FLOP/byte' }).svg();
 }
@@ -1072,14 +1072,14 @@ function measureTools() {
 
   body.push(gradCard(UID, 'nv', 36, 56, 316, 96, '#9fb0c6'));
   body.push(cap(52, 80, 'nvbandwidth · 硬件库存', { size: 11, weight: '650' }));
-  body.push(cap(52, 100, 'CE / SM 两类拷贝引擎', { size: 9 }));
-  body.push(cap(52, 116, 'spin kernel + events 排除 enqueue', { size: 9 }));
-  body.push(cap(52, 132, '3 采样取中位数；顺序流天花板', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 100, 'CE 与 SM 两类拷贝引擎，两种都跑', { size: 9 }));
+  body.push(cap(52, 116, '自旋 kernel 配 events 计时，排除入队开销', { size: 9 }));
+  body.push(cap(52, 132, '默认采样 3 次取中位数，测顺序流上限', { size: 9, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'ns', 368, 56, 316, 96, '#cbb98d'));
   body.push(cap(384, 80, 'Nsight Compute · 负载侧', { size: 11, weight: '650' }));
-  body.push(cap(384, 100, 'SpeedOfLight 读 u_F / u_B', { size: 9 }));
-  body.push(cap(384, 116, 'memory chart 分解带宽损失', { size: 9 }));
-  body.push(cap(384, 132, 'gpu__time_duration 单 kernel 时长', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(384, 100, 'SpeedOfLight 读算力与带宽利用率', { size: 9 }));
+  body.push(cap(384, 116, 'memory chart 分解带宽损失的去向', { size: 9 }));
+  body.push(cap(384, 132, 'gpu__time_duration 测单个 kernel 时长', { size: 9, color: 'var(--ink-faint)' }));
 
   body.push(cap(36, 176, '顺序：先 nvbandwidth 拿天花板（分母可靠）→ 再 Nsight 拿达成值 → 式 (9) 算利用率 → §5 判区', { size: 9.5 }));
 
