@@ -1,10 +1,10 @@
 # 11.3 故障与可靠性（Faults and Reliability）
 
-> 凌晨训练作业中断，kernel log 里一行 XID 48——该重启进程、reset 这张卡，还是走 RMA 换卡？故障处置为什么必须先分类再动作？本章把 GPU 硬件故障还原成可判定的诊断计算：ECC 错误从 SECDED（见 2.1 §4）走到生产计数与 row remapping（512 对 legacy 64、GPU reset 生效、RMA 阈值 8 UE rows/bank）；XID 错误码逐码分类（31/43/48/63/64/74/79，**74 在 Blackwell 不适用 → 149 NETIR**）；thermal throttle 吞吐上界计算（HW slowdown 核心频率减半 → compute-bound 吞吐上界减半）；NVLink/IB 链路错误计数器（CRC flit / replay / recovery）与降级带宽计算（18 link 断 1 → 94.4%）；健康检查分层（DCGM diag r1-r4 / nvidia-smi / DCGM 字段监控）与预防性维护三趋势 | 前置：2.1 §4（ECC SECDED/Sideband，结论来源）、1.1 §3（峰值频率计算）、2.4（roofline）、7.1（NVLink 18 link × 25 GB/s 单向）、9.3 §6-7（CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；跨维度只引结论：inference 8.5（弹性容错）、training 7.4（checkpoint 续训）、training 7.3（故障分类）——均只引结论 + 指引不重推 | 锚点：NVIDIA XID Errors Release 620（[NVIDIA, XID docs](../references.md)，[C] 官方规格披露·一手权威）、GPU Memory Error Management（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi docs](../references.md)，[C]）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、Hopper whitepaper p.38（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell Ultra blog](../references.md)，[C] 开放技术博客）——官方文档 2026-11-26 一手核实
+> 凌晨训练作业中断，kernel log 里一行 XID 48——该重启进程、reset 这张卡，还是走 RMA 换卡？故障处置为什么必须先分类再动作？本章把 GPU 硬件故障还原成可判定的诊断计算：ECC 错误从 SECDED（见 2.1 §4）走到生产计数与 row remapping（512 对 legacy 64、GPU reset 生效、RMA 阈值 8 UE rows/bank）；XID 错误码逐码分类（31/43/48/63/64/74/79，**74 在 Blackwell 不适用 → 149 NETIR**）；thermal throttle 吞吐上界计算（HW slowdown 核心频率减半 → compute-bound 吞吐上界减半）；NVLink/IB 链路错误计数器（CRC flit / replay / recovery）与降级带宽计算（18 link 断 1 → 94.4%）；健康检查分层（DCGM diag r1-r4 / nvidia-smi / DCGM 字段监控）与预防性维护三趋势 | 前置：2.1 §4（ECC SECDED/Sideband，结论来源）、1.1 §3（峰值频率计算）、2.4（roofline）、7.1（NVLink 18 link × 25 GB/s 单向）、9.3 §6-7（CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；跨维度只引结论：inference 8.5（弹性容错）、training 7.4（checkpoint 续训）、training 7.3（故障分类）——均直接用结论 + 指引 | 锚点：NVIDIA XID Errors Release 620（[NVIDIA, XID docs](../references.md)，[C] 官方规格披露·一手权威）、GPU Memory Error Management（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi docs](../references.md)，[C]）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、Hopper whitepaper p.38（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell Ultra blog](../references.md)，[C] 开放技术博客）——官方文档 2026-11-26 一手核实
 
 ## 1. 三个问题与本章设定
 
-同一张卡报 XID 48，处置可能是「重启遭遇错误的 app、方便时再 reset」，也可能是「立即 reset」，还可能是「Field Diagnostic 判定 RMA 换卡」——差别不在错误码本身，而在错误落在哪个子系统、影响是否被 contain、remap 资源还剩多少。
+同一张卡报 XID 48，处置可能是「重启遭遇错误的 app、方便时再 reset」，也可能是「立即 reset」，还可能是「Field Diagnostic 判定 RMA 换卡」——差别不在错误码本身，而在错误落在哪个子系统、影响是否被限制在单个 app、备用行还剩多少。
 
 本章回答三个问题：
 
@@ -12,31 +12,31 @@
 2. 故障对频率/吞吐/带宽的定量代价怎么算（§5-6）？
 3. 健康检查与预防性维护怎么把「事后救火」变成「事前换卡」（§7-8）？
 
-系统层弹性容错（inference 8.5 / training 7.4）前面讲过的部分本章只引结论 + 指引，不重推。
+系统层弹性容错（inference 8.5 / training 7.4）前面已经讲过，本章直接用它们的结论并给出指引。
 
-**本章设定**：本章是事实密集章，硬件 SKU/世代为主线，多个 SKU 一次声明清楚。
+**本章设定**：主线是 H100（Hopper），Blackwell 作对比、ConnectX-7 作 IB 对照，见下表。
 
 | 角色 | SKU 与世代 | 来源 |
 | --- | --- | --- |
 | 主线 | H100 SXM（Hopper）：XID 74 适用、row remap 上限 512、NVLink 18 link × 25 GB/s 单向、FP32 66.9 TFLOPS @ 1980 MHz | XID catalog + GPU Memory Error Management + Hopper wp Table 3 / p.47（见 1.1 §3 / 7.1） |
 | 对比 | Blackwell（B200/GB200）：XID 74 不适用 → 149 NETIR、RAS Repair（XID 160）、NVLink5 计数器 | XID catalog + GPU Memory Error Management + Inside Blackwell Ultra blog |
-| IB 对照 | ConnectX-7 NDR 400G 单口（50 GB/s 单向）；CRC/retry/链路降级带宽后果见 9.3 §6 | 9.3（不重推） |
+| IB 对照 | ConnectX-7 NDR 400G 单口（50 GB/s 单向）；CRC/retry/链路降级带宽后果见 9.3 §6 | 9.3（推导见该章） |
 
-数值算例中未披露分量（flit 错误概率、throttle 时间占比）逐处标**教学假设**；结构结论（分类、阈值、上界）才是交付物。
+数值算例中未披露的分量（flit 错误概率、throttle 时间占比）逐处标**教学假设**；本章给出的是可判定的分类、阈值与上界。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**）； $M$ = 被传输消息总字节（§6 算例）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）； $n_{\mathrm{link}}$ = link 数； $I$ = 算术强度、 $F_{\mathrm{peak}}$ = 峰值 FLOPS、 $n_{\mathrm{SM}}$ = SM 数、 $c_{\mathrm{prec}}$ / $f_{\mathrm{prec}}$ = 每 SM 每周期 FLOPs / 精度类 boost 频率（见 1.1 式 (1)，不重推）。局部符号： $p$ = 每 flit 出错概率（§6 教学模型）； $\phi$ = throttle 时间占比（§5）； $k$ = 失效 link 数（§6）； $X$ = 无 throttle 吞吐（§5）。 $N$ 专归参数量、 $B$ 专归 batch、 $T$ 专归序列长，本章不占用； $\alpha/\beta$ 通信模型见 9.3，本章不用。
+符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（全书 $n$ 都表示 rank 数，本章沿用）； $M$ = 被传输消息总字节（§6 算例）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）； $n_{\mathrm{link}}$ = link 数； $I$ = 算术强度、 $F_{\mathrm{peak}}$ = 峰值 FLOPS、 $n_{\mathrm{SM}}$ = SM 数、 $c_{\mathrm{prec}}$ / $f_{\mathrm{prec}}$ = 每 SM 每周期 FLOPs / 精度类 boost 频率（见 1.1 式 (1)）。局部符号： $p$ = 每 flit 出错概率（§6 教学模型）； $\phi$ = throttle 时间占比（§5）； $k$ = 失效 link 数（§6）； $X$ = 无 throttle 吞吐（§5）。 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，沿用全书语义； $\alpha/\beta$ 通信模型见 9.3，本章不用。
 
-**边界声明**：本章讲 **GPU 硬件故障怎么诊断**——ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族计算（SECDED Hamming 界、Sideband 带宽不变）见 2.1 §4 不重推；弹性容错系统设计见 inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC），不重推；IB CRC/retry/链路降级带宽后果见 9.3 §6 不重推。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）**——本章只给出单卡/子系统级的诊断与处置动作，编排层不展开。代码 scope = 机制片段级（nvidia-smi/dcgmi 命令例，非模块走读）。测量约定按全书：本机无 NVIDIA GPU，数值为 Python 独立重算 + 官方披露值，非新跑 benchmark。
+**边界与数据来源**：本章讲 **GPU 硬件故障怎么诊断**——ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族计算（SECDED Hamming 界、Sideband 带宽不变）的推导见 2.1 §4；弹性容错系统设计见 inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC）；IB CRC/retry/链路降级带宽后果见 9.3 §6——这几处本章都直接用结论。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）**——本章给出单卡/子系统级的诊断与处置动作，编排层不展开。本章数值为官方披露值或独立复算的教学值。
 
 ## 2. 系统层已经兜住什么：弹性容错三层
 
-先回答一个更基本的问题：单卡故障在变成作业级损失之前，系统层已经垫了几层缓冲？三层——训练侧 checkpoint 把「故障丢失的工作」压到半个存档间隔量级，serving 侧冗余 quota 把「故障缺口」压到 ms 级 rerouting，故障分类学把「硬件问题」从数据/优化器/数值问题里分出来。这三层前面都已讲过，本章只引结论 + 指引：
+先回答一个更基本的问题：单卡故障在变成作业级损失之前，系统层已经垫了几层缓冲？三层——训练侧 checkpoint 把「故障丢失的工作」压到半个存档间隔量级，serving 侧冗余 quota 把「故障缺口」压到 ms 级 rerouting，故障分类学把「硬件问题」从数据/优化器/数值问题里分出来。这三层前面都已讲过，本章直接用结论并给指引：
 
 - **training 7.4（checkpoint 与续训）**：Llama-3 405B 的 54 天窗口 466 次中断 → MTBF 约 2.8 h（见 training 7.4 式 (2)）；最优存档间隔正比于「单次停顿成本 × MTBF」的平方根（式 (4)，推导归 training 7.4 §6）；异步 staging 把 GPU 可见停顿压到一次 D2H 拷贝；续训免重新 warmup 的判据是优化器状态「热」。
-- **inference 8.5（弹性与容错）**：冗余 quota 利用率上界 $u_{\max} = 0.8$ 保证可吸收实例故障比例下界 $f_{\max} \ge 0.2$（命题 4，符号按 inference 8.5）；容错靠请求级 rerouting（ms 级缺口）而非缩短重启（分钟级，命题 5）；大 EP 单通信域里单 GPU 故障让整实例不可用，重启时按当前健康 GPU 重定 EP size（doc L265 约定）。
-- **training 7.3（故障分类）**：四类触发通道（数据/优化器/数值/硬件）；herd 419 次意外中断里 GPU 类占 58.7%（读数注：该数是原表 % 列之和，表文差异的核对见 training 7.3 §2.4）；SDC（silent data corruption，静默数据损坏）是唯一健康检查检不出的通道，须间接统计判据 + 定点硬件测试。
+- **inference 8.5（弹性与容错）**：冗余 quota 利用率上界 $u_{\max} = 0.8$ 保证可吸收实例故障比例下界 $f_{\max} \ge 0.2$（命题 4，符号按 inference 8.5）；容错靠请求级 rerouting（ms 级缺口）而非缩短重启（分钟级，命题 5）；大 EP 单通信域里单 GPU 故障让整实例不可用，重启时按当前健康 GPU 重定 EP size（inference 8.5 的约定）。
+- **training 7.3（故障分类）**：四类触发通道（数据/优化器/数值/硬件）；herd（训练作业群）419 次意外中断里 GPU 类占 58.7%（读数注：该数是原表 % 列之和，表与正文数字差异的核对见 training 7.3 §2.4）；SDC（silent data corruption，静默数据损坏）是唯一健康检查检不出的通道，须间接统计判据 + 定点硬件测试。
 
-系统层容错有一个共同前提：**故障已被检出并定位到具体卡与子系统**。rerouting 要知道哪张卡坏了才能摘请求；checkpoint 恢复要知道换哪张卡才能重启作业；SDC 判据报警后要知道对哪个 rank 做定点测试。「检出 → 定位 → 处置」链条的硬件侧，就是本章新增的部分：
+系统层容错有一个共同前提：**故障已被检出并定位到具体卡与子系统**。rerouting 要知道哪张卡坏了才能摘请求；checkpoint 恢复要知道换哪张卡才能重启作业；SDC 判据报警后要知道对哪个 rank 做定点测试。「检出 → 定位 → 处置」链条的硬件侧，就是本章要讲的部分：
 
 ```
 故障事件（硬件侧）
@@ -53,11 +53,11 @@
 集群级编排（节点 drain / 备机池 / 作业重调度）→ cluster 3.4/8.2 指针
 ```
 
-> **提点**：机制与策略的分工在容错上同样成立——硬件侧交付「哪张卡、哪个子系统、什么动作」（机制，本章），系统层决定「何时迁请求、何时重启、何时续训」（策略，inference 8.5 / training 7.4），集群层编排节点级动作（cluster 3.4/8.2）。三层各消费下一层的结论，而不是各读一遍原始日志。
+> **提点**：机制与策略的分工在容错上同样成立——硬件侧给出「哪张卡、哪个子系统、什么动作」（机制，本章），系统层决定「何时迁请求、何时重启、何时续训」（策略，inference 8.5 / training 7.4），集群层编排节点级动作（cluster 3.4/8.2）。三层各消费下一层的结论，而不是各读一遍原始日志。
 
 ## 3. ECC 错误：从 SECDED 到生产计数
 
-2.1 §4 已经回答了「ECC 花多少校验位、吃不吃带宽」：H100 HBM3/2e 用 SECDED（single-error correction, double-error detection，单错纠正双错检测）码族 + Sideband 放置——校验位存独立存储区域，数据带宽 3352 GB/s 不打折；L2/L1/register file 同受 SECDED 保护；wp p.38 同页披露 boot-time row remapping（每 bank 预留 spare row）。Hamming 界与教学实例化 12.5% 存储开销归 2.1 §4 命题 2，本章不重推。本节新增的是生产侧三问：错误怎么分类计数？坏了的行怎么修？修到什么程度该换卡？
+2.1 §4 已经回答了「ECC 花多少校验位、吃不吃带宽」：H100 HBM3/2e 用 SECDED（single-error correction, double-error detection，单错纠正双错检测）码族 + Sideband 放置——校验位存独立存储区域，数据带宽 3352 GB/s 不打折；L2/L1/register file 同受 SECDED 保护；wp p.38 同页披露 boot-time row remapping（每 bank 预留 spare row）。Hamming 界与教学实例化 12.5% 存储开销见 2.1 §4 命题 2，本章直接用结论。本节回答生产侧三问：错误怎么分类计数？坏了的行怎么修？修到什么程度该换卡？
 
 ### 3.1 CE 与 UE：可纠正与不可纠正的分界
 
@@ -71,7 +71,7 @@ Ampere 之前（Volta），一个 UE 影响卡上全部 workload；Ampere+ 引�
 
 ### 3.3 Row remapping：硬件换行，不留软件空洞
 
-所谓 row remapping（行重映射），是指用 DRAM bank 内硬件预留的 spare row 替换劣化行的机制——官方逐字「Every bank in DRAM is equipped with spare rows in hardware」；与 page retirement 的本质差别是「does not leave software visible holes in the address space」：修复发生在硬件层，地址空间不洞、容量不减（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）。三个硬约定：
+所谓 row remapping（行重映射），是指用 DRAM bank 内硬件预留的 spare row 替换劣化行的机制——官方逐字「Every bank in DRAM is equipped with spare rows in hardware」；与 page retirement 的本质差别是「does not leave software visible holes in the address space」：修复发生在硬件层，地址空间不洞、容量不减（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）。三个约定：
 
 - **容量**：Table 2 逐字——legacy page retirement 上限 **64** retirements，row remapping 上限 **512** remappings，8 倍（ $512/64 = 8$ ）。
 - **生效与持久**：「requires a GPU reset to take effect」——pending 的 remap 要等 GPU reset 才生效；生效后终身持久（跨 reboot 不丢）。XID 63（remapping event）的处置因此是 RESET_GPU_DEFERRED（可延迟到方便时 reset），不是立即停机。
@@ -83,9 +83,9 @@ Blackwell 再加一层 **RAS Repair**（select Blackwell 产品）：spare 粒�
 
 RMA（Return Merchandise Authorization，返厂授权）由 NVIDIA Field Diagnostic 工具判定——DCGM diag 不做 RMA 判定（§7.1 边界）。row-remap failure flag 的触发条件是三条**析取**（[NVIDIA, GPU Memory Error Management](../references.md) RMA Policy 页，[C]）：
 
-**命题 1**（RMA 触发是析取，8 行不是必要条件）。row-remap failure flag 在以下任一事件触发：① 某 bank 已 remap 8 个 UE row 后再 attempt；② 对已 remap 的 row 再 attempt（可在总 remap 数少于 8 时发生）；③ UE remap 总数达 512 后再 attempt。特别地，「8 UE rows/bank」是充分路径而非必要条件。**证明**（要点）：官方条文以「Any of the following events will trigger」列出三条件，析取语义；条件②逐字注明「can occur with less than eight total remaps to the same bank」。边界反例：某 row 第 1 次 remap 后再次 UE（总 remap 数 1），条件②已触发 flag——不必等满 8 行。∎
+**命题 1**（RMA 触发是析取，8 行不是必要条件）。row-remap failure flag 在以下任一事件触发：① 某 bank 已 remap 8 个 UE row 后再尝试 remap；② 对已 remap 的 row 再尝试 remap（可在总 remap 数少于 8 时发生）；③ UE remap 总数达 512 后再尝试 remap。特别地，「8 UE rows/bank」是充分路径而非必要条件。**证明**（要点）：官方条文以「Any of the following events will trigger」列出三条件，析取语义；条件②逐字注明「can occur with less than eight total remaps to the same bank」。边界反例：某 row 第 1 次 remap 后再次 UE（总 remap 数 1），条件②已触发 flag——不必等满 8 行。∎
 
-SRAM 侧另有 **SRAM Threshold Exceeded** flag：parity 保护 SRAM 每 address bank 超过 **4** 个 UCE Unique Count，或 SECDED 保护 SRAM 每 bank 超过 **2** 个（逐字「More than 4 / More than 2」）。flag 经 in-band（NVML/nvidia-smi）与 out-of-band（SMBPBI）两路可读。全数字实例：某 bank 累计 8 个 UE row remap 后第 9 次 UE attempt → 条件①触发 → Field Diagnostic 验证 → RMA 评估；Blackwell 上同 bank 第 3 次 UE 先走 RAS Repair（§3.3），repair 失败才继续 remap 直至 flag。overview 另披露「Uncorrectable error to correctable error coverage improved by 10%」——Ampere+ 相对前代把更多错误落在可纠正侧（约定：覆盖改善的官方披露值，具体码参数未披露）。
+SRAM 侧另有 **SRAM Threshold Exceeded** flag：parity 保护 SRAM 每 address bank 超过 **4** 个 UCE Unique Count，或 SECDED 保护 SRAM 每 bank 超过 **2** 个（逐字「More than 4 / More than 2」）。flag 经 in-band（NVML/nvidia-smi）与 out-of-band（SMBPBI）两路可读。全数字实例：某 bank 累计 8 个 UE row remap 后第 9 次 UE 尝试 remap → 条件①触发 → Field Diagnostic 验证 → RMA 评估；Blackwell 上同 bank 第 3 次 UE 先走 RAS Repair（§3.3），repair 失败才继续 remap 直至 flag。overview 另披露「Uncorrectable error to correctable error coverage improved by 10%」——Ampere+ 相对前代把更多错误落在可纠正侧（约定：覆盖改善的官方披露值，具体码参数未披露）。
 
 ## 4. XID 错误分类：读驱动的错误报告
 
@@ -121,7 +121,7 @@ SRAM 侧另有 **SRAM Threshold Exceeded** flag：parity 保护 SRAM 每 address
 
 ### 4.3 代际漂移：74 在 Blackwell 不适用
 
-**版本漂移硬注**：XID 74 的适用列是 A100 YES / H-x00 YES / **B-x00 NO / GB-x00 NO / Rubin NO**——Blackwell 的 NVLink5 错误走 **XID 149（NVLINK_NETIR_ERROR）**，须按官方「XID 144-150 Decode」表解码消息字段（intrInfo / errorStatus 等）再定处置（WORKFLOW_NVLINK5_ERR）；149 同样可能是对端设备问题（INVESTIGATE_PEER_DEVICE 指引：查 NVLink 另一端的物理 peer）。把 74 当 Blackwell 的 NVLink 错误码是代际错配。同理，所谓 SXid（Switch Xid），是指 NVSwitch 驱动经同构机制报告的交换侧错误——**仅 Hopper 及更早**；Blackwell NVL72 的交换侧错误另走 Fabric Manager 机制（Fabric Manager User Guide），勿把 SXid 表套到 NVL72。
+**版本漂移注**：XID 74 的适用列是 A100 YES / H-x00 YES / **B-x00 NO / GB-x00 NO / Rubin NO**——Blackwell 的 NVLink5 错误走 **XID 149（NVLINK_NETIR_ERROR）**，须按官方「XID 144-150 Decode」表解码消息字段（intrInfo / errorStatus 等）再定处置（WORKFLOW_NVLINK5_ERR）；149 同样可能是对端设备问题（INVESTIGATE_PEER_DEVICE 指引：查 NVLink 另一端的物理 peer）。把 74 当 Blackwell 的 NVLink 错误码是代际错配。同理，所谓 SXid（Switch Xid），是指 NVSwitch 驱动按与 XID 相同的机制报告的交换侧错误——**仅 Hopper 及更早**；Blackwell NVL72 的交换侧错误另走 Fabric Manager 机制（Fabric Manager User Guide），勿把 SXid 表套到 NVL72。
 
 ### 4.4 处置汇总：XID 154 与 recovery action
 
@@ -158,7 +158,7 @@ XID 79 的机制逐字：「the GPU driver attempts to access the GPU over its P
 
 降频的吞吐代价是多少？先给结论：**compute-bound kernel 的吞吐上界随核心频率线性缩放，HW slowdown 减半频率即减半上界；memory-bound kernel 不受影响**。这是 roofline 结构的直接推论，不是经验值。
 
-**命题 2**（thermal slowdown 的吞吐上界）。设 kernel 处于 compute-bound 区（roofline 水平分支，见 2.4），吞吐上界为 $F_{\mathrm{peak}}$；HW Thermal Slowdown 使核心频率降至一半或更低，则吞吐上界降至一半或更低。memory-bound kernel（roofline 斜分支）的吞吐上界由 HBM 带宽决定，核心频率降半不改变该上界。**证明**（路线：两步——先把峰值写成频率的乘积式，再分 roofline 两支讨论）：由 1.1 式 (1)（峰值乘积式，只引结论不重推） $F_{\mathrm{peak}} = n_{\mathrm{SM}} \cdot c_{\mathrm{prec}} \cdot f_{\mathrm{prec}}$ ， $n_{\mathrm{SM}}$ 与 $c_{\mathrm{prec}}$ 是硬件常量，故 $F_{\mathrm{peak}} \propto f_{\mathrm{prec}}$ ，频率减半则峰值减半。compute-bound 时吞吐上界取 $\min(F_{\mathrm{peak}}, I \cdot \mathrm{BW})$ 的前者（见 2.4），随频率线性降；memory-bound 时上界取后者 $I \cdot \mathrm{BW}$ ，HBM 带宽由栈几何决定（2.1 式 (1)，只引结论），与核心频率无关，故不变。∎ 读数注：结论假设降频后 kernel 仍处原 roofline 区——若降频深到把工作点推过 ridge，须用 min 式重判；实际降频档位闭源，「减半」取官方「factor of 2 or more」的边界值。
+**命题 2**（thermal slowdown 的吞吐上界）。设 kernel 处于 compute-bound 区（roofline 水平分支，见 2.4），吞吐上界为 $F_{\mathrm{peak}}$；HW Thermal Slowdown 使核心频率降至一半或更低，则吞吐上界降至一半或更低。memory-bound kernel（roofline 斜分支）的吞吐上界由 HBM 带宽决定，核心频率降半不改变该上界。**证明**（路线：两步——先把峰值写成频率的乘积式，再分 roofline 两支讨论）：由 1.1 式 (1)（峰值乘积式，推导见该章） $F_{\mathrm{peak}} = n_{\mathrm{SM}} \cdot c_{\mathrm{prec}} \cdot f_{\mathrm{prec}}$ ， $n_{\mathrm{SM}}$ 与 $c_{\mathrm{prec}}$ 是硬件常量，故 $F_{\mathrm{peak}} \propto f_{\mathrm{prec}}$ ，频率减半则峰值减半。compute-bound 时吞吐上界取 $\min(F_{\mathrm{peak}}, I \cdot \mathrm{BW})$ 的前者（见 2.4），随频率线性降；memory-bound 时上界取后者 $I \cdot \mathrm{BW}$ ，HBM 带宽由栈几何决定（2.1 式 (1)，只引结论），与核心频率无关，故不变。∎ 读数注：结论假设降频后 kernel 仍处原 roofline 区——若降频深到把工作点推过 ridge，须用 min 式重判；实际降频档位闭源，「减半」取官方「factor of 2 or more」的边界值。
 
 全数字实例（主线 H100 SXM，见 1.1 §3 表）：FP32 峰值 66.9 TFLOPS @ 1980 MHz；HW slowdown 边界值（恰减半）下频率 990 MHz，FP32 峰值上界 33.45 TFLOPS——一个原本跑到 80% 峰值（53.5 TFLOPS）的 compute-bound kernel，吞吐上界掉到 26.8 TFLOPS。而一个 memory-bound kernel 的吞吐上界仍是 $I \cdot \mathrm{BW}$ （HBM 3352 GB/s，见 2.1），不随核心频率变——这就是「降频伤算力不伤带宽」的定量形式。读数注：实例取 FP32 精度类（1980 MHz 域）；各精度类 boost 频率不同（1.1 §3），Tensor Core 类峰值按同域频率比例缩放估算。
 
@@ -178,7 +178,7 @@ $$
 
 ## 6. NVLink/IB 链路错误计数器：CRC、replay 与 recovery
 
-链路误码怎么在变成 XID 74/149 之前被看见？靠三族错误计数器。IB 侧的机制与带宽后果已在 9.3 §6 给出（链路层 CRC 检错重传、RoCE 误码落 RC 传输层秒级超时、链路降级 4 lane 降 1 lane 带宽 ÷4、降级检测靠 CRC error / link down 计数器），本章只引结论不重推；新增的是 NVLink 侧的计数器语义、replay 开销计算与 link 级降级带宽计算。
+链路误码怎么在变成 XID 74/149 之前被看见？靠三族错误计数器。IB 侧的机制与带宽后果已在 9.3 §6 给出（链路层 CRC 检错重传、RoCE 误码落 RC 传输层秒级超时、链路降级 4 lane 降 1 lane 带宽 ÷4、降级检测靠 CRC error / link down 计数器），本章直接用这些结论；本章讲的是 NVLink 侧的计数器语义、replay 开销计算与 link 级降级带宽计算。
 
 ### 6.1 三族计数器：错误严重度的阶梯
 
@@ -190,7 +190,7 @@ NVLink 错误计数器按严重度分三族（DCGM field IDs，[NVIDIA, DCGM](..
 | replay error | 420 系列，total 429 | 链路层重传事件 | 中：误码率趋势信号 |
 | recovery error | 430 系列，total 439 | 链路恢复/重训练事件 | 重：链路短暂不可用 |
 
-所谓 flit（flow control unit），是指链路层传输与检错的最小单位——CRC 按 flit 计（字段名 CRC_FLIT_ERROR 逐字）。所谓 replay，是指链路层对出错 flit 的重传（与 IB link-level retry 同构：检错 → 链路层重发，传输层不感知，见 9.3 §6）；所谓 recovery，是指链路进入恢复流程（重训练/重新建链），期间链路不可用——比 replay 严重一个层级（约定：replay 消化单 flit 误码，recovery 是链路级事件）。nvidia-smi nvlink -e 可查错误计数器（v560+ 含 NVLink5 计数器，[NVIDIA, nvidia-smi docs](../references.md)，[C]）；IB 侧同构：端口错误计数器（CRC error / link down 事件）驱动降级检测，诊断流程见 9.3 §6。
+所谓 flit（flow control unit），是指链路层传输与检错的最小单位——CRC 按 flit 计（字段名 CRC_FLIT_ERROR 逐字）。所谓 replay，是指链路层对出错 flit 的重传（与 IB link-level retry 结构相同：检错 → 链路层重发，传输层不感知，见 9.3 §6）；所谓 recovery，是指链路进入恢复流程（重训练/重新建链），期间链路不可用——比 replay 严重一个层级（约定：replay 消化单 flit 误码，recovery 是链路级事件）。nvidia-smi nvlink -e 可查错误计数器（v560+ 含 NVLink5 计数器，[NVIDIA, nvidia-smi docs](../references.md)，[C]）；IB 侧结构相同：端口错误计数器（CRC error / link down 事件）驱动降级检测，诊断流程见 9.3 §6。
 
 ### 6.2 Replay 开销计算：低误码率的带宽代价可忽略
 
@@ -216,7 +216,7 @@ $$
 
 **符号**： $n_{\mathrm{link}}$ = link 总数（H100 = 18）； $`\mathrm{BW}_{\mathrm{link}}`$ = 每 link 单向带宽（25 GB/s）； $k$ = 失效 link 数。代入： $k = 1$ → $17 \times 25 = 425$ GB/s 单向，为满配 450 GB/s 的 $17/18 \approx 94.4\text{％}$ ； $k = 2$ → 400 GB/s（88.9%）。双向同比例（850 对 900 GB/s）。
 
-单条 link 降级只损失约 5.6% 带宽，为什么还要紧急处理？因为集合通信取 max（见 9.3 §7 straggler 计算，不重推）：ring 里经过降级 link 的那个 rank 变慢，整个集合被它拖住——9.3 的 IB 算例（ $n = 16$ 、 $M = 1$ GB，一条 rail 50 降 25 GB/s，集合完成 37.5 变 75 ms 翻倍）在 NVLink 域同构成立，只是降级粒度从 rail 换成 link。诊断动作：nvidia-smi nvlink -e 定位错误计数上涨的 link → 查对端（74 的同情错误语义，§4.2）→ 隔离/换缆（WORKFLOW_NVLINK_ERR 的 INVESTIGATE_LINK_SI_AND_CABLES 指引：cable / connector / transceiver / seating / thermal 逐项排查）。
+单条 link 降级只损失约 5.6% 带宽，为什么还要紧急处理？因为集合通信取 max（见 9.3 §7 straggler 计算）：ring 里经过降级 link 的那个 rank 变慢，整个集合被它拖住——9.3 的 IB 算例（ $n = 16$ 、 $M = 1$ GB，一条 rail 50 降 25 GB/s，集合完成 37.5 变 75 ms 翻倍）在 NVLink 域同样成立（结构相同），只是降级粒度从 rail 换成 link。诊断动作：nvidia-smi nvlink -e 定位错误计数上涨的 link → 查对端（74 的同情错误语义，§4.2）→ 隔离/换缆（WORKFLOW_NVLINK_ERR 的 INVESTIGATE_LINK_SI_AND_CABLES 指引：cable / connector / transceiver / seating / thermal 逐项排查）。
 
 > **坑**：把偶发 CRC 错误当链路故障，或把「无 XID」当链路健康。触发条件：见 CRC 计数非零即换缆，或见无 XID 即放行；现象：前者过度维护（replay 消化单 flit 误码，带宽代价约 $p$ 可忽略，命题 3），后者漏诊（计数器可以在 XID 之前持续上涨）；规避：看趋势与 recovery 事件，不看单点计数；错误率持续上涨或 recovery 非零才升级处置。
 
@@ -279,7 +279,7 @@ nvidia-smi 还报 repair flags（Channel Repair Pending / TPC Repair Pending / U
 
 ### 8.1 处置-恢复衔接
 
-故障对训练/serving 的影响路径前面已讲（§2）：训练侧单 GPU 故障可能重启整个作业（见 training 7.4 herd 约定），checkpoint 续训把丢失工作压到半个存档间隔量级；serving 侧大 EP 单卡故障整实例不可用（见 inference 8.5），rerouting + 冗余 quota 把请求缺口压到 ms 级。GPU 诊断这一层给这条恢复链提供**精确的处置输入**：
+故障对训练/serving 的影响路径前面已讲（§2）：训练侧单 GPU 故障可能重启整个作业（见 training 7.4 的作业群约定），checkpoint 续训把丢失工作压到半个存档间隔量级；serving 侧大 EP 单卡故障整实例不可用（见 inference 8.5），rerouting + 冗余 quota 把请求缺口压到 ms 级。GPU 诊断这一层给这条恢复链提供**精确的处置输入**：
 
 | 诊断结论 | 处置动作 | 接回系统层 |
 | --- | --- | --- |
@@ -288,9 +288,9 @@ nvidia-smi 还报 repair flags（Channel Repair Pending / TPC Repair Pending / U
 | XID 63（remap pending） | 安排 reset 使 remap 生效 | drain 后 reset，容量恢复（§7.3） |
 | XID 64/95 | 立即 reset | reset 失败升级节点级 |
 | XID 79（掉总线） | 节点级排查（PCIe/kernel log） | 节点隔离，作业换节点续训 |
-| RMA flag（§3.4） | Field Diagnostic → 换卡 | 备机替换（cluster 编排指针） |
+| RMA flag（§3.4） | Field Diagnostic → 换卡 | 备机替换（cluster 编排） |
 
-straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续占比高（§5.2）、链路降级（§6.3）都让单卡变慢，同步训练里拖慢整个作业（见 training 7.4 herd 的 straggler 侦测约定）——诊断面是 throttle 计数器与链路计数器，不是 XID。SDC 则相反：硬件状态正常、输出错，健康检查检不出，须 training 7.3 的间接统计判据 + 定点硬件测试（本章的 diag r3/r4 是定点测试的工具）。
+straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续占比高（§5.2）、链路降级（§6.3）都让单卡变慢，同步训练里拖慢整个作业（见 training 7.4 作业群的 straggler 侦测约定）——诊断面是 throttle 计数器与链路计数器，不是 XID。SDC 则相反：硬件状态正常、输出错，健康检查检不出，须 training 7.3 的间接统计判据 + 定点硬件测试（本章的 diag r3/r4 是定点测试的工具）。
 
 ### 8.2 预防性维护：三个趋势信号
 
@@ -336,7 +336,7 @@ straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续�
 
 ## 练习
 
-1.（计算 · [10]）ECC 计数与 remap 容量计算：(a) row remap 上限是 legacy page retirement 的几倍（Table 2 数值）？(b) 某 bank 已 remap 8 个 UE row，第 9 次 UE attempt 触发哪条 RMA 条件？(c) 判断：「总 remap 数不到 8 就不可能触发 failure flag」对不对，用命题 1 的条件②说明。校验：(a) 与 GPU Memory Error Management Table 2 的 512/64 一致；(b) 与 RMA Policy 页条件①逐字一致；(c) 错——条件②可在少于 8 时触发（命题 1 边界反例）。
+1.（计算 · [10]）ECC 计数与 remap 容量计算：(a) row remap 上限是 legacy page retirement 的几倍（Table 2 数值）？(b) 某 bank 已 remap 8 个 UE row，第 9 次 UE 尝试 remap 触发哪条 RMA 条件？(c) 判断：「总 remap 数不到 8 就不可能触发 failure flag」对不对，用命题 1 的条件②说明。校验：(a) 与 GPU Memory Error Management Table 2 的 512/64 一致；(b) 与 RMA Policy 页条件①逐字一致；(c) 错——条件②可在少于 8 时触发（命题 1 边界反例）。
 
 2.（计算 · [20]）thermal throttle 吞吐计算（命题 2 + 式 (1)）：(a) H100 FP32 峰值 66.9 TFLOPS @ 1980 MHz（1.1 §3 表），HW Thermal Slowdown 边界值（恰减半）下峰值上界多少？(b) 原跑 80% 峰值的 compute-bound kernel 吞吐上界掉到多少？(c) $\phi = 0.10$ 与 0.50 时式 (1) 的有效吞吐上界各为无 throttle 的百分之几？(d) 同 kernel 若是 memory-bound，(a) 的答案变不变？先预测 (d) 再说明。校验：(a) 33.45 TFLOPS，与 nvidia-smi docs「factor of 2 or more」边界值一致；(c) 95% / 75%；(d) 不变——HBM 带宽与核心频率无关（命题 2，2.1 式 (1)）。
 
@@ -350,6 +350,6 @@ straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续�
 - [NVIDIA, GPU Memory Error Management](../references.md)：NVIDIA GPU Memory Error Management（key: ecc-memory-mgmt），[C] 官方规格披露·一手权威，2026-11-11 更新，2026-11-26 一手核实——error containment / dynamic page offlining / row remapping（Table 2：512 对 64、GPU reset 生效、终身持久、CE 可被 UE 替换）/ RAS Repair（同 bank 2 次 remap 后第 3 次 UE 触发、XID 160、reboot 生效）/ RMA Policy（8 UE rows/bank、已 remap row 再 attempt、512 total；SRAM parity 超过 4 / SECDED 超过 2）；overview「UCE to CE coverage improved by 10%」
 - [NVIDIA, nvidia-smi docs](../references.md)：NVIDIA nvidia-smi docs（key: nvidia-smi-docs），[C] 官方规格披露·一手权威，2026-11-26 一手核实——ECC volatile/aggregate + SRAM parity/SEC-DED + histogram + threshold flag；Clocks Event Reasons（SW/HW Thermal Slowdown「factor of 2 or more」逐字、SW Power Cap、HW Power Brake、Sync Boost）与 Counters（μs）；温度三档（Max Operating / Slowdown / Shutdown Temp）；--query-remapped-rows / nvlink -e（v560+ NVLink5）/ -r / -r bus；repair flags 与 GPU Recovery Action（Drain and Reset「Asserted only for UCE row remaps」逐字）
 - [NVIDIA, DCGM](../references.md)：NVIDIA/DCGM repo + docs（key: dcgm），教学参照 + 官方实现，2026-11-26 一手核实——diag r1-r4 时长与测试成员逐字表；dcgmi diag -r / -p 命令；field IDs（ECC 310-313 / SRAM 345-346 / row remap 392-396 / NVLink CRC 400 系列 · replay 420 系列 · recovery 430 系列 / 温度 140 · 150 / 能量 156 / PCIe replay 202）经 dcgm-api-field-ids 页逐项核实；Field Value Watches / Active Health Checks / Policy Notification；diag 边界（不替代 Field Diagnostic / 不服务 RMA）
-- [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威——p.38 ECC Memory Resiliency（SECDED + Sideband + L2/L1/RF 清单 + boot-time row remap，结论锚 2.1 §4）；Table 3 FP32 66.9 TFLOPS / 1980 MHz（§5.2 实例，见 1.1 §3）；p.47 NVLink 18 link × 25 GB/s 单向（§6.3，见 7.1）
+- [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威——p.38 ECC Memory Resiliency（SECDED + Sideband + L2/L1/RF 清单 + boot-time row remap，结论来源 2.1 §4）；Table 3 FP32 66.9 TFLOPS / 1980 MHz（§5.2 实例，见 1.1 §3）；p.47 NVLink 18 link × 25 GB/s 单向（§6.3，见 7.1）
 - [NVIDIA, Inside Blackwell Ultra blog](../references.md)：NVIDIA Inside Blackwell Ultra blog（key: inside-blackwell-blog），[C] 开放技术博客、非闭源，2026-11-26 一手核实——Advanced RAS engine 逐字（AI-powered reliability system monitoring thousands of parameters to predict failures...）（§8.2 预防性维护产品化）
 - 跨维度指引（纯文字）：inference 8.5（弹性伸缩与容错：冗余 quota / rerouting / EP failover，结论来源）、training 7.4（checkpoint 与续训：五分量 / MTBF / 最优间隔，结论来源）、training 7.3（故障四分类与 SDC 统计，结论来源）；gpu 2.1 §4（ECC SECDED/Sideband 码族计算）、1.1 §3（峰值频率计算）、2.4（roofline）、7.1（NVLink link 几何）、9.3 §6-7（IB CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；集群级故障编排 → cluster 3.4/8.2

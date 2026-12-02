@@ -144,11 +144,11 @@ function nvlinkDomain() {
     body.push(arrowHead(b, 233, 1, 0));
   });
 
-  body.push(callout(36, 278, 648, '坑：57.6 Tbps 是单 chip 口径（7.2 TB/s），当 tray 级用会把域聚合算成 9×7.2 = 64.8 TB/s，低估一半', { size: 9.5 }));
+  body.push(callout(36, 278, 648, '坑：57.6 Tbps 只算单 chip（7.2 TB/s），当 tray 级用会把域聚合算成 9×7.2 = 64.8 TB/s，低估一半', { size: 9.5 }));
   body.push(cap(36, 322, '互证：DGX B200 user guide「2 switches … 14.4 TB/s aggregate」= 2×7.2 TB/s，单 chip 7.2 TB/s 两处闭合', { size: 9, color: 'var(--ink-faint)' }));
   body.push(cap(36, 340, 'TP 度 ≤8 单机箱够用；TP/EP >8 上 NVL72（all-reduce 仍走 NVLink）或跨机 RDMA 承受一个量级带宽落差', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 356, body, { label: 'NVLink 域边界：八卡机箱域内四百五十 GB/s 单向每卡，七十二卡机架 NVL72 域内九百，跨机箱出域走 NIC 四百 GB/s 单向；switch tray 端口清点每 chip 七十二端口乘一百 GB/s 等于七点二 TB/s，每 tray 两 chip 十四点四，九 tray 一百二十九点六约一百三十；五十七点六 Tbps 是单 chip 口径当 tray 级用低估一半' }).svg();
+  return scene(720, 356, body, { label: 'NVLink 域边界：八卡机箱域内四百五十 GB/s 单向每卡，七十二卡机架 NVL72 域内九百，跨机箱出域走 NIC 四百 GB/s 单向；switch tray 端口清点每 chip 七十二端口乘一百 GB/s 等于七点二 TB/s，每 tray 两 chip 十四点四，九 tray 一百二十九点六约一百三十；五十七点六 Tbps 只算单 chip 当 tray 级用低估一半' }).svg();
 }
 
 /* ============================================================
@@ -222,8 +222,8 @@ function pcieNuma() {
   body.push(`<path class="dia-edge strong" d="${isd}"/>`);
   body.push(easePulse(isd, 0.2, 1.4));
   body.push(arrowHead(400, 108, 1, 0)); body.push(arrowHead(320, 108, -1, 0));
-  body.push(cap(360, 98, 'inter-socket link', { size: 8, anchor: 'middle' }));
-  body.push(cap(360, 126, '40 GB/s（教学假设）', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(360, 98, '跨 socket', { size: 8, anchor: 'middle' }));
+  body.push(cap(360, 126, '40 GB/s', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
 
   // PCIe switch + GPU/NIC 扇出
   const sw0 = node({ id: 'sw0', x: 52, y: 158, w: 268, h: 30, role: 'proj', title: 'PCIe switch（Gen5 lane 扇出 · 教学示意）', titleSize: 8.5 });
@@ -261,7 +261,7 @@ function pcieNuma() {
   body.push(cap(176, 309, '本地 Gen5 x16', { size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0" x="186" y="298" width="${64 * 3.5}" height="14" rx="3" fill="#c9c4b8"/>`);
   body.push(cap(418, 309, '64 GB/s', { mono: true, size: 9.5 }));
-  body.push(cap(176, 331, '跨 socket（教学例）', { size: 9.5, anchor: 'end' }));
+  body.push(cap(176, 331, '跨 socket（教学假设）', { size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="186" y="320" width="${40 * 3.5}" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
   body.push(cap(334, 331, 'min(64, 40) = 40 GB/s —— 只剩本地 62.5%', { mono: true, size: 9, color: 'var(--seal-deep)', weight: '650' }));
   body.push(cap(36, 356, '规则 2 · GPU 与 NIC 同 switch → GDR 最优：min(NIC 50, PCIe 64) = 50 GB/s NIC 线速限（9.2）；绑定用 numactl --membind', { size: 9 }));
@@ -311,7 +311,7 @@ function migSlices() {
     if (k === 3) body.push(easePulse(d, 0.2, 1.4));
   }
   body.push(`<path class="dia-edge dash" d="M ${(36 + 7 * (memW + 4) + memW / 2).toFixed(1)} 108 V 126"/>`);
-  body.push(cap(638, 138, '无 SM 切片可配', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(cap(660, 138, '无 SM 可配', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(36, 206, 'SM 侧：7 个 SM slice，每片 1/7（roughly ≈18.9 SM，132/7 = 18.86 按分数计）', { size: 10 }));
 
   body.push(cap(36, 228, 'GI_k = mem_k + SM sl_k → 7 实例：SM 7/7 用满、显存 7/8 —— mem7 = 1/8 显存（10 GB）必然空闲（命题 2）', { size: 10, color: 'var(--seal-deep)' }));
@@ -386,7 +386,7 @@ function selectionTco() {
   const body = [];
   body.push(gradDefs(UID, [['warm', '#f7edde', '#f0e1c8'], ['cool', '#e9edf2', '#d9e1ea'], ['seal', '#c4503f', '#a83228'], ['soft', '#eef1f4', '#e2e7ec']]));
 
-  body.push(cap(36, 28, '选型四约束各有数值锚；TCO 电力成分 = 功率 × PUE × 8760 h × 电价（只计电费，教学假设）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '选型四约束各有数值依据；TCO 电力成分 = 功率 × PUE × 8760 h × 电价（只计电费，教学假设）', { size: 12, color: 'var(--ink-soft)' }));
 
   // 四约束卡（2×2）
   const cons = [
@@ -416,7 +416,7 @@ function selectionTco() {
   body.push(callout(36, 336, 648, '电力约为租金的十分之一量级：年租金 2×8760 = 17520 USD/GPU，电费占 8.3%（H100）/ 9.6%（NVL72）/ 11.6%（B200）', { size: 9.5 }));
   body.push(cap(36, 380, '电价与 PUE 是地域/设施变量，本表为教学假设非披露值；完整 TCO 与 USD/M tokens 成本模型归 inference 9.1 §7', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 396, body, { label: '服务器选型四约束：NVLink 域大小域内四百五十对 NIC 五十九倍，功率散热机箱十点二至十四点三千瓦风冷机架约一百二十液冷，PCIe NUMA Gen5 六十四 GB/s，容量分区单卡八十至一百八十 GB MIG 八分之一粒度；TCO 每 GPU 年电费 H100 一千四百五十二 B200 两千零三十六 NVL72 一千六百七十九 USD，电力约租金十分之一占八至十二百分比' }).svg();
+  return scene(720, 396, body, { label: '服务器选型四约束：NVLink 域大小域内四百五十 GB/s 对 NIC 五十 GB/s 是九倍，功率散热机箱十点二至十四点三千瓦风冷机架约一百二十液冷，PCIe NUMA Gen5 六十四 GB/s，容量分区单卡八十至一百八十 GB MIG 八分之一粒度；TCO 每 GPU 年电费 H100 一千四百五十二 B200 两千零三十六 NVL72 一千六百七十九 USD，电力约租金十分之一占八至十二百分比' }).svg();
 }
 
 /* ============================================================
@@ -580,7 +580,7 @@ function bottleneckFlow() {
   body.push(cap(176, 473, 'graph 后（duty 0.999）', { size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.2" x="186" y="462" width="${2846 * 0.12}" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
   body.push(cap(536, 473, '2846 GB/s（84.9%）', { mono: true, size: 9, color: 'var(--seal-deep)', weight: '650' }));
-  body.push(cap(36, 496, 'u_B 0.85→1 只有 1.18×，修间隙有 1.50× —— 四因子哪个离 1 最远先修哪个（drill-down 定量依据）', { size: 9.5, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 496, 'u_B 0.85→1 只有 1.18×，修间隙有 1.50× —— 四因子哪个离 1 最远先修哪个（下钻的定量依据）', { size: 9.5, color: 'var(--seal-deep)' }));
 
   return scene(720, 512, body, { label: 'Bottleneck 三区判定流程：nsys 三段分解判 duty 低走系统级分支 graph 融合 stream，否则取 top kernel NCU 采集 I_ach u_B u_F 与并发 C，I_ach 不小于 R 为 compute-bound 看 u_F 指令 mix，否则 C 不小于 L_req 二百零八为 memory-bound 看 Sectors/Req，否则 latency-bound 用 stall 签名交叉验证；命题一四因子 BW_e2e 等于 BW 乘 u_B 乘 eta 乘 duty，修复前一千九百零一 GB/s 五十六点七百分比 graph 后二千八百四十六八十四点九百分比' }).svg();
 }
@@ -735,7 +735,7 @@ function profilingOverhead() {
   body.push(cap(36, 264, '② 异步引擎干扰（copy engine 与 SM 共享 L2/DRAM/PCIe/NVLink，空闲 GPU 上 profiling）', { size: 9.5 }));
   body.push(cap(36, 282, '③ 时间采样混叠（nsys GPU metrics 默认 10000 Hz、CPU IP 统计采样；周期合拍系统性偏读）', { size: 9.5 }));
   body.push(callout(36, 296, 648, '坑：拿 NCU 时长直接减 nsys 时长当「开销」—— 差值混着时钟态/冷 cache/串行化三个读数差，可能为负也可能数倍', { size: 9.5 }));
-  body.push(cap(36, 340, '两条硬边界：热节流硬件主导，工具锁频压不住（诊断归 11.3）；MIG 分区上 --clock-control 失败或被静默忽略', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 340, '两条边界：热节流硬件主导，工具锁频压不住（诊断归 11.3）；MIG 分区上 --clock-control 失败或被静默忽略', { size: 9, color: 'var(--ink-faint)' }));
   body.push(cap(36, 358, '对策：cache 敏感用 --replay-mode application --cache-control none；对比实验采集设置逐次相同；NCU 期间不能用 host 计时/CUDA event 推时长', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 374, body, { label: 'Profiling 四读数差 NCU 对 nsys：时钟锁 boost 对不锁，cache flush 对不 flush，串行化对不串行，时长 gpu__time_duration 单 kernel 对 CUPTI 含间隙；采样偏差三源短 kernel 多 pass 误差稳态大于二十微秒、异步引擎干扰、时间采样混叠一万 Hz；拿 NCU 减 nsys 当开销混三个读数差可能为负，热节流锁频压不住 MIG 上锁频失效' }).svg();
@@ -772,7 +772,7 @@ function commBench() {
 
   body.push(cap(36, 240, 'busbw 368.4 对 NCCL 模型 370.8 差 0.6% —— 来自延迟项与 t 舍入（α 项确定性折扣），不是配置问题', { size: 9.5 }));
   body.push(cap(36, 258, '大消息极限 busbw 收敛到有效带宽；显著低于 370.8 才是配置问题（查 rail 映射/多 channel/GDR/拥塞）', { size: 9.5 }));
-  body.push(callout(36, 272, 648, '已发表锚：NCCL 2.4 blog Summit 24,576 GPUs 双树对 ring 延迟最高 180× 改善（系统级实测，与纯延迟项理论比 731× 两个数勿混）', { size: 9.5 }));
+  body.push(callout(36, 272, 648, '已发表实测：NCCL 2.4 blog Summit 24,576 GPUs 双树对 ring 延迟最高 180× 改善（系统级实测，与纯延迟项理论比 731× 两个数勿混）', { size: 9.5 }));
   body.push(cap(36, 316, '读法：小消息段延迟项主导 busbw 低；NVLink 域内趋有效 370.8 GB/s，rail-optimized 跨机趋 per-rail NIC 线速 50 GB/s', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 332, body, { label: '通信基准两工具：nvbandwidth 测拷贝天花板 CE SM 两类 spin kernel events 三采样中位数 D2D 须乘二，nccl-tests 测集合达成值 algbw busbw busbw 对硬件瓶颈段；全数字核对 n 八 M 一 GB t 四点七五 ms algbw 二百一十点五乘一点七五得 busbw 三百六十八点四对模型三百七十点八差零点六百分比非配置问题，Summit 两万四千五百七十六 GPU 双树对 ring 一百八十倍改善' }).svg();
@@ -825,7 +825,7 @@ function faultChain() {
   const nodes = [];
   body.push(gradDefs(UID, [['ev', '#f8ebe6', '#f1d8cf'], ['det', '#f3f1ea', '#e8e4d8'], ['loc', '#ecf0f6', '#dfe6ef'], ['act', '#f0f0f4', '#e2e2ea'], ['rec', '#ecf2ec', '#dfe9df'], ['seal', '#c4503f', '#a83228']]));
 
-  body.push(cap(36, 28, 'GPU 故障：检出 → 定位 → 处置（机制，本章）→ 系统层恢复（策略）→ 集群编排（指针）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, 'GPU 故障：检出 → 定位 → 处置（机制，本章）→ 系统层恢复（策略）→ 集群编排（另见 cluster）', { size: 12, color: 'var(--ink-soft)' }));
 
   body.push(gradCard(UID, 'ev', 250, 52, 220, 32, '#cf9d92', 8));
   body.push(`<text class="dia-title" x="360" y="73" text-anchor="middle" font-size="11.5">故障事件（硬件侧）</text>`);
@@ -846,7 +846,7 @@ function faultChain() {
     body.push(`<text class="dia-title dia-mono" x="${52 + i * 158 + 70}" y="280" text-anchor="middle" font-size="7.5">${t}</text>`);
   });
 
-  body.push(zone({ x: 36, y: 312, w: 648, h: 72, label: '系统层恢复（只引结论，不重推）' }));
+  body.push(zone({ x: 36, y: 312, w: 648, h: 72, label: '系统层恢复（直接用前面章节的结论）' }));
   body.push(gradCard(UID, 'rec', 52, 342, 300, 40, '#a9bfa9', 7));
   body.push(`<text class="dia-title" x="202" y="359" text-anchor="middle" font-size="9.5">serving：rerouting 到健康实例</text>`);
   body.push(`<text class="dia-sub" x="202" y="375" text-anchor="middle" font-size="7.5">ms 级缺口（inference 8.5 §6）</text>`);
@@ -864,7 +864,7 @@ function faultChain() {
     body.push(arrowHead(360, parseFloat(d.split('V ')[1]), 0, 1));
   });
 
-  body.push(callout(36, 452, 648, '三层各消费下一层结论：硬件交付「哪张卡、哪个子系统、什么动作」，系统层决定「何时迁请求/重启/续训」，集群编排节点级动作', { size: 9.5 }));
+  body.push(callout(36, 452, 648, '三层各消费下一层结论：硬件侧给出「哪张卡、哪个子系统、什么动作」，系统层决定「何时迁请求/重启/续训」，集群编排节点级动作', { size: 9.5 }));
   body.push(cap(36, 496, '前提：故障已被检出并定位到具体卡与子系统 —— rerouting 要知道哪张卡坏，checkpoint 恢复要知道换哪张卡，SDC 判据要知道对哪个 rank 定点测试', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 512, body, { label: 'GPU 故障检出定位处置链：故障事件硬件侧经检出面 XID kernel log ECC 计数链路计数器温度功率，定位哪个子系统 app bug 还是 HW，处置 RESTART_APP RESET_GPU deferred Drain and Reset RMA，接系统层恢复 serving rerouting 到健康实例 ms 级缺口与 training 隔离坏卡换卡 checkpoint 续训，最后集群级编排节点 drain 备机池作业重调度归 cluster 维度；三层各消费下一层结论' }).svg();
@@ -1015,7 +1015,7 @@ function eccRemap() {
   body.push(cap(400, 412, 'repair 失败才继续 remap 直至 flag', { size: 8 }));
 
   body.push(`<rect x="36" y="432" width="648" height="44" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
-  body.push(cap(48, 450, 'RMA 触发 = 三条件析取（命题 1）：① bank 已 remap 8 UE rows 后再 attempt ② 对已 remap row 再 attempt（可总数 <8）③ 总数达 512 后再 attempt', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(48, 450, 'RMA 触发 = 三条件析取（命题 1）：① bank 已 remap 8 UE rows 后再尝试 remap ② 对已 remap row 再尝试 remap（可总数 <8）③ 总数达 512 后再尝试 remap', { size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(48, 466, '8 UE rows/bank 是充分路径非必要；SRAM threshold：parity >4 UCE/bank 或 SECDED >2/bank；Field Diagnostic 判 RMA（DCGM diag 不服务 RMA）', { size: 8.5, color: 'var(--seal-deep)' }));
 
   return scene(720, 486, body, { label: 'ECC 生产侧：HBM bit flip SECDED 分 CE 可纠正 SBE 硬件修正无 corruption 计数累加作业无感为趋势信号，UE 不可纠正 DBE 检得出纠不了数据不可信报 XID 四十八为事件信号；volatile 自 driver load aggregate 终身 Inforom；Ampere containment UE 限遭遇 app contained 九十四 RESTART_APP uncontained 九十五 RESET_GPU 多数无需 reset，page offlining 容量少一页；row remap 五百一十二对 legacy 六十四八倍 GPU reset 生效终身持久无软件空洞 CE 可被 UE 替换，Blackwell RAS Repair 同 bank 两次 remap 后第三次 UE 触发 channel 或 L2 slice 替换 XID 一百六十 reboot 生效；RMA 三条件析取八 UE rows per bank 充分非必要 SRAM parity 超四 SECDED 超二' }).svg();
@@ -1046,7 +1046,7 @@ function thermalThrottle() {
   body.push(`<path class="dia-edge" d="M 165 164 V 192"/>`); body.push(arrowHead(165, 192, 0, 1));
   body.push(cap(172, 118, 'SW：软件算法降频低于 requested', { size: 7.5 }));
   body.push(cap(172, 182, 'HW：核心频率砍半或更多', { size: 7.5, color: 'var(--seal-deep)' }));
-  body.push(cap(60, 244, '温度 ↑（nvidia-smi 温度字段三档）', { size: 8.5 }));
+  body.push(cap(60, 244, '温度升高依次触发三档（nvidia-smi 温度字段）', { size: 8.5 }));
 
   // 右：频率/峰值生长条
   body.push(cap(340, 64, 'H100 FP32（1980 MHz 域，1.1 §3）：', { size: 9.5 }));
@@ -1071,7 +1071,7 @@ function thermalThrottle() {
   body.push(cap(36, 268, 'throttle 时间占比 φ（教学模型：throttle 期间恰减半、kernel compute-bound）：X_eff ≤ X(1 − φ/2)（式 1）', { size: 10 }));
   body.push(cap(176, 291, 'φ = 0.10', { mono: true, size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.5" x="186" y="280" width="${95 * 3}" height="14" rx="3" fill="#c9c4b8"/>`);
-  body.push(cap(479, 291, '95% of 无 throttle', { mono: true, size: 9 }));
+  body.push(cap(479, 291, '无 throttle 的 95%', { mono: true, size: 9 }));
   body.push(cap(176, 313, 'φ = 0.50', { mono: true, size: 9.5, anchor: 'end' }));
   body.push(`<rect class="sig-bar" style="--i:0.6" x="186" y="302" width="${75 * 3}" height="14" rx="3" fill="#cbb98d"/>`);
   body.push(cap(419, 313, '75%', { mono: true, size: 9 }));
@@ -1111,7 +1111,7 @@ function linkDegradation() {
   });
   body.push(cap(248, 80, '升级', { size: 7.5, anchor: 'middle' }));
   body.push(cap(472, 80, '升级', { size: 7.5, anchor: 'middle' }));
-  body.push(cap(36, 140, 'flit = 链路层传输/检错最小单位；replay 与 IB link-level retry 同构（传输层不感知）；recovery = 链路级事件（重训练期间不可用）', { size: 8.5 }));
+  body.push(cap(36, 140, 'flit = 链路层传输/检错最小单位；replay 与 IB link-level retry 结构相同（传输层不感知）；recovery = 链路级事件（重训练期间不可用）', { size: 8.5 }));
 
   // 左：goodput
   body.push(cap(36, 168, '命题 3 · 几何重传：BW_eff = BW(1−p)（式 2）', { size: 9.5 }));
@@ -1135,7 +1135,7 @@ function linkDegradation() {
   body.push(cap(384, 264, 'k=2 → 400（88.9%）；双向同比例（850 对 900 GB/s）', { size: 8.5 }));
 
   body.push(cap(36, 292, '单 link 断只损失 ~5.6%，为何紧急？集合取 max（9.3 §7）：经过降级 link 的 rank 变慢，整个集合被它拖住', { size: 9.5 }));
-  body.push(cap(36, 310, '9.3 IB 算例同构：n=16、M=1 GB，一条 rail 50→25 GB/s，集合完成 37.5→75 ms 翻倍 —— NVLink 域同构（粒度 rail→link）', { size: 9, color: 'var(--seal-deep)' }));
+  body.push(cap(36, 310, '9.3 IB 算例结构相同：n=16、M=1 GB，一条 rail 50→25 GB/s，集合完成 37.5→75 ms 翻倍 —— NVLink 域同样成立（粒度 rail→link）', { size: 9, color: 'var(--seal-deep)' }));
   body.push(callout(36, 324, 648, '坑：偶发 CRC ≠ 链路故障（replay 消化，代价 ~p）；「无 XID」≠ 链路健康（计数器可在 XID 前持续上涨）—— 看趋势与 recovery，不看单点计数', { size: 9 }));
   body.push(cap(36, 368, '诊断：nvidia-smi nvlink -e 定位错误上涨 link → 查对端（74 同情错误 §4.2）→ 隔离/换缆（cable/connector/transceiver/seating/thermal）', { size: 9, color: 'var(--ink-faint)' }));
 
@@ -1305,7 +1305,7 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '11-system-integration/03-faults-reliability',
     replacesBlock: 0,
-    title: '故障链：检出 → 定位 → 处置（机制）→ 系统层恢复（策略）→ 集群编排（指针）',
+    title: '故障链：检出 → 定位 → 处置（机制）→ 系统层恢复（策略）→ 集群编排（另见 cluster）',
     svg: faultChain,
   },
   {
