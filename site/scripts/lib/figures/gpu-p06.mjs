@@ -102,9 +102,9 @@ function fp32Accum() {
   body.push(gradDefs(UID, [['bad', '#f8ebe6', '#f1d8cf'], ['ok', '#ecf2ec', '#dfe9df'], ['warm', '#f7edde', '#f0e1c8'], ['seal', '#c4503f', '#a83228']]));
 
   body.push(cap(36, 26, 'K=4096 个乘积累加，累加器精度不够误差就累积放大 —— FP32 累加把误差压到输入量化误差之下', { size: 12.5, color: 'var(--ink-soft)' }));
-  body.push(cap(36, 52, '累加误差最坏界 (K−1)·u（命题 2，K=4096）：', { size: 10 }));
+  body.push(cap(36, 52, '累加误差最坏界 (K−1)·u（命题 2，K=4096）—— 条宽示意、未按比例，数值以标注为准', { size: 10 }));
 
-  // 三条累加误差界（相对误差，条宽按 log 示意）
+  // 三条累加误差界（相对误差；条宽为手挑示意、非比例——误差界跨 5 个数量级，图内已加尺度注，数值以标注为准）
   const rows = [
     ['FP16 累加', '≈2.0（>100%）', 250, 'bad', true, '最坏情形结果可完全失真'],
     ['BF16 累加', '≈16', 300, 'bad', true, '更不可用'],
@@ -752,9 +752,9 @@ function mlaSeesaw() {
   const k1 = node({ id: 'k1', x: 216, y: 76, w: 150, h: 40, role: 'cache', title: 'K1（64×576）', sub: '9 份 TMA（576/64=9）', titleSize: 10.5, subSize: 8 });
   const m = node({ id: 'm', x: 420, y: 76, w: 120, h: 40, role: 'attn', title: 'running max m', sub: '两 WG 共享', titleSize: 10.5, subSize: 8 });
   nodes.push(k0, k1, m); body.push(k0.svg, k1.svg, m.svg);
-  body.push(cap(560, 92, 'V0/V1 = K 同源', { size: 8.5 }));
+  body.push(cap(560, 92, 'V0/V1 = K 同源，不另装载', { size: 8.5 }));
   body.push(cap(560, 106, 'latent 512 列视图（8×64）', { size: 8.5 }));
-  body.push(cap(560, 120, '不另装载 · 竖切 V0L/V0R…', { size: 8.5 }));
+  body.push(cap(560, 120, '视图竖切 V0L/V0R/V1L/V1R', { size: 8.5 }));
 
   body.push(zone({ x: 36, y: 132, w: 300, h: 100 }));
   body.push(cap(52, 226, 'WG0（持 O_L 64×256）', { mono: true, size: 10.5, color: 'var(--ink-faint)' }));

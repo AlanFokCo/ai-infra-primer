@@ -4,7 +4,7 @@
 
 ## 1. 两个 2 倍从哪来：本章基准与两层分工
 
-inference 3.2 把权重从 bf16 压到 4 bit，字节计算给出近 4 倍的带宽节省——那是**访存侧**的收益。算力侧是另一回事：H100 的 FP8 dense 峰值 1978.9 TFLOPS 恰是 BF16 989.4 的 2 倍，B200 的 FP4 9000 又是 BF16 2250 的 4 倍（[NVIDIA, datasheet](../references.md)，[C]）。位宽减半之所以能换算力翻倍，是因为固定宽度的乘加电路每周期能塞进 2 倍元素（§5 用指令几何把这件事算闭环）。精度侧的代价也真实存在：FP4 只有 16 个可表值，单看格式粗得吓人，它敢拿来算 GEMM 靠的是细粒度 scale 把误差压住（§4）。
+inference 3.2 把权重从 bf16 压到 4 bit，字节计算给出近 4 倍的带宽节省——那是**访存侧**的收益。算力侧是另一回事：H100 的 FP8 dense 峰值 1978.9 TFLOPS 恰是 BF16 989.4 的 2 倍，B200 的 FP4 9000 又是 BF16 2250 的 4 倍（[NVIDIA, datasheet](../references.md)，[C]）。位宽减半之所以能换算力翻倍，是因为固定宽度的乘加电路每周期能塞进 2 倍元素（§5 用指令几何把这件事算到自洽）。精度侧的代价也真实存在：FP4 只有 16 个可表值，单看格式粗得吓人，它敢拿来算 GEMM 靠的是细粒度 scale 把误差压住（§4）。
 
 本章讲三件事：
 
@@ -126,7 +126,7 @@ NVFP4 块（16 元素）：[UE4M3 scale 1B][E2M1 ×16 = 8B]  → 9B/16 = 0.5625 
 
 **命题 3**（吞吐比 = 指令 k 几何比，核对基准）。同 $m$、 $n$ 几何、稳态发射间隔不变时，两格式的 MMA 吞吐比等于其指令 $k$ 维之比。**证明**（用 1.3 式 (1)(2) 代入，两步）：其一，指令 FLOPs $F_{\mathrm{instr}} = 2mnk$（1.3 式 (1)），稳态发射间隔 $t_{\mathrm{issue}} = F_{\mathrm{instr}}/c$（1.3 式 (2)， $c$ 为执行单元每周期吞吐）；其二， $t_{\mathrm{issue}}$ 相同则吞吐比 $= c$ 比 $= F_{\mathrm{instr}}$ 比 $= k$ 比。∎（说明：这是**一致性核对**——datasheet [C] 是吞吐的权威来源，指令几何解释其机制，非独立推导硅片吞吐。）
 
-全数字核对。H100：wgmma BF16 m64n128k16 的 $F_{\mathrm{instr}} = 2 \times 64 \times 128 \times 16 = 262144$， $c_{\mathrm{SM}} = 4096$ FLOPs/cycle（1.3 已给出）， $t_{\mathrm{issue}} = 64$ cycles；FP8 同形 m64n128k32（`kind::f8f6f4`，k 翻倍） $F_{\mathrm{instr}} = 524288$， $c_{\mathrm{SM}} = 8192$（2 倍）， $t_{\mathrm{issue}}$ 仍 64 cycles——datasheet 比 $1978.9/989.4 = 2.0001$ 与 k 比 $32/16 = 2$ 闭环。B200：tcgen05 的 MXF4 专用路径 UMMA_K = 64、MXF8F6F4 路径 UMMA_K = 32（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照，`sm100_fp8_fp4_gemm_1d1d.cuh` L68 `UMMA_K = kIsMXF4 ? 64 : 32`），BF16 k16——k 比 $64/16 = 4$ 对 datasheet $9000/2250 = 4$。机制一句话：**操作数位宽减半，固定宽度的乘加 datapath 每周期处理 2 倍元素**，指令 k 几何随之翻倍，发射间隔不变即吞吐翻倍。
+全数字核对。H100：wgmma BF16 m64n128k16 的 $F_{\mathrm{instr}} = 2 \times 64 \times 128 \times 16 = 262144$， $c_{\mathrm{SM}} = 4096$ FLOPs/cycle（1.3 已给出）， $t_{\mathrm{issue}} = 64$ cycles；FP8 用形状相同的 m64n128k32（`kind::f8f6f4`，k 翻倍） $F_{\mathrm{instr}} = 524288$， $c_{\mathrm{SM}} = 8192$（2 倍）， $t_{\mathrm{issue}}$ 仍 64 cycles——datasheet 比 $1978.9/989.4 = 2.0001$ 与 k 比 $32/16 = 2$ 正好核对上。B200：tcgen05 的 MXF4 专用路径 UMMA_K = 64、MXF8F6F4 路径 UMMA_K = 32（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照，`sm100_fp8_fp4_gemm_1d1d.cuh` L68 `UMMA_K = kIsMXF4 ? 64 : 32`），BF16 k16——k 比 $64/16 = 4$ 对 datasheet $9000/2250 = 4$。机制一句话：**操作数位宽减半，固定宽度的乘加 datapath 每周期处理 2 倍元素**，指令 k 几何随之翻倍，发射间隔不变即吞吐翻倍。
 
 > **坑**：以为 FP4 元素在任何路径都跑 4 倍。触发条件：把 FP4 操作数喂进 MXF8F6F4 unpacked 路径；现象：该路径 UMMA_K = 32（与 FP8 同），FP4 只跑 2 倍而非 4 倍；规避：4 倍须走 packed MXF4/NVFP4 专用 MMA（UMMA_K = 64）。DeepGEMM 注释逐字：「an FP4xFP4 pair uses the dedicated MXF4 MMA (packed 4-bit operands, K-major only, UMMA_K=64); all other combinations use the MXF8F6F4 MMA (unpacked operands, UMMA_K=32)」（`sm100_fp8_fp4_gemm_1d1d.cuh` L51-52），且 MXF4 断言 BLOCK_K = 256、K-major、gran_k = 32（L77/L84-85）。FP6 走 unpacked 路径，无独立峰值（同 FP8 速率）。
 

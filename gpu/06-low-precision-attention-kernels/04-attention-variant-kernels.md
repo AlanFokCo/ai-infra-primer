@@ -21,7 +21,7 @@
 
 符号声明（本书符号约定 §4.3）： $T$ = KV 序列长， $B$ = batch， $s_q$ = 每请求 query token 数（decode 无投机时 = 1，按 inference 3.1）； $d_{\mathrm{latent}}/d_{\mathrm{rope}}$ = MLA latent/rope 维（models $d_c/d_R$ 翻译）， $d_{\mathrm{qk}} = d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = score 内维， $d_h$ = qk_nope head 维（V3 = 128，models 4.1 记号；式 (1) 分母 $\sqrt{d_h + d_{\mathrm{rope}}}$ 是吸收前的原缩放， $\sqrt{192}$）， $d_v$ = value 侧维度（V3 kernel 值 512，§2）； $b$ = page size（token 数，按 inference 2.1）； $K_{\mathrm{top}}$ = DSA 选择行数（inference 3.1 的 $K$ 翻译，避与 GEMM 维冲突）； $S$ = split 数， $g = H_q/H_{kv}$； $\kappa$ = 每 token 每层 KV 字节（inference 1.2 式 (3)）； $R_{\mathrm{file}}$ = 65536； $\mathrm{bytes}$ 不占字母； $I$ = 算术强度。B/KB/MB 单位豁免。
 
-**回顾边界**（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与 regime 翻转（inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。**代码 scope：片段级走读**（本书约定 §4.2）——FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量走读归 6.3，本章不重复。**与 6.3 的 split-KV 分工**：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令走读。
+**回顾边界**（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与瓶颈侧翻转（带宽对算力，inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。**代码 scope：片段级走读**（本书约定 §4.2）——FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量走读归 6.3，本章不重复。**与 6.3 的 split-KV 分工**：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令走读。
 
 **版本锚**：FlashMLA **双锚**——main commit 395cb3afbb33（2026-10-27，仅 SM100/SM103，V4.1）+ commit ba89a3466e9470ad08ab39738d4e7bb66989e1e7（V3 Hopper，main README L3 链接全 SHA）；main 于 2026.09.30 移除 Hopper 与 V3/V3.2/V4.0 支持并改 FP8/FP4 KV 格式（README L3 breaking change 逐字）。FlashInfer **0.7.6**（commit 5228ea6be8ec，contents API 核实——repo 372 MB，tarball 截断规避）。
 
@@ -37,7 +37,7 @@ $$
 
 **符号与翻译注**：式 (1) 即 models 4.1 式 (12)(13)(14) 的合并形（$`\tilde{W}_h = (W_h^{UQ})^{\top} W_h^{UK}`$、$`\widehat{W}_h = W_h^{O} W_h^{UV}`$ 离线预计算）； $c_s^{KV}$ = 缓存 latent， $q^R/k^R$ = decoupled RoPE 通道（不吸收）。等价性证明（结合律 + 线性性）见 models 4.1，serving 含义见 inference 3.1 命题 3，本章不复述。kernel 侧读法：**score 直接打在缓存 latent 上，K/V 同源**——deep-dive 逐字「in MLA, K and V are the same with different names」，QK 的 B 操作数与 PV 的 B 操作数是同一份数据的两个视图，KV 读一遍服务两个 GEMM。
 
-**两代几何，两个数，勿混**（本章硬约定）：
+**两代几何，两个数，勿混**（本章约定）：
 
 | 代际 | $d_{\mathrm{latent}}$ | $d_{\mathrm{rope}}$ | $d_{\mathrm{qk}}$ | KV 存储 | 代码锚 |
 | --- | --- | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ rescale = 换基准因子（≤1，exp(m_old − m_new) 方向）；deep-dive �
 
 **fine-grained TMA-GEMM 流水**：576 = 9×64，一个 64×576 K block 拆 9 次 64×64 TMA copy——`traits.h` L82-83 的 `TMABarrier barriers_K0[HEAD_DIM_K/64]`（= 9 个 barrier，K1 同），每份落地即启动对应 GEMM 段；deep-dive L54 逐字「For a 64×576 K block, we launch 9 TMA copies (each moving a 64×64 block). GEMM operations begin as soon as each TMA copy completes」。对照 FA3 的整 tile TMA（6.3 §5：一个 K tile 一条 op、32768 B）：MLA 的 K block 72 KB（64×576×2 B），整块等完再算的首字节延迟太大，切 9 份把「等整块」变「等首份」——4.4 延迟隐藏条件在 head 维上的细化。cache hint 取 **EVICT_FIRST**（`splitkv_mla.cuh` L47）：decode splitkv 下每个 KV block 只被一个 CTA 消费、无跨 CTA 复用，流式数据标「先逐出」保护 L2 里的其他数据——与 FA3 的 EVICT_LAST（KV 有跨 CTA 重读，6.3 §5）方向相反，**hint 跟着复用结构走，不是固定配方**。
 
-指令级细节一枚：`get_AorC_row_idx`（splitkv_mla.cuh L20-23）把 fragment 局部行号映回实际行：`row_idx = (idx/32)*16 + local*8 + (idx%32/4)`——wgmma 的 A/C fragment 里每线程持两行、行号非连续（PTX wgmma 布局），而 rescale 与 mask 都按实际行操作，这个反解是「数学按行、硬件按 fragment」的接缝（6.3 §4 FA2 mask 行索引公式同构）。paged KV：块表 + cache_seqlens 输入，每 token 576 元素连续存放，kernel 按 64×576 tile 读取——地址翻译与 inference 2.1 式 (3) 同形（§4）。性能（deep-dive/README 值）：至多 660 TFlops（H800，throttled 峰值 865 的 76%）、memory-bound 设置 3 TB/s。regime 背景回顾（inference 3.1 §5，不重新推导）： $I_{\mathrm{MLA}} = H_q s_q (d_{\mathrm{qk}} + d_v)/d_{\mathrm{qk}}$，V3 代入 128×1088/576 = 241.8 FLOP/byte，是 throttled ridge 258.2 的 94%——compute-bound 边缘，kernel 按 compute-bound 设计，所以杠杆在 TC 利用率（seesaw）而非带宽。
+指令级细节一枚：`get_AorC_row_idx`（splitkv_mla.cuh L20-23）把 fragment 局部行号映回实际行：`row_idx = (idx/32)*16 + local*8 + (idx%32/4)`——wgmma 的 A/C fragment 里每线程持两行、行号非连续（PTX wgmma 布局），而 rescale 与 mask 都按实际行操作，这个反解是「数学按行、硬件按 fragment」的接缝（6.3 §4 FA2 mask 行索引公式同构）。paged KV：块表 + cache_seqlens 输入，每 token 576 元素连续存放，kernel 按 64×576 tile 读取——地址翻译与 inference 2.1 式 (3) 形式相同（§4）。性能（deep-dive/README 值）：至多 660 TFlops（H800，throttled 峰值 865 的 76%）、memory-bound 设置 3 TB/s。算力与带宽谁主导的背景回顾（inference 3.1 §5，不重新推导）： $I_{\mathrm{MLA}} = H_q s_q (d_{\mathrm{qk}} + d_v)/d_{\mathrm{qk}}$，V3 代入 128×1088/576 = 241.8 FLOP/byte，是 throttled ridge 258.2 的 94%——compute-bound 边缘，kernel 按 compute-bound 设计，所以杠杆在 TC 利用率（seesaw）而非带宽。
 
 **V4.1 Blackwell 对照**（main 395cb3af）。仅 SM100/SM103（README L79 逐字「NVIDIA SM100 / SM103 GPU」）；kernel 形态换成 CUTLASS 风格 warp-specialized collective（`csrc/cuda_kernels/sm100/prefill/dense/collective/sm100_fmha_mla_fwd_mainloop_tma_warpspecialized.hpp`，6.3 §5 同构）+ token-level sparse prefill/decode + fused Q-norm/Q-RoPE/attn/O-RoPE/cast kernel（README L7；fused kernel 报告 1460 TFlops prefill / 950 TFlops decode，B200 CUDA 13.3，L41）。KV 格式计算（README L140-143，6.1 格式计算的实例化）：
 
@@ -108,7 +108,7 @@ $$
 
 ## 4. paged attention kernel：block table gather
 
-块表在 inference 2.1 是内存管理语义，到 kernel 侧是一个 gather 的 indices 数组： $\mathrm{slot}(t) = \mathrm{bt}[\lfloor t/b \rfloor] \cdot b + r(t)$（ $r(t)$ = $t$ 除以 $b$ 的余数；inference 2.1 式 (3) 已介绍，不重新推导）。逻辑连续不变（causal mask 同形），物理散落经块表翻译。FA2 splitkv 路径的翻译逐字可查（flash_fwd_kernel.h L597-598）：`block_table_idx = (n_block_max-1)*kBlockN / page_block_size`、`block_table_offset = ... - block_table_idx*page_block_size`——先算 KV 块落在哪一页、页内偏移多少，再取页地址。
+块表在 inference 2.1 是内存管理语义，到 kernel 侧是一个 gather 的 indices 数组： $\mathrm{slot}(t) = \mathrm{bt}[\lfloor t/b \rfloor] \cdot b + r(t)$（ $r(t)$ = $t$ 除以 $b$ 的余数；inference 2.1 式 (3) 已介绍，不重新推导）。逻辑连续不变（causal mask 写法照旧），物理散落经块表翻译。FA2 splitkv 路径的翻译逐字可查（flash_fwd_kernel.h L597-598）：`block_table_idx = (n_block_max-1)*kBlockN / page_block_size`、`block_table_offset = ... - block_table_idx*page_block_size`——先算 KV 块落在哪一页、页内偏移多少，再取页地址。
 
 访存模式按 4.1 coalescing 判定拆两层：**页内**连续（ $b$ 个 token × $d_{\mathrm{head}}$ 元素行主序），16 B 向量化装载满 sector 利用；**页间**跳转（块表给出的页地址任意散落），每次跳转是新的一段连续流——gather 的代价不在页内而在页表读取与跳转粒度。 $b$ = 64、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16 时一页 128 KiB（NHD 全头值），单 head 页内 slice 16 KiB 连续（HND layout，inference 3.1 §4 已介绍：decode 逐 head 读，HND 合并访存占优）。块表本身很小（ $T/b$ 个 int32， $T$ = 4096、 $b$ = 64 时 256 B），驻 L2 无压力。
 
