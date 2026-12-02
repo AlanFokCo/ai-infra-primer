@@ -12,19 +12,17 @@
 2. **监控多贵**——采集→存储→告警流水线的开销，采样频率/指标数/保留期怎么乘出磁盘（§3）；
 3. **告警可信吗**——MFU 怎么聚合成 fleet 读数，阈值告警的误报率怎么算、`for` 怎么压误报又拖慢真告警（§5-7）。
 
-**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}} = 4096$ 、 $n_{\mathrm{node}} = 512$ （每节点 8 卡，与 7.3 同一个 fleet）。平台版本：dcgm-exporter **4.9.0**（独立版本系）/ DCGM **v4.7.0** / K8S **v1.37** / NPD **v1.37.0** / NVSentinel **v1.33.0**，2026-11-29 核实；field-ID 与 CSV 启用清单 2026-11-30 经 NVIDIA/DCGM `dcgm_fields.h` 与 dcgm-exporter 4.9.0 `etc/default-counters.csv` 一手核实。**教学假设显式标注**：噪声分布参数、存储字节单价、MFU 算例的作业配置都是教学假设；凡一手数字（MegaScale 55.2% MFU、Llama3 38-43% MFU、Prometheus 1-2 字节/样本）一律引出处。
+**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}} = 4096$ 、 $n_{\mathrm{node}} = 512$ （每节点 8 卡，与 7.3 同一个 fleet）。平台版本：dcgm-exporter **4.9.0**（独立版本系）/ DCGM **v4.7.0** / K8S **v1.37** / NPD **v1.37.0** / NVSentinel **v1.33.0**，2026-11-29 核实；field-ID 与 CSV 启用清单 2026-11-30 经 NVIDIA/DCGM `dcgm_fields.h` 与 dcgm-exporter 4.9.0 `etc/default-counters.csv` 一手核实。本章把教学假设与一手数字分开标注：噪声分布参数、存储字节单价、MFU 算例的作业配置都是教学假设；一手数字（MegaScale 55.2% MFU、Llama3 38-43% MFU、Prometheus 1-2 字节/样本）都带出处。
 
 符号声明（本书符号约定 §4.3）：
 
-- $u_{\mathrm{GPU}}$ = GPU 利用率（按 SM activity 统计；利用率一律写全下标，不裸写 $u$ ）。
-- $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 只指 rank，fleet 规模一律带下标）。
-- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐区分；本章只给指针 → 8.2）。
+- $u_{\mathrm{GPU}}$ = GPU 利用率（按 SM activity 统计；全书 $u$ 另指 inference 的 quota 利用率与 GPU 时价，故利用率带下标以区分）。
+- $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数，故 fleet 规模带下标以区分）。
+- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐区分；详见 8.2）。
 - $\rho$ = 排队利用率（按 inference 的排队语义）。
 - $\mathrm{MFU}$ = model FLOPs utilization、 $P_{\mathrm{peak}}$ = 硬件峰值（定义见 training 4.4 §5，本章不重推）。
 - $k_{\mathrm{fields}}$ = 每设备启用 field 数、 $t_{\mathrm{scrape}}$ = 抓取间隔、 $S$ = 序列基数下界（1.4 式 (3) 给过）。
 - 本章局部： $b$ = 每样本存储字节、 $p_{\mathrm{fa}}$ = 单样本误报概率（与作业故障率 $p_{\mathrm{fail}}$ 不是一回事）、 $x_{\mathrm{th}}$ = 告警阈值、 $m_0 / s_0$ = 正常噪声均值/标准差（不是 inference 排队服务率 $\mu$ ）、 $z$ = 标准分、 $\theta$ = attainment 目标（inference 1.1 讲过）。
-
-> **说明**（本章与前面章节的分工）：DCGM 三能力与 PROF 族语义、采样纪律（gpu 11.2 §9）、ECC/XID/NVLink 诊断语义（gpu 11.3）、exporter 部署形态与基数下界（1.4 §5）、MFU 定义与四个开关（training 4.4 §5）、监控六量与基线原则（training 7.3 §3）、TTFT/TPOT/goodput（inference 1.1）、serving 指标接线（5.2 §3）、故障治理编排（3.4）都已讲过，本章直接引用，不重推。本章回答的是：field-ID 主键全族注册表、流水线存储成本、指标/事件双路径分工、MFU fleet 加权、告警误报率。
 
 ## 2. DCGM exporter 4.9.0 指标族：field-ID 主键注册表
 
@@ -41,7 +39,7 @@
 
 > **坑**：把能耗 field 156 与 1611 当同一个（1.4 §5 讲过）。触发条件：见「energy」就随便取一个；现象：156 `TOTAL_ENERGY_CONSUMPTION` 单位 mJ、1611 `GPU_ENERGY_JOULES_TOTAL` 单位 J，是两个不同 field，差 1000 倍；规避：按 ID + 单位核对，能耗积分用 1611（J，counter，自 driver reload）。
 
-全族注册表（field-ID 主键；「默认」指 4.9.0 `default-counters.csv` 是否启用，2026-11-30 核实，179 行中 27 行启用 = 26 指标 + 1 label `DCGM_FI_SYSTEM_DRIVER_VERSION`；下表「开」行恰 26 指标全列）：
+全族注册表（field-ID 主键；「默认」指 4.9.0 `default-counters.csv` 是否启用，2026-11-30 核实，179 行中 27 行启用 = 26 指标 + 1 label `DCGM_FI_SYSTEM_DRIVER_VERSION`；26 个启用指标按族列如下）：
 
 | 族 | field-ID | 4.9.0 CSV 名 | 语义 | 默认 |
 | --- | --- | --- | --- | --- |
@@ -108,7 +106,7 @@ scrape_configs:
         action: keep
 ```
 
-**存储成本**。1.4 式 (3) 给过序列基数下界 $S = n_{\mathrm{GPU}} \cdot k_{\mathrm{fields}}$ ，采样速率 $\mathrm{rate} = S / t_{\mathrm{scrape}}$ ，本章直接用。补上的是存储这一环——Prometheus 官方容量公式（storage 页逐字，2026-11-30 核实）：「needed_disk_space = retention_time_seconds × ingested_samples_per_second × bytes_per_sample」，且「Prometheus stores an average of only 1-2 bytes per sample」。写成
+**存储成本**。1.4 式 (3) 给过序列基数下界 $S = n_{\mathrm{GPU}} \cdot k_{\mathrm{fields}}$ ，采样速率 $\mathrm{rate} = S / t_{\mathrm{scrape}}$ ，这里接上存储公式——Prometheus 官方容量公式（storage 页逐字，2026-11-30 核实）：「needed_disk_space = retention_time_seconds × ingested_samples_per_second × bytes_per_sample」，且「Prometheus stores an average of only 1-2 bytes per sample」。写成
 
 $$
 \mathrm{Disk} = t_{\mathrm{retention}} \cdot \frac{n_{\mathrm{GPU}} \thinspace k_{\mathrm{fields}}}{t_{\mathrm{scrape}}} \cdot b \qquad (1)

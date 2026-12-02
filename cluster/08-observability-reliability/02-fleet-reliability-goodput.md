@@ -6,26 +6,26 @@
 
 一块 H100 的中断等效间隔折算下来是 5.2 年（这是含软件与计划内维护的「折算到单卡」间隔，不是纯硬件寿命，§2 有说明）。把 16384 块这样的卡绑成一个同步作业，作业级平均故障间隔变成 2.8 小时——缩了 16384 倍。这个「除以卡数」的关系 training 7.4 练习 3 已经给出并校验过八倍缩放，但**没有给证明**。本章补上证明，然后追问三件练习没问的事：如果卡不是独立坏的，规模律还成立吗？机群的有效时间到底被谁吃掉了？备机池备多少才够？
 
-**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡），单 gang 作业横跨整个 fleet（与 3.3 / 3.4 同一个 Llama-3 405B 一档，bf16 + AdamW）。 $\mathrm{MTBF}\approx 10^{4}$ s（training 7.4 式 (2) 给过）、 $\delta_0=0.3$ s（异步 staging 暴露段）、 $T^{\ast}\approx 77.5$ s、 $R=295$ s（3.4 式 (2) 的六环教学值）。平台版本：K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0，2026-11-29 核实。**教学假设显式标注**：故障成因拆分比例、fault domain 尺寸与域事件率、straggler 占比、备机等待模型都是教学假设；凡实测数字（>90% 有效时间、55.2% MFU、检测 <10 min、追平 <15 min、68 min 人工恢复、43.4% 异常终止率）一律引论文并注明统计方式。§6 改用多作业设定（原因：fleet 聚合必须演示「作业数平均」与「GPU·时间加权」的差），其余各节都用这一组前提。
+**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡），单 gang 作业横跨整个 fleet（与 3.3 / 3.4 同一个 Llama-3 405B 一档，bf16 + AdamW）。 $\mathrm{MTBF}\approx 10^{4}$ s（training 7.4 式 (2) 给过）、 $\delta_0=0.3$ s（异步 staging 暴露段）、 $T^{\ast}\approx 77.5$ s、 $R=295$ s（3.4 式 (2) 的六环教学值）。平台版本：K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0，2026-11-29 核实。本章把教学假设与实测数字分开标注：故障成因拆分比例、fault domain 尺寸与域事件率、straggler 占比、备机等待模型都是教学假设；实测数字（>90% 有效时间、55.2% MFU、检测 <10 min、追平 <15 min、68 min 人工恢复、43.4% 异常终止率）都引论文并注明统计方式。§6 用多作业设定对比「作业数平均」与「GPU·时间加权」的差，其余各节都用这一组前提。
 
 符号声明（本书符号约定 §4.3）：
 
 - $G$ = **goodput，有效训练时间占墙上时间的比例**（无量纲，本章主量）。
 - 与另外两个同字母量区分：inference $\mathcal{G}$ = per-GPU goodput（attainment 约束下的 req/s/GPU，inference 9.1 §3）、training $G$ = GRPO 组大小——三者同字母不同义，本章只用时间占比义，8.3 会再说明。
-- $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ / $\delta_0$ = 单次存档 GPU 停顿、 $R$ = 恢复总成本、 $T^{\ast}$ = 最优存档间隔、 $\tau_{\mathrm{ckpt}}$ = 存档间隔——来自 training 7.4 式 (2)-(4)，**本章不重推**； $T$ 留给序列长，间隔一律写 $\tau_{\mathrm{ckpt}}/T^{\ast}$ 。
+- $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ / $\delta_0$ = 单次存档 GPU 停顿、 $R$ = 恢复总成本、 $T^{\ast}$ = 最优存档间隔、 $\tau_{\mathrm{ckpt}}$ = 存档间隔——来自 training 7.4 式 (2)-(4)； $T$ 留给序列长，所以存档间隔记 $\tau_{\mathrm{ckpt}}/T^{\ast}$ 。
 - $p_{\mathrm{fail}}$ / $\lambda_{\mathrm{fail}}$ = 作业故障概率 / 故障到达率（单位 1/s）。与 gpu 11.3 的 per-flit 误码率 $p$ 与 $E[K]=1/(1-p)$ 不是一回事——那是链路重传的计算，不是作业可靠性，本章不引用该式。
-- $n$ = rank/GPU 数（training $d\to n$ 翻译注）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（fleet 总数一律带下标，不裸写 $n$ ）； $d_{\mathrm{job}}$ = 单作业占用的 GPU 数（练习 3 的 $d$ ，本章加下标区分）。
-- $u_{\mathrm{GPU}}$ = GPU 利用率（利用率写全下标，不裸写 $u$ ——inference 8.5 的 $u$ = quota 利用率、9.1 的 $u_P/u_D$ = GPU 时价）； $C_{\mathrm{cap}}$ = 集群总容量（容量写全下标，不裸写 $C$ ，inference 9.1 的 $C$ = 并发；另注意：7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章含义不同，跨章不可互代）。
+- $n$ = rank/GPU 数（training 7.4 记 $d\to n$ ）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（全书 $n$ 表示 rank，故 fleet 总数带下标）； $d_{\mathrm{job}}$ = 单作业占用的 GPU 数（练习 3 的 $d$ ，本章加下标区分）。
+- $u_{\mathrm{GPU}}$ = GPU 利用率（inference 8.5 的 $u$ = quota 利用率、9.1 的 $u_P/u_D$ = GPU 时价，全书 $u$ 另有含义，故利用率带下标）； $C_{\mathrm{cap}}$ = 集群总容量（inference 9.1 的 $C$ = 并发，全书 $C$ 另有含义，故容量带下标；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章含义不同）。
 - 本章局部量： $X_i$ = 第 $i$ 卡的故障时钟、 $Y$ = 最小故障时钟、 $\lambda_{\mathrm{ind}}$ = 每卡独立故障率、 $\lambda_{\mathrm{dom}}$ = 每域事件率、 $k_{\mathrm{dom}}$ = 域尺寸（GPU 数）、 $n_{\mathrm{dom}}$ = 作业跨域数、 $M_1$ = 单卡等效故障间隔（GPU·s）、 $L_{\mathrm{ckpt}}/L_{\mathrm{lost}}/L_{\mathrm{restart}}/L_{\mathrm{strag}}$ = 四项损失占比、 $\Lambda$ = 节点 drainage 率、 $T_{\mathrm{repair}}$ = 节点修复时间、 $n_{\mathrm{spare}}$ = 备机节点数、 $R_{\mathrm{eff}}$ = 含备机等待的有效恢复成本、 $\varphi$ = 受 straggler 影响的 step 占比、 $\varepsilon$ = 单 step 相对拉长幅度； $C(\tau)$ = **浪费率函数**（按 training 7.4 式 (3) 的记号，是函数不是容量，**与 $C_{\mathrm{cap}}$ 无关**）。
 
-**四条说明**（先说清，后文逐处引用）：
+**四条说明**：
 
 1. **精确与近似**：§3 的 min-exponential 结论在「独立 + 指数」两假设下是**精确**等式；规模律写成 $\approx$ 不是数学不精确，而是**模型与现实的差**（相关故障、非指数寿命、冗余替换），差多少由 §4 定量。
 2. **job 级与 fleet 级**：练习 3 的 $d$ 是**单作业** GPU 数，本章 $n_{\mathrm{GPU}}$ 是 **fleet 总数**。 $`\mathrm{MTBF}_{\mathrm{fleet}}=M_1/n_{\mathrm{GPU}}`$ 算的是「fleet 里任意一处发生故障」的事件间隔；**只有当单 gang 作业横跨整个 fleet 时它才等于作业 MTBF**（本章前提正是此情形）。多作业 fleet 里每个作业用自己的 $d_{\mathrm{job}}$ ，fleet 事件率不等于任一作业的故障率（§6）。
 3. **两个缩放指数不同**： $\mathrm{MTBF}\propto 1/n_{\mathrm{GPU}}$ ，但 $T^{\ast}=\sqrt{2\delta_0\cdot\mathrm{MTBF}}\propto 1/\sqrt{n_{\mathrm{GPU}}}$ 。练习 3 的「八倍缩放」指 MTBF 缩到 1/8，最优间隔只缩到 $1/\sqrt{8}\approx 1/2.83$ 。两者不是同一个指数，不能混。
 4. **四项损失互不相交**：§5 的分解要求每一项对应时间轴上互不重叠的一段；「重启」项必须归一化成 $R/\mathrm{MTBF}$ （占比），不能直接减 $R$ （秒）。尤其 $R$ 不得在「故障损失」里再计一次（§5 命题 3 与坑注）。
 
-> **说明**（本章与前面章节的分工）：中断统计（466/47/419、~78% 硬件、3 次人工、>90% 有效时间）归 training 7.3 §2.4；MTBF 式 (2)、浪费率 $C(\tau)$ 式 (3)、Young/Daly $T^{\ast}$ 式 (4)、练习 3 规模律**关系**归 training 7.4； $R$ 六环分解与备机期望占用命题归 3.4；XID/ECC 硬件诊断语义归 gpu 11.3；straggler 的 max 语义归 gpu 9.3 §7。本章直接引用，**不重推**。本章回答的是：min-exponential 形式证明、fault domain 暴露计算、goodput 四项分解、fleet 加权聚合、备机-SLO-goodput 联动决策。
+本章用到的浪费率 $C(\tau)$、最优存档间隔 $T^{\ast}$ 与恢复成本 $R$ 都沿用 training 7.4 与 3.4 的定义。
 
 ## 2. 中断统计给平台层什么数
 
@@ -50,7 +50,7 @@ $$
 
 > **说明**（ $M_1$ 不是纯硬件故障率）：466 次中断含软件 bug、依赖故障、计划内维护，所以式 (1) 的 $M_1$ 是「**折算到单卡的中断等效间隔**」，不是 GPU 硬件寿命。只取独立卡硬件通道（§4 教学拆分里的 60% 份额）会得到更大的单卡等效间隔 $M_1'\approx 8.66$ GPU·年。两者不可互换：用纯硬件寿命去预测含软件中断的作业 MTBF 会系统性乐观。
 
-**规模律关系**（training 7.4 练习 3 给过关系，**本章不重推关系、只补证明**）：故障独立时作业级 $\mathrm{MTBF}\approx M_1/d_{\mathrm{job}}$ 。校验锚（练习 3(b)）： $d_{\mathrm{job}}$ 从 16384 扩到 131072（8 倍），MTBF 从 10012 s 缩到 1251.5 s（恰 1/8）， $T^{\ast}$ 从 77.5 s 缩到 27.4 s（ $1/\sqrt{8}$ ，说明 3）。
+**规模律关系**（training 7.4 练习 3 给过关系）：故障独立时作业级 $\mathrm{MTBF}\approx M_1/d_{\mathrm{job}}$ 。校验锚（练习 3(b)）： $d_{\mathrm{job}}$ 从 16384 扩到 131072（8 倍），MTBF 从 10012 s 缩到 1251.5 s（恰 1/8）， $T^{\ast}$ 从 77.5 s 缩到 27.4 s（ $1/\sqrt{8}$ ，说明 3）。
 
 平台层为什么要盯着这个关系？因为它把**硬件采购规模**与**编排设计参数**绑在一起：卡数翻八倍，存档间隔要缩到 1/2.83、恢复时间 $R$ 的占比涨八倍、备机池的 drainage 率涨八倍。§3 先证关系凭什么成立，§4 再算它在现实里偏多少。
 
@@ -88,7 +88,7 @@ $$
 \lambda_{\mathrm{fleet}}=n_{\mathrm{GPU}}\cdot\lambda_{\mathrm{fail}}, \qquad \mathrm{MTBF}_{\mathrm{fleet}}=\frac{1}{n_{\mathrm{GPU}}\lambda_{\mathrm{fail}}}=\frac{M_1}{n_{\mathrm{GPU}}} \qquad (4)
 $$
 
-其中 $M_1=1/\lambda_{\mathrm{fail}}$ 。这就是练习 3 给出的关系——**关系前面给过，证明是本章补的**。代入本章前提： $\lambda_{\mathrm{fail}}=1/M_1=6.096\times 10^{-9}$ /s， $\lambda_{\mathrm{fleet}}=16384\times 6.096\times 10^{-9}=9.988\times 10^{-5}$ /s， $`\mathrm{MTBF}_{\mathrm{fleet}}=10012`$ s，与式 (1) 反推的观测值闭合。扩到 131072 卡： $\lambda=7.990\times 10^{-4}$ /s、MTBF $=1251.5$ s，恰为 1/8。
+其中 $M_1=1/\lambda_{\mathrm{fail}}$ 。这就是练习 3 给出的关系。代入本章前提： $\lambda_{\mathrm{fail}}=1/M_1=6.096\times 10^{-9}$ /s， $\lambda_{\mathrm{fleet}}=16384\times 6.096\times 10^{-9}=9.988\times 10^{-5}$ /s， $`\mathrm{MTBF}_{\mathrm{fleet}}=10012`$ s，与式 (1) 反推的观测值闭合。扩到 131072 卡： $\lambda=7.990\times 10^{-4}$ /s、MTBF $=1251.5$ s，恰为 1/8。
 
 > **说明**：命题 1 的可迁移结论是「**率相加**」而非「时间相加」。 $n$ 个独立故障源合成一个故障源，合成率是各率之和；所以任何「多一个独立失效通道」的设计（多一条链路、多一个依赖服务、多一个共享组件）都在往总率上加一项，而不是把 MTBF 拉长。§4 的域事件正是这样加进来的。
 
@@ -245,7 +245,7 @@ $$
 
 > **坑**（ $R$ 双计）：触发条件：把 training 7.4 式 (3) 的 $C(\tau)$ 整项当「故障损失」扣一次，又单列 $R/\mathrm{MTBF}$ 扣第二次；现象： $R$ 被计两次，本章前提下多扣 2.95 个百分点， $G$ 从 96.28% 误算成 93.33%；规避：式 (9) 是硬核对—— $C$ 已含 $R$ ，二者只能取其一。同理，「故障损失」一词在本书不同章含义不同：training 7.4 式 (3) 的「故障损失」含 $R$ ，本章式 (7) 的 $L_{\mathrm{lost}}$ 不含 $R$ ，引用时必须说明统计方式。
 
-**straggler 项的推导**（本章新推，max 语义见 gpu 9.3 §7，不重推）。同步集合的完成时间取各 rank 最大值，所以一个慢 rank 拉长整个 step。设正常 step 时长 $t_0$ ，占比 $\varphi$ 的 step 至少有一个 rank 慢 $\varepsilon$ （相对），则这些 step 时长 $t_0(1+\varepsilon)$ ，平均 step 时长 $\bar{t}=t_0(1+\varphi\varepsilon)$ 。straggler 拉长窗占墙上时间的比例（只算正常推进段内的拉长部分）：
+**straggler 项的推导**（max 语义见 gpu 9.3 §7）。同步集合的完成时间取各 rank 最大值，所以一个慢 rank 拉长整个 step。设正常 step 时长 $t_0$ ，占比 $\varphi$ 的 step 至少有一个 rank 慢 $\varepsilon$ （相对），则这些 step 时长 $t_0(1+\varepsilon)$ ，平均 step 时长 $\bar{t}=t_0(1+\varphi\varepsilon)$ 。straggler 拉长窗占墙上时间的比例（只算正常推进段内的拉长部分）：
 
 $$
 L_{\mathrm{strag}}=\frac{\bar{t}-t_0}{\bar{t}}=\frac{\varphi\varepsilon}{1+\varphi\varepsilon} \qquad (10)
@@ -309,7 +309,7 @@ $$
 
 **边界反例**（两作业，同墙上时间）：作业 A 占 8 卡、 $G_A=0.99$ ；作业 B 占 16384 卡、 $G_B=0.90$ 。GPU·时间加权 $G_{\mathrm{fleet}}=(8\times 0.99+16384\times 0.90)/16392=0.900044$ ；作业数平均 $(0.99+0.90)/2=0.945$ 。**高估 4.50 个百分点**。三作业例（64 卡 0.97 / 512 卡 0.95 / 16384 卡 0.90）：加权 0.901774 vs 作业数平均 0.94，高估 3.82 pp。读数：**fleet goodput 由最大作业主导**，小作业再健康也拉不动大盘——这与 §5「 $R$ 主导损失」是同一条规律在两个层级上的表现。
 
-> **说明**（三个 fleet 量、三种权重，不能混）：本章式 (11) 的 $G_{\mathrm{fleet}}$ 按 **GPU·时间**加权，分子是**有效**训练 GPU·时间；7.3 式 (3) 的 $`\bar{u}_{\mathrm{fleet}}`$ 同按 GPU·时间加权，但分子是 **busy** GPU·时间（SM activity 积分）；8.1 式 (2) 的 $`\mathrm{MFU}_{\mathrm{fleet}}`$ 按**峰值算力** $n_j P_{\mathrm{peak},j}$ 加权，分子是有效 FLOPs 率。三者结构相同（都是「分子求和 / 分母求和」的加权平均，不是简单平均），但**分子物理量与权重各不同**：busy ⊇ 有效（恢复窗内卡可能在忙但不产出），峰值权重与卡数权重在异构 fleet 上分歧（8.1 反例：卡数加权高估约 1 pp）。7.3 把 goodput 聚合留给本章、8.1 讲 MFU 聚合，本章只讲 $G$ 的聚合，不重推另两个。
+> **说明**（三个 fleet 量、三种权重，不能混）：本章式 (11) 的 $G_{\mathrm{fleet}}$ 按 **GPU·时间**加权，分子是**有效**训练 GPU·时间；7.3 式 (3) 的 $`\bar{u}_{\mathrm{fleet}}`$ 同按 GPU·时间加权，但分子是 **busy** GPU·时间（SM activity 积分）；8.1 式 (2) 的 $`\mathrm{MFU}_{\mathrm{fleet}}`$ 按**峰值算力** $n_j P_{\mathrm{peak},j}$ 加权，分子是有效 FLOPs 率。三者结构相同（都是「分子求和 / 分母求和」的加权平均，不是简单平均），但**分子物理量与权重各不同**：busy ⊇ 有效（恢复窗内卡可能在忙但不产出），峰值权重与卡数权重在异构 fleet 上分歧（8.1 反例：卡数加权高估约 1 pp）。这里聚的是 $G$ ，另两个量的聚合见 7.3 与 8.1。
 
 **多作业 fleet 的故障率怎么算**（说明 2 的展开）。fleet 里任意一处故障的事件率是 $\sum_j d_j\lambda_{\mathrm{ind}}+n_{\mathrm{dom}}^{\mathrm{fleet}}\lambda_{\mathrm{dom}}+\ldots$ ，但**这个率不能直接乘 $R$ 去算 fleet 损失**：小作业故障只重启它自己（损失 $d_j\cdot R$ 的 GPU·时间），大作业故障损失 $d_{\mathrm{job}}\cdot R$ 。正确做法是逐作业算 $G_j$ 再按式 (11) 加权。**反例**：把 fleet 事件率 $10^{-4}$ /s 乘 $R=295$ s 得 2.95% 损失，再套到所有作业上——这等于假设每次故障都重启整个 fleet，对 8 卡小作业高估了 2048 倍。
 
@@ -337,7 +337,7 @@ $$
 
 **符号**： $n_{\mathrm{occ}}$ = 被占用备机数（泊松，均值 $\Lambda T_{\mathrm{repair}}$ ，3.4 式 (1)）； $R$ = 六环恢复成本（备机充足时）； $E[W_{\mathrm{spare}}]$ = 备机等待的期望贡献。**假设声明**：修复完成泊松化是教学近似（真实修复时间分布非指数、且备机释放与故障到达相关）；式 (12) 给的是量级与方向，不是精确排队解。注意： $R_{\mathrm{eff}}$ 仍不含丢失工作重算（命题 4 的 disjoint 保持）。
 
-> **说明**（fleet 与 $\Lambda$ 跨章不可互代）：本章前提是 **16384 GPU / 2048 节点**（与 3.3 / 3.4 / training 7.4 的 405B 一档相同），而 8.1 与 7.3 的指标/利用率计算用 **4096 GPU / 512 节点**——两群不同 fleet， $\Lambda$ 随节点数扩，本章 $\Lambda=1$ 节点/h 与 8.3 的 24 节点 fleet 取 $\Lambda=0.1$ 节点/h **不可互相代入**。 $T_{\mathrm{repair}}=4$ h 是节点修复工艺时间、与 fleet 规模无关，故三章同取。跨章核对只可比**结构**（期望线性、SLO 要分位数），不可比绝对台数。
+> **说明**（fleet 规模与 $\Lambda$ 的关系）：本章前提是 **16384 GPU / 2048 节点**（与 3.3 / 3.4 / training 7.4 的 405B 一档相同），而 8.1 与 7.3 的指标/利用率计算用 **4096 GPU / 512 节点**——两群 fleet 规模不同， $\Lambda$ 随节点数扩，本章 $\Lambda=1$ 节点/h、8.3 的 24 节点 fleet 取 $\Lambda=0.1$ 节点/h，台数随规模变。 $T_{\mathrm{repair}}=4$ h 是节点修复工艺时间、与 fleet 规模无关，故三章同取。跨章核对可比的是**结构**（期望线性、SLO 要分位数），不是绝对台数。
 
 代入本章前提（ $\Lambda=1$ 节点/h、 $T_{\mathrm{repair}}=4$ h，3.4 教学值； $E[n_{\mathrm{occ}}]=4$ ）：
 
@@ -366,7 +366,7 @@ $$
 | headroom 层 | 用途 | 本章/兄弟章出处 | 是否进 $G$ |
 | --- | --- | --- | --- |
 | 备机池（hot spare） | 故障即时替换，压 $E[W_{\mathrm{spare}}]$ | 3.4 §5 + 本章式 (12) | 进（经 $R_{\mathrm{eff}}$ ） |
-| 弹性余量 | 在线负载突发/实例故障吸收 | inference 8.5 $u_{\max}=0.8$ （引用时写 $u_{\mathrm{quota}}$ ） | 不进训练 $G$ （serving 侧） |
+| 弹性余量 | 在线负载突发/实例故障吸收 | inference 8.5 $u_{\max}=0.8$ （本书记 $u_{\mathrm{quota}}$ ） | 不进训练 $G$ （serving 侧） |
 | 拓扑/碎片余量 | gang 可放置性、 rail 对齐 | 2.1 / 2.3 / 7.3（FGD 碎片） | 间接（排队等待进 $R_{\mathrm{eff}}$ ） |
 
 三层不可互相挪用：把备机池当弹性余量借给在线（7.1 混部 reclaim 的诱惑），故障时就无备机可顶， $G$ 按上表掉档。**编排纪律**：备机池要么专用 taint 隔离，要么只借给**可即时抢占**的离线作业（抢占延迟须远小于 $T_{\mathrm{repair}}$ ），不能借给有 checkpoint 代价的训练作业（抢占它等于制造一次新故障）。
@@ -432,7 +432,7 @@ Unicron 的「2% downtime → 3× 吞吐损失」须单独说明统计方式：�
 | --- | --- | --- |
 | 单卡等效间隔 $M_1=\mathrm{MTBF}\cdot d_{\mathrm{job}}\approx 1.64\times 10^{8}$ GPU·s ≈ 5.20 GPU·年；含软件/计划内，非纯硬件寿命 | 式 (1) + 说明 | §2、练习 1 |
 | min-of-independent-exponentials：独立指数取最小仍指数，率相加、期望为率和之倒数（**精确 under 两假设**） | 命题 1、式 (2)(3) | §3、练习 2 |
-| 规模律 $`\mathrm{MTBF}_{\mathrm{fleet}}=M_1/n_{\mathrm{GPU}}`$ 是命题 1 的推论；关系见练习 3，证明本章补 | 式 (4) | §3、说明 1/2 |
+| 规模律 $`\mathrm{MTBF}_{\mathrm{fleet}}=M_1/n_{\mathrm{GPU}}`$ 是命题 1 的推论；关系见练习 3 | 式 (4) | §3、说明 1/2 |
 | 无记忆性 ⟺ 剩余寿命与役龄无关；磨损型寿命是边界反例，可检验 | 命题 2 | §3 |
 | Monte Carlo：独立 $E[\min]$ 1.25037 vs 1.25000；域相关 1.10918 vs 1.11111（20 万样本） | §3/§4 代码 | §3、练习 4 |
 | 域暴露率相加 $\lambda_{\mathrm{job}}=d\lambda_{\mathrm{ind}}+n_{\mathrm{dom}}\lambda_{\mathrm{dom}}+\lambda_{\mathrm{sw}}+\lambda_{\mathrm{plan}}$ ；跨域数下界 $\lceil d/k_{\mathrm{dom}}\rceil$ （鸽笼） | 命题 3、式 (5) | §4、练习 3 |
@@ -471,4 +471,4 @@ Unicron 的「2% downtime → 3× 吞吐损失」须单独说明统计方式：�
 - [NVIDIA, NVSentinel](../references.md)：NVIDIA/NVSentinel v1.33.0（key: nvsentinel-repo），教学参照+官方实现，2026-11-29 核实——熔断（5 分钟窗 cordon 达 50% 节点跳闸）作相关误报安全阀（§4 坑注，全链机制见 3.4，不重推）
 - [Kubernetes, jobset](../references.md)：kubernetes-sigs/jobset v0.13.1（key: jobset-repo），教学参照+官方实现，2026-11-29 核实——failurePolicy.restartStrategy 三档（InPlaceRestart 压 $R$ 的前置，alpha gate 默认关）、290 pods/s @15k 节点（§8 决策表代价列，机制见 3.1）
 - [NVIDIA, DCGM](../references.md)：NVIDIA DCGM 官方 docs（key: dcgm-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——health 分层与 poll 周期（ $R_{\mathrm{detect}}$ 来源，见 3.4，不重推）
-- 纯文字指引（不挂链接）：training 7.3 §2.4（中断统计/SDC）、training 7.4 §6 式 (2)-(4) 与练习 3（MTBF/浪费率/Young-Daly/规模律关系）、training 4.4 §5（MFU 定义）、gpu 11.3（XID/ECC 硬件诊断；per-flit $p$ 与 $E[K]$ 是链路计算非作业可靠性，本章不引用）、gpu 9.3 §7（straggler max 语义）、gpu 10.1（fabric/配电拓扑，域边界物理来源）、inference 9.1 §3/§7（ $\mathcal{G}$ per-GPU goodput、教学租金 2 USD/GPU-hour）、inference 8.5（ $u_{\max}=0.8$ 弹性余量，引用时写 $u_{\mathrm{quota}}$）、cluster 3.3（ $\delta_0$ 与存储路径）、3.4（ $R$ 六环、备机期望占用命题、MegaScale/Unicron 对照）、2.1（gang）、2.3（拓扑放置与域集中的张力）、7.1/7.3（reclaim 与利用率， $u_{\mathrm{GPU}}$ 分界）、8.1（指标族）、8.3（容量规划与成本）——本章直接引用这些结论，只讲平台侧的新内容，不重推前面给过的公式
+- 纯文字指引（不挂链接）：training 7.3 §2.4（中断统计/SDC）、training 7.4 §6 式 (2)-(4) 与练习 3（MTBF/浪费率/Young-Daly/规模律关系）、training 4.4 §5（MFU 定义）、gpu 11.3（XID/ECC 硬件诊断；per-flit $p$ 与 $E[K]$ 是链路计算非作业可靠性，本章不引用）、gpu 9.3 §7（straggler max 语义）、gpu 10.1（fabric/配电拓扑，域边界物理来源）、inference 9.1 §3/§7（ $\mathcal{G}$ per-GPU goodput、教学租金 2 USD/GPU-hour）、inference 8.5（ $u_{\max}=0.8$ 弹性余量，本书记 $u_{\mathrm{quota}}$）、cluster 3.3（ $\delta_0$ 与存储路径）、3.4（ $R$ 六环、备机期望占用命题、MegaScale/Unicron 对照）、2.1（gang）、2.3（拓扑放置与域集中的张力）、7.1/7.3（reclaim 与利用率， $u_{\mathrm{GPU}}$ 分界）、8.1（指标族）、8.3（容量规划与成本）——本章直接引用这些结论，只讲平台侧的新内容，不重推前面给过的公式

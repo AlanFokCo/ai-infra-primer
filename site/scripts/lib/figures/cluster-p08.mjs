@@ -338,7 +338,7 @@ function servingSlo() {
   body.push(cap(452, 168, '温度/功耗越限是诊断信号，', { size: 8.3 }));
   body.push(cap(452, 184, '触发定位，不直接页人', { size: 8.3 }));
   body.push(`<path class="dia-edge" d="M 402 173 C 420 173, 420 83, 436 83"/>`);
-  body.push(`<path class="dia-edge dash" d="M 402 173 C 420 173, 420 163, 436 163"/>`);
+  // 原因告警源自温度/功耗硬件读数，与 P99 无关——不画 P99→原因边，避免读成「P99 也开工单」（症状优先）
 
   // 下：两种百分位分布 + recording rule + goodput 指针
   body.push(`<rect x="36" y="214" width="648" height="40" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
@@ -876,14 +876,14 @@ function statisticalMultiplexing() {
   }
   body.push(cap(384, 280, '本例量子化反而放大红利（省 24 GPU）；峰值 161 时只省 16', { size: 7.8, color: 'var(--ink-faint)' }));
 
-  // headroom 三层 stacked
+  // headroom 三层 stacked（3px/GPU，与上方峰值条同尺度：160→480、16→48、192→576）
   body.push(cap(36, 302, 'fleet 总容量 192 = 三层相加（备机数依据 8.2 式 (12)：Λ=0.1/h、T_repair=4h，缺口概率 0.79%）：', { size: 9 }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="36" y="312" width="540" height="20" rx="3" fill="var(--ink)"/>`);
-  body.push(`<rect class="sig-bar" style="--i:0.4" x="576" y="312" width="54" height="20" rx="3" fill="#cbb98d"/>`);
-  body.push(`<rect class="sig-bar" style="--i:0.6" x="630" y="312" width="54" height="20" rx="3" fill="var(--seal)"/>`);
-  body.push(cap(306, 326, '在线峰值 160（20 节点）', { size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
-  body.push(cap(603, 346, 'headroom 16', { size: 7.5, anchor: 'middle' }));
-  body.push(cap(657, 346, '备机 16', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push(`<rect class="sig-bar" style="--i:0.2" x="36" y="312" width="480" height="20" rx="3" fill="var(--ink)"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.4" x="516" y="312" width="48" height="20" rx="3" fill="#cbb98d"/>`);
+  body.push(`<rect class="sig-bar" style="--i:0.6" x="564" y="312" width="48" height="20" rx="3" fill="var(--seal)"/>`);
+  body.push(cap(276, 326, '在线峰值 160（20 节点）', { size: 8.5, anchor: 'middle', color: 'var(--paper-raised)' }));
+  body.push(cap(540, 346, 'headroom 16', { size: 7.5, anchor: 'middle' }));
+  body.push(cap(588, 346, '备机 16', { size: 7.5, anchor: 'middle', color: 'var(--seal-deep)' }));
   body.push(cap(36, 364, '负相关红利更大：白天在线推理 + 夜间离线训练（r<0）—— 正是 7.3 潮汐调度的容量来源', { size: 8.8 }));
 
   body.push(sealBox(36, 376, 648, 40, '红利不是无条件的：先用实测需求序列估 r_corr 再代式 (1)；昼夜同峰的两个在线租户按独立规划会撞穿容量', 9.3));
@@ -1060,10 +1060,23 @@ function inverseLawBreakEven() {
   }
   body.push(`<path class="dia-edge strong" d="${d}" style="stroke:var(--ink);stroke-width:1.8"/>`);
   body.push(easePulse(d, 0.3, 2.4));
+  // 在线池自身（纯 GPU 算法）曲线 c = 0.04474/u：纯 GPU break-even 点落在这条虚线上，不再视觉悬空
+  const ptsOnline = [[0.3, 0.04474 / 0.3], [0.4, 0.04474 / 0.4], [0.6, 0.04474 / 0.6], [0.8, 0.04474 / 0.8], [1.0, 0.04474]].map(([u, c]) => [X(u), Y(c)]);
+  let dOnline = `M${ptsOnline[0][0].toFixed(1)} ${ptsOnline[0][1].toFixed(1)}`;
+  for (let i = 0; i < ptsOnline.length - 1; i++) {
+    const p0 = ptsOnline[i - 1] || ptsOnline[i], p1 = ptsOnline[i], p2 = ptsOnline[i + 1], p3 = ptsOnline[i + 2] || p2;
+    dOnline += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)}, ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  body.push(`<path class="dia-edge" d="${dOnline}" style="stroke:#9fb0c6;stroke-width:1.5;stroke-dasharray:5 3"/>`);
+  // 图例：实线 = fleet 全成本，虚线 = 在线池自身（纯 GPU）
+  body.push(`<line x1="90" y1="68" x2="112" y2="68" style="stroke:var(--ink);stroke-width:1.8"/>`);
+  body.push(cap(118, 71, 'fleet 全成本（式 8）', { size: 7.5 }));
+  body.push(`<line x1="90" y1="82" x2="112" y2="82" style="stroke:#9fb0c6;stroke-width:1.5;stroke-dasharray:5 3"/>`);
+  body.push(cap(118, 85, '在线池自身（纯 GPU）', { size: 7.5 }));
   // 租金水平线 + 两个 break-even 点
   body.push(`<line class="dia-edge dash" x1="80" y1="${Y(0.0578)}" x2="640" y2="${Y(0.0578)}" style="stroke:var(--seal)"/>`);
   body.push(cap(640, Y(0.0578) - 6, '租金 0.0578', { size: 8, anchor: 'end', color: 'var(--seal-deep)' }));
-  body.push(`<circle cx="${X(0.7742)}" cy="${Y(0.0578)}" r="4" fill="#cbb98d" stroke="#a83228" stroke-width="1"/>`);
+  body.push(`<circle cx="${X(0.7742)}" cy="${Y(0.0578)}" r="4" fill="#9fb0c6" stroke="#a83228" stroke-width="1"/>`);
   body.push(cap(X(0.7742) - 8, Y(0.0578) - 24, '纯 GPU 0.7742', { size: 7.8, anchor: 'end' }));
   body.push(`<circle cx="${X(0.8446)}" cy="${Y(0.0578)}" r="4.5" fill="var(--seal)"/>`);
   body.push(cap(X(0.8446), Y(0.0578) + 18, 'fleet break-even 0.8446', { size: 8, anchor: 'middle', color: 'var(--seal-deep)' }));
@@ -1090,7 +1103,7 @@ function inverseLawBreakEven() {
   body.push(cap(52, 436, 'g=2% 尚有 1.8 月；g=5% 已迟 1 月须云补口；lead 延到 4 月的补口约 2279 USD = 年 TCO 的 0.09% —— 宁早下单付闲置', { size: 8.3, color: 'var(--ink-faint)' }));
 
   body.push(sealBox(36, 460, 648, 26, '两轴不可互替：混部/潮汐/共享/弹性/复用提 u_GPU，备机降 u_GPU 但提 G —— 单看任一个都会做错决策（8.2 §6）', 9.3));
-  return scene(720, 498, body, { label: '利用率成本反比律命题 4：USD/M 等于 c_fix 除 u_GPU 乘满载产率正比 1/u_GPU，曲线 0.4 给 0.12203 是满载 0.04881 的 2.5 倍 0.8 给 0.06101，0.8 掉 0.4 涨 2.0 倍；租金线 0.0578 交点纯 GPU0.7742 fleet 含 overhead1.0909 得 0.8446 两路线闭合备机 headroom 抬门槛 7pp；采购窗口 k_hit ln176/160 除 ln1.03 等于 3.224 月减 lead3 月剩 0.224 月约 6.7 天，g2% 尚余 1.8 月 g5% 已迟云补口 2279USD 占年 TCO0.09%；u_GPU 与 G 两轴不可互替' }).svg();
+  return scene(720, 498, body, { label: '利用率成本反比律命题 4：USD/M 等于 c_fix 除 u_GPU 乘满载产率正比 1/u_GPU，曲线 0.4 给 0.12203 是满载 0.04881 的 2.5 倍 0.8 给 0.06101，0.8 掉 0.4 涨 2.0 倍；实线 fleet 全成本虚线在线池自身，租金线 0.0578 交点纯 GPU0.7742 落在虚线上 fleet 含 overhead1.0909 得 0.8446 两路线闭合备机 headroom 抬门槛 7pp；采购窗口 k_hit ln176/160 除 ln1.03 等于 3.224 月减 lead3 月剩 0.224 月约 6.7 天，g2% 尚余 1.8 月 g5% 已迟云补口 2279USD 占年 TCO0.09%；u_GPU 与 G 两轴不可互替' }).svg();
 }
 
 /* ============ 注册表 ============ */

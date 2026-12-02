@@ -49,20 +49,20 @@ fleet 容量-成本全链（章脊 C_cap = 192 GPU = 24 节点 × 8）
         +--> 采购窗口 k_hit − t_lead = 3.224 − 3 = 0.224 月 ≈ 6.7 天
 ```
 
-平台版本：K8S v1.37 / Kueue v0.20.8 / Koordinator v1.8.0，2026-11-29 核实。**教学假设显式标注**：需求分布（正态近似）、分位倍数 $z=2$ 、TCO 五项单价（购置 250000 USD/节点、折旧 4 年、网络存储 2000、运维 1500、机房 800 USD/年/GPU）、电价 0.1 USD/kWh、PUE 1.3、租金 2 USD/GPU-hour、需求月增长率 3%、采购 lead time 3 个月——全部为教学假设，非市场报价或官方披露。凡实测数字（电力 11616 USD/节点/年、利用率 23%→60% 等企业披露）一律引来源并注明统计方式。
+平台版本：K8S v1.37 / Kueue v0.20.8 / Koordinator v1.8.0，2026-11-29 核实。本章的教学假设：需求分布（正态近似）、分位倍数 $z=2$ 、TCO 五项单价（购置 250000 USD/节点、折旧 4 年、网络存储 2000、运维 1500、机房 800 USD/年/GPU）、电价 0.1 USD/kWh、PUE 1.3、租金 2 USD/GPU-hour、需求月增长率 3%、采购 lead time 3 个月——全部为教学假设，非市场报价或官方披露。实测数字（电力 11616 USD/节点/年、利用率 23%→60% 等企业披露）都引来源并注明统计方式。
 
 符号声明（本书符号约定 §4.3）：
 
-- $G$ = goodput 时间占比（8.2 讲过）； $\mathcal{G}$ = **per-GPU goodput（req/s/GPU，attainment 约束下）**，inference 9.1 §3 讲过。**两者同章出现，不能混**： $G$ 无量纲、 $\mathcal{G}$ 单位 req/s/GPU。training $G$ = GRPO 组大小，本章不涉及。
-- $u_{\mathrm{GPU}}$ = GPU 利用率（写全下标，不裸写 $u$ ）； $u_P/u_D$ = GPU 时价 USD/GPU-hour（保留 inference 9.1 记号）； $u_{\mathrm{eff}}$ = **自建全成本有效时价**（本章新增）； $u_{\mathrm{quota}}$ = inference 8.5 的 quota 利用率（引用时写此下标， $u_{\max}=0.8$ ）。四者不同义，这里先说清。
-- $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配容量（写全下标，不裸写 $C$ ——inference 9.1 的 $C$ = 并发；另注意：7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章含义不同，跨章不可互代）。
-- $q_{\mathrm{quota},i}$ = 队列/租户 $i$ 的 nominalQuota（配额写全下标，不裸写 $q$ —— $q$ 在 inference 指 TTFT 排队分量预算）； $a_i$ = 已准入用量。
+- $G$ = goodput 时间占比（8.2 讲过）； $\mathcal{G}$ = **per-GPU goodput（req/s/GPU，attainment 约束下）**，inference 9.1 §3 讲过。**两者同章出现，含义不同**： $G$ 无量纲、 $\mathcal{G}$ 单位 req/s/GPU。training 的 $G$ = GRPO 组大小，与本章的时间占比义不同。
+- $u_{\mathrm{GPU}}$ = GPU 利用率（全书 $u$ 另有含义，故带下标）； $u_P/u_D$ = GPU 时价 USD/GPU-hour（保留 inference 9.1 记号）； $u_{\mathrm{eff}}$ = **自建全成本有效时价**； $u_{\mathrm{quota}}$ = inference 8.5 的 quota 利用率（ $u_{\max}=0.8$ ）。四者不同义，这里先说清。
+- $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配容量（全书 $C$ 另指 inference 9.1 的并发 $C$ ，故容量带下标；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章含义不同）。
+- $q_{\mathrm{quota},i}$ = 队列/租户 $i$ 的 nominalQuota（全书 $q$ 另指 inference 的 TTFT 排队分量预算 $q$ ，故配额带下标）； $a_i$ = 已准入用量。
 - $\rho$ = **排队利用率**（按 inference 1.3/9.1 的语义）； $\lambda$ = 到达率、 $\mu$ = 服务率、 $W_q$ = 纯排队等待。注意 $\rho$ 不用于收敛比（gpu 10.1 语义）或相关系数——本章相关系数写 $r_{\mathrm{corr}}$ 。
 - $D_i$ = 租户 $i$ 的平均 GPU 需求、 $\sigma_i$ = 需求标准差、 $z$ = 峰值分位倍数、 $r_{\mathrm{corr}}$ = 需求相关系数（本章局部）。
 - $\dot{T}$ = token 计数速率（M tokens/h，按 inference 9.1 式 (12) 的记号，**不是序列长 $T$**）； $c_{\mathrm{fix}}$ = fleet 固定成本（USD/h）。
 - $P_{\mathrm{IT}}/\mathrm{PUE}/h_{\mathrm{year}}/c_{\mathrm{elec}}/C_{\mathrm{elec}}$ = IT 功率/电源使用效率/年小时数/电价/年电费（gpu 11.1 式 (4)，不重推）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 只指 rank）； $\Lambda/T_{\mathrm{repair}}/n_{\mathrm{spare}}/R_{\mathrm{eff}}$ = drainage 率/修复时间/备机数/有效恢复成本（8.2 §7）。货币一律 USD；GB 按 $10^{9}$ B。
 
-> **说明**（本章与前面章节的分工）：单负载 sizing（三 $\rho$ 上界、 $n_P/n_D$ 两闸、存储四约束）与 USD/M 通式归 inference 9.1；电力 TCO 式 (4) 与三形态功率归 gpu 11.1 §4/§8；cohort 守恒与借用上限归 2.2；DRF 五性质归 2.4；token 限流与过载排队命题归 6.3；reclaim 资源计算与利用率提升一手数字归 7.1/7.3；备机期望占用与 goodput 分解归 8.2。**本章不重推**。本章回答的是：fleet 容量聚合（方差合并 + 量子化）、TCO 五项分解与有效时价、quota 双约束与超卖风险、成本分摊方式、利用率-成本反比律与采购窗口。
+单负载 sizing 的三 $\rho$ 上界与 $n_P/n_D$ 两闸沿用 inference 9.1。
 
 ## 2. fleet 容量聚合：峰值叠加 vs 统计复用
 
@@ -123,7 +123,7 @@ inference 9.1 算出 0.0578 USD/M tokens，但那只计 GPU 租金。自建集�
 
 **电力计算**（gpu 11.1 式 (4)，不重推）： $C_{\mathrm{elec}}=P_{\mathrm{IT}}\cdot\mathrm{PUE}\cdot h_{\mathrm{year}}\cdot c_{\mathrm{elec}}$ 。代入 DGX H100 教学假设（ $P_{\mathrm{IT}}=10.2$ kW 铭牌 max、 $\mathrm{PUE}=1.3$ 风冷、 $h_{\mathrm{year}}=8760$ h、 $c_{\mathrm{elec}}=0.1$ USD/kWh）：年电费 11616 USD/节点、**1452 USD/GPU**（gpu 11.1 §8 表值）。注意：铭牌 max 是供电设计上界，实际平均功率低于此（gpu 11.1 已声明）；本章按上界计算，故电费是保守估计。
 
-**TCO 五项分解**（每 GPU 每年，教学假设显式标注）：
+**TCO 五项分解**（每 GPU 每年，教学假设）：
 
 $$
 c_{\mathrm{TCO}} = \underbrace{\frac{P_{\mathrm{node}}}{Y_{\mathrm{dep}}\cdot 8}}_{\text{硬件折旧}} + \underbrace{\frac{C_{\mathrm{elec}}}{8}}_{\text{电力}} + \underbrace{c_{\mathrm{net}}}_{\text{网络+存储}} + \underbrace{c_{\mathrm{ops}}}_{\text{运维}} + \underbrace{c_{\mathrm{fac}}}_{\text{机房设施}} \qquad (3)
@@ -183,7 +183,7 @@ $$
 | 给 nominal quota $q_{\mathrm{quota},C}=64$ | 2.2 配额准入 | 需求 $0.5\times 64\times 4=128$ GPU 等效 $\gt 64$ quota，**持续过载** | 拒绝分数 $1-64/128=50\text{％}$ （6.3 式 (4)）；积压 64 GPU/h 线性涨 |
 | 跑 reclaim 资源（无 nominal） | 7.1 reclaim = request − usage（前面讲过，不重推） | 可用谷 $=176-$ 在线实际用量，均值 66 GPU； $\Pr(\text{谷}\lt 64)=\Pr(\text{在线}\gt 112)=46.8\text{％}$ | 近半时间放不下 64-gang；在线一涨即被抢占，训练须 checkpoint 兜底（3.3） |
 
-**排队计算代入**（inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，另取教学到达率 $\lambda=0.2$ /h（独立 Poisson 假设下的独立取值，非前表 0.5 /h 的 thinning）、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 的算法：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s——**不要把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
+**排队计算代入**（inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，另取教学到达率 $\lambda=0.2$ /h（独立 Poisson 假设下的另取值，与上表 0.5 作业/h 无关）、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 的算法：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s——**不要把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
 
 > **说明**：quota 规划的三角是「容量 $C_{\mathrm{online}}$ — 配额 $\sum q_{\mathrm{quota}}$ — 可接受等待」。给定前两个，第三个由排队计算定；给定可接受等待与负载，反解所需容量就是 inference 9.1 的 sizing。fleet 层只是把单负载换成多负载聚合（§2），排队数学本身不变。
 
@@ -217,7 +217,7 @@ $$
 
 ## 6. 利用率-成本反比律与采购决策
 
-利用率从 0.8 掉到 0.4，单位成本涨多少？不是涨 2.5 倍吗——是涨 2.0 倍。本节先证反比律，再解自建-租用的 break-even 利用率，最后用增长率与 lead time 反解采购窗口。
+利用率从 0.8 掉到 0.4，单位成本涨多少？相对满载涨 2.5 倍，但相对原来的 0.8 只涨 2.0 倍。本节先证反比律，再解自建-租用的 break-even 利用率，最后用增长率与 lead time 反解采购窗口。
 
 **命题 4**（固定成本下单位成本反比于利用率）：设 fleet 小时固定成本 $c_{\mathrm{fix}}$ 与利用率无关，token 产率 $`\dot{T}=u_{\mathrm{GPU}}\cdot\dot{T}_{\mathrm{cap}}`$ （ $`\dot{T}_{\mathrm{cap}}`$ 为满载产率），则
 
@@ -335,4 +335,4 @@ $$
 - [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，v0.20.8，2026-11-29 核实——ClusterQueue nominalQuota/borrowingLimit/lendingLimit、cohort 借用与准入排序（§4 双约束的配额侧，守恒命题见 2.2，不重证）
 - [Koordinator, docs](../references.md)：Koordinator 官方 docs（key: koordinator-docs），[C] 官方规格披露·一手权威，v1.8，2026-11-29 核实——reclaim = request − usage、ElasticQuota min/max 借用归还、N-sigma 峰值预测（§4 离线路径与 §2 峰值定义的平台机制，资源计算见 7.1，不重推）
 - [NVIDIA, DCGM](../references.md)：NVIDIA DCGM 官方 docs（key: dcgm-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——利用率/功耗指标族（ $u_{\mathrm{GPU}}$ 与 $P_{\mathrm{IT}}$ 的测量面，指标计算见 8.1，不重推）
-- 纯文字指引（不挂链接）：inference 9.1（三 $\rho$ 上界 0.722/0.877/0.891、 $n_P=4/n_D=45$、 $\mathcal{G}=2.04$ req/s/GPU、USD/M 式 (12)、教学时价 $u_P=u_D=2$、全 token 0.0578 / 仅输出 0.443、38 USD/GPU-h 是收入非成本、EP64 量子化）、inference 1.3（ $W_{\mathrm{soj}}/W_q$ 式 (8)(9)、Kingman 式 (10)，不重推）、inference 8.5（ $u_{\max}=0.8$ 弹性余量，引用时写 $u_{\mathrm{quota}}$）、gpu 11.1 §4/§8（ $C_{\mathrm{elec}}$ 式 (4)、DGX H100 10.2 kW、11616/1452 USD 年电费、PUE 教学值）、cluster 8.2（ $G$ 分解、备机 $E[n_{\mathrm{occ}}]=\Lambda T_{\mathrm{repair}}$ 与 $R_{\mathrm{eff}}$、 $u_{\mathrm{GPU}}$ 与 $G$ 分界）、2.2（cohort 守恒命题 1、借用上限）、2.4（DRF 主导份额与五性质）、6.3（token 限流、过载命题 3、拒绝分数式 (4)、成本归属与交叉补贴）、7.1（reclaim 资源计算、混部利用率企业披露）、7.3（利用率指标族、潮汐、FGD 碎片）、1.2（GPU 共享策略）、5.2（scale-to-zero break-even）、2.1（gang all-or-nothing）、10.2（参考架构资源/成本计算）——本章直接引用这些结论，只讲平台侧的新内容，不重推前面给过的公式
+- 纯文字指引（不挂链接）：inference 9.1（三 $\rho$ 上界 0.722/0.877/0.891、 $n_P=4/n_D=45$、 $\mathcal{G}=2.04$ req/s/GPU、USD/M 式 (12)、教学时价 $u_P=u_D=2$、全 token 0.0578 / 仅输出 0.443、38 USD/GPU-h 是收入非成本、EP64 量子化）、inference 1.3（ $W_{\mathrm{soj}}/W_q$ 式 (8)(9)、Kingman 式 (10)，不重推）、inference 8.5（ $u_{\max}=0.8$ 弹性余量，本书记 $u_{\mathrm{quota}}$）、gpu 11.1 §4/§8（ $C_{\mathrm{elec}}$ 式 (4)、DGX H100 10.2 kW、11616/1452 USD 年电费、PUE 教学值）、cluster 8.2（ $G$ 分解、备机 $E[n_{\mathrm{occ}}]=\Lambda T_{\mathrm{repair}}$ 与 $R_{\mathrm{eff}}$、 $u_{\mathrm{GPU}}$ 与 $G$ 分界）、2.2（cohort 守恒命题 1、借用上限）、2.4（DRF 主导份额与五性质）、6.3（token 限流、过载命题 3、拒绝分数式 (4)、成本归属与交叉补贴）、7.1（reclaim 资源计算、混部利用率企业披露）、7.3（利用率指标族、潮汐、FGD 碎片）、1.2（GPU 共享策略）、5.2（scale-to-zero break-even）、2.1（gang all-or-nothing）、10.2（参考架构资源/成本计算）——本章直接引用这些结论，只讲平台侧的新内容，不重推前面给过的公式

@@ -70,7 +70,7 @@ cluster 维度讲 K8S/Ray 平台编排层全栈——models 回答「模型是�
 ### Part 8 · 可观测性与集群可靠性（`08-observability-reliability/`，3 章，W4）
 
 - 8.1 GPU Fleet 可观测性（`01-gpu-fleet-observability.md`）
-- 8.2 Fleet 可靠性与 Goodput 账（`02-fleet-reliability-goodput.md`）【重】
+- 8.2 Fleet 可靠性与 Goodput 计算（`02-fleet-reliability-goodput.md`）【重】
 - 8.3 容量规划与成本（`03-capacity-planning-cost.md`）
 
 ### Part 9 · Agent Sandbox（`09-agent-sandbox/`，3 章，W5）
@@ -180,7 +180,7 @@ graph LR
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 8.1 GPU Fleet 可观测性 | 01-gpu-fleet-observability.md | 已关闭 |
-| 8.2 Fleet 可靠性与 Goodput 账 | 02-fleet-reliability-goodput.md | 已关闭 |
+| 8.2 Fleet 可靠性与 Goodput 计算 | 02-fleet-reliability-goodput.md | 已关闭 |
 | 8.3 容量规划与成本 | 03-capacity-planning-cost.md | 已关闭 |
 
 ### Part 9 · Agent Sandbox（W5）
