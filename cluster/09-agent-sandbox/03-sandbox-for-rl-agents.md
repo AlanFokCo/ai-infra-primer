@@ -15,7 +15,7 @@ RL 训练需要沙箱，因为有两类 reward 与交互必须执行不可信代
 
 **本章设定**：数值与 4.4 一致（不另立）——平台版本 verl v0.9.1 V1 async，rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、训练批 $B = 512$ 轨迹、代码轨迹占比 $f_{\mathrm{code}} = 0.25$（教学）、执行时间 $t_{\mathrm{exec}} = 0.5$ s（教学，含编译 + 跑单测）、并发闸 max_concurrent = 256。沙箱平台版本：SandboxFusion HEAD 469de084（无 tag）/ gVisor release-20261123.2 / Kata 4.4.0 / Firecracker v1.18.0 / agent-sandbox v1.0.12（API v1beta1），2026-11-29 核实。凡实测数字（lite < 100 ms、reward 阶段降 10–30%、warm p50 92 ms / cold 42–50 s、Sentry ~19.6 MB、FC <= 5 MiB / 125 ms）一律引官方披露或 paper，教学构造值（ $f_{\mathrm{code}}$、 $t_{\mathrm{exec}}$、创建并发 $n_{\mathrm{create}}$）逐处标注。
 
-**符号约定**（章首声明）： $n_{\mathrm{sbx}}$ = provisioned 并发沙箱数（执行侧）、 $n_{\mathrm{pool}}$ = warm pool 预启动数、 $n_{\mathrm{create}}$ = 创建并发（教学）； $t_{\mathrm{exec}}$ = 单沙箱执行时间、 $t_{\mathrm{boot}}$ = 冷启动时间、 $t_{\mathrm{claim}}$ = warm 认领时间、 $m_{\mathrm{overhead}}$ = 单沙箱内存开销； $\lambda_{\mathrm{code}}$ = 代码轨迹到达率（req/s）、 $r_{\mathrm{roll}} / r_{\mathrm{rew}} / r_{\mathrm{train}}$ = 管线三级速率（4.4 §6 讲过）； $B_{\mathrm{code}} = f_{\mathrm{code}} B$ = 每 iteration 代码轨迹数、 $T_{\mathrm{iter}}$ = 同步 RL iteration 时长、 $T_{\mathrm{reward}}$ = reward 阶段时长。fleet 规模 $n_{\mathrm{GPU}} / n_{\mathrm{node}}$、GPU 利用率 $u_{\mathrm{GPU}}$（不写裸 $u$）、goodput $G$（有效时间占比，区别于 inference $\mathcal{G}$ = per-GPU 吞吐）；配额写 $q_{\mathrm{quota}}$（不写裸 $q$）；容量写 $C_{\mathrm{cap}}$（不写裸 $C$）。**并发沙箱数本章统一写 $n_{\mathrm{sbx}}$，不用 4.4 的局部字母 $C$**——4.4 §5.2 的 $C$ = 并发沙箱数（Little 需求侧），本章引用时统一写 $n_{\mathrm{sbx}}$，条件注见 §5.1。
+符号区分（本书符号约定 §4.3）： $n_{\mathrm{sbx}}$ = provisioned 并发沙箱数（执行侧）、 $n_{\mathrm{pool}}$ = warm pool 预启动数、 $n_{\mathrm{create}}$ = 创建并发（教学）； $t_{\mathrm{exec}}$ = 单沙箱执行时间、 $t_{\mathrm{boot}}$ = 冷启动时间、 $t_{\mathrm{claim}}$ = warm 认领时间、 $m_{\mathrm{overhead}}$ = 单沙箱内存开销； $\lambda_{\mathrm{code}}$ = 代码轨迹到达率（req/s）、 $r_{\mathrm{roll}} / r_{\mathrm{rew}} / r_{\mathrm{train}}$ = 管线三级速率（4.4 §6 讲过）； $B_{\mathrm{code}} = f_{\mathrm{code}} B$ = 每 iteration 代码轨迹数、 $T_{\mathrm{iter}}$ = 同步 RL iteration 时长、 $T_{\mathrm{reward}}$ = reward 阶段时长。fleet 规模 $n_{\mathrm{GPU}} / n_{\mathrm{node}}$、GPU 利用率 $u_{\mathrm{GPU}}$、goodput $G$（有效时间占比，区别于 inference $\mathcal{G}$ = per-GPU 吞吐）；配额写 $q_{\mathrm{quota}}$、容量写 $C_{\mathrm{cap}}$。同一字母在不同章指不同的量，下标把它们分开： $u$ 系列是利用率、 $q$ 系列是配额、 $C$ 系列是容量。并发沙箱数在 4.4 §5.2 记作 $C$（Little 需求侧），本章记作 $n_{\mathrm{sbx}}$，是同一个量；引 4.4 式 (5) 时保留原记号 $C$，本章自己的计算一律写 $n_{\mathrm{sbx}}$（§5.1）。
 
 与相邻章节的分工：以下结论前面章节已讲过，本章直接引用、不重推——RLVR 规则验证器（training 9.5 §1 式 (1)，verify pass → 1，ProcessPoolExecutor 4 worker / 30 s 超时）；code reward 并发计算（4.4 §5.2 式 (5)： $C = \lambda_{\mathrm{code}} t_{\mathrm{exec}}$，吞吐上界 = 闸 / $t_{\mathrm{exec}}$，启动占比 16.7%）；warm pool 命中率 / break-even / 快照恢复时间（9.2）；隔离开销与隔离边界命题（9.1）；experience 数据流与背压（4.4 §2-3 / §6）。本章的重点是：沙箱 reward 吞吐接回 RL iteration 的瓶颈判据、启动开销的 iteration 摊薄、agent tool use 沙箱编排、安全边界与多租户、选型决策表。
 
@@ -123,7 +123,7 @@ agent-sandbox 的多租户编排接口（[agent-sandbox, docs](../references.md)
 
 ### 5.1 reward 吞吐：从并发到 iteration 瓶颈
 
-4.4 §5.2 讲过（不重推）：需求侧并发 $C = \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}}$（Little，式 (5)），吞吐上界 = 闸 / $t_{\mathrm{exec}}$。代入本章设定： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s， $\lambda_{\mathrm{code}} = f_{\mathrm{code}} \cdot r_{\mathrm{roll}} = 0.25 \times 48.83 = 12.21$ req/s， $C = 12.21 \times 0.5 = 6.1$ 个并发沙箱（条件注：4.4 局部字母 $C$ 本章统一写 $n_{\mathrm{sbx}}$ 需求下界）；闸满吞吐上界 = $256 / 0.5 = 512$ req/s。
+4.4 §5.2 讲过（不重推）：需求侧并发 $C = \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}}$（Little，式 (5)），吞吐上界 = 闸 / $t_{\mathrm{exec}}$。代入本章设定： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s， $\lambda_{\mathrm{code}} = f_{\mathrm{code}} \cdot r_{\mathrm{roll}} = 0.25 \times 48.83 = 12.21$ req/s， $n_{\mathrm{sbx}} = 12.21 \times 0.5 = 6.1$ 个并发沙箱（条件注：这个需求下界在 4.4 记作 $C$，本章记作 $n_{\mathrm{sbx}}$，是同一个量）；闸满吞吐上界 = $256 / 0.5 = 512$ req/s。
 
 接下来把供给速率接回 iteration。设 provisioned 并发沙箱数 $n_{\mathrm{sbx}}$，则沙箱 reward 供给速率
 
@@ -148,7 +148,7 @@ $$
 
 **命题 1**（沙箱 reward 瓶颈判据）：同步 RL iteration 中，sandbox reward 成为管线瓶颈当且仅当 $n_{\mathrm{sbx}} < \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}}$。**证明**（路线：比较 $T_{\mathrm{reward}}$ 与 $T_{\mathrm{rollout}}$，代入 $B_{\mathrm{code}} = f_{\mathrm{code}} B$ 与 $\lambda_{\mathrm{code}} = f_{\mathrm{code}} \Theta / \bar T_{\mathrm{out}}$，关键一步是认出 $f_{\mathrm{code}} B$ 与 $B$ 约去后只剩 Little 需求）： $T_{\mathrm{reward}} > T_{\mathrm{rollout}}$ 当且仅当 $f_{\mathrm{code}} B \cdot t_{\mathrm{exec}} / n_{\mathrm{sbx}} > B \bar T_{\mathrm{out}} / \Theta$，约去 $B$ 得 $n_{\mathrm{sbx}} < f_{\mathrm{code}} \Theta \cdot t_{\mathrm{exec}} / \bar T_{\mathrm{out}} = \lambda_{\mathrm{code}} t_{\mathrm{exec}}$。证毕。完整展开留作练习 3。
 
-代入： $\lambda_{\mathrm{code}} t_{\mathrm{exec}} = 6.1$，故 $n_{\mathrm{sbx}} \le 6$ 时 reward 拖停 rollout（ $T_{\mathrm{reward}} > T_{\mathrm{rollout}}$）， $n_{\mathrm{sbx}} \ge 7$（向上取整）时沙箱退出关键路径。这正是 Little 需求 $C = 6.1$ 的 iteration 级读法：**provisioned 并发低于 Little 需求，reward 就成瓶颈**；高于需求，reward 藏在 rollout 里（4.4 §4.1 流式形态）。难题条件（ $t_{\mathrm{exec}} = 2$ s，4.4 讲过）： $C = 24.4$、上界降到 128 req/s， $\lambda_{\mathrm{code}} > 128$ 时闸成瓶颈——执行时间涨既推高需求并发又压低吞吐上界，双向收紧。
+代入： $\lambda_{\mathrm{code}} t_{\mathrm{exec}} = 6.1$，故 $n_{\mathrm{sbx}} \le 6$ 时 reward 拖停 rollout（ $T_{\mathrm{reward}} > T_{\mathrm{rollout}}$）， $n_{\mathrm{sbx}} \ge 7$（向上取整）时沙箱退出关键路径。这正是 Little 需求 $n_{\mathrm{sbx}} = 6.1$ 的 iteration 级读法：**provisioned 并发低于 Little 需求，reward 就成瓶颈**；高于需求，reward 藏在 rollout 里（4.4 §4.1 流式形态）。难题条件（ $t_{\mathrm{exec}} = 2$ s，4.4 讲过）：需求下界升到 $n_{\mathrm{sbx}} = 24.4$、上界降到 128 req/s， $\lambda_{\mathrm{code}} > 128$ 时闸成瓶颈——执行时间涨既推高需求并发又压低吞吐上界，双向收紧。
 
 ### 5.2 启动开销对 RL iteration 的影响与 warm pool 摊薄
 
@@ -163,7 +163,7 @@ $$
 - **lite 原语组合**（ $t_{\mathrm{boot}} < 100$ ms，取 0.1 s 官方上界； $n_{\mathrm{create}} = 256$）： $T_{\mathrm{boot}} = 128 \times 0.1 / 256 = 0.05$ s。reward 阶段合计 = 执行 0.25 + 启动 0.05 = 0.30 s，启动占比 $0.05 / 0.30 = 16.7\text{％}$（与 4.4 §5.2 每请求占比 $0.1 / (0.5 + 0.1) = 16.7\text{％}$ 同条件互证）。
 - **microVM 冷启动**（ $t_{\mathrm{boot}} = 46$ s，9.2 讲过：agent-sandbox **GKE 1.36.2** cold p50 42–50 s 中点； $n_{\mathrm{create}} = 64$）： $T_{\mathrm{boot}} = 128 \times 46 / 64 = 92$ s。
 
-microVM 冷启动的 92 s 远超 rollout 10.49 s——reward 阶段主导整个 iteration。warm pool 把 create 换成 claim（ $t_{\mathrm{claim}} = 92$ ms，9.2 讲过：agent-sandbox warm p50 92 ms，**kops k8s 1.35.6** PR-level 条件）： $T_{\mathrm{claim}} = 128 \times 0.092 / 64 = 0.184$ s。同步 iteration 时长 $T_{\mathrm{iter}} = T_{\mathrm{rollout}} + T_{\mathrm{reward}} + T_{\mathrm{train}}$（取 $T_{\mathrm{train}} = T_{\mathrm{rollout}} = 10.49$ s 平衡条件，执行侧 0.25 s）：
+microVM 冷启动的 92 s 远超 rollout 10.49 s——reward 阶段主导整个 iteration。warm pool 把 create 换成 claim（ $t_{\mathrm{claim}} = 92$ ms，9.2 讲过：agent-sandbox warm p50 92 ms，**kops k8s 1.35.6** PR-level 条件）： $T_{\mathrm{claim}} = 128 \times 0.092 / 64 = 0.184$ s。同步 iteration 时长 $T_{\mathrm{iter}} = T_{\mathrm{rollout}} + T_{\mathrm{reward}} + T_{\mathrm{train}}$（教学假设：训练阶段与 rollout 等长， $T_{\mathrm{train}} = T_{\mathrm{rollout}} = 10.49$ s；执行侧 0.25 s）：
 
 | 设定 | 启动 stage（s） | $T_{\mathrm{iter}}$（s） | reward 占 iteration |
 | --- | --- | --- | --- |
@@ -198,7 +198,7 @@ microVM 冷启动的 92 s 远超 rollout 10.49 s——reward 阶段主导整个 
 
 选型定量论断（9.1 的开销计算，不重推）：syscall-heavy 负载 gVisor 开销大、CPU-bound 负载开销小。systrap getpid tight-loop（n2-standard-4 debian-11，[gVisor, docs](../references.md) blog）：native 239 ns / systrap-opt 1017 ns ≈ 4.3×——这是 syscall 拦截的结构性开销；而 CPU 指令不经模拟，CPU-bound ML workload 开销小。所以**代码执行 reward（编译 + 跑单测，syscall 中等）与 agent tool use（命令执行，syscall 中等）选 gVisor 开销可接受；纯 CPU 密集计算选 gVisor 几乎无损；需要 GPU 选 Kata QEMU 或 gVisor nvproxy**。
 
-密度上界（9.1 的密度计算）：单 host 沙箱数受内存与创建速率双限。FC VMM <= 5 MiB（SPECIFICATION CI-enforced，[Firecracker, docs](../references.md)）理论内存密度高，但创建速率受 design.md「5 microVMs per host core per second」限（per-core 速率，36 核例 180/s）——内存不是唯一闸，创建速率与 CPU 核数共同定密度。三个来源分离必注（9.1 讲过）：paper < 5 MB（整体承诺）≠ SPECIFICATION <= 5 MiB（VMM 侧）≠ paper §5.2 ~3 MB（实测 VMM 进程）；homepage 150/s/host ≠ design.md 5/core/s。
+密度上界（9.1 的密度计算）：单 host 沙箱数受内存与创建速率双限。FC VMM <= 5 MiB（SPECIFICATION CI-enforced，[Firecracker, docs](../references.md)）理论内存密度高，但创建速率受 design.md「5 microVMs per host core per second」限（per-core 速率，36 核例 180/s）——内存不是唯一闸，创建速率与 CPU 核数共同定密度。三个来源要分开读（9.1 讲过）：paper < 5 MB（整体承诺）≠ SPECIFICATION <= 5 MiB（VMM 侧）≠ paper §5.2 ~3 MB（实测 VMM 进程）；homepage 150/s/host ≠ design.md 5/core/s。
 
 决策路线（可判定）：信任内网 + 单租户评测 → lite（< 100 ms 换吞吐）；不可信 + CPU-bound → gVisor（双内核 + CPU 无损）；不可信 + GPU → Kata QEMU（硬件虚拟化 + GPU passthrough）或 gVisor nvproxy（ioctl allowlist）；高密度多租户 + 快照复用 → Firecracker（<= 5 MiB + snapshot CoW + warm pool，9.2）。编排成熟度另注：agent-sandbox v1.0.12 API 仍 v1beta1（controller 1.0.x），经 RuntimeClass 委托上述运行时做隔离（orchestrator 非隔离实现，9.2 讲过）；选型须把编排层成熟度与运行时隔离强度分开看。
 

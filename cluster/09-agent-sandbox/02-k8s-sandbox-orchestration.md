@@ -26,11 +26,11 @@
 
 符号声明（本书符号约定 §4.3）： $\lambda$ = claim 到达率（claims/s，排队到达语义在 inference 1.3/9.1 讲过，本章只用 Little's law 恒等式，不重推 M/M/1/Kingman）； $t_{\mathrm{boot}}$ = 沙箱创建延迟（s，9.1 已定义；**条件注：本章取 K8S Pod 冷启动 42-50 s，区别于 9.1 §5 Firecracker microVM boot 125 ms——前者含调度+拉镜像+运行时+ready，后者只是 microVM 创建，同公式不同层**）； $K_{\mathrm{pool}}$ = 温池（warm pool）尺寸（个）； $h$ = 命中率（0-1）； $r_{\mathrm{refill}}$ = 补货速率（个/s）； $B_{\mathrm{batch}}$ = 补货批大小； $L_{\mathrm{watch}}$ = watch 滞后（s）； $n_{\mathrm{pools}}$ = 池数（区别于 rank 数 $n$ ）； $c_{\mathrm{idle}}$ = 每沙箱每秒闲置资源成本（USD/s）； $P_{\mathrm{cold}}$ = 每次冷启动罚（USD，教学货币化，方法见 5.2 的 $P$ ）； $o$ = CPU 超卖比； $C_{\mathrm{node}}$ = 节点核数（记法与 7.2 一致）； $v_{\mathrm{cpu}}$ / $m_{\mathrm{sandbox}}$ = 每沙箱 vCPU / 内存（MiB）； $m_{\mathrm{node}}$ / $D$ = 节点内存 / 密度（9.1 已定义）； $t_{\mathrm{state}}$ / $t_{\mathrm{map}}$ / $N_{\mathrm{crit}}$ / $t_{\mathrm{fault}}$ = 恢复分解四项（§4）； $t_{\mathrm{cold}}$ / $t_{\mathrm{restore}}$ = 冷启动 / 恢复时间（5.2 已定义）。
 
-符号区分：本书 $\rho$ 专指排队利用率、 $u_{\mathrm{GPU}}$ 专指 GPU 利用率（不写单个 $u$ ）、 $C_{\mathrm{cap}}$ 专指在线 request 容量（7.1，不写单个 $C$ ）、 $q_{\mathrm{quota}}$ 专指配额——都带下标，避免与别的量混淆；本章配额直接用文字 quota，字节数不占字母。
+符号区分（本书符号约定 §4.3）：全书 $\rho$ 表示排队利用率、 $u_{\mathrm{GPU}}$ 表示 GPU 利用率、 $C_{\mathrm{cap}}$ 表示在线 request 容量（7.1）、 $q_{\mathrm{quota}}$ 表示配额。同一字母在不同章指不同的量，下标把它们分开： $u$ 加下标标明是哪种资源的利用率， $C$ 加下标标明是容量而不是并发。本章配额直接用文字 quota，字节数直接写「字节」。
 
 与相邻章节的分工：9.1 的隔离边界命题、三个来源的数值、快照安全边界（多次 resume insecure / VMGenID 只 reseed 内核 PRNG）本章直接引用，不重推；5.2 的冷启动分解 $t_{\mathrm{cold}} = t_{\mathrm{sched}} + t_{\mathrm{image}} + t_{\mathrm{load}} + t_{\mathrm{warm}}$ 与 break-even 的 per-cycle 成本对比方法也只引用结论；inference 1.3 的排队计算只取 Little 恒等式。本章的重点是 warm pool 的 Little 定尺寸、两 regime break-even 与快照恢复分解。代码只到配置级（Sandbox CRD / WarmPool / NetworkPolicy 片段）。
 
-数值来源：全部为官方披露或显式标注的教学假设，所有数值计算经独立 Python 复核；书中「实测」指讲机制并引官方披露（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
+数值来源：全部为官方披露或显式标注的教学假设；书中「实测」指讲机制并引官方披露（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
 
 ## 2. agent-sandbox：orchestrator，不是隔离实现
 
@@ -55,7 +55,7 @@ RL 动机官方逐字："Reinforcement Learning (RL) & Evaluation: High-throughp
 
 Sandbox Router（optional）是 HTTP 反向代理，官方定位："useful for ... runtime environments (like Kata Containers and gVisor) where direct pod port-forwarding is unavailable"——换了内核边界后直接 port-forward 不可用，Router 补这条数据路径。
 
-防御性配置（只读校验规则，不展开攻击）：X-Sandbox-ID 校验 + 严格目标格式 `<id>.<namespace>.svc.<cluster-domain>`；X-Sandbox-Pod-IP 须 IP literal 且禁 local/restricted 类（含 169.254.169.254）；caveat：default authorizer 是 AllowAll（Python client 兼容），IP-class check 是当时唯一 SSRF 防线，生产建议自定义 authorizer。SDK：Go sigs.k8s.io/agent-sandbox/clients/go/sandbox；Python pip install k8s-agent-sandbox（SandboxClient().create_sandbox(warmpool=..., namespace=...)）。
+防御性配置（只读校验规则，不展开攻击）：X-Sandbox-ID 校验 + 严格目标格式 `<id>.<namespace>.svc.<cluster-domain>`；X-Sandbox-Pod-IP 须 IP literal 且禁 local/restricted 类（含 169.254.169.254）；caveat：default authorizer 是 AllowAll（Python client 兼容），v1.0.12 里 IP-class check 是唯一 SSRF 防线，生产建议自定义 authorizer。SDK：Go sigs.k8s.io/agent-sandbox/clients/go/sandbox；Python pip install k8s-agent-sandbox（SandboxClient().create_sandbox(warmpool=..., namespace=...)）。
 
 > **说明**：orchestrator 与 runtime 的分工是「策略与机制分离」的沙箱版——agent-sandbox 管「要几个、什么时候要、给谁」（策略），gVisor/Kata 管「怎么隔开」（机制，9.1）。所以换隔离强度不改编排代码，只改 SandboxTemplate 的 runtimeClassName；反过来，编排层的池化/认领也不因运行时不同而变。
 
@@ -124,7 +124,7 @@ $$
 
 **符号**： $r_{\mathrm{eff}}$ = 每池有效补货速率（个/s）； $r_{\mathrm{refill}}$ = 设定补货速率； $B_{\mathrm{batch}}$ = 批大小； $L_{\mathrm{watch}}$ = watch 滞后（s）。
 
-代入官方例（ $r_{\mathrm{refill}}$ = 100、 $L_{\mathrm{watch}}$ = 15 s）： $r_{\mathrm{eff}}$ = 100/15 ≈ **6.67/s/pool**，4 池合计 26.67/s < 设定 $\lambda$ = 45/s → **池被 drain**。要维持 45/s、4 池、 $L_{\mathrm{watch}}$ = 15 s，须 $r_{\mathrm{refill}} \ge 45 \times 15 / 4$ = **168.75**/pool（对照 unpaced 300/15 = 20/s）。
+代入官方例（ $r_{\mathrm{refill}}$ = 100、 $L_{\mathrm{watch}}$ = 15 s）： $r_{\mathrm{eff}}$ = 100/15 ≈ **6.67/s/pool**，4 池合计 26.67/s < 设定 $\lambda$ = 45/s → **池被 drain**。要维持 45/s、4 池、 $L_{\mathrm{watch}}$ = 15 s，须 $r_{\mathrm{refill}} \ge 45 \times 15 / 4$ = **168.75**/pool（对照不限速的情形：300/15 = 20/s，仍低于 45/s）。
 
 分片经验律（官方）：sustained >~30 claims/s 或 pool >~500-1000 replicas → 多 pool 分片（**4×450 优于 1×1800**）+ --sandbox-warm-pool-concurrent-workers 匹配池数 + --sandbox-warm-pool-max-refill-rate（50-100/pool）。
 

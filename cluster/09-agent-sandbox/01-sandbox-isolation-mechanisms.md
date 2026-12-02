@@ -27,11 +27,11 @@ Kata 的 VM-per-pod 边界在 §4，Firecracker 三个来源的数字在 §5，K
 
 符号声明（本书符号约定 §4.3）： $t_{\mathrm{boot}}$ = 沙箱启动时间（各平台的测量条件见 §5，ms）； $m_{\mathrm{overhead}}$ = 每沙箱隔离层常驻内存开销（MiB）； $m_{\mathrm{w}}$ = 沙箱 workload working set（MiB）； $m_{\mathrm{node}}$ = 节点内存容量（MiB）； $D$ = 单节点沙箱密度（个/节点）； $f_{\mathrm{s}}$ = workload syscall 频率（次/s）； $\Delta t$ = 单次 syscall 拦截延迟增量（ns）； $\eta_{\mathrm{ov}}$ = 运行时开销占比（0-1）； $S_{\mathrm{app}}$ / $S_{\mathrm{allow}}$ / $S_{\mathrm{jail}}$ = workload 需要的 / seccomp 放行的 / jailer 白名单的 host syscall 集合（§2）。
 
-符号区分：本书 $n$ 专指 rank 数、 $\rho$ 专指排队利用率、 $u_{\mathrm{GPU}}$ 专指 GPU 利用率（不写单个 $u$ ）、 $C_{\mathrm{cap}}$ 专指在线 request 容量（7.1）；fleet 规模写 $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ ，配额直接用文字 quota，字节数不占字母。
+符号区分（本书符号约定 §4.3）：全书 $n$ 表示 rank 数、 $\rho$ 表示排队利用率、 $u_{\mathrm{GPU}}$ 表示 GPU 利用率、 $C_{\mathrm{cap}}$ 表示在线 request 容量（7.1）。同一字母在不同章指不同的量，下标把它们分开： $u$ 加下标标明是哪种资源的利用率，fleet 规模也因此写 $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ ；配额直接用文字 quota，字节数直接写「字节」。
 
 与相邻章节的分工：cgroup v2 的接口细节（cpu.max/memory.high/no internal process constraint）在 7.2 §2 讲过，本章只取「限量不限量内核面」这一结论来对比边界，不重列接口表；GPU 共享策略（MIG/time-slicing/MPS）在 1.2 讲过，MIG/vGPU 硬件切分机制见 gpu 11.1，本章只讲 GPU 沙箱的运行时边界（nvproxy/passthrough）；device plugin/CDI 编排见 1.1/1.4。代码只到机制片段级（RuntimeClass / seccomp profile / PSA label 配置）。
 
-数值来源：全部为官方披露或显式标注的教学假设，所有数值计算经独立 Python 复核；书中「实测」指讲机制并引官方披露，不是新跑 benchmark（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
+数值来源：全部为官方披露或显式标注的教学假设；书中「实测」指讲机制并引官方披露，不是新跑 benchmark（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
 
 ## 2. 容器隔离原语：减的是面，不是内核
 

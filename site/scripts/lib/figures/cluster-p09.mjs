@@ -134,11 +134,13 @@ function gvisorOverhead() {
     body.push(edge(a, b, { nodes, portFrom: a.right, portTo: b.left, pulse: true, dur: 1.0, delay: dl, uid: UID, eid: `s${i}` }));
     body.push(arrowHead(b.left[0], b.left[1], 1, 0));
   });
-  // CPU 指令旁路：不经 Sentry，零开销（虚线静态 + 标注）
-  const bypass = 'M101 96 V124 H640 V96';
+  // CPU 指令旁路：不经 Sentry、也不进 host 内核——虚线终点挂独立「CPU 硬件」小卡（零开销）
+  body.push(gradCard(UID, 'plat', 560, 112, 124, 26, '#aebcd2', 6));
+  body.push(cap(622, 129, 'CPU 硬件（本机直接执行）', { size: 8.5, anchor: 'middle' }));
+  const bypass = 'M101 96 V125 H560';
   body.push(`<path class="dia-edge dash" d="${bypass}"/>`);
-  body.push(arrowHead(640, 96, 0, -1));
-  body.push(cap(370, 138, 'CPU 指令直接在硬件执行：不模拟、零额外开销（官方逐字 "no runtime cost imposed for CPU operations"）', { size: 9, anchor: 'middle' }));
+  body.push(arrowHead(560, 125, 1, 0));
+  body.push(cap(370, 148, 'CPU 指令直接在硬件执行：不模拟、零额外开销（官方逐字 "no runtime cost imposed for CPU operations"）', { size: 9, anchor: 'middle' }));
 
   // 左上：运行时项 + 频率网格（设计化小表）
   body.push(gradCard(UID, 'panel', 36, 154, 316, 158, '#cbb98d'));
@@ -186,7 +188,7 @@ function gvisorOverhead() {
 
   body.push(sealCallout(36, 456, 648, ['坑：拿 ptrace 时代的 38219 ns 当现状 —— 高估一个量级；现状引 systrap blog 或自测，两表分引各带平台条件']));
   body.push(cap(36, 498, 'Δt 取表内增量：ptrace 15161 / systrap 2137 / opt 778 ns；getpid 是最便宜的 syscall，真实文件/网络经 Gofer/VFS 更贵 —— 此计算是下界量级', { size: 9, color: 'var(--ink-faint)' }));
-  return scene(720, 512, body, { label: 'gVisor 开销三项分解命题 2：启动加常驻加 f_s 乘 Δt 运行时，CPU 指令直接硬件执行零额外开销无第四项；systrap 默认经 seccomp TRAP SIGSYS 共享内存通知 Sentry；式 2 η_ov 等于 f_s 乘 Δt 乘 10 负 9，50000 乘 778ns 等于 3.89%，频率网格 10k 50k 100k 对应 ptrace 15.16 75.81 151.61 不可持续，systrap-opt 0.78 3.89 7.78；双表分开读 perf CSV n1-standard-4 ptrace 时代 1939 38219 763 vs blog n2-standard-4 native 239 ptrace 15400 systrap 2376 opt 1017，不能跨表算比值；常驻 Sentry 18.7 MiB 启动非主项 Docker 主导；workload 编译 1.53 Redis 1.43 TF 1.16 ffmpeg 1.06 agent 工具沙箱主承担' }).svg();
+  return scene(720, 512, body, { label: 'gVisor 开销三项分解命题 2：启动加常驻加 f_s 乘 Δt 运行时，CPU 指令直接硬件执行零额外开销无第四项，旁路虚线从 workload 挂到独立 CPU 硬件小卡、不经 Sentry 也不进 host 内核；systrap 默认经 seccomp TRAP SIGSYS 共享内存通知 Sentry；式 2 η_ov 等于 f_s 乘 Δt 乘 10 负 9，50000 乘 778ns 等于 3.89%，频率网格 10k 50k 100k 对应 ptrace 15.16 75.81 151.61 不可持续，systrap-opt 0.78 3.89 7.78；双表分开读 perf CSV n1-standard-4 ptrace 时代 1939 38219 763 vs blog n2-standard-4 native 239 ptrace 15400 systrap 2376 opt 1017，不能跨表算比值；常驻 Sentry 18.7 MiB 启动非主项 Docker 主导；workload 编译 1.53 Redis 1.43 TF 1.16 ffmpeg 1.06 agent 工具沙箱主承担' }).svg();
 }
 
 /* ============================================================
@@ -598,7 +600,7 @@ function refillWatchLag() {
   body.push(cap(384, 408, '官方逐字："Do not enable this flag unless you can guarantee', { size: 7.5 }));
   body.push(cap(384, 418, 'zero claim creation failures under load."', { size: 7.5 }));
 
-  body.push(cap(36, 444, '对照 unpaced：300/15 = 20/s/pool —— 即使不限速，watch 滞后也把有效补货压到设定值的几分之一', { size: 9 }));
+  body.push(cap(36, 444, '对照不限速（unpaced）：300/15 = 20/s/pool —— 即使放开补货限速，watch 滞后也把有效补货压到设定值的几分之一', { size: 9 }));
   return scene(720, 460, body, { label: '补货 watch-lag 式 2：r_eff 等于 min r_refill B_batch 除 L_watch，设定 100 每秒经 watch 滞后 15s 得有效 6.67 每秒每池，4 池合计 26.67 小于需求 45 池被 drain；维持 45 每秒须 r_refill 大于等于 45 乘 15 除 4 等于 168.75 每池，分片 4 乘 450 优于 1 乘 1800，workers 匹配池数；两个失效条件 claim 设 env volumeClaimTemplates 必冷启动须预置进 Template，write-behind 250ms conflicts 减 44% burst p50 减 13% 但 sustained p50 加 58%；etcd 每对象 10KB 3700 池 37MB batch 300 并行 spike 大池分批建；replenish-delay 单独中性组合 transient timeout 致 drain p90 205s 官方逐字警告' }).svg();
 }
 
@@ -1094,10 +1096,10 @@ function rewardBottleneck() {
   body.push(cap(52, 240, 'T_reward > T_rollout ⟺ f_code·B·t_exec/n_sbx > B·T_out/Θ —— 约去 B 只剩 Little 需求：n_sbx < f_code·Θ·t_exec/T_out = λ_code·t_exec = 6.1', { size: 8.5 }));
   body.push(cap(52, 256, 'n_sbx ≤ 6 reward 拖停 rollout；n_sbx ≥ 7（向上取整）沙箱退出关键路径，reward 藏在 rollout 里（4.4 §4.1 流式形态）', { size: 8.5 }));
 
-  body.push(cap(36, 284, '难题条件 t_exec=2s：C=24.4、上界降到 128 req/s —— 执行时间涨既推高需求并发又压低吞吐上界，双向收紧', { size: 9 }));
-  body.push(cap(36, 302, 'Little 需求 C = λ_code·t_exec = 6.1（4.4 局部字母 C 本章译为 n_sbx 需求下界，条件注 §5.1）；闸 max_concurrent=256 是吞吐上界闸，不是需求', { size: 9 }));
+  body.push(cap(36, 284, '难题条件 t_exec=2s：需求下界升到 n_sbx=24.4、上界降到 128 req/s —— 执行时间涨既推高需求并发又压低吞吐上界，双向收紧', { size: 9 }));
+  body.push(cap(36, 302, 'Little 需求 n_sbx = λ_code·t_exec = 6.1（与 4.4 的 C 是同一个量）；闸 max_concurrent=256 是吞吐上界闸，不是需求', { size: 9 }));
   body.push(cap(36, 320, '异步 RL（4.4 §4.1）：reward 不在 iteration 关键路径，判据改为供给速率 r_sbx ≥ λ_code 的稳态条件（速率匹配，非时长比较）', { size: 9 }));
-  return scene(720, 340, body, { label: '沙箱 reward 吞吐命题 1 瓶颈判据：算例 Θ 2e5 tokens/s 平均 response 4096 r_roll 48.83 traj/s f_code 0.25 λ_code 12.21 req/s t_exec 0.5s B_code 128；r_sbx 等于 n_sbx 除 t_exec 闸满上界 512 req/s，T_reward 等于 B_code 乘 t_exec 除 n_sbx，T_rollout 10.49s；n_sbx 6 T_reward 10.67 瓶颈 7 9.14 非瓶颈 64 1.00 256 0.25，条宽按 20px/s 比例虚线为 T_rollout 阈值；证明约去 B 只剩 Little 需求 n_sbx 小于 λ_code 乘 t_exec 等于 6.1，小于等于 6 拖停 rollout 大于等于 7 退出关键路径 reward 藏 rollout 流式；难题 t_exec 2s C 24.4 上界 128 双向收紧；异步判据改速率匹配 r_sbx 大于等于 λ_code' }).svg();
+  return scene(720, 340, body, { label: '沙箱 reward 吞吐命题 1 瓶颈判据：算例 Θ 2e5 tokens/s 平均 response 4096 r_roll 48.83 traj/s f_code 0.25 λ_code 12.21 req/s t_exec 0.5s B_code 128；r_sbx 等于 n_sbx 除 t_exec 闸满上界 512 req/s，T_reward 等于 B_code 乘 t_exec 除 n_sbx，T_rollout 10.49s；n_sbx 6 T_reward 10.67 瓶颈 7 9.14 非瓶颈 64 1.00 256 0.25，条宽按 20px/s 比例虚线为 T_rollout 阈值；证明约去 B 只剩 Little 需求 n_sbx 小于 λ_code 乘 t_exec 等于 6.1，小于等于 6 拖停 rollout 大于等于 7 退出关键路径 reward 藏 rollout 流式；难题 t_exec 2s 需求下界 n_sbx 24.4 上界 128 双向收紧；异步判据改速率匹配 r_sbx 大于等于 λ_code' }).svg();
 }
 /* ============================================================
  * 9.3 §5.2（afterHeading）— 启动开销 iteration 摊薄（冷 113.2s vs warm 21.4s，5.3×）
@@ -1108,7 +1110,7 @@ function bootAmortization() {
   body.push(gradDefs(UID, [['panel', '#fbf7ef', '#f4ecdd'], ['seal', '#c4503f', '#a83228'], ['ink', '#3a4048', '#181b20'], ['warm', '#cbb98d', '#b3a077']], true));
 
   body.push(cap(36, 28, '启动摊薄：T_boot = B_code·t_boot/n_create —— 冷启动 92s 主导 iteration（113.2s，5.3×），warm 移到后台', { size: 11.5, color: 'var(--ink-soft)' }));
-  body.push(cap(36, 52, 'B_code=128；n_create=64（microVM）/256（lite）教学标注；T_iter = T_rollout + T_reward + T_train（T_train=T_rollout=10.49s 平衡条件，执行侧 0.25s）', { mono: true, size: 7.5 }));
+  body.push(cap(36, 52, 'B_code=128；n_create=64（microVM）/256（lite，教学）；T_iter = T_rollout + T_reward + T_train；教学假设训练与 rollout 等长（各 10.49s），执行侧 0.25s', { mono: true, size: 7.5 }));
 
   // 堆叠条（4.95 px/s）：rollout 52 | 启动 stage | 执行 2 | train 52
   const seg = (x, y, w, g, di, rx = 3) => `<rect class="sig-bar" style="--i:${di}" x="${x}" y="${y}" width="${w}" height="18" rx="${rx}" fill="url(#c9p-${g})"/>`;
@@ -1124,7 +1126,8 @@ function bootAmortization() {
   body.push(cap(36, 159, 'lite', { mono: true, size: 8 }));
   body.push(seg(110, 146, 52, 'ink', 0.45)); body.push(seg(162, 146, 2, 'seal', 0.5, 1));
   body.push(seg(164, 146, 2, 'warm', 0.5, 1)); body.push(seg(166, 146, 52, 'ink', 0.55));
-  body.push(cap(110, 180, '深 = rollout/train（各 10.49s）· 朱砂 = 启动 stage · 赭 = 执行 0.25s（条宽 ∝ 时间，4.95 px/s；启动 stage 冷 92s 占条 81%）', { size: 8, color: 'var(--ink-faint)' }));
+  body.push(cap(110, 176, '深 = rollout/train（各 10.49s）· 朱砂 = 启动 stage · 赭 = 执行 0.25s（条宽 ∝ 时间，4.95 px/s）', { size: 8, color: 'var(--ink-faint)' }));
+  body.push(cap(110, 189, '不足 1 px 的段画 2 px 仅为可见（warm 启动 0.184s 与执行 0.25s 两段）；冷启动 stage 92s 占条 81%', { size: 8, color: 'var(--ink-faint)' }));
 
   body.push(gradCard(UID, 'panel', 36, 194, 316, 112, '#cbb98d'));
   body.push(`<text class="dia-title" x="52" y="216" font-size="10.5">跨环境条件注（教学对比）</text>`);
@@ -1145,7 +1148,7 @@ function bootAmortization() {
   body.push(sealCallout(36, 320, 648, ['冷启动 microVM iteration 113.2s 是 warm 21.4s 的 5.3 倍 —— 摊薄把启动移到后台 refill，这是 RL 沙箱必须预启动的定量理由']));
   body.push(cap(36, 364, 'verl reward 阶段降 10–30%（官方）是同一机制的另一兑现：流式并行 + 独立 CPU 池把沙箱执行移出 GPU 关键路径（§2.1）', { size: 9 }));
   body.push(cap(36, 382, '摊薄判据（启动节省 × 请求率 vs 预启动持有成本）与 warm pool 容量/命中率/break-even 见 9.2；本章把 warm/cold 时间差接回 RL iteration 时长', { size: 9 }));
-  return scene(720, 400, body, { label: '启动开销 iteration 摊薄式 3 T_boot 等于 B_code 乘 t_boot 除 n_create，B_code 128 n_create 64 microVM 256 lite 教学；T_iter 等于 rollout 加 reward 加 train 平衡条件各 10.49s 执行 0.25s；microVM 冷启动 t_boot 46s T_boot 92s T_iter 113.2s reward 占 81.5%，warm 认领 t_claim 92ms T_claim 0.184s T_iter 21.4s 占 2.0%，lite T_boot 0.05s T_iter 21.3s 占 1.4%，冷是 warm 5.3 倍，堆叠条宽按 4.95px/s 比例；跨环境条件注 warm 92ms kops k8s 1.35.6 PR-level 45/s Poisson 4 pools，cold 46s GKE 1.36.2 live 20 节点 p50 中点，两条件组合教学对比非同一环境实测；三启动条件不可直比 lite 小于 100ms 原语组合 FC 125ms microVM boot cold 42 到 50s 含调度拉镜像，lite 比 FC 快所以更好是错选型；warm pool 摊薄移启动到后台 refill RL 沙箱必须预启动定量理由' }).svg();
+  return scene(720, 400, body, { label: '启动开销 iteration 摊薄式 3 T_boot 等于 B_code 乘 t_boot 除 n_create，B_code 128 n_create 64 microVM 256 lite 教学；T_iter 等于 rollout 加 reward 加 train 教学假设训练与 rollout 等长各 10.49s 执行 0.25s；microVM 冷启动 t_boot 46s T_boot 92s T_iter 113.2s reward 占 81.5%，warm 认领 t_claim 92ms T_claim 0.184s T_iter 21.4s 占 2.0%，lite T_boot 0.05s T_iter 21.3s 占 1.4%，冷是 warm 5.3 倍，堆叠条宽按 4.95px/s 比例不足 1px 的段画 2px 仅为可见；跨环境条件注 warm 92ms kops k8s 1.35.6 PR-level 45/s Poisson 4 pools，cold 46s GKE 1.36.2 live 20 节点 p50 中点，两条件组合教学对比非同一环境实测；三启动条件不可直比 lite 小于 100ms 原语组合 FC 125ms microVM boot cold 42 到 50s 含调度拉镜像，lite 比 FC 快所以更好是错选型；warm pool 摊薄移启动到后台 refill RL 沙箱必须预启动定量理由' }).svg();
 }
 
 /* ============================================================
