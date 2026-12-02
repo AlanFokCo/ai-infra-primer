@@ -22,9 +22,28 @@ function flow(path, dur, begin) {
   return `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='${dur}s' begin='${begin}s' repeatCount='indefinite' path='${path}'/></circle>`;
 }
 
+// Part08 升级专用：渐变 defs + 软阴影 + 缓动流光（不动 Part09/10 共用的 flow/FILL）
+const P8_GRADS = {
+  data: ['#f7edde', '#f0e1c8', '#cbb98d'],
+  proj: ['#ecf0f6', '#dfe6ef', '#aebcd2'],
+  attn: ['#f8ebe6', '#f1d8cf', '#cf9d92'],
+  cache: ['#f5efe2', '#ece0c8', '#cbb98d'],
+  op: ['#f0f0f4', '#e4e4ec', '#b6b6c4'],
+  plain: ['#fbf7ef', '#f4ecdd', '#c6c0af'],
+};
+function p8Defs(uid) {
+  const g = Object.entries(P8_GRADS).map(([k, [a, b]]) => `<linearGradient id='${uid}-${k}' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='${a}'/><stop offset='1' stop-color='${b}'/></linearGradient>`).join('');
+  return `<defs>${g}<filter id='${uid}-sh' x='-20%' y='-20%' width='140%' height='140%'><feDropShadow dx='0' dy='1.5' stdDeviation='2.2' flood-color='#181b20' flood-opacity='0.10'/></filter></defs>`;
+}
+const p8Card = (uid, role, x, y, w, h, rx = 3) =>
+  `<g filter='url(#${uid}-sh)'><rect x='${x}' y='${y}' width='${w}' height='${h}' rx='${rx}' fill='url(#${uid}-${role})' stroke='${P8_GRADS[role][2]}' stroke-width='1.1'/></g>`;
+const flowE = (path, dur, begin) =>
+  `<circle class='sig-flow' r='2.6' fill='var(--seal)'><animateMotion dur='${dur}s' begin='${begin}s' repeatCount='indefinite' calcMode='spline' keyPoints='0;1' keyTimes='0;1' keySplines='0.42 0 0.58 1' path='${path}'/></circle>`;
+
 /* ============ 8.1 §3.4 — VLM 三个接入点并排对照 ============ */
 function vlmAccessPoints() {
-  const p = [open(330, 'VLM 三个接入点：input-level 拼接 / cross-attention 注入 / 混合')];
+  const UID = 'm8a';
+  const p = [open(330, 'VLM 三个接入点：input-level 拼接 / cross-attention 注入 / 混合'), p8Defs(UID)];
   const panels = [
     { x0: 12, tag: '(a) input-level', sub: 'LLaVA 范式', conn: 'linear / MLP', mode: 'all', strip: ['s', 's', 's', 'v', 'v', 'v', 's', 's'], note1: 'v₁..v_M 拼进输入序列，M = N 全额', note2: '融合全部 L 层 · LLM 须参训' },
     { x0: 248, tag: '(b) cross-attn-level', sub: 'Flamingo gated xattn', conn: 'resampler 64', mode: 'xattn', strip: ['s', 's', 's', 's', 's', 's', 's', 's'], note1: '视觉不占输入序列，M = 0', note2: '交互仅插入层 · LLM 冻结' },
@@ -36,9 +55,9 @@ function vlmAccessPoints() {
     p.push(`<text ${MONO} x='${x0 + 12}' y='32' fill='var(--ink)'>${q.tag}</text>`);
     p.push(`<text ${CJK_S} x='${x0 + 12}' y='48' fill='var(--ink-faint)'>${q.sub}</text>`);
     // 视觉侧：z_img → connector
-    p.push(`<rect x='${x0 + 12}' y='64' width='80' height='26' rx='3' ${FILL.data} stroke-width='1.1'/>`);
+    p.push(p8Card(UID, 'data', x0 + 12, 64, 80, 26));
     p.push(`<text ${MONO_S} x='${x0 + 52}' y='81' fill='var(--ink)' text-anchor='middle'>z_img</text>`);
-    p.push(`<rect x='${x0 + 12}' y='108' width='80' height='26' rx='3' ${FILL.proj} stroke-width='1.1'/>`);
+    p.push(p8Card(UID, 'proj', x0 + 12, 108, 80, 26));
     p.push(`<text ${MONO_S} x='${x0 + 52}' y='121' fill='var(--ink)' text-anchor='middle'>${q.conn.split(' ')[0]}</text>`);
     p.push(`<text ${MONO_S} x='${x0 + 52}' y='132' fill='var(--ink-faint)' text-anchor='middle'>${q.conn.split(' ').slice(1).join(' ') || 'φ'}</text>`);
     p.push(`<line x1='${x0 + 52}' y1='90' x2='${x0 + 52}' y2='108' stroke='#a9a498' stroke-width='1.2'/>`);
@@ -48,10 +67,10 @@ function vlmAccessPoints() {
     kinds.forEach((k, i) => {
       const y = 64 + i * 29;
       if (k === 'xa') {
-        p.push(`<rect x='${lx}' y='${y}' width='${bw}' height='24' rx='3' ${FILL.attn} stroke-width='1.1'/>`);
+        p.push(p8Card(UID, 'attn', lx, y, bw, 24));
         p.push(`<text ${MONO_S} x='${lx + bw / 2}' y='${y + 16}' fill='var(--ink)' text-anchor='middle'>xattn·tanh α</text>`);
       } else {
-        p.push(`<rect x='${lx}' y='${y}' width='${bw}' height='24' rx='3' ${q.mode === 'xattn' ? FILL.plain || "fill='var(--paper)' stroke='#c9c4b8'" : FILL.attn} stroke-width='1.1'/>`);
+        p.push(p8Card(UID, q.mode === 'xattn' ? 'plain' : 'attn', lx, y, bw, 24));
         p.push(`<text ${MONO_S} x='${lx + bw / 2}' y='${y + 16}' fill='${q.mode === 'xattn' ? 'var(--ink-faint)' : 'var(--ink)'}' text-anchor='middle'>${q.mode === 'xattn' ? 'LLM 冻结' : 'LLM'}</text>`);
       }
     });
@@ -65,14 +84,14 @@ function vlmAccessPoints() {
     if (q.mode === 'xattn') {
       [93, 151, 209].forEach((y, k) => {
         p.push(`<path d='M ${x0 + 92} 121 C ${x0 + 104} 121, ${x0 + 106} ${y + 12}, ${lx} ${y + 12}' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-        p.push(flow(`M ${x0 + 92} 121 C ${x0 + 104} 121, ${x0 + 106} ${y + 12}, ${lx} ${y + 12}`, 2.4, k * 0.5));
+        p.push(flowE(`M ${x0 + 92} 121 C ${x0 + 104} 121, ${x0 + 106} ${y + 12}, ${lx} ${y + 12}`, 2.4, k * 0.5));
       });
       p.push(`<text ${MONO_S} x='${x0 + 12}' y='154' fill='var(--ink-faint)'>K/V 注入</text>`);
       p.push(`<text ${MONO_S} x='${x0 + 12}' y='168' fill='var(--ink-faint)'>α=0 ⇒ 恒等</text>`);
     } else {
       const path = `M ${x0 + 92} 121 C ${x0 + 108} 121, ${x0 + 104} 200, ${lx + 30} 244`;
       p.push(`<path d='${path}' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-      p.push(flow(path, 2.4, 0.3));
+      p.push(flowE(path, 2.4, 0.3));
     }
     p.push(`<text ${CJK_S} x='${x0 + 12}' y='284' fill='var(--ink-soft)'>${q.note1}</text>`);
     p.push(`<text ${CJK_S} x='${x0 + 12}' y='301' fill='var(--ink-faint)'>${q.note2}</text>`);
@@ -83,19 +102,20 @@ function vlmAccessPoints() {
 
 /* ============ 8.5 §1 — 统一理解+生成的三条路线分流 ============ */
 function unifiedThreeRoutes() {
-  const p = [open(320, '统一理解+生成：图像进主干的三种形态（离散 token / 连续 latent / diffusion head）')];
+  const UID = 'm8b';
+  const p = [open(320, '统一理解+生成：图像进主干的三种形态（离散 token / 连续 latent / diffusion head）'), p8Defs(UID)];
   p.push(`<text ${CJK_S} x='24' y='26' fill='var(--ink-soft)'>同一个 θ 同时承担 p(y|x,c) 与 p(x|c)——路线按「图像以什么形态进主干」分岔，瓶颈随之搬家</text>`);
   // 左：图像源
-  p.push(`<rect x='24' y='146' width='56' height='48' rx='3' ${FILL.data} stroke-width='1.1'/>`);
+  p.push(p8Card(UID, 'data', 24, 146, 56, 48));
   p.push(`<circle cx='40' cy='162' r='6' fill='none' stroke='var(--ink-soft)'/>`);
   p.push(`<line x1='28' y1='186' x2='76' y2='186' stroke='var(--ink-soft)' stroke-width='1'/>`);
   p.push(`<text ${MONO_S} x='52' y='212' fill='var(--ink-faint)' text-anchor='middle'>x_img</text>`);
   // 主干
-  p.push(`<rect x='330' y='56' width='84' height='224' rx='4' ${FILL.attn} stroke-width='1.2'/>`);
+  p.push(p8Card(UID, 'attn', 330, 56, 84, 224, 4));
   p.push(`<text ${CJK} x='372' y='158' fill='var(--ink)' text-anchor='middle'>共享主干</text>`);
   p.push(`<text ${CJK} x='372' y='180' fill='var(--ink)' text-anchor='middle'>θ</text>`);
   // 路线 1：离散 token
-  p.push(`<rect x='120' y='80' width='88' height='28' rx='3' ${FILL.op} stroke-width='1.1'/>`);
+  p.push(p8Card(UID, 'op', 120, 80, 88, 28));
   p.push(`<text ${MONO_S} x='164' y='98' fill='var(--ink)' text-anchor='middle'>VQ tokenizer</text>`);
   for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) {
     p.push(`<rect class='sig-cell' style='--i:${(c * 0.08 + r * 0.05).toFixed(2)}' x='${226 + c * 12}' y='${80 + r * 10}' width='10' height='8' rx='1' fill='var(--cache, #f3ecdc)' stroke='#cbb98d' stroke-width='1'/>`);
@@ -104,32 +124,38 @@ function unifiedThreeRoutes() {
   p.push(`<path d='M 80 170 C 96 170, 100 94, 120 94' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
   p.push(`<path d='M 208 94 L 226 94' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
   p.push(`<path d='M 278 94 L 330 94' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-  p.push(flow('M 80 170 C 100 170, 100 94, 120 94 L 330 94', 3.2, 0));
+  // 流光只走卡间连线，不穿过卡片文字
+  p.push(flowE('M 80 170 C 96 170, 100 94, 120 94', 1.6, 0));
+  p.push(flowE('M 208 94 L 226 94', 0.8, 0.5));
+  p.push(flowE('M 278 94 L 330 94', 1.4, 0.9));
   p.push(`<text ${CJK_S} x='436' y='88' fill='var(--ink-soft)'>路线 1 · 离散 token：Emu3 / Chameleon</text>`);
   p.push(`<text ${CJK_S} x='436' y='106' fill='var(--ink-faint)'>单 softmax 逐 token CE；瓶颈 N·log₂K 硬上界</text>`);
   // 路线 2：连续 latent
-  p.push(`<rect x='120' y='156' width='88' height='28' rx='3' ${FILL.op} stroke-width='1.1'/>`);
+  p.push(p8Card(UID, 'op', 120, 156, 88, 28));
   p.push(`<text ${MONO_S} x='164' y='174' fill='var(--ink)' text-anchor='middle'>VAE enc</text>`);
-  p.push(`<rect x='226' y='154' width='92' height='32' rx='3' ${FILL.cache} stroke-width='1.1'/>`);
+  p.push(p8Card(UID, 'cache', 226, 154, 92, 32));
   p.push(`<text ${MONO_S} x='272' y='168' fill='var(--ink)' text-anchor='middle'>加噪 patch x_t</text>`);
   p.push(`<text ${MONO_S} x='272' y='181' fill='var(--ink-faint)' text-anchor='middle'>BOI … EOI</text>`);
   p.push(`<path d='M 80 170 L 120 170' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
   p.push(`<path d='M 208 170 L 226 170 M 318 170 L 330 170' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-  p.push(flow('M 80 170 L 330 170', 2.8, 0.5));
+  p.push(flowE('M 80 170 L 120 170', 1.2, 0.5));
+  p.push(flowE('M 208 170 L 226 170', 0.7, 1.0));
+  p.push(flowE('M 318 170 L 330 170', 0.7, 1.4));
   p.push(`<text ${CJK_S} x='436' y='164' fill='var(--ink-soft)'>路线 2 · 连续 latent：Transfusion</text>`);
   p.push(`<text ${CJK_S} x='436' y='182' fill='var(--ink-faint)'>主干内 T 步去噪；软瓶颈 = VAE 重建</text>`);
   // 路线 3：diffusion head（图像不进主干）
   p.push(`<path d='M 414 248 L 496 248' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
-  p.push(flow('M 414 248 L 496 248', 2, 1));
+  p.push(flowE('M 414 248 L 496 248', 2, 1));
   p.push(`<text ${MONO_S} x='420' y='262' fill='var(--ink-faint)'>hidden → c</text>`);
-  p.push(`<rect x='496' y='232' width='104' height='32' rx='3' ${FILL.proj} stroke-width='1.1'/>`);
+  p.push(p8Card(UID, 'proj', 496, 232, 104, 32));
   p.push(`<text ${MONO_S} x='548' y='246' fill='var(--ink)' text-anchor='middle'>小扩散头</text>`);
   p.push(`<text ${MONO_S} x='548' y='259' fill='var(--ink-faint)' text-anchor='middle'>T 步在 head 内</text>`);
   p.push(`<path d='M 600 248 L 640 248' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
   p.push(`<text ${MONO_S} x='646' y='252' fill='var(--ink)'>latent</text>`);
   p.push(`<text ${CJK_S} x='436' y='216' fill='var(--ink-soft)'>路线 3 · diffusion head：SEED-X 式</text>`);
-  p.push(`<text ${CJK_S} x='436' y='232' fill='var(--ink-faint)' x2='0'>图像不进主干；主干可冻结</text>`);
-  p.push(`<text ${CJK_S} x='436' y='292' fill='var(--ink-faint)'>瓶颈位置：码本 / VAE / head 容量——三条路线各付各的</text>`);
+  p.push(`<text ${CJK_S} x='436' y='232' fill='var(--ink-faint)'>图像不进主干；主干可冻结</text>`);
+  p.push(`<rect x='24' y='280' width='672' height='26' rx='6' fill='var(--seal-wash)' stroke='var(--seal)' stroke-opacity='0.35'/>`);
+  p.push(`<text ${CJK_S} x='36' y='297' fill='var(--seal-deep)'>瓶颈位置：码本 / VAE / head 容量——三条路线各付各的成本</text>`);
   p.push('</svg>');
   return p.join('');
 }
