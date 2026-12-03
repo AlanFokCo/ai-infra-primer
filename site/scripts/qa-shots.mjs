@@ -182,6 +182,25 @@ for (const [vpName, viewport] of VIEWPORTS) {
         failures += 1;
       }
     }
+    // 回归断言：正文必须在主轨（宽 ≥560 桌面 / ≈视口-2gutter 移动），且与章头左缘对齐。
+    // （grid 自动放置曾把正文塞进 240px 侧轨：无交叠/无溢出但不可读，旧检查看不见。）
+    if (name.includes('ch-')) {
+      const place = await page.evaluate(() => {
+        const art = document.querySelector('article.prose');
+        const head = document.querySelector('.chapter-head .head-inner');
+        if (!art || !head) return null;
+        const a = art.getBoundingClientRect();
+        const h = head.getBoundingClientRect();
+        return { w: Math.round(a.width), dx: Math.round(Math.abs(a.x - h.x)), vw: innerWidth };
+      });
+      if (place) {
+        const expectW = place.vw > 960 ? 560 : place.vw - 2 * Math.min(48, Math.max(20, place.vw * 0.04));
+        if (place.w < expectW - 4 || place.dx > 2) {
+          console.error(`[qa] ${vpName}/${name} 正文 placement 异常 w=${place.w} dx=${place.dx} (期望 w≥${Math.round(expectW)} dx≤2)`);
+          failures += 1;
+        }
+      }
+    }
     console.log(`[qa] ${vpName}/${name} ok`);
   }
   if (consoleErrors.length > 0) {

@@ -111,11 +111,21 @@
   font-weight: 500;
 }
 
+/* ---------- 显式网格放置 ----------
+   自动放置会在章头不跨全栏时把正文/侧栏塞错轨（实测正文被压进 240px 左轨）。
+   所有 item 显式指定 column+row，断点只改 column 映射。 */
+.rail-left { grid-column: 1; grid-row: 2; }
+.prose { grid-column: 2; grid-row: 2; }
+.rail-right { grid-column: 3; grid-row: 2; }
+.closure-line { grid-row: 3; }
+.chapter-pager { grid-row: 4; }
+
 /* ---------- 章头 ---------- */
 /* 章头/审结/pager 与正文同轨（中轨），共用一条左缘；
    跨全 shell 居中会因两 rail 不等宽产生 16px 错位 */
 .chapter-head {
   grid-column: 2;
+  grid-row: 1;
   padding-top: var(--space-8);
 }
 .chapter-head .head-inner {
@@ -347,6 +357,7 @@
 /* ---------- 审结印 ---------- */
 .closure-line {
   grid-column: 2;
+  grid-row: 3;
   max-width: min(var(--prose-width), 100%);
   margin: var(--space-8) auto 0;
   display: flex;
@@ -380,6 +391,7 @@
 /* ---------- 上下章：卡片式 pager ---------- */
 .chapter-pager {
   grid-column: 2;
+  grid-row: 4;
   max-width: min(var(--prose-width), 100%);
   margin: var(--space-6) auto 0;
   display: grid;
@@ -437,13 +449,14 @@
 /* ---------- 响应式 ---------- */
 @media (max-width: 82rem) {
   .chapter-shell { grid-template-columns: minmax(0, var(--prose-width)) var(--rail-right); }
-  .part-nav { display: none; }
-  .chapter-head, .closure-line, .chapter-pager { grid-column: 1; }
+  .rail-left { display: none; }
+  .prose, .chapter-head, .closure-line, .chapter-pager { grid-column: 1; }
+  .rail-right { grid-column: 2; }
 }
 @media (max-width: 60rem) {
   .chapter-shell { grid-template-columns: minmax(0, 1fr); justify-content: stretch; }
-  .toc-rail { display: none; }
-  .chapter-head, .closure-line, .chapter-pager { grid-column: 1; }
+  .rail-right { display: none; }
+  .prose, .chapter-head, .closure-line, .chapter-pager { grid-column: 1; }
   .chapter-pager { grid-template-columns: 1fr; }
   .pager-next-link { align-items: flex-start; text-align: left; }
 }

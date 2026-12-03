@@ -75,7 +75,7 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
       </div>
     </header>
 
-    <div data-pagefind-ignore>
+    <div class="rail-left" data-pagefind-ignore>
       <PartNav part={part} currentSlug={`${part.dir}/${fm.file}`} />
     </div>
 
@@ -83,7 +83,7 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
       <slot />
     </article>
 
-    <div data-pagefind-ignore>
+    <div class="rail-right" data-pagefind-ignore>
       <TocRail headings={headings} />
     </div>
 
