@@ -338,7 +338,7 @@ function rnntLattice() {
 
   // 底部递推与成本（设计化 callout）
   body.push(callout(36, 292, 648, 'α(t,u) = α(t−1,u)·P(∅|t−1,u) + α(t,u−1)·P(y_u|t,u−1)（式 18）—— 两类来源互斥且穷尽', { size: 10 }));
-  body.push(cap(36, 332, 'P(y|x) = α(T,U)·P(∅|T,U)（式 19）；成本：O(TU) 次 joint softmax，logit 张量 [T, U, |V|+1]', { mono: true, size: 10, color: 'var(--ink-faint)' }));
+  body.push(cap(36, 332, 'P(y|x) = α(T,U)·P(∅|T,U)（式 19）；成本：O(TU) 次 joint softmax，logit 张量 [T, U+1, |V|+1]（u 从 0 到 U）', { mono: true, size: 10, color: 'var(--ink-faint)' }));
 
   return scene(720, 344, body, { label: 'RNN-T 二维格点：右移消费帧、上移发标签，路径为两者的任意交错' }).svg();
 }
@@ -399,7 +399,7 @@ function ttsCascade() {
       body.push(edge(fs[k], fs[k + 1], { nodes, uid: UID, eid: `cp${i}${k}` }));
       body.push(arrowHead(r.xs[k + 1], r.y + 16, 1, 0));
     }
-    body.push(cap(r.xs[r.xs.length - 1] + 52, r.y + 20, `× ${r.xs.length}`, { mono: true, size: 9, color: 'var(--ink-faint)' }));
+    body.push(cap(r.xs[r.xs.length - 1] + (r.xs.length === 1 ? 70 : 52), r.y + 20, `× ${r.xs.length}`, { mono: true, size: 9, color: 'var(--ink-faint)' }));
   });
   body.push(cap(494, 290, 'T = Σ d_u = 6 帧', { mono: true, size: 9.5, anchor: 'end' }));
 
@@ -408,6 +408,7 @@ function ttsCascade() {
   nodes.push(va); body.push(va.svg);
   body.push(edge(va, [258, 224], { nodes, portFrom: va.left, uid: UID, eid: 'va' }));
   body.push(arrowHead(258, 224, -1, 0));
+  body.push(cap(616, 212, 'pitch/energy 逐帧加（不止加一帧）', { size: 9, anchor: 'middle', color: 'var(--ink-faint)' }));
 
   // Row B：frames → acoustic → mel → vocoder → 波形
   const ac = card(UID, { id: 'ac', x: 120, y: 316, w: 140, h: 44, role: 'proj', title: 'acoustic model', mono: true, titleSize: 12 });
@@ -531,8 +532,11 @@ function cosyPipeline() {
   const wav = card(UID, { id: 'wav', x: 36, y: 170, w: 90, h: 42, role: 'data', title: 'x̂[n]', sub: '波形', mono: true });
   [fm, mel, hfg, wav].forEach((n) => { nodes.push(n); body.push(n.svg); });
 
-  body.push(edge(tok, fm, { nodes, portFrom: tok.right, portTo: fm.top, pulse: true, dur: 1.8, delay: 0.5, uid: UID, eid: 'c' }));
-  body.push(arrowHead(600, 165, 0, 1));
+  // tokens→FM 条件边：走 speaker 卡左侧空隙下行、卡底与 FM 顶之间横穿，不穿卡体（P09 68fb84a 先例）
+  const tokFmD = 'M 500 88 H 506 Q 512 88 512 94 V 142 Q 512 148 518 148 H 539 Q 545 148 545 154 V 165';
+  body.push(`<path class="dia-edge" d="${tokFmD}"/>`);
+  body.push(pathPulse(tokFmD, { dur: 1.8, delay: 0.5, r: 3.4 }));
+  body.push(arrowHead(545, 165, 0, 1));
   body.push(edge(spk, fm, { nodes, portFrom: spk.bottom, portTo: fm.top, uid: UID, eid: 'spk' }));
   body.push(edge(fm, mel, { nodes, portFrom: fm.left, portTo: mel.right, pulse: true, dur: 1.6, delay: 0.9, uid: UID, eid: 'fm' }));
   body.push(arrowHead(450, 191, -1, 0));
@@ -575,17 +579,19 @@ function f5Infilling() {
   body.push(edge(ctxChips[3], mskChips[0], { nodes, dash: true, pulse: true, dur: 1.8, uid: UID, eid: 'ctx' }));
   body.push(cap(310, 152, '双向上下文作条件流入', { size: 9.5, anchor: 'middle' }));
 
-  // 文本轴：filler 补齐
-  body.push(cap(36, 190, '文本轴：参考 chars + 目标 chars，filler 补齐至 T（式 19）', { mono: true, size: 10 }));
-  const CHARS = ['r', 'e', 'f', '─', '目', '标', '文', '本', '─', '─'];
+  // 文本轴：filler 补齐至 T —— 与 mel 轴同为 8 格、逐列对齐（式 19）；目标 4 字符恰落 4 个挖空格
+  body.push(cap(36, 190, '文本轴：参考 chars + 目标 chars，filler 补齐至 T、与 mel 轴逐位对齐（式 19）', { mono: true, size: 10 }));
+  const CHARS = ['r', 'e', 'f', '─', '目', '标', '文', '本'];
+  const CHX = [80, 138, 196, 254, 330, 388, 446, 504];
   CHARS.forEach((c, i) => {
     const filler = c === '─';
-    const n = card(UID, { id: `ch${i}`, x: 80 + i * 52, y: 204, w: 44, h: 30, role: filler ? 'plain' : 'data', title: c, mono: filler, titleSize: 11.5 });
+    const n = card(UID, { id: `ch${i}`, x: CHX[i], y: 204, w: 52, h: 30, role: filler ? 'plain' : 'data', title: c, mono: filler, titleSize: 11.5 });
     nodes.push(n); body.push(n.svg);
   });
-  body.push(edge([420, 204], [420, 128], { nodes, pulse: true, dur: 1.6, delay: 0.4, uid: UID, eid: 'cond' }));
-  body.push(arrowHead(420, 128, 0, -1));
-  body.push(cap(434, 172, '条件 c（ConvNeXt V2 精炼）', { size: 9.5, anchor: 'start' }));
+  body.push(`<line x1="310" y1="198" x2="310" y2="240" stroke="var(--rule)" stroke-width="1" stroke-dasharray="4 4"/>`);
+  body.push(edge([490, 204], [490, 128], { nodes, pulse: true, dur: 1.6, delay: 0.4, uid: UID, eid: 'cond' }));
+  body.push(arrowHead(490, 128, 0, -1));
+  body.push(cap(504, 172, '条件 c（ConvNeXt V2 精炼）', { size: 9.5, anchor: 'start' }));
 
   // 底部
   body.push(gradCard(UID, 'panel', 36, 246, 648, 44, '#cbb98d'));
@@ -1095,7 +1101,7 @@ function ttsLatent() {
 function mpdFold() {
   const UID = 'p10t';
   const body = [p10Defs(UID)];
-  body.push(cap(36, 24, 'MPD 折叠：1D 波形按周期 p 重排成 2D —— 相距一个周期的样本变成相邻列，周期性变竖直条纹', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, 'MPD 折叠：1D 波形按周期 p 重排成 2D —— 相距一个周期的样本变成同列上下相邻，周期性变竖直条纹', { size: 12, color: 'var(--ink-soft)' }));
 
   const pat = [0.9, 0.35, -0.4, -0.85, 0.05];
   // 左：1D 波形（40 样本 = 8 周期 × p=5）
@@ -1247,7 +1253,10 @@ function vitsGraph() {
   body.push(arrowHead(260, 130, 0, 1));
   body.push(edge(prior, flow, { nodes, portFrom: prior.bottom, portTo: flow.top, pulse: true, dur: 1.4, delay: 0.5, uid: UID, eid: 'pf' }));
   body.push(arrowHead(260, 208, 0, 1));
-  body.push(edge(z, mas, { nodes, portFrom: z.right, portTo: mas.left, pulse: true, dur: 1.8, delay: 0.7, uid: UID, eid: 'zm' }));
+  // z→MAS：抬到 flow 卡顶上方走线，不穿卡（与 prior→flow 竖边一次正交 crossing）
+  const zmD = 'M 156 230 C 172 230, 178 195, 196 195 H 330 C 348 195, 350 162, 360 162';
+  body.push(`<path class="dia-edge" d="${zmD}"/>`);
+  body.push(pathPulse(zmD, { dur: 1.8, delay: 0.7, r: 3.4 }));
   body.push(arrowHead(360, 162, 1, 0));
   body.push(`<path class="dia-edge dash" d="M 435 130 C 420 104, 350 104, 320 142"/>`);
   body.push(arrowHead(320, 142, -0.4, 1));
@@ -1324,9 +1333,10 @@ function facodecSplit() {
   });
   body.push(edge([529, 120], cln, { nodes, portTo: cln.left, uid: UID, eid: 'ac' }));
   body.push(arrowHead(540, 120, 1, 0));
-  body.push(`<path class="dia-edge dash" d="M 470 230 C 510 230, 560 180, 610 144"/>`);
-  body.push(arrowHead(610, 144, 0.3, -1));
-  body.push(cap(505, 246, 'h_t 条件', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
+  // h_t 条件边：走 decoder 卡下方、右侧绕行进 CLN 右缘，不穿 decoder 卡体
+  body.push(`<path class="dia-edge dash" d="M 470 230 C 480 230, 482 244, 492 244 H 694 Q 700 244 700 238 V 126 Q 700 120 694 120 H 680"/>`);
+  body.push(arrowHead(680, 120, -1, 0));
+  body.push(cap(505, 260, 'h_t 条件', { size: 8.5, anchor: 'middle', color: 'var(--ink-faint)' }));
   body.push(edge(cln, dec, { nodes, portFrom: cln.bottom, portTo: dec.top, pulse: true, dur: 1.6, delay: 1.2, uid: UID, eid: 'cd' }));
   body.push(arrowHead(610, 170, 0, 1));
   body.push(cap(610, 236, 'x̂ 重建波形', { mono: true, size: 9, anchor: 'middle', color: 'var(--ink-faint)' }));
@@ -1366,7 +1376,7 @@ function tmropeTime() {
     body.push(`<line x1="${tx(ms)}" y1="132" x2="${tx(ms)}" y2="138" stroke="var(--ink-soft)" stroke-width="1"/>`);
     body.push(cap(tx(ms), 150, `${ms}`, { mono: true, size: 8, anchor: 'middle', color: 'var(--ink-faint)' }));
   });
-  body.push(cap(668, 150, 'ms', { mono: true, size: 8, anchor: 'end', color: 'var(--ink-faint)' }));
+  body.push(cap(692, 150, 'ms', { mono: true, size: 8, anchor: 'start', color: 'var(--ink-faint)' }));
 
   // 序列块交错（式 1，Δ = 160 ms）
   body.push(gradCard(UID, 'panel', 36, 172, 648, 70, '#cbb98d'));
@@ -1431,6 +1441,12 @@ function thinkerTalker() {
   });
   body.push(arrowHead(310, 180, 0, 1));
   body.push(pathPulse('M 318 130 C 318 156, 310 158, 310 180', { dur: 1.8, delay: 0.5, r: 3.2 }));
+  // e(w) 喂入边：w₄ 右缘绕 h 曲线右侧进 u_s 顶（式 3 的文本 embedding 输入，虚线区别于 h 实线）
+  const ewD = 'M 486 79 C 502 79, 500 104, 496 124 C 490 152, 424 162, 390 180';
+  body.push(`<path class="dia-edge dash" d="${ewD}"/>`);
+  body.push(arrowHead(390, 180, 0, 1));
+  body.push(pathPulse(ewD, { dur: 1.8, delay: 0.9, r: 3.2 }));
+  body.push(cap(500, 146, '文本 embedding e(w)', { size: 8.5, anchor: 'start', color: 'var(--ink-faint)' }));
   body.push(edge(ta, us, { nodes, pulse: true, dur: 1.4, delay: 0.3, uid: UID, eid: 'tu' }));
   body.push(arrowHead(220, 202, 1, 0));
   body.push(edge(us, cc, { nodes, pulse: true, dur: 1.4, delay: 0.8, uid: UID, eid: 'uc' }));

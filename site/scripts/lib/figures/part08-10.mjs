@@ -346,7 +346,10 @@ function stftToMel() {
   p.push(`<text ${MONO_S} x='268' y='182' fill='var(--ink-faint)'>帧 m →（逐帧 DFT，只取幅度）</text>`);
   p.push(`<text ${MONO_S} x='268' y='198' fill='var(--ink-faint)'>纵轴 k：|X[m,k]| 线性频点</text>`);
   p.push(`<text ${CJK_S} x='268' y='238' fill='var(--ink-faint)'>相位被丢掉：这条路走不回波形</text>`);
-  p.push(flowE('M 216 130 C 236 130, 248 116, 268 116', 2.2, 0.2));
+  // 静态连接线 + 箭头（flowE 只有脉冲点，reduced-motion 终态也须可见连接）
+  p.push(`<path d='M 216 130 C 236 130, 248 116, 266 116' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
+  p.push(`<polygon points='266,116 259,112.8 259,119.2' fill='#a9a498'/>`);
+  p.push(flowE('M 216 130 C 236 130, 248 116, 266 116', 2.2, 0.2));
   // mel 三角滤波器组（mel 轴等距 → Hz 轴低频密、高频疏）
   p.push(`<line x1='478' y1='150' x2='692' y2='150' stroke='var(--ink-soft)' stroke-width='1'/>`);
   const tris = [
@@ -358,6 +361,8 @@ function stftToMel() {
   p.push(`<text ${MONO_S} x='474' y='66' fill='var(--ink-soft)'>mel 滤波器组 M：mel 轴等距</text>`);
   p.push(`<text ${MONO_S} x='474' y='80' fill='var(--ink-faint)'>Hz 轴低频密、高频疏（按听感重排）</text>`);
   p.push(`<text ${MONO_S} x='478' y='164' fill='var(--ink-faint)'>f / Hz →</text>`);
+  p.push(`<path d='M 428 116 C 444 116, 456 124, 478 124' fill='none' stroke='#a9a498' stroke-width='1.1'/>`);
+  p.push(`<polygon points='478,124 471,120.8 471,127.2' fill='#a9a498'/>`);
   p.push(flowE('M 428 116 C 444 116, 456 124, 478 124', 2.2, 0.9));
   // 输出
   p.push(p10Card(UID, 'data', 476, 180, 216, 30));
@@ -409,8 +414,9 @@ function ctcLattice() {
   };
   edge(1, 1, 2, 1, false); edge(1, 1, 2, 2, true);
   edge(1, 2, 2, 2, false); edge(1, 2, 2, 3, false); edge(1, 2, 2, 4, false);
+  edge(2, 1, 3, 1, false); edge(2, 1, 3, 2, false);
   edge(2, 2, 3, 2, false); edge(2, 2, 3, 3, false); edge(2, 2, 3, 4, true);
-  edge(2, 3, 3, 4, false); edge(2, 4, 3, 4, false); edge(2, 4, 3, 5, false);
+  edge(2, 3, 3, 3, false); edge(2, 3, 3, 4, false); edge(2, 4, 3, 4, false); edge(2, 4, 3, 5, false);
   // 主路径流光：(∅,a,b)：(1,1)→(2,2)→(3,4)
   // 流光沿两条粗转移边走（不穿过格内数字）
   const [a1x, a1y] = cellPos(1, 1), [a2x, a2y] = cellPos(2, 2), [a3x, a3y] = cellPos(3, 4);
@@ -499,7 +505,7 @@ function duplexLatency() {
   p.push(`<text ${MONO_S} x='126' y='268' fill='var(--ink-faint)'>0</text>`);
   p.push(`<text ${MONO_S} x='210' y='268' fill='var(--ink-faint)' text-anchor='middle'>160 ms（2 帧）</text>`);
   p.push(`<text ${MONO_S} x='626' y='268' fill='var(--ink-faint)' text-anchor='end'>960 ms</text>`);
-  p.push(`<text ${CJK_S} x='130' y='292' fill='var(--ink-faint)'>12.5 Hz 帧栅格：攒帧 1 帧 + 生成 1 帧 = 理论 2 帧；帧率砍半 ⇒ 攒帧一项立省一整帧</text>`);
+  p.push(`<text ${CJK_S} x='130' y='292' fill='var(--ink-faint)'>12.5 Hz 帧栅格：攒帧 1 帧 + 生成 1 帧 = 理论 2 帧；帧率翻倍（帧长减半）⇒ 攒帧一项才省一整帧</text>`);
   p.push(`<text ${CJK_S} x='24' y='312' fill='var(--ink-faint)'>尺度注：条长 0.5 px/ms；级联区间取中点画（端点 500 / TTFT 300 / 首包 200）；Moshi 除帧缓冲外为教学估算</text>`);
   p.push('</svg>');
   return p.join('');

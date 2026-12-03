@@ -241,7 +241,9 @@ VALL-E 的 token 是声学重建导向的（10.1 §6.2 对照表：纯声学码�
 
 token-to-speech 段是 conditional flow matching（见 7.5 式 (9)）：以 semantic token 序列（加说话人条件）为条件、在 mel 空间回归条件速度场，再经 §3 的 HiFi-GAN 部件回波形。结构注记：这条链是「LM 路线」与「级联路线」的混血。文本→token 用 LM，拿 in-context 与语言先验的好处；token→mel→波形回到连续域级联，拿 FM 与 vocoder 的音质好处。codec 的 RVQ 层级结构（VALL-E 的 8 层结构）被整个绕开——semantic token 单流逐帧，没有式 (17) 的层间分解问题。
 
-**CosyVoice 2**（[Du et al., 2024](../references.md)，arXiv:2412.10117，[A]）有四个改动，各值一读。第一，**chunk-aware causal FM**：「enabling both streaming and non-streaming synthesis within a single model」。FM decoder 按 chunk 因果化——第 $k$ 块 mel 只可见第 $\le k$ 块的 token 条件与已生成 mel。同一权重，整句输入即非流式，逐块输入即流式：流式与非流式从两套系统并成一套（mask 语义与 10.2 §7 的 chunk attention 同族）。把这个可见性约束按 2.4 的加性 mask 形式写出（ $M_{t,s} = 0$ 为可见、 $-\infty$ 为屏蔽，加在 attention logit 上；同 10.2 式 (22)）：
+**CosyVoice 2**（[Du et al., 2024](../references.md)，arXiv:2412.10117，[A]）有四个改动，各值一读。
+
+**第一，chunk-aware causal FM**：「enabling both streaming and non-streaming synthesis within a single model」。FM decoder 按 chunk 因果化——第 $k$ 块 mel 只可见第 $\le k$ 块的 token 条件与已生成 mel。同一权重，整句输入即非流式，逐块输入即流式：流式与非流式从两套系统并成一套（mask 语义与 10.2 §7 的 chunk attention 同族）。把这个可见性约束按 2.4 的加性 mask 形式写出（ $M_{t,s} = 0$ 为可见、 $-\infty$ 为屏蔽，加在 attention logit 上；同 10.2 式 (22)）：
 
 $$
 M_{t,s} = \begin{cases} 0, & s \le \left\lceil t / M \right\rceil \cdot M + (\beta - 1) \cdot M \\ -\infty, & \text{otherwise} \end{cases}, \qquad \beta \in \lbrace1, 2\rbrace \qquad (18)
@@ -249,11 +251,21 @@ $$
 
 **符号**： $t, s$：mel 帧下标（query / key；token 流 25 Hz 经 ×2 上采样对齐到 50 Hz mel 帧轴，条件与生成共用同一帧轴）； $M$：chunk 大小（帧数）； $\beta$：可见性档位—— $\beta = 1$ 即 Chunk-M（帧 $t$ 可见至本块末尾 $\lceil t / M \rceil \cdot M$，即第 $k$ 块只见第 $\le k$ 块）， $\beta = 2$ 即 Chunk-2M（再多放行一整块）；两个边界档不在参数化内： $M = 1$ 退化出 full-causal（ $s \le t$）， $M_{t,s} \equiv 0$ 即 non-causal（离线档）。
 
-四档 mask 是单模型双流式的全部机关：训练时每个样本从四档中均匀采样一档（原文：「we randomly sample a mask from the above four masks under the uniform distribution」），推理时按延迟预算选档。两个配套机制。其一，多步 ODE 求积被当作「UNet 重复 10 次的展开深网」（原文设定：NFE = 10），各求积步共享同一 mask——因果性由网络结构保证，求积器本身无需流式改造。其二，可见上下文多的档是上下文少的档的天然教师（原文称 implicit self-distillation）——流式档免费拿到离线档的监督信号。
+四档 mask 是单模型双流式的全部机关：训练时每个样本从四档中均匀采样一档（原文：「we randomly sample a mask from the above four masks under the uniform distribution」），推理时按延迟预算选档。两个配套机制：
 
-帧率侧还有两处配套设计。第一处，token 上采样前先过一道 look-ahead 卷积（右侧 padding $P$、kernel $P + 1$ 的 1-D 卷积），给后续全因果模块预供未来信息。第二处，首包延迟随块长线性（原文式 (11)： $L_{TTS} = M_{\mathrm{tok}} \cdot (d_{lm} + d_{fm} + d_{voc})$， $M_{\mathrm{tok}}$ 为首包 speech token 数， $d_{lm}, d_{fm}, d_{voc}$ 为 LM / FM / vocoder 的逐 token 耗时）——块长是延迟与质量权衡上的唯一旋钮。
+- 多步 ODE 求积被当作「UNet 重复 10 次的展开深网」（原文设定：NFE = 10），各求积步共享同一 mask——因果性由网络结构保证，求积器本身无需流式改造。
+- 可见上下文多的档是上下文少的档的天然教师（原文称 implicit self-distillation）——流式档免费拿到离线档的监督信号。
 
-第二，tokenizer 的 VQ 换 **FSQ**（finite scalar quantization）：「Replacing vector quantization (VQ) in the speech tokenizer with finite scalar quantization (FSQ), improving codebook utilization」。FSQ 是 lookup-free 量化族（6.3 §6 的 LFQ 近亲）：每维标量各自取有限档、码本为各维档数之积，无学习码本即无利用率塌缩。第三，**去掉 text encoder 与 speaker embedding**，直用预训练文本 LLM 主干（Qwen2.5-0.5B）——文本理解整个外包给语言模型先验；speaker 信息随之改由序列条件携带（机制读法：与 §6 的 in-context prompt 逻辑合流）。第四，token rate 25 Hz（原文：「Our speech tokenizer works at a token rate of 25 Hz, i.e., 25 speech tokens per second」）——LM 侧序列长度是 75 fps 档的三分之一（单码本流的 token/s = fps 本身，10.1 §6.1 对照表的 fps 列），式 (16) 的 AR 段每秒 25 步。
+帧率侧还有两处配套设计：
+
+- token 上采样前先过一道 look-ahead 卷积（右侧 padding $P$、kernel $P + 1$ 的 1-D 卷积），给后续全因果模块预供未来信息。
+- 首包延迟随块长线性（原文式 (11)： $L_{TTS} = M_{\mathrm{tok}} \cdot (d_{lm} + d_{fm} + d_{voc})$， $M_{\mathrm{tok}}$ 为首包 speech token 数， $d_{lm}, d_{fm}, d_{voc}$ 为 LM / FM / vocoder 的逐 token 耗时）——块长是延迟与质量权衡上的唯一旋钮。
+
+**第二，tokenizer 的 VQ 换 FSQ**（finite scalar quantization）：「Replacing vector quantization (VQ) in the speech tokenizer with finite scalar quantization (FSQ), improving codebook utilization」。FSQ 是 lookup-free 量化族（6.3 §6 的 LFQ 近亲）：每维标量各自取有限档、码本为各维档数之积，无学习码本即无利用率塌缩。
+
+**第三，去掉 text encoder 与 speaker embedding**，直用预训练文本 LLM 主干（Qwen2.5-0.5B）——文本理解整个外包给语言模型先验；speaker 信息随之改由序列条件携带（机制读法：与 §6 的 in-context prompt 逻辑合流）。
+
+**第四，token rate 25 Hz**（原文：「Our speech tokenizer works at a token rate of 25 Hz, i.e., 25 speech tokens per second」）——LM 侧序列长度是 75 fps 档的三分之一（单码本流的 token/s = fps 本身，10.1 §6.1 对照表的 fps 列），式 (16) 的 AR 段每秒 25 步。
 
 **CosyVoice 3**（[Du et al., 2025](../references.md)，arXiv:2505.17589，[A]）：FSQ 模块改插 **MinMo** voice encoder（CV2 为 SenseVoice-Large ASR encoder——两代差异原文直述），主线转向 scale-up + post-training，定位 in-the-wild 语音生成。
 
