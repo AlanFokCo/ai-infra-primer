@@ -34,15 +34,17 @@ const figures = SAMPLES.map((s) => {
   return `<h3>${s} ${dia ? '' : '（非结构图→保持代码板）'}</h3>` +
     (dia
       ? `<figure class="fig in"><div class="fig-body">${renderFigure(block)}</div></figure>`
-      : `<pre style="background:#181b20;color:#e8e6df;padding:16px">${block.join('\n').replace(/</g, '&lt;')}</pre>`);
+      : `<pre style="background:var(--plate);color:var(--plate-ink);padding:16px;border-radius:12px">${block.join('\n').replace(/</g, '&lt;')}</pre>`);
 });
 
+const tokens = readFileSync(path.join(SITE, 'src/styles/tokens.css'), 'utf8');
+const figcss = readFileSync(path.join(SITE, 'src/styles/figure.css'), 'utf8');
 const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-:root { --paper:#f7f6f2; --paper-raised:#fdfcf9; --paper-sunk:#efede6; --ink:#181b20; --ink-soft:#454b57; --ink-faint:#636a78; --rule:#d9d6cc; --rule-soft:#e7e5db; --seal:#a83228; --font-mono:'IBM Plex Mono',ui-monospace,monospace; --text-2xs:11px; --space-1:4px; --space-2:8px; --space-3:12px; }
-body { background: var(--paper); padding: 40px; max-width: 780px; margin: 0 auto; font-family: sans-serif; }
+${tokens}
+${figcss}
+body { background: var(--paper); padding: 40px; max-width: 780px; margin: 0 auto; font-family: var(--font-sans); }
 h3 { font: 12px monospace; color: #888; margin: 40px 0 8px; }
 </style>
-<link rel="stylesheet" href="../src/styles/figure.css">
 </head><body class="">${figures.join('\n')}</body></html>`;
 
 writeFileSync(path.join(SITE, 'qa/fig-preview.html'), html);

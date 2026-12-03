@@ -9,6 +9,15 @@ import { rewriteLinks } from './lib/links.mjs';
 import { parseReferences } from './lib/references.mjs';
 import { renderFigure, renderGridFigure, renderAlgo, classifyBlock } from './lib/ascii-figure.mjs';
 import { SIGNATURE_FIGURES as CORE_FIVE } from './lib/figures-signature.mjs';
+import { recolor, unmapped } from './lib/figure-palette.mjs';
+
+// 管线守卫：重映射后仍有未收编颜色即构建失败（防深色假阴复发）
+function figSvg(raw) {
+  const s = recolor(raw);
+  const left = unmapped(s);
+  if (left.length) throw new Error(`figure-palette 残留未映射颜色: ${left.join(', ')}`);
+  return s;
+}
 
 // 汇总签名图：核心五张 + figures/ 目录下全部模块
 const figuresDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib/figures');
@@ -344,7 +353,7 @@ function replaceDiagrams(body, dim, slug) {
         `<figure class="fig fig-sig" data-fig="${slug}#block-${myBlock}">`,
         `<span class="fig-tag">${registered.title}</span>`,
         `<div class="fig-body">`,
-        registered.svg(),
+        figSvg(registered.svg()),
         `</div>`,
         `</figure>`,
         ''
@@ -355,7 +364,7 @@ function replaceDiagrams(body, dim, slug) {
     const kind = classifyBlock(buf);
     if (kind === 'diagram') {
       figNo += 1;
-      const svg = renderFigure(buf);
+      const svg = figSvg(renderFigure(buf));
       const wide = /viewBox="0 0 (\d+)/.exec(svg);
       const w = wide ? Number(wide[1]) : 0;
       const wideAttrs = w > 760 ? ` data-wide style="--fig-w:${w}px"` : '';
@@ -376,7 +385,7 @@ function replaceDiagrams(body, dim, slug) {
         `<figure class="fig fig-grid" data-fig="${slug}#${figNo - 1}">`,
         `<span class="fig-tag">FIG ${figNo}</span>`,
         `<div class="fig-body">`,
-        renderGridFigure(buf),
+        figSvg(renderGridFigure(buf)),
         `</div>`,
         `</figure>`,
         ''
@@ -407,7 +416,7 @@ function insertSignatureFigures(body, dim, slug) {
           `<figure class="fig fig-sig" data-fig="${slug}#sig-${t.title}">`,
           `<span class="fig-tag">${t.title}</span>`,
           `<div class="fig-body">`,
-          t.svg(),
+          figSvg(t.svg()),
           `</div>`,
           `</figure>`,
           ''

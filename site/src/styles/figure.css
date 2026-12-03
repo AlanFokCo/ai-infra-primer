@@ -1,34 +1,176 @@
 /* ============================================================
-   figure — 论文级插图系统：角色配色芯片 + 发丝连线 + 数据流光点
+   figure — Apple 式插图系统：语义角色浅染 + 系统蓝数据流 + 双外观
+   旧纸面 hex 由 figure-palette.mjs 构建期重映射到 --fig-* 令牌；
+   图模块内容（几何/文字/动画）零改动。
    ============================================================ */
 
+:root {
+  /* --- 图内语义面 --- */
+  --fig-ink: #1d1d1f;
+  --fig-ink-soft: #515154;
+  --fig-ink-faint: #66666b;
+  --fig-paper: #ffffff;
+  --fig-paper-raised: #ffffff;
+  --fig-knockout: #ffffff;
+  --fig-rule: #d2d2d7;
+  --fig-rule-soft: #e8e8ed;
+  --fig-drop: #000000;
+
+  /* --- 朱砂强调（内容层品牌色） --- */
+  --fig-seal: #a83228;
+  --fig-seal-bright: #c4503f;
+  --fig-seal-deep: #8a2620;
+
+  /* --- 数据流脉冲：系统蓝（运动中的数据） --- */
+  --fig-pulse-a: #2997ff;
+  --fig-pulse-b: #0071e3;
+
+  /* --- 角色浅染（Apple 系统色 mix：fill 7% / strong 14% / stroke 48% / deep 62%） --- */
+  --fig-attn-fill: #fff1f1;
+  --fig-attn-fill-strong: #ffe4e2;
+  --fig-attn-stroke: #ffa19c;
+  --fig-attn-stroke-strong: #ff867f;
+  --fig-norm-fill: #f1fbf3;
+  --fig-norm-fill-strong: #e3f7e8;
+  --fig-norm-stroke: #9ee4af;
+  --fig-norm-stroke-strong: #81dc98;
+  --fig-proj-fill: #edf6ff;
+  --fig-proj-fill-strong: #dbefff;
+  --fig-proj-stroke: #85c5ff;
+  --fig-proj-stroke-strong: #61b4ff;
+  --fig-proj-text: #0066cc;
+  --fig-data-fill: #f7f7f7;
+  --fig-data-fill-strong: #efefef;
+  --fig-data-stroke: #c9c9cb;
+  --fig-data-stroke-strong: #b9b9bc;
+  --fig-cache-fill: #fffbf5;
+  --fig-cache-fill-strong: #fff7eb;
+  --fig-cache-stroke: #ffcc85;
+  --fig-cache-stroke-strong: #ffbd61;
+  --fig-cache-text: #8f5a00;
+  --fig-op-fill: #f9f3fd;
+  --fig-op-fill-strong: #f4e7fa;
+  --fig-op-stroke: #d9acef;
+  --fig-plain-fill: #f5f5f7;
+  --fig-plain-stroke: #d2d2d7;
+
+  /* --- 线 --- */
+  --fig-edge-opaque: #a9a9ab;
+  --fig-edge-opaque-strong: #86868b;
+
+  /* --- 墨/朱砂透明度阶梯（旧 rgb() 字面量重映射落点） --- */
+  --fig-ink-45: rgb(29 29 31 / 0.45);
+  --fig-ink-50: rgb(29 29 31 / 0.50);
+  --fig-ink-40: rgb(29 29 31 / 0.40);
+  --fig-ink-35: rgb(29 29 31 / 0.35);
+  --fig-ink-30: rgb(29 29 31 / 0.30);
+  --fig-ink-28: rgb(29 29 31 / 0.28);
+  --fig-ink-25: rgb(29 29 31 / 0.25);
+  --fig-ink-22: rgb(29 29 31 / 0.22);
+  --fig-ink-16: rgb(29 29 31 / 0.16);
+  --fig-ink-50: rgb(29 29 31 / 0.50);
+  --fig-ink-65: rgb(29 29 31 / 0.65);
+  --fig-seal-75: rgb(168 50 40 / 0.75);
+  --fig-seal-55: rgb(168 50 40 / 0.55);
+  --fig-seal-50: rgb(168 50 40 / 0.50);
+  --fig-seal-40: rgb(168 50 40 / 0.40);
+  --fig-seal-25: rgb(168 50 40 / 0.25);
+  --fig-seal-03: rgb(168 50 40 / 0.03);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fig-ink: #f5f5f7;
+    --fig-ink-soft: #a1a1a6;
+    --fig-ink-faint: #98989d;
+    --fig-paper: #1d1d1f;
+    --fig-paper-raised: #1d1d1f;
+    --fig-knockout: #1d1d1f;
+    --fig-rule: #424245;
+    --fig-rule-soft: #323234;
+
+    --fig-seal: #e0655a;
+    --fig-seal-bright: #e8796e;
+    --fig-seal-deep: #ff8a80;
+
+    --fig-attn-fill: #412323;
+    --fig-attn-fill-strong: #582726;
+    --fig-attn-stroke: #bb3932;
+    --fig-attn-stroke-strong: #dd3f36;
+    --fig-norm-fill: #203a28;
+    --fig-norm-fill-strong: #224c2e;
+    --fig-norm-stroke: #2a9b47;
+    --fig-norm-stroke-strong: #2db64f;
+    --fig-proj-fill: #1a2d43;
+    --fig-proj-fill-strong: #183859;
+    --fig-proj-stroke: #1065bc;
+    --fig-proj-stroke-strong: #0d75dd;
+    --fig-proj-text: #6cb4ff;
+    --fig-data-fill: #313133;
+    --fig-data-fill-strong: #3d3d40;
+    --fig-data-stroke: #737377;
+    --fig-data-stroke-strong: #86868a;
+    --fig-cache-fill: #382d1d;
+    --fig-cache-fill-strong: #4a371b;
+    --fig-cache-stroke: #bb7810;
+    --fig-cache-stroke-strong: #dd8b0d;
+    --fig-cache-text: #ffcf8a;
+    --fig-op-fill: #372741;
+    --fig-op-fill-strong: #472d56;
+    --fig-op-stroke: #8e48b3;
+    --fig-plain-fill: #2c2c2e;
+    --fig-plain-stroke: #48484a;
+
+    --fig-edge-opaque: #98989d;
+    --fig-edge-opaque-strong: #aeaeb2;
+
+    --fig-ink-45: rgb(245 245 247 / 0.45);
+    --fig-ink-50: rgb(245 245 247 / 0.50);
+    --fig-ink-40: rgb(245 245 247 / 0.40);
+    --fig-ink-35: rgb(245 245 247 / 0.35);
+    --fig-ink-30: rgb(245 245 247 / 0.30);
+    --fig-ink-28: rgb(245 245 247 / 0.28);
+    --fig-ink-25: rgb(245 245 247 / 0.25);
+    --fig-ink-22: rgb(245 245 247 / 0.25);
+    --fig-ink-16: rgb(245 245 247 / 0.18);
+    --fig-ink-50: rgb(245 245 247 / 0.50);
+    --fig-ink-65: rgb(245 245 247 / 0.65);
+    --fig-seal-75: rgb(224 101 90 / 0.75);
+    --fig-seal-55: rgb(224 101 90 / 0.55);
+    --fig-seal-50: rgb(224 101 90 / 0.50);
+    --fig-seal-40: rgb(224 101 90 / 0.40);
+    --fig-seal-25: rgb(224 101 90 / 0.25);
+    --fig-seal-03: rgb(224 101 90 / 0.05);
+  }
+}
+
+/* ---------- 图容器：浮起卡片（内容层，不透明，无玻璃） ---------- */
 .fig {
-  margin: 1.8em 0;
-  border: 1px solid var(--rule);
-  background: var(--paper-raised);
-  border-radius: 3px;
+  margin: 2em 0;
+  border: 1px solid var(--separator-soft);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-l);
   overflow: hidden;
   position: relative;
+  box-shadow: var(--shadow-s);
 }
 .fig .fig-tag {
   position: absolute;
   top: 0;
   left: 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: var(--text-2xs);
-  color: var(--ink-faint);
-  padding: var(--space-1) var(--space-3);
-  border-right: 1px solid var(--rule-soft);
-  border-bottom: 1px solid var(--rule-soft);
-  border-bottom-right-radius: 3px;
-  background: var(--paper);
+  font-weight: 500;
+  color: var(--label-tertiary);
+  padding: 0.7rem 1rem;
   z-index: 2;
+  letter-spacing: 0.01em;
 }
 .fig .fig-body {
   overflow-x: auto;
   scrollbar-width: thin;
-  /* 顶部留白须高过 absolute 的 .fig-tag（≈22-25px），否则标签压住 SVG 首行标题 */
-  padding: 2.1rem 0 var(--space-2);
+  /* 顶部留白须高过 absolute 的 .fig-tag，否则标签压住 SVG 首行标题 */
+  padding: 2.5rem 0 var(--space-3);
 }
 .fig-svg {
   display: block;
@@ -40,92 +182,98 @@
   min-width: var(--fig-w, 720px);
   width: var(--fig-w, auto);
 }
+/* 窄屏：图不再缩到微字不可读（0.49×），保持 ≥0.89× 并横向滚动（与桌面同尺度） */
+@media (max-width: 40rem) {
+  .fig-svg { min-width: 640px; }
+  .fig[data-wide] .fig-svg { min-width: var(--fig-w, 720px); }
+}
 
-/* --- 连线：发丝墨线，圆角接头 --- */
+/* --- 连线（legacy ascii-figure 芯片语言） --- */
 .fig-svg .edge {
-  stroke: #a9a498;
+  stroke: var(--fig-edge-opaque);
   stroke-width: 1.3;
   fill: none;
   stroke-linecap: round;
 }
 .fig-svg .edge-strong {
-  stroke: #8b867a;
+  stroke: var(--fig-edge-opaque-strong);
   stroke-width: 2.4;
   fill: none;
   stroke-linecap: round;
 }
-.fig-svg .arrow { fill: var(--ink-soft); }
+.fig-svg .arrow { fill: var(--label-secondary); }
 
-/* --- 芯片：角色配色（纸面水洗色系） --- */
+/* --- 芯片：角色浅染 --- */
 .fig-svg .chip rect {
   stroke-width: 1.1;
-  fill: var(--paper);
-  stroke: #c9c4b8;
+  fill: var(--fig-plain-fill);
+  stroke: var(--fig-plain-stroke);
 }
 .fig-svg .chip text {
-  fill: var(--ink);
+  fill: var(--fig-ink);
   font-family: var(--font-mono);
 }
-.fig-svg .chip.role-attn rect { fill: #f6e9e5; stroke: #cf9d92; }
-.fig-svg .chip.role-norm rect { fill: #e9efe9; stroke: #a9bfa9; }
-.fig-svg .chip.role-proj rect { fill: #e9edf3; stroke: #aebcd2; }
-.fig-svg .chip.role-data rect { fill: #f1efe8; stroke: #c6c0af; }
-.fig-svg .chip.role-cache rect { fill: #f3ecdc; stroke: #cbb98d; }
-.fig-svg .chip.role-op rect { fill: #eeeef2; stroke: #b6b6c4; }
-.fig-svg .chip.role-plain rect { fill: var(--paper); stroke: #c9c4b8; }
+.fig-svg .chip.role-attn rect { fill: var(--fig-attn-fill); stroke: var(--fig-attn-stroke); }
+.fig-svg .chip.role-norm rect { fill: var(--fig-norm-fill); stroke: var(--fig-norm-stroke); }
+.fig-svg .chip.role-proj rect { fill: var(--fig-proj-fill); stroke: var(--fig-proj-stroke); }
+.fig-svg .chip.role-data rect { fill: var(--fig-data-fill); stroke: var(--fig-data-stroke); }
+.fig-svg .chip.role-cache rect { fill: var(--fig-cache-fill); stroke: var(--fig-cache-stroke); }
+.fig-svg .chip.role-op rect { fill: var(--fig-op-fill); stroke: var(--fig-op-stroke); }
+.fig-svg .chip.role-plain rect { fill: var(--fig-plain-fill); stroke: var(--fig-plain-stroke); }
 
 /* 残差加和圆圈 */
 .fig-svg .chip.role-add circle {
-  fill: var(--paper);
-  stroke: var(--ink-soft);
+  fill: var(--fig-paper-raised);
+  stroke: var(--fig-ink-soft);
   stroke-width: 1.3;
 }
 .fig-svg .chip.role-add text {
-  fill: var(--ink);
+  fill: var(--fig-ink);
   font-size: 14px;
   font-family: var(--font-mono);
 }
 
 /* 维度小注（[B, T, 4096] 类） */
 .fig-svg .dim {
-  fill: var(--ink-faint);
+  fill: var(--label-tertiary);
   font-family: var(--font-mono);
 }
 
-/* 纯文本注记 */
+/* 纯文本注记（ halo 用图面底色，双外观自适应） */
 .fig-svg .t {
-  fill: var(--ink-soft);
+  fill: var(--label-secondary);
   font-family: var(--font-mono);
   paint-order: stroke;
-  stroke: var(--paper-raised);
+  stroke: var(--bg-elevated);
   stroke-width: 4px;
   stroke-linejoin: round;
 }
 
 /* 网格单元（对齐表格转生） */
 .fig-svg .cell rect {
-  fill: var(--paper);
-  stroke: var(--rule);
+  fill: var(--fig-paper-raised);
+  stroke: var(--fig-rule);
   stroke-width: 1;
 }
 .fig-svg .cell text {
-  fill: var(--ink);
+  fill: var(--fig-ink);
   font-family: var(--font-mono);
 }
 .fig-svg .cell-hot rect {
-  fill: var(--seal-wash);
-  stroke: var(--seal);
+  fill: var(--seal-brand-wash);
+  stroke: var(--seal-brand);
 }
-.fig-svg .cell-hot text { fill: var(--seal-deep); }
+.fig-svg .cell-hot text { fill: var(--seal-brand-deep); }
 
-/* 算法面板（伪代码，纸面） */
+/* ---------- 算法面板（伪代码，内容层浮起面） ---------- */
 .algo {
-  margin: 1.8em 0;
-  border: 1px solid var(--rule);
-  border-radius: 3px;
-  background: var(--paper-raised);
+  margin: 2em 0;
+  border: 1px solid var(--separator-soft);
+  border-radius: var(--radius-m);
+  background: var(--bg-elevated);
   overflow-x: auto;
   scrollbar-width: thin;
+  box-shadow: var(--shadow-s);
 }
 .algo ol {
   list-style: none;
@@ -139,22 +287,23 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.8;
-  color: var(--ink-soft);
+  color: var(--label-secondary);
 }
-.algo li:hover { background: var(--paper-sunk); }
+.algo li:hover { background: var(--fill-secondary); }
 .algo .algo-ln {
   flex: 0 0 2.2em;
   text-align: right;
-  color: var(--ink-faint);
-  border-right: 1px solid var(--rule-soft);
+  color: var(--label-tertiary);
+  border-right: 1px solid var(--separator-soft);
   padding-right: var(--space-3);
   user-select: none;
 }
 .algo .algo-text { white-space: pre; }
-.algo .algo-cm { color: var(--ink-faint); }
+.algo .algo-cm { color: var(--label-tertiary); }
 
-/* 数据流光点 */
-.fig-svg .flow { fill: var(--seal); opacity: 0.9; }
+/* 数据流光点（legacy + 存量 sig-flow）：运动中的数据 = 系统蓝，朱砂只作审定/强调 */
+.fig-svg .flow { fill: var(--accent); opacity: 0.9; }
+.fig-svg .sig-flow { fill: var(--fig-pulse-b); }
 .fig:not(.in) .flow { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .fig-svg .flow { display: none; }
@@ -162,40 +311,41 @@
 
 /* ============ 场景式插图（figure-kit dia 语言） ============ */
 .fig-svg.dia text { user-select: none; }
-.dia-title { fill: var(--ink); font-weight: 650; font-family: var(--font-sans); }
-.dia-sub { fill: var(--ink-faint); font-family: var(--font-sans); }
+.dia-title { fill: var(--fig-ink); font-weight: 600; font-family: var(--font-sans); }
+.dia-sub { fill: var(--label-tertiary); font-family: var(--font-sans); }
 .dia-mono { font-family: var(--font-mono); }
-.dia-cap { fill: var(--ink-soft); font-family: var(--font-sans); }
+.dia-cap { fill: var(--label-secondary); font-family: var(--font-sans); }
 
+/* 承载结构的边 ≥3:1（WCAG 1.4.11）：50% ink ≈3.28:1，strong 65% ≈5.2:1 */
 .dia-edge {
   fill: none;
-  stroke: rgb(24 27 32 / 0.22);
+  stroke: var(--fig-ink-50);
   stroke-width: 1.3;
   stroke-linecap: round;
 }
-.dia-edge.strong { stroke: rgb(24 27 32 / 0.45); stroke-width: 1.6; }
+.dia-edge.strong { stroke: var(--fig-ink-65); stroke-width: 1.6; }
 .dia-edge.dash { stroke-dasharray: 5 5; }
 .dia-edge.arrowed { marker-end: none; } /* 箭头用显式三角或端点脉冲 */
 
-/* 节点卡：纸面 + 角色浅染 */
+/* 节点卡：系统色浅染 */
 .dia-node rect {
-  fill: var(--paper-raised);
-  stroke: rgb(24 27 32 / 0.22);
+  fill: var(--fig-plain-fill);
+  stroke: var(--fig-plain-stroke);
   stroke-width: 1.2;
   transition: transform 0.25s var(--ease-out);
 }
-.dia-node-attn rect { fill: #f9eeea; stroke: #cf9d92; }
-.dia-node-norm rect { fill: #ecf2ec; stroke: #a9bfa9; }
-.dia-node-proj rect { fill: #ecf0f6; stroke: #aebcd2; }
-.dia-node-data rect { fill: #f3f1ea; stroke: #c6c0af; }
-.dia-node-cache rect { fill: #f5efe2; stroke: #cbb98d; }
-.dia-node-op rect { fill: #f0f0f4; stroke: #b6b6c4; }
+.dia-node-attn rect { fill: var(--fig-attn-fill); stroke: var(--fig-attn-stroke); }
+.dia-node-norm rect { fill: var(--fig-norm-fill); stroke: var(--fig-norm-stroke); }
+.dia-node-proj rect { fill: var(--fig-proj-fill); stroke: var(--fig-proj-stroke); }
+.dia-node-data rect { fill: var(--fig-data-fill); stroke: var(--fig-data-stroke); }
+.dia-node-cache rect { fill: var(--fig-cache-fill); stroke: var(--fig-cache-stroke); }
+.dia-node-op rect { fill: var(--fig-op-fill); stroke: var(--fig-op-stroke); }
 
 /* 分区 */
 .dia-zone { stroke-width: 1.1; stroke-dasharray: 5 6; fill: none; }
-.dia-zone-ink { stroke: rgb(24 27 32 / 0.28); }
-.dia-zone-seal { stroke: rgb(168 50 40 / 0.4); fill: rgb(168 50 40 / 0.03); }
-.dia-zone-label { fill: var(--ink-faint); font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.04em; }
+.dia-zone-ink { stroke: var(--fig-ink-28); }
+.dia-zone-seal { stroke: var(--fig-seal-40); fill: var(--fig-seal-03); }
+.dia-zone-label { fill: var(--label-tertiary); font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; }
 
 /* 脉冲光点：入视口才显 */
 .fig:not(.in) .dia-pulse { opacity: 0; }
@@ -204,27 +354,32 @@
 }
 
 /* 矩阵格 */
-.dia-mx-on { fill: var(--ink); }
-.dia-mx-off { fill: none; stroke: var(--rule); stroke-dasharray: 2 3; }
-.dia-mx-hot { fill: var(--seal-wash); stroke: var(--seal); stroke-width: 1.2; }
-.dia-mx-warm { fill: #f3ecdc; stroke: #cbb98d; }
+.dia-mx-on { fill: var(--fig-ink); }
+.dia-mx-off { fill: none; stroke: var(--fig-rule); stroke-dasharray: 2 3; }
+.dia-mx-hot { fill: var(--seal-brand-wash); stroke: var(--seal-brand); stroke-width: 1.2; }
+.dia-mx-warm { fill: var(--fig-cache-fill-strong); stroke: var(--fig-cache-stroke); }
 
 /* 条 */
-.dia-bar-ink { fill: var(--ink); }
-.dia-bar-seal { fill: var(--seal); }
-.dia-bar-soft { fill: #c9c4b8; }
-.dia-bar-warm { fill: #cbb98d; }
+.dia-bar-ink { fill: var(--fig-ink); }
+.dia-bar-seal { fill: var(--fig-seal); }
+.dia-bar-soft { fill: var(--fig-data-stroke); }
+.dia-bar-warm { fill: var(--fig-cache-stroke); }
 
-/* ============ 签名动图 ============ */
-.fig-sig .sig-flow,
-.fig-sig .sig-cell,
-.fig-sig .sig-cell-text,
-.fig-sig .sig-bar,
-.fig-sig .sig-rotor,
-.fig-sig .sig-diag,
-.fig-sig .sig-step,
-.fig-sig .sig-dashflow { opacity: 0; }
-.fig-sig .sig-dashflow { stroke-opacity: 0; }
+/* ============ 签名动图（机制动画，门控 .fig.in） ============ */
+/* 隐藏态只在有 JS 时生效（html.js）：无 JS / 打印默认全显，内容不被动画门类锁住 */
+html.js .fig-sig .sig-flow,
+html.js .fig-sig .sig-cell,
+html.js .fig-sig .sig-cell-text,
+html.js .fig-sig .sig-bar,
+html.js .fig-sig .sig-rotor,
+html.js .fig-sig .sig-diag,
+html.js .fig-sig .sig-step,
+html.js .fig-sig .sig-dashflow { opacity: 0; }
+html.js .fig-sig .sig-dashflow { stroke-opacity: 0; }
+/* 离屏暂停无限循环（省合成/wakeups） */
+.fig:not(.in) .sig-rotor,
+.fig:not(.in) .sig-diag,
+.fig:not(.in) .sig-dashflow { animation-play-state: paused; }
 .fig.in .sig-dashflow { opacity: 1; stroke-opacity: 1; }
 
 .fig.in .sig-flow { opacity: 0.9; }
@@ -239,19 +394,20 @@
   animation: sig-grow 0.7s var(--ease-out) both;
   animation-delay: calc(0.4s + var(--i) * 0.2s);
 }
+/* 有限次循环留静态终态（motion.md › Make motion optional；无页面级暂停控件时的合规路径） */
 .fig.in .sig-rotor {
   opacity: 1;
   transform-box: view-box;
-  animation: sig-spin var(--dur, 6s) linear infinite;
+  animation: sig-spin var(--dur, 6s) linear 3;
   animation-delay: 0.4s;
 }
-.fig.in .sig-diag { opacity: 1; animation: sig-pulse 2.6s ease-in-out infinite; animation-delay: calc(var(--i) * 0.5s); }
+.fig.in .sig-diag { opacity: 1; animation: sig-pulse 2.6s ease-in-out 3; animation-delay: calc(var(--i) * 0.5s); }
 
-/* 新增通用机制动画原语：沿路径的虚线流动（数据/梯度/残差通路强调） */
+/* 沿路径的虚线流动（数据/梯度/残差通路强调） */
 .fig.in .sig-dashflow {
   opacity: 1;
   stroke-dasharray: 5 4;
-  animation: sig-dash 1.1s linear infinite;
+  animation: sig-dash 1.1s linear 6;
 }
 @keyframes sig-dash { to { stroke-dashoffset: -18; } }
 @keyframes sig-pop { from { opacity: 0; } to { opacity: 1; } }
@@ -263,8 +419,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* 复位选择器须提权至 .fig.in（0-3-0），与常亮规则同特异性且靠后书写才生效；
-     此前写作 .fig-sig .sig-*（0-2-0）输给常亮规则，无限循环动画在降级态照跑 */
+  /* 复位选择器须提权至 .fig.in（0-3-0），与常亮规则同特异性且靠后书写才生效 */
   .fig.in .sig-cell, .fig.in .sig-cell-text, .fig.in .sig-bar,
   .fig.in .sig-rotor, .fig.in .sig-diag, .fig.in .sig-step, .fig.in .sig-dashflow {
     opacity: 1;
@@ -272,7 +427,19 @@
     animation: none;
     transform: none;
   }
-  /* 裸 SMIL 移动光点（sig-flow 全部内嵌 animateMotion）：CSS 停不了 SMIL，
-     降级态整点隐藏，与 .dia-pulse / .flow 的降级策略一致 */
+  /* 裸 SMIL 移动光点：CSS 停不了 SMIL，降级态整点隐藏 */
   .fig-sig .sig-flow { display: none; }
+}
+
+/* 打印：动画门类全开，公式与图内容必须印得出来 */
+@media print {
+  .beat,
+  .fig-sig .sig-flow, .fig-sig .sig-cell, .fig-sig .sig-cell-text,
+  .fig-sig .sig-bar, .fig-sig .sig-rotor, .fig-sig .sig-diag,
+  .fig-sig .sig-step, .fig-sig .sig-dashflow {
+    opacity: 1 !important;
+    stroke-opacity: 1 !important;
+    animation: none !important;
+    transform: none !important;
+  }
 }

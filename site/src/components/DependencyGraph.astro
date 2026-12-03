@@ -9,9 +9,32 @@ const { dim = 'models' } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 const g = DIMENSIONS[dim].graph;
 const parts = manifest.dimensions[dim]?.parts ?? [];
+
+// 节点标题卡内换行：卡宽 92、左右留 10，可用 72px。
+// 估宽（11px 字号）：CJK/全角 = 11，ASCII = 6.4，空格 = 3.3；贪心折行，最多 3 行。
+const TITLE_SIZE = 11;
+const wrapTitle = (t: string): string[] => {
+  const width = (s: string) =>
+    [...s].reduce(
+      (w, ch) => w + (/[⺀-　-〿-﫿＀-￯]/.test(ch) ? TITLE_SIZE : ch === ' ' ? 3.3 : 6.4),
+      0
+    );
+  const lines: string[] = [];
+  let cur = '';
+  for (const ch of t) {
+    if (cur && width(cur + ch) > 72) {
+      lines.push(cur);
+      cur = ch === ' ' ? '' : ch;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, 3);
+};
 ---
 
-<svg viewBox={g.viewBox} role="img" aria-label={g.aria} class="dep-graph">
+<svg viewBox={g.viewBox} role="group" aria-label={g.aria} class="dep-graph">
   <defs>
     <marker id={`arrow-${dim}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L8,4 L0,8" fill="none" stroke="var(--ink-faint)" stroke-width="1.2" />
@@ -38,11 +61,14 @@ const parts = manifest.dimensions[dim]?.parts ?? [];
   {
     g.nodes.map((node) => {
       const p = parts.find((q) => q.num === node.n);
+      const titleLines = p ? wrapTitle(p.titleZh) : [];
       const inner = (
         <g transform={`translate(${node.x}, ${node.y})`}>
-          <rect width="92" height="52" rx="2" />
-          <text x="12" y="20" class="node-num">P{node.n}</text>
-          <text x="12" y="40" class="node-title">{p ? p.titleZh : ''}</text>
+          <rect width="92" height="64" rx="10" />
+          <text x="10" y="17" class="node-num">P{node.n}</text>
+          {titleLines.map((ln, i) => (
+            <text x="10" y={33 + i * 13} class="node-title">{ln}</text>
+          ))}
         </g>
       );
       // 建设期维度允许节点尚无对应 Part（training W1 前）：渲染为不可点节点
@@ -60,20 +86,31 @@ const parts = manifest.dimensions[dim]?.parts ?? [];
 <style>
   .dep-graph { display: block; min-width: 720px; width: 100%; height: auto; }
   .edges line, .edges path {
-    stroke: var(--ink-faint);
-    stroke-width: 1;
+    stroke: var(--label-tertiary);
+    stroke-width: 1.1;
     fill: none;
-    opacity: 0.75;
+    opacity: 0.8; /* 结构边 ≥3:1（WCAG 1.4.11） */
   }
-  .edge-label { font-family: var(--font-mono); font-size: 10px; fill: var(--ink-faint); }
+  /* 边标签加纸色 halo：禁止连线穿字 */
+  .edge-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    fill: var(--label-secondary);
+    paint-order: stroke;
+    stroke: var(--bg-elevated);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
   .graph-node rect {
-    fill: var(--paper);
-    stroke: var(--rule);
+    fill: var(--bg-elevated);
+    stroke: var(--separator);
     stroke-width: 1;
+    rx: 10;
     transition: fill var(--dur-fast) var(--ease-out), stroke var(--dur-fast) var(--ease-out);
   }
-  .graph-node .node-num { font-family: var(--font-mono); font-size: 10px; fill: var(--seal); }
-  .graph-node .node-title { font-family: var(--font-serif); font-weight: 700; font-size: 13px; fill: var(--ink); }
-  .graph-node:hover rect { fill: var(--seal-wash); stroke: var(--seal); }
+  .graph-node .node-num { font-size: 11px; font-weight: 600; fill: var(--label-tertiary); }
+  .graph-node .node-title { font-family: var(--font-sans); font-weight: 600; font-size: 11px; fill: var(--label); }
+  .graph-node:hover rect { fill: var(--accent-wash); stroke: var(--accent); }
+  .graph-node:hover .node-title { fill: var(--accent-link); }
   .graph-node-pending { opacity: 0.55; }
 </style>

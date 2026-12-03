@@ -1,56 +1,98 @@
 /* ============================================================
-   ai-infra-primer 设计令牌 — 「算清楚的教程」
-   纸面 manuscript + 工程账本 + 朱砂审定印
+   ai-infra-primer 设计令牌 — Apple 语义设计系统
+   「算清楚的教程」：内容层纸白/玄黑双外观，功能层 Liquid Glass，
+   交互一律系统蓝，朱砂只作品牌审定印（内容层），图角色用系统色浅染。
+   依据：apple-design-skill color.md / dark-mode.md / typography.md /
+   accessibility.md / liquid-glass.md。对比度全部实算 ≥ 4.5:1。
    ============================================================ */
 
 :root {
-  /* --- 纸与墨 --- */
-  --paper: #f7f6f2;          /* 绘图纸：冷于奶油，避免泛黄的温吞 */
-  --paper-raised: #fdfcf9;   /* 浮起面：代码行内、徽章底 */
-  --paper-sunk: #efede6;     /* 沉下面：表格斑马、图版边 */
-  --ink: #181b20;            /* 主墨色：带蓝底的近黑 */
-  --ink-soft: #454b57;       /* 次级文字 */
-  --ink-faint: #636a78;      /* 注记、页边（对 paper ≥ 4.5:1 对比度） */
-  --rule: #d9d6cc;           /* 主细线：账本行线 */
-  --rule-soft: #e7e5db;      /* 次细线 */
+  color-scheme: light dark;
 
-  /* --- 印与证 --- */
-  --seal: #a83228;           /* 朱砂：唯一 accent，审定/核验之印 */
-  --seal-deep: #8a2620;
-  --seal-wash: #f3e5e2;      /* 朱砂淡染：hover 底 */
-  --grade-a: #a83228;        /* [A] 正式 paper + 代码 + 权重 */
-  --grade-b: #2b5a8e;        /* [B] 有 paper 无官方代码 */
-  --grade-c: #9a6a1f;        /* [C] 闭源披露 */
-  --grade-w: #5c6b66;        /* [W] 开放权重无 paper */
+  /* --- 表面（语义分层：primary 页面 / secondary 分组 / elevated 浮起卡片） --- */
+  --bg-primary: #ffffff;
+  --bg-secondary: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --fill-primary: #e8e8ed;      /* 控件底、分段控件轨道 */
+  --fill-secondary: #f0f0f2;    /* 行 hover、沉下面 */
 
-  /* --- 字体 --- */
-  --font-serif: 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
-  --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, 'Cascadia Mono', monospace;
+  /* --- 文字（label 三级，对 bg 全部 ≥ 4.5:1） --- */
+  --label: #1d1d1f;             /* 16.83:1 on white */
+  --label-secondary: #515154;   /* 7.91:1 on white / 7.26:1 on gray */
+  --label-tertiary: #66666b;    /* 5.74:1 on white / 5.27:1 on gray / 5.02:1 on fill2 */
 
-  /* --- 字阶（1.25~1.333 混合，CJK 优化） --- */
-  --text-2xs: 0.6875rem;   /* 11px 印章、角标 */
-  --text-xs: 0.75rem;      /* 12px 数据标签 */
-  --text-sm: 0.8125rem;    /* 13px 次级 */
-  --text-base: 0.9375rem;  /* 15px 界面 */
-  --text-prose: 1.0625rem; /* 17px 正文（CJK 长读） */
-  --text-md: 1.25rem;      /* 20px */
-  --text-lg: 1.5625rem;    /* 25px */
-  --text-xl: 2rem;         /* 32px */
-  --text-2xl: 2.625rem;    /* 42px */
-  --text-hero: clamp(2.75rem, 7.2vw, 5.25rem); /* 44→84px */
+  /* --- 分隔线 --- */
+  --separator: #d2d2d7;
+  --separator-soft: #e8e8ed;
+
+  /* --- 交互系统蓝（唯一交互色：链接/主按钮/选中/焦点） --- */
+  --accent: #0071e3;            /* 按钮底，白字 4.70:1 */
+  --accent-hover: #0077ed;
+  --accent-link: #0066cc;       /* 文本链接 5.57:1 on white */
+  --accent-wash: rgba(0, 113, 227, 0.10);  /* 选中浅染 */
+
+  /* --- 朱砂审定印（品牌色，只进内容层：印章/证据 A/强调） --- */
+  --seal-brand: #a83228;        /* 6.66:1 on white */
+  --seal-brand-deep: #8a2620;   /* 7.58:1 on wash */
+  --seal-brand-wash: #fbeae7;
+
+  /* --- 证据分级（状态色，一色一义） --- */
+  --grade-a: #a83228;           /* 审定：论文+代码+权重（品牌朱砂） */
+  --grade-b: #4f4dc9;           /* 5.9:1 有论文无官方代码（灰底浅染 5.11） */
+  --grade-c: #9a4400;           /* 6.0:1 闭源披露（灰底浅染 5.05） */
+  --grade-w: #5c5c61;           /* 6.4:1 开放权重无论文（灰底浅染 5.19） */
+
+  /* --- 深色图版（代码块，双外观均深色，Apple developer 式） --- */
+  --plate: #1d1d1f;
+  --plate-ink: #f5f5f7;         /* 15.46:1 */
+  --plate-faint: #a1a1a6;       /* 6.54:1 */
+
+  /* --- 字体：系统 SF / 苹方优先，Noto Sans SC 兜底非 Apple 平台 --- */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue',
+    'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue',
+    'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'IBM Plex Mono',
+    'Cascadia Mono', Consolas, monospace;
+  --font-serif: var(--font-sans); /* 旧名兼容：全站已无衬线体 */
+
+  /* --- 字阶（17px 正文基准，HIG 最小 11px；CJK 优化） --- */
+  --text-2xs: 0.6875rem;   /* 11px 微标（图签、角标） */
+  --text-xs: 0.75rem;      /* 12px caption */
+  --text-sm: 0.8125rem;    /* 13px footnote */
+  --text-base: 0.9375rem;  /* 15px subhead / UI */
+  --text-prose: 1.0625rem; /* 17px 正文（HIG body 基准） */
+  --text-md: 1.25rem;      /* 20px title3 */
+  --text-lg: 1.5rem;       /* 24px title2 */
+  --text-xl: 2rem;         /* 32px title1 */
+  --text-2xl: 2.5rem;      /* 40px large title */
+  --text-hero: clamp(2.75rem, 6.5vw, 5rem); /* 44→80px */
 
   /* --- 行高 --- */
-  --leading-prose: 1.95;   /* CJK 长文 */
-  --leading-ui: 1.6;
-  --leading-tight: 1.2;
+  --leading-prose: 1.85;   /* CJK 长读 */
+  --leading-ui: 1.5;
+  --leading-tight: 1.1;
 
   /* --- 布局 --- */
-  --prose-width: 39rem;        /* 正文栏 ≈ CJK 37 字/行 */
-  --rail-left: 15rem;          /* Part 导航栏 */
-  --rail-right: 13.5rem;       /* 章内 TOC 栏 */
+  --prose-width: 40rem;        /* 640px ≈ CJK 37 字/行 */
+  --rail-left: 15rem;
+  --rail-right: 13rem;
   --page-gutter: clamp(1.25rem, 4vw, 3rem);
-  --header-h: 3.5rem;
+  --header-h: 3rem;            /* 48px 玻璃导航 */
+  --content-max: 76rem;
+
+  /* --- 圆角（Apple 连续圆角语义：控件 8 / 面板 12 / 卡片 18 / 主视觉 28 / 胶囊） --- */
+  --radius-s: 8px;
+  --radius-m: 12px;
+  --radius-l: 18px;
+  --radius-xl: 28px;
+  --radius-pill: 980px;
+
+  /* --- 阴影（轻浮起，深色下以环代影） --- */
+  --shadow-s: 0 1px 3px rgb(0 0 0 / 0.04), 0 4px 14px rgb(0 0 0 / 0.06);
+  --shadow-m: 0 2px 8px rgb(0 0 0 / 0.06), 0 12px 32px rgb(0 0 0 / 0.10);
+  --shadow-l: 0 4px 16px rgb(0 0 0 / 0.08), 0 24px 64px rgb(0 0 0 / 0.14);
+  --ring-hairline: 0 0 0 1px rgb(0 0 0 / 0.06);
 
   /* --- 间距 --- */
   --space-1: 0.25rem;
@@ -61,21 +103,116 @@
   --space-8: 2.5rem;
   --space-12: 4rem;
   --space-16: 6.5rem;
+  --section-pad: clamp(3.5rem, 7vw, 6rem);
 
-  /* --- 动效 --- */
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --dur-fast: 120ms;
-  --dur-med: 320ms;
+  /* --- 动效（Apple 式缓动：快出缓收；reduced-motion 全停） --- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.42, 0, 0.58, 1);
+  --dur-fast: 150ms;
+  --dur-med: 300ms;
+  --dur-slow: 500ms;
 
-  /* --- 图版（代码/ASCII 图的深色面板） --- */
-  --plate: #181b20;
-  --plate-ink: #e8e6df;
-  --plate-faint: #9aa0ab;
+  /* --- 签名深色面板（推导标本）与品牌印：双外观恒定 --- */
+  --panel-pro: #1d1d1f;
+  --pro-ring: 0 0 0 1px rgb(0 0 0 / 0.04);
+  --on-pro-link: #2997ff;
+  --seal-mark: #a83228;   /* 白字 6.66:1，双外观与增强对比不变 */
+
+  /* --- Liquid Glass（只用于功能层：站点头/搜索浮层） --- */
+  --glass-fill: rgb(255 255 255 / 0.72);
+  --glass-blur: blur(20px) saturate(1.5);
+  --glass-separator: rgb(0 0 0 / 0.08);
+
+  /* ============================================================
+     旧令牌别名 → 新语义值。
+     图模块与存量组件里 6000+ 处 var(--ink/--seal/…) 引用经此
+     自动获得新调色与深色外观，图内容零改动。
+     ============================================================ */
+  --paper: var(--bg-primary);
+  --paper-raised: var(--bg-elevated);
+  --paper-sunk: var(--fill-secondary);
+  --ink: var(--label);
+  --ink-soft: var(--label-secondary);
+  --ink-faint: var(--label-tertiary);
+  --rule: var(--separator);
+  --rule-soft: var(--separator-soft);
+  --seal: var(--seal-brand);
+  --seal-deep: var(--seal-brand-deep);
+  --seal-wash: var(--seal-brand-wash);
 }
 
+/* --- 深色外观：跟随系统，无应用内开关（dark-mode.md › Best practices） --- */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-primary: #000000;
+    --bg-secondary: #161617;
+    --bg-elevated: #1d1d1f;
+    --fill-primary: #3a3a3c;
+    --fill-secondary: #2c2c2e;
+
+    --label: #f5f5f7;             /* 19.29:1 on black */
+    --label-secondary: #a1a1a6;   /* 8.16:1 on black / 6.54:1 on elevated */
+    --label-tertiary: #98989d;    /* 7.37:1 on black / 5.97:1 on elevated / 4.84:1 on fill2 */
+
+    --separator: #424245;
+    --separator-soft: #323234;
+
+    --accent: #0071e3;
+    --accent-hover: #147ce5;
+    --accent-link: #2997ff;       /* 6.96:1 on black */
+    --accent-wash: rgba(41, 151, 255, 0.10);
+
+    --seal-brand: #e0655a;        /* 6.18:1 on black */
+    --seal-brand-deep: #ff8a80;   /* 7.37:1 on elevated */
+    --seal-brand-wash: #3d2326;
+
+    --grade-a: #ff8a80;           /* elevated 浅染 6.10 */
+    --grade-b: #918eff;           /* elevated 浅染 5.10 */
+    --grade-c: #ff9f0a;           /* 8.19:1 on elevated */
+    --grade-w: #a1a1a6;
+
+    --plate: #161617;
+    --plate-ink: #f5f5f7;
+    --plate-faint: #a1a1a6;
+
+    --shadow-s: 0 1px 3px rgb(0 0 0 / 0.4);
+    --shadow-m: 0 2px 8px rgb(0 0 0 / 0.5), 0 12px 32px rgb(0 0 0 / 0.5);
+    --shadow-l: 0 4px 16px rgb(0 0 0 / 0.6), 0 24px 64px rgb(0 0 0 / 0.6);
+    --ring-hairline: 0 0 0 1px rgb(255 255 255 / 0.10);
+
+    --pro-ring: 0 0 0 1px rgb(255 255 255 / 0.14);
+    --glass-fill: rgb(22 22 23 / 0.72);
+    --glass-separator: rgb(255 255 255 / 0.12);
+  }
+}
+
+/* --- 增强对比（accessibility.md：系统 Increase Contrast 的 web 对应） --- */
+@media (prefers-contrast: more) {
+  :root {
+    --label-secondary: #3a3a3c;
+    --label-tertiary: #48484a;
+    --separator: #a1a1a6;
+    --separator-soft: #c7c7cc;
+    --accent-link: #0040dd;
+    --seal-brand: #8a2620;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --label-secondary: #d1d1d6;
+      --label-tertiary: #b0b0b5;
+      --separator: #6e6e73;
+      --separator-soft: #545456;
+      --accent-link: #6cb4ff;
+      --seal-brand: #ff8a80;
+    }
+  }
+}
+
+/* --- 减少动效：时长归零，各组件另有静态终态兜底 --- */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 0ms;
     --dur-med: 0ms;
+    --dur-slow: 0ms;
   }
 }

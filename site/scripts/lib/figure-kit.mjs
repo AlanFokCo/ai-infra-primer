@@ -1,6 +1,8 @@
-// figure-kit：场景式插图的组件库（data-on-ack 式语言，本站纸面+朱砂调色）
+// figure-kit：场景式插图的组件库（data-on-ack 式语言，Apple 语义调色）
 // 场景 = {w, h, body: [...]}；节点卡 / 贝塞尔连线+脉冲 / 虚线分区 / 标注 / 网格 / 条 / 时间轴。
 // 约定：所有坐标作者手算；edge 的 from/to 是节点 id 或 [x,y] 点；port 自动取节点边中点。
+// 调色：输出经 figure-palette.recolor 把旧纸面 hex 重映射为 var(--fig-*)（light/dark 双值）。
+import { recolor } from './figure-palette.mjs';
 
 let FIG_UID = 0;
 
@@ -9,12 +11,12 @@ const esc = (s) =>
 
 /* ---------- 场景 ---------- */
 // 脉冲渐变：页面级唯一定义（Chapter.astro 注入隐藏 SVG defs），edge 引用固定 id。
-// （同页多图共享；url(#id) 在文档内全局解析。）
+// （同页多图共享；url(#id) 在文档内全局解析。）数据流 = 系统蓝。
 export const PULSE_GRAD_ID = 'fig-pulse-grad';
 export const PULSE_GRAD_DEFS =
   `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>` +
   `<radialGradient id="${PULSE_GRAD_ID}" cx="35%" cy="35%" r="80%">` +
-  `<stop offset="0%" stop-color="#c4503f"/><stop offset="100%" stop-color="#a83228"/>` +
+  `<stop offset="0%" stop-color="var(--fig-pulse-a)"/><stop offset="100%" stop-color="var(--fig-pulse-b)"/>` +
   `</radialGradient></defs></svg>`;
 
 export function scene(w, h, body, opts = {}) {
@@ -22,9 +24,11 @@ export function scene(w, h, body, opts = {}) {
   return {
     w, h, uid,
     svg: () =>
-      `<svg class="fig-svg dia" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(opts.label ?? '机制图')}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
-      body.join('') +
-      `</svg>`,
+      recolor(
+        `<svg class="fig-svg dia" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(opts.label ?? '机制图')}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">` +
+        body.join('') +
+        `</svg>`
+      ),
   };
 }
 

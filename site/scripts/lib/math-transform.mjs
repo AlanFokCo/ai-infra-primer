@@ -33,7 +33,10 @@ function transformLine(line) {
         .replace(/\\negthinspace\b/g, '\\!')
         .replace(/\\hspace\{5mu\}/g, '\\;')
         .replace(/\\hspace\{4mu\}/g, '\\:')
-        .replace(/\\hspace\{(\d+)mu\}/g, '\\mkern$1mu'); // 兜底（语料当前只有 5mu）
+        .replace(/\\hspace\{(\d+)mu\}/g, '\\mkern$1mu') // 兜底（语料当前只有 5mu）
+        // CJK 禁则：闭口公式后的空格会给行首闭标点（。）制造断行机会。
+        // 去掉公式与紧随全角闭标点之间的空格（UAX#14 闭标点前禁断）。
+        .replace(/(\$[^$\n]+?\$)[ \t]+([。，、；：！？）》」』】〉])/g, '$1$2');
     })
     .join('');
 }

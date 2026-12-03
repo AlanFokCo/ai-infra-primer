@@ -2,6 +2,7 @@
 import Base from './Base.astro';
 import PartNav from '../components/PartNav.astro';
 import TocRail from '../components/TocRail.astro';
+import Icon from '../components/Icon.astro';
 import { richWithBadges } from '../lib/richtext.mjs';
 import { PULSE_GRAD_DEFS } from '../../scripts/lib/figure-kit.mjs';
 import '../styles/chapter.css';
@@ -31,10 +32,10 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
       <div class="head-inner">
         <nav class="breadcrumb" aria-label="面包屑">
           <a href={`${base}/${part.dim}/`}>{part.dim}</a>
-          <span class="sep">/</span>
+          <span class="sep" aria-hidden="true"><Icon name="chevron-right" size={11} /></span>
           <a href={`${base}/${part.dim}/${part.dir}/`}>Part {part.num} · {part.titleZh}</a>
         </nav>
-        <p class="ch-num-big">CHAPTER {fm.num}</p>
+        <p class="ch-kicker">第 {fm.num} 章</p>
         <h1 class="chapter-title" data-pagefind-meta={`title:${fm.num} ${fm.titleZh}`}>{fm.titleZh}</h1>
         <p class="chapter-title-en">{fm.titleEn}</p>
         <div class="ch-ledger">
@@ -45,9 +46,9 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
             <span class="evidence-badges">
               {fm.evidenceLevels.map((g: string) =>
                 g === '教学参照' ? (
-                  <span class="badge badge-ref" title="教学参照">教</span>
+                  <span class="badge badge-ref" role="img" aria-label="教学参照" title="教学参照">教</span>
                 ) : (
-                  <span class={`badge badge-${g.toLowerCase()}`} title={`证据等级 ${g}`}>{g}</span>
+                  <span class={`badge badge-${g.toLowerCase()}`} role="img" aria-label={`证据等级 ${g}`} title={`证据等级 ${g}`}>{g}</span>
                 )
               )}
             </span>
@@ -87,30 +88,32 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
     </div>
 
     <div class="closure-line">
-      <span class="closure-stamp" aria-hidden="true">审</span>
+      <span class="closure-seal" role="img" aria-label="审结印">审</span>
       <span class="closure-text">
-        本章已通过 evaluator 对抗审查并关闭（波次 {fm.partWave}，S1/S2 清零）。
-        审查记录与重推导清单见仓库 <a href={`https://github.com/AlanFokCo/ai-infra-primer/blob/main/${part.dim}/README.md`} rel="noopener">{part.dim}/README.md</a>。
+        本章已逐式复核并关闭；复核记录与重推导清单见仓库
+        <a href={`https://github.com/AlanFokCo/ai-infra-primer/blob/main/${part.dim}/README.md`} rel="noopener">{part.dim}/README.md</a>。
       </span>
     </div>
 
     <nav class="chapter-pager" aria-label="上下章">
-      <span>
-        {prev && (
-          <a class="pager-link" href={`${base}/${part.dim}/${prev.slug}/`}>
-            <span class="pager-dir">上一章 {prev.num}</span>
-            <span class="pager-title">{prev.titleZh}</span>
-          </a>
-        )}
-      </span>
-      <span class="pager-next">
-        {next && (
-          <a class="pager-link" href={`${base}/${part.dim}/${next.slug}/`}>
-            <span class="pager-dir">下一章 {next.num}</span>
-            <span class="pager-title">{next.titleZh}</span>
-          </a>
-        )}
-      </span>
+      {prev ? (
+        <a class="pager-link" href={`${base}/${part.dim}/${prev.slug}/`}>
+          <span class="pager-dir">
+            <Icon name="chevron-left" size={12} />
+            上一章 {prev.num}
+          </span>
+          <span class="pager-title">{prev.titleZh}</span>
+        </a>
+      ) : <span class="pager-empty" aria-hidden="true"></span>}
+      {next ? (
+        <a class="pager-link pager-next-link" href={`${base}/${part.dim}/${next.slug}/`}>
+          <span class="pager-dir">
+            下一章 {next.num}
+            <Icon name="chevron-right" size={12} />
+          </span>
+          <span class="pager-title">{next.titleZh}</span>
+        </a>
+      ) : <span class="pager-empty" aria-hidden="true"></span>}
     </nav>
   </div>
 </Base>
@@ -125,9 +128,20 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
       figs.forEach((f) => {
         f.querySelectorAll('.flow').forEach((c) => c.remove());
         f.classList.add('in');
+        // 隐藏节点上的 SMIL 仍走时：降级态显式停表（省 CPU/wakeups）
+        const s = f.querySelector('svg');
+        if (s && typeof s.pauseAnimations === 'function') s.pauseAnimations();
       });
       return;
     }
+    // 真实溢出的滚动容器补键盘可达（Safari/Firefox 不自动聚焦滚动容器）
+    document.querySelectorAll('.katex-display, .fig-body, .table-scroll').forEach((el) => {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        el.tabIndex = 0;
+        el.setAttribute('role', 'region');
+        el.setAttribute('aria-label', '可横向滚动区域');
+      }
+    });
     const io = new IntersectionObserver(
       (es) => {
         es.forEach((e) => {

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { PULSE_GRAD_DEFS } from './lib/figure-kit.mjs';
+import { recolor } from './lib/figure-palette.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '');
 const name = process.argv[2];
@@ -27,7 +28,7 @@ const figcss = readFileSync(path.join(SITE, 'src/styles/figure.css'), 'utf8');
 const rows = FIGURES.map(
   (f, i) =>
     `<h3>[${i}] ${f.slug} — ${f.title} — 锚点 ${f.afterHeading}</h3>` +
-    `<figure class="fig fig-sig in"><span class="fig-tag">${f.title}</span><div class="fig-body">${f.svg()}</div></figure>`
+    `<figure class="fig fig-sig in"><span class="fig-tag">${f.title}</span><div class="fig-body">${recolor(f.svg())}</div></figure>`
 );
 const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${tokens}\n${figcss}\nbody{background:var(--paper);padding:32px;max-width:760px;margin:0 auto}h3{font:12px monospace;color:#888;margin:36px 0 8px}</style></head><body>${PULSE_GRAD_DEFS}${rows.join('\n')}</body></html>`;
 

@@ -32,6 +32,6 @@ export function richText(text) {
 export function richWithBadges(text) {
   return richText(text).replace(
     /\[([ABCW])\]/g,
-    (_, g) => `<span class="badge badge-${g.toLowerCase()}" title="证据等级 ${g}">${g}</span>`
+    (_, g) => `<span class="badge badge-${g.toLowerCase()}" role="img" aria-label="证据等级 ${g}" title="证据等级 ${g}">${g}</span>`
   );
 }

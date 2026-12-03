@@ -48,7 +48,7 @@ export const DIMENSIONS = {
     key: 'training',
     zh: '训练',
     orderLabel: 'DIMENSION 02 / 05',
-    scope: 'autograd 与 optimizer、并行全家桶（DP/TP/PP/EP/CP）、Megatron、预训练与后训练全流程、RL 数学',
+    scope: 'autograd 与 optimizer、并行全家桶（DP/TP/PP/EP/CP）、Megatron 走读、预训练与后训练、RL 数学',
     lede: '训练动力学与训练系统：autograd 与算子反向、optimizer 与 LR 动力学、混合精度与 FP8、数据/张量/流水/专家并行、Megatron-LM 系统实现、预训练配方与稳定性、RL 数学（PPO/GRPO）与后训练全流程（SFT/RLHF/DPO/RLVR）。公式级推导 + 生产训练栈文件级走读 + 显存/通信/吞吐的账。',
     ledgerNote: null, // 建设期由各章状态决定，占位为 null 时前台显示章数即可
     depNoteShort: '九个 Part，三十九章。优化线 P1→P3、并行线 P4→P6，P7 合流，P8→P9 收官。',
@@ -92,7 +92,7 @@ export const DIMENSIONS = {
     key: 'inference',
     zh: '推理',
     orderLabel: 'DIMENSION 03 / 05',
-    scope: '推理原理与性能账、KV cache 系统、推理算子、调度与 batching、vLLM/SGLang/DeepInfer、分布式与 PD 分离、生产全流程',
+    scope: '推理性能账、KV cache 系统、推理算子与调度 batching、vLLM/SGLang/DeepInfer 走读、分布式与 PD 分离',
     lede: 'LLM 推理 serving 的运行时系统：请求生命周期与 SLO、prefill/decode 算力带宽账、KV cache 系统（PagedAttention/prefix caching/量化/offload）、推理算子与调度 batching、投机解码、vLLM/SGLang/DeepInfer 文件级走读、分布式与 PD 分离、容量成本与生产全流程。公式级推导 + 生产推理栈代码对照 + 吞吐/延迟/显存/成本的账。',
     ledgerNote: null, // 建设期由各章状态决定，占位为 null 时前台显示章数即可
     depNoteShort: '九个 Part，三十七章。机制线 P1→P2/P3→P4，引擎走读 P5-P7 立于机制之上，P8 收分布式，P9 合流生产。',
@@ -151,7 +151,7 @@ export const DIMENSIONS = {
     key: 'gpu',
     zh: '硬件',
     orderLabel: 'DIMENSION 04 / 05',
-    scope: 'GPU 微架构、内存层级与带宽账、CUDA 编程模型、kernel 访存/计算优化、低精度与注意力 kernel、NVLink/NCCL/RDMA、机间 fabric、系统集成与生产',
+    scope: 'GPU 微架构与内存层级带宽账、CUDA 与 kernel 优化、低精度注意力 kernel、NVLink/NCCL/RDMA 通信全栈',
     lede: 'GPU 硅片与通信全栈：芯片组织与 SM 微架构、Tensor Core MMA、内存层级带宽账与 roofline、CUDA 编程模型、kernel 访存/计算优化（tiling/reduction/GEMM/融合）、低精度与注意力 kernel（FlashAttention/MLA 指令级走读）、节点内 NVLink/NVSwitch、NCCL 集合通信、RDMA 与 GPUDirect、机间 fabric 与大规模通信、系统集成与生产。公式级推导 + CUTLASS/FlashAttention/NCCL/DeepEP 代码对照 + 带宽/延迟/occupancy/显存的账。',
     ledgerNote: null, // 建设期由各章状态决定，占位为 null 时前台显示章数即可
     depNoteShort: '十一个 Part，四十一章。机制线 P1→P2→P3→P4/P5→P6，通信线 P2→P7→P8/P9→P10，P11 合流生产。',
@@ -211,7 +211,7 @@ export const DIMENSIONS = {
     key: 'cluster',
     zh: '集群',
     orderLabel: 'DIMENSION 05 / 05',
-    scope: 'K8S/Ray 平台编排：GPU 资源模型与容器化、批调度与多租户、训练作业编排与容错、Ray 集群与 RL 编排、推理服务平台、AI 网关、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流',
+    scope: 'K8S/Ray 平台编排：GPU 资源模型、批调度与多租户、作业编排容错、推理服务与 AI 网关、混部观测与 Agent Sandbox',
     lede: 'K8S/Ray 平台编排层——workload 如何在机群上被放置、调度、编排、联动、隔离、观测：GPU 资源模型（device plugin/DRA/共享策略/GPU Operator）、批调度与多租户（gang/队列配额抢占/拓扑感知/DRF）、训练作业编排与容错（Training Operator/弹性/checkpoint/故障恢复）、Ray 集群与 RL 编排（KubeRay/weight sync/异步 RL）、推理服务平台与 AI 网关（KServe/autoscaling/PD 分离/Gateway API）、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流。公式级推导 + 平台官方 docs 与部署配置对照 + 资源/调度/容错/利用率/隔离开销的账；已交付公式只 recap 不重推导。',
     ledgerNote: null, // 建设期由各章状态决定，占位为 null 时前台显示章数即可
     depNoteShort: '十个 Part，三十五章。基础线 P1→P2，三条 workload 线 P3/P4/P5→P6，横切 P7/P8/P9，P10 合流。',

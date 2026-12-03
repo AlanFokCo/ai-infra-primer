@@ -40,6 +40,21 @@ test('行内 code span 内的写法不动', () => {
   assert.ok(out.includes('$\\alpha\\,\\beta$'));
 });
 
+test('CJK 禁则：闭口公式与全角闭标点之间的空格去除（防行首。）', () => {
+  const src = '拆到底： $Attention(Q,K,V)$ 。先给直觉；又 $x$ ，再 $y$ ）收';
+  const out = transformMath(src);
+  assert.equal(out, '拆到底： $Attention(Q,K,V)$。先给直觉；又 $x$，再 $y$）收');
+});
+
+test('CJK 禁则规则不伤 code span / 围栏 / 普通空格', () => {
+  const src = '码 `$x$ 。` 不动\n```\n$x$ 。围栏不动\n```\n公式 $x$ 后接汉字保留空格';
+  const out = transformMath(src);
+  const lines = out.split('\n');
+  assert.equal(lines[0], '码 `$x$ 。` 不动');
+  assert.equal(lines[2], '$x$ 。围栏不动');
+  assert.equal(lines[4], '公式 $x$ 后接汉字保留空格');
+});
+
 test('真实语料：转换后无 $` 残留、无 \\thinspace、计数守恒', () => {
   const files = [
     '02-transformer-anatomy/03-attention-mechanism.md',

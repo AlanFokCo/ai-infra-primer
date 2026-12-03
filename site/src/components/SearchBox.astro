@@ -1,20 +1,19 @@
 ---
-// Pagefind 静态搜索：懒加载索引，overlay 交互，/ 或 ⌘K 唤起
+// Pagefind 静态搜索：懒加载索引，Apple 式浮层（功能层玻璃），/ 或 ⌘K 唤起，焦点圈定
+import Icon from './Icon.astro';
 const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
 ---
 
 <button class="search-trigger" data-search-open aria-label="搜索（/）" title="搜索（/）">
-  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.5" />
-    <path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" />
-  </svg>
+  <Icon name="search" size={14} strokeWidth={1.8} />
   <span class="search-hint">搜索</span>
   <kbd>/</kbd>
 </button>
 
 <div class="search-overlay" data-search-overlay hidden>
-  <div class="search-panel" role="dialog" aria-label="站内搜索">
+  <div class="search-panel" role="dialog" aria-label="站内搜索" aria-modal="true">
     <div class="search-head">
+      <Icon name="search" size={17} className="search-head-icon" />
       <input
         type="search"
         placeholder="搜章节、术语、公式符号…"
@@ -23,18 +22,29 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
         autocomplete="off"
       />
       <kbd>esc</kbd>
+      <button class="search-close" data-search-close aria-label="关闭搜索">
+        <Icon name="xmark" size={14} strokeWidth={1.8} />
+      </button>
     </div>
     <ol class="search-results" data-search-results></ol>
-    <p class="search-empty" data-search-empty hidden>没有匹配的内容。</p>
+    <p class="search-empty" data-search-empty hidden>
+      没有匹配的内容。换个词试试，或<a href={`${base}/models/`} data-search-empty-link>打开教程目录</a>。
+    </p>
+    <p class="search-count" data-search-count hidden></p>
   </div>
 </div>
 
 <script is:inline>
   const trigger = document.querySelector('[data-search-open]');
   const overlay = document.querySelector('[data-search-overlay]');
+  // 浮层挂到 body：站点头的 backdrop-filter 会成为 fixed 后代的包含块，
+  // 留在 header 内会把 inset:0 解析成 header 盒子（dimming 只盖一条带）
+  if (overlay && overlay.parentElement !== document.body) document.body.appendChild(overlay);
+  const panel = overlay?.querySelector('.search-panel');
   const input = document.querySelector('[data-search-input]');
   const resultsEl = document.querySelector('[data-search-results]');
   const emptyEl = document.querySelector('[data-search-empty]');
+  const closeBtn = document.querySelector('[data-search-close]');
   let pagefind = null;
   let loadFailed = false;
 
@@ -65,9 +75,11 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
   function closeSearch() {
     overlay.hidden = true;
     document.body.style.overflow = '';
+    trigger?.focus();
   }
 
   trigger?.addEventListener('click', openSearch);
+  closeBtn?.addEventListener('click', closeSearch);
   overlay?.addEventListener('click', (e) => {
     if (e.target === overlay) closeSearch();
   });
@@ -79,7 +91,24 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     if (e.key === 'Escape' && !overlay.hidden) closeSearch();
     if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
       e.preventDefault();
-      openSearch();
+      overlay.hidden ? openSearch() : closeSearch();
+    }
+    // 焦点圈定：Tab 只在浮层内循环；焦点逃逸（点空态文案等）拉回
+    if (e.key === 'Tab' && !overlay.hidden) {
+      const focusables = [...panel.querySelectorAll('input, button, a[href]')].filter((el) => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!panel.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   });
 
@@ -96,21 +125,29 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     if (!q || !pagefind) return;
     const search = await pagefind.search(q);
     const items = await Promise.all(results_slice(results_of(search)));
+    const countEl = document.querySelector('[data-search-count]');
     if (items.length === 0) {
       emptyEl.hidden = false;
+      countEl.hidden = true;
       return;
     }
+    countEl.hidden = false;
+    countEl.textContent = `${search.results.length} 条匹配，显示前 ${items.length} 条`;
     resultsEl.innerHTML = items
       .map(
         (d) => `<li><a href="${d.url}">
           <span class="sr-title">${d.meta?.title ?? d.url}</span>
-          <span class="sr-excerpt">${d.excerpt}</span>
+          <span class="sr-excerpt">${cleanExcerpt(d.excerpt)}</span>
         </a></li>`
       )
       .join('');
     resultsEl.querySelectorAll('a').forEach((a) =>
       a.addEventListener('click', closeSearch)
     );
+  }
+  // 摘要里的裸 LaTeX 源码对读者是噪声：替换为占位（索引内容不动）
+  function cleanExcerpt(html) {
+    return html.replace(/\$[^$<]+\$/g, '〔公式〕');
   }
   function results_of(s) { return s.results.slice(0, 8); }
   function results_slice(rs) { return rs.map((r) => r.data()); }
@@ -120,96 +157,168 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
   .search-trigger {
     display: inline-flex;
     align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-1) var(--space-2);
-    background: none;
-    border: 1px solid var(--rule);
-    border-radius: 3px;
-    color: var(--ink-soft);
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
+    gap: 0.45rem;
+    padding: 0.35rem 0.6rem;
+    min-height: 32px;
+    background: var(--fill-secondary);
+    border: none;
+    border-radius: var(--radius-s);
+    color: var(--label-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
     cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
   }
-  .search-trigger:hover { border-color: var(--seal); color: var(--seal); }
+  .search-trigger:hover { background: var(--fill-primary); color: var(--label); }
   .search-trigger kbd {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
-    color: var(--ink-faint);
-    border: 1px solid var(--rule-soft);
-    border-radius: 2px;
-    padding: 0 0.3em;
+    color: var(--label-tertiary);
+    background: var(--bg-elevated);
+    border-radius: 4px;
+    padding: 0.1em 0.4em;
+    box-shadow: var(--ring-hairline);
   }
+  @media (max-width: 48rem) {
+    .search-trigger .search-hint, .search-trigger kbd { display: none; }
+    .search-trigger { padding: 0.45rem; min-width: 36px; justify-content: center; }
+  }
+
+  /* 浮层 = 功能层：dimming + 轻 blur；面板不透明（regular 变体，文字密集） */
   .search-overlay {
     position: fixed;
     inset: 0;
     z-index: 90;
-    background: color-mix(in srgb, var(--paper) 82%, transparent);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
-    padding: calc(var(--header-h) + 8vh) var(--page-gutter) 0;
+    background: rgb(0 0 0 / 0.35);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: calc(var(--header-h) + 9vh) var(--page-gutter) 0;
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .search-overlay { background: var(--bg-primary); backdrop-filter: none; -webkit-backdrop-filter: none; }
   }
   .search-panel {
-    max-width: 38rem;
+    max-width: 40rem;
     margin: 0 auto;
-    background: var(--paper-raised);
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    box-shadow: 0 24px 64px -24px rgb(24 27 32 / 0.35);
+    background: var(--bg-elevated);
+    border-radius: var(--radius-l);
+    box-shadow: var(--shadow-l), var(--ring-hairline);
     overflow: hidden;
   }
   .search-head {
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    border-bottom: 1px solid var(--rule);
+    padding: var(--space-4) var(--space-4);
+    border-bottom: 1px solid var(--separator-soft);
   }
+  .search-head-icon { color: var(--label-tertiary); flex-shrink: 0; }
   .search-head input {
     flex: 1;
+    min-width: 0;
     border: none;
     background: none;
-    font-size: var(--text-md);
+    font-size: var(--text-prose);
     font-family: var(--font-sans);
-    color: var(--ink);
+    color: var(--label);
     outline: none;
+    border-radius: var(--radius-s);
   }
+  /* 焦点环只给输入框本身（不包整行 esc/关闭） */
+  .search-head input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .search-head input::placeholder { color: var(--label-tertiary); }
+  .search-head input::-webkit-search-cancel-button { display: none; }
   .search-head kbd {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
-    color: var(--ink-faint);
-    border: 1px solid var(--rule-soft);
-    border-radius: 2px;
-    padding: 0.1em 0.4em;
+    color: var(--label-tertiary);
+    background: var(--fill-secondary);
+    border-radius: 4px;
+    padding: 0.15em 0.45em;
   }
+  .search-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 50%;
+    background: var(--fill-secondary);
+    color: var(--label-secondary);
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-out);
+  }
+  .search-close:hover { background: var(--fill-primary); }
   .search-results {
     list-style: none;
     margin: 0;
-    padding: 0;
+    padding: var(--space-2);
     max-height: 55vh;
     overflow-y: auto;
+    /* 底部渐隐：截断处有滚动暗示，不在圆角处硬切 */
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);
   }
   .search-results:empty { display: none; }
   .search-results a {
     display: block;
-    padding: var(--space-3) var(--space-4);
-    border-bottom: 1px solid var(--rule-soft);
+    padding: var(--space-3) var(--space-3);
+    border-radius: var(--radius-m);
+    transition: background var(--dur-fast) var(--ease-out);
   }
-  .search-results a:hover { background: var(--seal-wash); }
+  .search-results a:hover { background: var(--fill-secondary); }
   .sr-title {
     display: block;
-    font-family: var(--font-serif);
-    font-weight: 700;
+    font-weight: 600;
     font-size: var(--text-base);
-    color: var(--ink);
+    color: var(--label);
     margin-bottom: 2px;
   }
   .sr-excerpt {
     display: block;
     font-size: var(--text-xs);
-    color: var(--ink-faint);
+    color: var(--label-tertiary);
     line-height: 1.7;
   }
-  .sr-excerpt mark { background: var(--seal-wash); color: var(--seal-deep); padding: 0 0.1em; }
-  .search-note { padding: var(--space-4); font-size: var(--text-sm); color: var(--ink-faint); }
-  .search-empty { padding: var(--space-4); font-size: var(--text-sm); color: var(--ink-faint); margin: 0; }
+  .sr-excerpt mark {
+    background: var(--accent-wash);
+    color: var(--accent-link);
+    padding: 0 0.15em;
+    border-radius: 3px;
+  }
+  .search-note { padding: var(--space-4); font-size: var(--text-sm); color: var(--label-tertiary); }
+  .search-empty { padding: var(--space-4); font-size: var(--text-sm); color: var(--label-secondary); margin: 0; }
+  .search-empty a { color: var(--accent-link); }
+  .search-empty a:hover { text-decoration: underline; }
+  .search-count {
+    padding: var(--space-2) var(--space-4) var(--space-3);
+    margin: 0;
+    font-size: var(--text-2xs);
+    color: var(--label-tertiary);
+    border-top: 1px solid var(--separator-soft);
+    font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 40rem) {
+    .search-head kbd { display: none; }
+  }
+  /* coarse 覆写置于全部基础规则之后（cascade 顺序约定） */
+  @media (pointer: coarse) {
+    .search-trigger { min-height: 44px; min-width: 44px; }
+    .search-close { width: 44px; height: 44px; background: none; }
+    .search-close::before {
+      content: '';
+      position: absolute;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--fill-secondary);
+    }
+    .search-close { position: relative; }
+    .search-close svg { position: relative; }
+    .search-close:hover::before { background: var(--fill-primary); }
+  }
 </style>
