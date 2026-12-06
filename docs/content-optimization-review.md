@@ -49,8 +49,10 @@
   - A10 核实修正：R2 报「行号漂移」系比对错文件（watermark L232 在 `config/scheduler.py`，非 `v1/core/sched/scheduler.py`）；commit 1fd30e4f6e8fd621ac68cf44fb36bfe710646a69（2026-11-23T23:30Z）逐字复现章节锚点（cache.py L185 / config/scheduler.py L232 / arg_utils L3002-3023）→ 补 pin 即可，行号无需改。
   - A9 数值闭合：15e9/450e9=33.3 ms、28e9/450e9=62.2 ms（对 52 s 计算占 0.12%，结论不变）、450/50=9×（B200 900/50=18×）。
   - 防回归工具：`scripts/sweep-r2-jargon.sh`（report-only；基线 598 处不含账族人工判 + 图注清单）；lint 闸门化留 W-C。
-- **W-A evaluator 复审一轮**：不通过——R1 练习末尾零容差句残留、R2 「torch=式(6)」旧断言未同步、R3 5.5 正文/练习 18× 与双向除残留、R4 spec N_full 裁定未做（R5/R6/R7 S3）。**补修轮已执行**（R1–R7 全修，含两 spec §4.3 裁定行/条）；聚焦复审（四章）运行中，通过后 commit + push。
-- W-B/W-C/W-D 待用户后续裁定。
+- **W-A evaluator 复审一轮**：不通过——R1 练习末尾零容差句残留、R2 「torch=式(6)」旧断言未同步、R3 5.5 正文/练习 18× 与双向除残留、R4 spec N_full 裁定未做（R5/R6/R7 S3）。**补修轮已执行**（R1–R7 全修，含两 spec §4.3 裁定行/条）。
+- **聚焦复审二轮：通过**（R1–R7 全闭合；独立重推导 + ar5iv Reddi Algorithm 2 + torch adam.py 一手核实；11/11 metadata 三格与 lint 全过）。**W-A 已 commit + push：d9bcc23（+ eb621a5 og.png 再生）**。
+- **下一波清单（复审新发现，先前存在）**：F1（S2）inference 5.3/8.1 发送字节÷双向 900（BW 参数贯穿两章公式/例题/练习/总结表，需整章数值重算 + 复审）；F2（S3）training 2.2 §9「只」量词辖域（论文 raw-max 变体亦单调不降）。
+- W-B（总结 prose 157 章）/W-C（黑话 rollout 598 处 + lint 闸门）/W-D（裁定与 minor）待用户后续裁定。
 
 ## 4. 波次计划（建议）
 
