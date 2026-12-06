@@ -1,6 +1,6 @@
 # 2.1 PagedAttention 与块管理（PagedAttention and Block Management）
 
-> 几十条并发请求的 KV cache 如何装进一块固定显存，且每请求的浪费不超过一个块？本章从连续分配的三种浪费推出碎片上界与 block size 的取舍，给出 COW 正确性的命题与证明，并用 vLLM V1 的块池 / 协调器机制片段把这些语义对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，模块全量走读见 5.2）
+> 几十条并发请求的 KV cache 如何装进一块固定显存，且每请求的浪费不超过一个块？本章从连续分配的三种浪费推出碎片上界与 block size 的取舍，给出 COW 正确性的命题与证明，并用 vLLM V1 的块池 / 协调器机制片段把这些语义对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，commit pin 1fd30e4f6e8f；模块全量走读见 5.2）
 
 ## 1. 连续分配的三种浪费：装得下，却用不满
 

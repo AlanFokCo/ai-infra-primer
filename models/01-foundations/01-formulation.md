@@ -178,6 +178,7 @@ import torch
 
 def nll_per_token(logits, targets):
     """教学用，非优化实现。logits: [B, T, V]；targets: [B, T]，即输入右移一位后的真实 token。"""
+    logits = logits - logits.max(dim=-1, keepdim=True).values  # 先减 max 防 exp 溢出（§2 坑）；与朴素版数学等价
     log_q = logits - torch.log(torch.exp(logits).sum(dim=-1, keepdim=True))  # log-softmax，[B, T, V]
     nll = -log_q.gather(dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)     # 取真实 token 的 log q，[B, T]
     return nll.mean()
@@ -285,7 +286,7 @@ $$
 
 两个极端各自的失效模式说明为什么需要整形。argmax（ $\tau \to 0$ 的极限）逐步取 mode：逐位置 mode 的串联不保证整句高概率，局部最优的贪心链在实际中退化成重复循环。 $\tau = 1$ 的纯采样保留了分布尾部，长尾里低质量 token 积少成多。
 
-top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)（KV cache 见 2.1、批处理见 4.1、投机采样见 4.4，采样策略工程见 1.4），本章只保证采样侧的分布语义清楚。
+top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)（KV cache 见 inference 2.1、批处理见 inference 4.1、投机采样见 inference 4.4，采样策略工程见 inference 1.4），本章只保证采样侧的分布语义清楚。
 
 ## 9. Softmax 瓶颈（softmax bottleneck）：输出头的 rank 上限
 

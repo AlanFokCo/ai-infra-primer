@@ -24,9 +24,9 @@ prefill 侧同理： $T_p$ 个 token 一次前向，强度 $\approx T_p$ （mode
 | V3 MoE | DeepSeek-V3：671B 总 / 37B 激活、61 层（3 dense + 58 MoE）、 $d_{\mathrm{model}}$ = 7168、 $E$ = 256 routed + 1 shared、 $k$ = 8、expert 中间维 2048、MLA 512 + 64、窗口 163840 | 权重 fp8；带宽换算仍按 H100（教学设定，随文注） | [DeepSeek-AI, 2024](../references.md)，[A]；models 5.2 config 明细 |
 | V4.1-Flash | 40 层、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1 / head_dim 512 / qk_rope 64（MLA）、 $E$ = 384 routed + 1 shared、 $k$ = 6、index_topk 512 / index_n_heads 32 / index_head_dim 128、sliding_window 128、nextn 3 | config 声明 fp8 权重 / expert fp4；KV 精度随文注 | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]（hf-mirror 传输核实，2026-11-23） |
 
-8B 设定有两个参数量，与 models 1.2 §9 的声明一致： $N = 7.50 \times 10^{9}$ 数 matmul（层参数 + 输出头，FLOPs 用）， $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 数存储（含输入 embedding，权重字节用），两者差约 7%——embedding 查表不计 FLOPs 但计存储。
+8B 设定有两个参数量，数值与 models 1.2 §9 一致、符号范围经翻译：本维度 $N = 7.50 \times 10^{9}$ 数 matmul（层参数 + 输出头，FLOPs 用），即 models 1.2 §9 的 $N_{\mathrm{full}} = N + Vd$；本维度 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 数存储（含输入 embedding，权重字节用），即 models 的「总参数量」。两维度的 $N_{\mathrm{full}}$ 符号互斥，回查时按此翻译；两者差约 7%——embedding 查表不计 FLOPs 但计存储。
 
-两章数字为什么一致：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项——前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）；权重字节 $W$ 两章同取 $1.61 \times 10^{10}$ B。
+两章数字为什么一致：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项——前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）；权重字节 $W$ 两章同取 $8.03 \times 10^{9} \times 2 = 1.606 \times 10^{10}$ B：1.3 保留 1.606e10（16.06 GB），本章舍入 1.61e10（16.1 GB），0.25% 差为舍入路径（仿 gpu 2.4 §3 的 989.4/989.5 先例）。
 
 硬件只取本章需要的两个 H100 数（完整逐卡参数表归 1.3，微架构来源归 gpu 2.1 / 2.4）。符号区分： $B$ = batch 内序列数（MoE 节起 = 全局 batch，DP 组合计，§5 声明）； $T$ = 当前序列长（prompt + 已生成）； $\kappa$ = 每 token 每层 KV 字节数； $R$ = ridge point = 峰值算力 ÷ 带宽。
 
@@ -44,7 +44,7 @@ $$
 
 这是引用翻译，不是新推导；FlashAttention 不减少这笔 FLOPs、只省 score 矩阵的显存与访存（models 1.2 §6 / 4.1 已论证）。prefill 强度 $\approx T$ 的理由也一并复述：分子随 $T$ 线性涨、分母的权重读与 $T$ 无关，激活读写虽随 $T$ 线性但在长 prompt 下被 matmul 摊销（models 2.4 §6 式 (10)）——所以 prefill 是「大 matmul」，serving 系统把它当训练类负载调度。
 
-二次项什么时候反超参数项？令每 token 两部分相等解出 $T^{\ast} = N/(L d_{\mathrm{model}})$ （models 1.2 §6 式，层参数定义），8B 代入得 $T^{\ast} \approx 5.3 \times 10^{4}$ 。三个长度下二次项占前向总量的比例（复述 models 1.2 §6 表，比例 = 二次项 ÷ 总前向）： $T$ = 4096 时 6.7%、32768 时 36%、131072 时 70%——服务窗口拉满时，attention 才是 prefill 的算力主项。
+二次项什么时候反超参数项？令每 token 两部分相等解出 $T^{\ast} = N_{\mathrm{layer}}/(L d_{\mathrm{model}})$ （models 1.2 §6 式，层参数定义 $N_{\mathrm{layer}} = 6.98 \times 10^{9}$；用本章 $N = 7.50 \times 10^{9}$ 代入得 5.7e4，差 <8%），8B 代入得 $T^{\ast} \approx 5.3 \times 10^{4}$ 。三个长度下二次项占前向总量的比例（复述 models 1.2 §6 表，比例 = 二次项 ÷ 总前向）： $T$ = 4096 时 6.7%、32768 时 36%、131072 时 70%——服务窗口拉满时，attention 才是 prefill 的算力主项。
 
 全数字实例（8B 设定， $T$ = 4096）：参数项 $1.50 \times 10^{10} \times 4096 = 6.14 \times 10^{13}$ FLOPs，二次项 $2 \times 32 \times 4096^{2} \times 4096 = 4.40 \times 10^{12}$ FLOPs，合计 $6.58 \times 10^{13}$ FLOPs。按 H100 BF16 dense 峰值 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C]）折算约 66.5 ms——这是 prefill 计算时间的峰值下界（设定：忽略访存与 launch 开销；prefill 强度 $\approx T = 4096 \gg R \approx 295$ ，compute-bound，下界接近实际）。对照 1.1 的 TTFT 分解：这 66.5 ms 只是 TTFT 的计算成分，排队与 tokenize 另计。
 

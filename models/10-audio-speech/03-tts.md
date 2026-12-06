@@ -2,7 +2,7 @@
 
 > 合成是识别的逆问题，但不是它的镜像： $P(x \mid y)$ 是一对多映射——同一文本有无数种合法读法——所以必须有一个潜变量来吸收「说话方式」（时长、韵律、音高、音色）。三条路线正是这个潜变量的三种安置方案：级联管线把它拆成显式监督模块（duration/pitch/energy）；LM 路线把它压进 codec token 上的 softmax 分布；FM 路线把它交给噪声与 infilling 构造。本章给每条路线一个推导锚点：HiFi-GAN 的 MPD 质数周期折叠与 feature matching（vocoder 的对抗工程）、VITS 的 VAE+flow+MAS 统一目标、VALL-E 的 AR+NAR 两阶段分解、F5-TTS 的 infilling CFM 与 Sway Sampling；最后落到级联 / LM / FM 三路线对照表 | 前置：1.1（CE 与采样）、2.4（KV cache 开销）、6.3（ELBO 式 (3)、VQ/RVQ、LFQ）、7.1（GAN minimax 式 (3)、flow change-of-variables 式 (4)）、7.5（FM 式 (7)、CFM 式 (9)、rectified flow、timestep shift）、7.6（DiT）、7.7（mask-predict）、10.1（codec 六家参数与式 (7) bitrate、semantic vs acoustic 对照）、10.2（对齐作为潜变量的另一种处理、前缀条件化式 (21)） | 锚点：jik876/hifi-gan（models.py）[A]、jaywalnut310/vits [A]、QwenAudio/CosyVoice [A]、SWivid/F5-TTS [A]、open-mmlab/Amphion（MaskGCT）[A]；VALL-E / VALL-E 2 / E2-TTS / VoiceBox / NS3 均 [B]（无官方代码，公式引论文原文）
 
-记号约定（沿用 10.1/10.2）。文本序列 $y = (y_1, \ldots, y_U)$：音素或字符级， $U$ 约 10 fps 量级。声学侧两种形态：mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级）与 codec 码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times n_q}$（ $c_{t,j}$ = 帧 $t$ 第 $j$ 个量化器的码，RVQ 记号同 10.1）。波形记 $x[n]$。两处 $K$ 各自定义（mel 通道数 / 码本大小），随 10.1 惯例并置、按上下文区分。本章统一设定：特征侧继续用 100 fps mel 与 24 kHz 波形档；LM 路线的步数统一按 VALL-E 的 8 码本、75 fps 档估；各系统自身配置（如 CosyVoice 的 25 Hz token rate）只在其小节内生效，不算换设定。
+记号约定（沿用 10.1/10.2）。文本序列 $y = (y_1, \ldots, y_U)$：音素或字符级， $U$ 约 10 fps 量级。声学侧两种形态：mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级）与 codec 码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times n_q}$（ $c_{t,j}$ = 帧 $t$ 第 $j$ 个量化器的码，RVQ 记号同 10.1）。波形记 $x[n]$。两处 $K$ 各自定义（mel 通道数 / 码本大小），随 10.1 惯例并置、按上下文区分。本章统一设定：特征侧继续用 100 fps mel 与 24 kHz 波形档；LM 路线的步数统一按 VALL-E 的 8 码本、75 fps 档估；各系统自身配置（如 CosyVoice 2 的 25 Hz token rate）只在其小节内生效，不算换设定。
 
 ## 1. 形式化：一对多映射是 TTS 的第一约束
 

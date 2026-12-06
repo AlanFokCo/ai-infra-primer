@@ -137,7 +137,7 @@ $$
 
 **符号**： $T_{\mathrm{in}}$ / $T_{\mathrm{out}}$ = 输入 / 输出 token 数； $F_{\mathrm{peak}}$ = dense 峰值算力； $a = T_{\mathrm{out}} W/\beta$ 为 $B$ 无关项， $b = 2NT_{\mathrm{in}}/F_{\mathrm{peak}} + T_{\mathrm{out}} K/\beta$ 为每请求边际周期。
 
-**两章数字为什么一致（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项——较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）；权重字节 $W$ 两章同取 $1.606 \times 10^{10}$ 字节。
+**两章数字为什么一致（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项——较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）；权重字节 $W$ 本章取 $1.606 \times 10^{10}$ 字节（16.06 GB），1.2 舍入 1.61e10（见 1.2 §1 舍入注）。
 
 均匀到达假设下，新请求平均等待当前批结束约 $C(B)/2$ ，此即 TTFT 的排队分量。代入 8B / H100（ $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、 $F_{\mathrm{peak}} = 989.5$ TFLOPS）：每请求 prefill $2NT_{\mathrm{in}}/F_{\mathrm{peak}} \approx 66.5$ ms， $a \approx 2.455$ s， $b \approx 0.1486$ s。
 

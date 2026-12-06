@@ -863,7 +863,7 @@ function discreteBridgeMonotonic() {
   body.push(gradCard(UID, 'warm', 36, 226, 316, 64, '#cbb98d', 8));
   body.push(cap(52, 248, '9 CPU + 18 GB', { size: 10.5, weight: '650' }));
   body.push(cap(52, 268, 'DRF：A 3 任务、B 2 任务', { size: 9 }));
-  body.push(cap(52, 282, '均衡 x/9=y/3，CPU 绑定', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 282, '均衡 2x/9=y/3，CPU 绑定', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'bad', 368, 226, 316, 64, '#cf9d92', 8));
   body.push(cap(384, 248, '9 CPU + 36 GB（内存翻倍）', { size: 10.5, weight: '650', color: 'var(--seal-deep)' }));
   body.push(cap(384, 268, 'DRF：A 4.5 任务、B 1.5 任务', { size: 9 }));

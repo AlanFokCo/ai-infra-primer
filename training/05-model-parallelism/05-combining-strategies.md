@@ -14,15 +14,15 @@
 
 ## 2. 拓扑-带宽匹配：谁进节点，谁出节点
 
-有的并行必须留在节点内、有的可以放出去——答案由两档带宽决定：节点内 900 GB/s、跨节点 50 GB/s 这个量级差。先把数字固定下来（均为公开规格或论文原文）：
+有的并行必须留在节点内、有的可以放出去——答案由两档带宽决定：节点内单向 450 GB/s（双向总和 900）、跨节点 50 GB/s 这个量级差。先把数字固定下来（均为公开规格或论文原文）：
 
 | 链路 | 每 GPU 带宽 | 出处 |
 | --- | --- | --- |
-| H100 节点内 NVLink | 900 GB/s | 厂商公开规格（4.4 §4 同设定） |
+| H100 节点内 NVLink | 900 GB/s（双向总和；单向 450） | 厂商公开规格（4.4 §4 同设定；方向口径见 gpu 7.2） |
 | H800 节点内 NVLink | 160 GB/s | DSv3 论文 §3.2.2（[DeepSeek-AI, 2024](../references.md)，[A]）——「NVLink offers a bandwidth of 160 GB/s, roughly 3.2 times that of IB (50 GB/s)」 |
 | 跨节点 IB / RoCE | 400 Gb/s = 50 GB/s | Llama-3 herd（"400 Gbps interconnects between GPUs"，[Grattafiori et al., 2024](../references.md)，[A]，§3.3.1）；OLMo 2 Jupiter 每节点 8 张 400 Gbps IB 卡（[Team OLMo et al., 2025](../references.md)，[A]，§6.1）；Kimi K2 每节点 8×400 Gbps RoCE（[Kimi Team, 2025](../references.md)，[A]，§2.4.1） |
 
-读这张表要注意两处单位换算。跨节点一栏的 400 Gb/s 是 bits，折成字节是 50 GB/s；H100 的 900 GB/s 是 NVLink 的聚合约数。换算完看倍数：节点内与跨节点在 H100 这代差约 18 倍，在 H800 代只差 3.2 倍。同一个放置规则在两代硬件上的紧迫程度因此不同，§4 的 DSv3 配置与此直接相关。
+读这张表要注意两处单位换算。跨节点一栏的 400 Gb/s 是 bits，折成字节是 50 GB/s；H100 的 900 GB/s 是 NVLink 双向总和，单向 450（与 NIC 单向比须统一单向，gpu 7.2）。换算完看倍数：节点内与跨节点在 H100 这代差约 9 倍（B200 单向 900 才 18 倍），在 H800 代只差 3.2 倍。同一个放置规则在两代硬件上的紧迫程度因此不同，§4 的 DSv3 配置与此直接相关。
 
 > **坑**：带宽的 bits 与 bytes 混读——把 400 Gb/s 当成 400 GB/s 会让通信预算虚增 8 倍，后面整章的数字全错。本书统一折成字节（GB/s）再比较。
 
@@ -40,7 +40,7 @@ $$
 
 折成带宽看：按消息体计是 $2.75 \times 10^{11}$ bytes / 11.6 s ≈ 24 GB/s；按 ring all-reduce 的每 rank 实际搬运量再乘 $2(t-1)/t \approx 1.75$（4.1 式 (2)， $t = 8$），约 41 GB/s。
 
-这个数字放到两条链路上读。放 50 GB/s 的跨节点链路：独占八成以上，DP/PP/CP 的通信无处安放。放节点内 NVLink（900 GB/s）：只占约 5%。还有第二层问题：TP 的 all-reduce 逐层串行、夹在相邻算子之间，没有跨层 overlap 的余地，跨节点时每次还要多吃网络延迟。两层合起来的结论是：TP 必须留在节点内， $t$ 的上界就是节点内 GPU 数（8）。
+这个数字放到两条链路上读。放 50 GB/s 的跨节点链路：独占八成以上，DP/PP/CP 的通信无处安放。放节点内 NVLink（单向 450 GB/s）：只占约 9%。还有第二层问题：TP 的 all-reduce 逐层串行、夹在相邻算子之间，没有跨层 overlap 的余地，跨节点时每次还要多吃网络延迟。两层合起来的结论是：TP 必须留在节点内， $t$ 的上界就是节点内 GPU 数（8）。
 
 再看 PP（推导见 5.3）。每个 stage 边界上，每个 micro-batch 前向传一份激活 $[b, s, h]$（bf16， $2bsh$ bytes），反向传一份梯度，同量；内部 stage 一进一出两个边界，首末 stage 减半。于是每 GPU 每 step：
 
@@ -130,7 +130,7 @@ herd Figure 5 原文实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、
 
 **DeepSeek-V3**（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§3.1-3.2）。2048 H800，即 256 节点； $p = 16$、 $e = 64$（EP 域跨 8 个节点）、ZeRO-1 数据并行——论文只给这三个度数。按式 (3)(4) 可以反推：dense 路径 $d = 2048/16 = 128$，expert 网格 $d_e = 2048/(16 \times 64) = 2$，相容条件 $d = e \cdot d_e$ 成立（本书换算，论文未直接给 DP 度数）。
 
-两个结构性选择值得对照。其一，不用 TP。论文理由是显存工程：「without using costly tensor parallelism」，配套 MLA 低秩结构与 FP8 存储（见 1.3 与 5.1）。硬件侧另有一条注脚：H800 节点内 NVLink 只有 160 GB/s，只是 IB 的 3.2 倍——TP 留在节点内的带宽红利，比 H100 代的 18 倍薄得多（本书分析）。其二，EP 跨节点的压力由路由侧吸收：node-limited routing 把每 token 的目标节点数压到 ≤4、平均每节点 3.2 个 expert（§3.2.2）；all-to-all 的调度重叠见 DualPipe（5.3）与定制通信 kernel（5.4）。
+两个结构性选择值得对照。其一，不用 TP。论文理由是显存工程：「without using costly tensor parallelism」，配套 MLA 低秩结构与 FP8 存储（见 1.3 与 5.1）。硬件侧另有一条注脚：H800 节点内 NVLink 只有 160 GB/s，只是 IB 的 3.2 倍——TP 留在节点内的带宽红利，比 H100 代的 9 倍薄得多（本书分析）。其二，EP 跨节点的压力由路由侧吸收：node-limited routing 把每 token 的目标节点数压到 ≤4、平均每节点 3.2 个 expert（§3.2.2）；all-to-all 的调度重叠见 DualPipe（5.3）与定制通信 kernel（5.4）。
 
 **Kimi K2**（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]，§2.4.1-2.4.2）。模型是 1.04T 总参、32.6B 激活、384 expert、top-8、61 层的 MoE。并行配置： $p = 16$ 带 virtual stages（interleaved，5.3）、 $e = 16$、ZeRO-1 数据并行；论文未提及 TP 与 CP。model-parallel group 是 $16 \times 16 = 256$ 卡，即 32 节点。
 
@@ -209,7 +209,7 @@ world size 翻倍，故障率跟着涨。组合度越高，单点故障的爆炸
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 放置规则 | TP 进节点（强度 $8hL_p\tau$/step、压关键路径）；PP 跨节点（ $8h\tau$/step、与 $p$ 无关）；DP 最外层（可 overlap 可分层）；EP 折中；CP 按需 | 式 (1)(2)；§2 |
-| 带宽事实 | H100：节点内 900 GB/s vs 跨节点 50 GB/s（18×）；H800：160 vs 50（3.2×） | §2 表（厂商规格 + 三家论文数字） |
+| 带宽事实 | H100：节点内单向 450 GB/s vs 跨节点 50 GB/s（9×）；B200 单向 900 vs 50（18×）；H800：160 vs 50（3.2×）。900 GB/s 为 H100 NVLink 双向总和，与 NIC 单向比须先统一单向（gpu 7.2 §7） | §2 表（厂商规格 + 三家论文数字） |
 | 乘积约束 | world $= t \cdot c \cdot p \cdot d = t' \cdot p \cdot e \cdot d_e$；相容条件 $tcd = t'ed_e$ | 式 (3)(4)；`parallel_state.py` |
 | rank 映射 | 混合进制分解，内层维度 stride 小 ⇒ TP 组连续 rank；Megatron 默认 tp-cp-ep-dp-pp，herd 用 [TP,CP,PP,DP] | 式 (5)；Figure 5 |
 | 真实配置 | Llama-3 405B：TP8×CP1/16×PP16×DP64/128/8；DSv3：PP16×EP64×ZeRO-1 不用 TP；K2：PP16(virtual)×EP16×ZeRO-1、每卡全状态约 30 GB；OLMo 2：纯 HSDP | §4 表（各家一手数字） |

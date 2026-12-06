@@ -104,7 +104,7 @@ selective recompute 把每层激活从系数 $34 + 5as/h = 194$ 压到 34（1.4 
 
 字节数要换成时间才有意义，换算是带宽除法。以 7B、全局 batch 400 万 token 为例（梯度通信约 $28 \times 10^{9}$ bytes ≈ 26.1 GiB）：
 
-- $d$=8 单节点内：NVLink 域约 900 GB/s（H100 节点内公开规格），通信下界约 31 ms。该 $d$ 下每 GPU 分到 50 万 token，每步计算 $6N \times 5 \times 10^{5} \approx 2.1 \times 10^{16}$ FLOPs，按 400 TFLOPS 有效吞吐（指实测可持续的单卡 FLOPS，不是峰值）约 52 s。通信只占计算的 0.06%，overlap 毫无压力。
+- $d$=8 单节点内：NVLink 单向 450 GB/s（H100 节点内公开规格 900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2），通信下界约 62 ms。该 $d$ 下每 GPU 分到 50 万 token，每步计算 $6N \times 5 \times 10^{5} \approx 2.1 \times 10^{16}$ FLOPs，按 400 TFLOPS 有效吞吐（指实测可持续的单卡 FLOPS，不是峰值）约 52 s。通信只占计算的 0.12%，overlap 毫无压力。
 
 - $d$=512（64 节点）：每 GPU 约 7800 token，计算时间缩到约 0.82 s。通信量不变（ $28 \times 10^{9}$ bytes）。跨节点 IB 按每 GPU 400 Gb/s = 50 GB/s 计——OLMo 2 的 Jupiter 集群就是每 8 卡节点配 8 张 400 Gb/s 网卡（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§6.1）——通信约 0.56 s。藏不住的话，占 step 的 68%。
 

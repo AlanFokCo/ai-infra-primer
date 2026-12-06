@@ -235,7 +235,7 @@ $$
 
 **符号**：分子分母都按「每生成一个 token」计； $t$ 为当前已缓存长度。
 
-两个极限。短上下文端 $t \to 0$ ： $I \to 1$ FLOP/byte（分子分母同为 $2N$ ）——1.2 §10 的「decode 强度约等于 1」就是它。长上下文端代入 Llama-3.1-8B、 $t$ = 131072。分子： $1.50 \times 10^{10} + 6.87 \times 10^{10} = 8.4 \times 10^{10}$ FLOPs（参数项按 1.2 §9 的全量取法取 $2N_{\mathrm{full}}$；attention 项在 $t = N_{\mathrm{layer}} / (2Ld) \approx 2.7 \times 10^{4}$ 处反超层参数项—— $N_{\mathrm{layer}} = 6.98 \times 10^{9}$ 为层参数值，与 1.2 §6 的交叉点 $`T^{*}`$ 同一设定、恰为其一半）。分母： $1.61 \times 10^{10} + 1.72 \times 10^{10} = 3.3 \times 10^{10}$ bytes（权重 16 GB 与 cache 16 GiB 各半）。于是 $I \approx 2.5$ 。cache 把强度从 1 抬到 2.5，离 $10^{2}$ 量级的 ridge 仍差近两个数量级：**memory-bound 的结论在整个窗口内成立**，只是「读什么」从纯权重变成权重与 cache 各半。
+两个极限。短上下文端 $t \to 0$ ： $I \to 1$ FLOP/byte（分子分母同为 $2N$ ）——1.2 §10 的「decode 强度约等于 1」就是它。长上下文端代入 Llama-3.1-8B、 $t$ = 131072。分子： $1.50 \times 10^{10} + 6.87 \times 10^{10} = 8.4 \times 10^{10}$ FLOPs（参数项按 1.2 §9 的全量取法取 $2N_{\mathrm{full}}$；attention 项在 $t = N_{\mathrm{layer}} / (2Ld) \approx 2.7 \times 10^{4}$ 处反超层参数项—— $N_{\mathrm{layer}} = 6.98 \times 10^{9}$ 为层参数值，与 1.2 §6 的交叉点 $`T^{*}`$ 同一设定、恰为其一半）。分母： $1.61 \times 10^{10} + 1.72 \times 10^{10} = 3.3 \times 10^{10}$ bytes（权重 16 GB 与 cache 16 GiB 各半）。**口径注**：分子参数项数 matmul 参数（ $2N_{\mathrm{full}} = 1.50 \times 10^{10}$ ，含输出头），分母权重项数存储字节（含输入 embedding， $8.03 \times 10^{9} \times 2 = 1.61 \times 10^{10}$ ）——两处 N 范围差约 7%，与 inference 1.2 §3 同口径（两维度 $N_{\mathrm{full}}$ 符号互斥：models 义为 matmul 7.50e9、inference 义为存储 8.03e9，翻译见 inference 1.2 §1）。于是 $I \approx 2.5$ 。cache 把强度从 1 抬到 2.5，离 $10^{2}$ 量级的 ridge 仍差近两个数量级：**memory-bound 的结论在整个窗口内成立**，只是「读什么」从纯权重变成权重与 cache 各半。
 
 **batch 的作用与边界**。 $B$ 条序列合成一个 batch：FLOPs 变 $B(2N + 4Ltd)$ ；权重仍只读一遍，cache 逐序列独立故读 $B$ 份：
 

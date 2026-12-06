@@ -546,7 +546,7 @@ function cosyPipeline() {
   body.push(arrowHead(126, 191, -1, 0));
 
   body.push(gradCard(UID, 'panel', 36, 234, 648, 44, '#cbb98d'));
-  body.push(cap(52, 252, 'token 25 Hz ⇒ AR 段每秒 25 步；token 来源：多语 ASR encoder 内的 VQ 瓶颈（supervised semantic tokens）', { size: 10.5 }));
+  body.push(cap(52, 252, 'CosyVoice 2：token 25 Hz ⇒ AR 段每秒 25 步；token 来源：多语 ASR encoder 内的 VQ 瓶颈（supervised semantic tokens）', { size: 10.5 }));
   body.push(cap(52, 270, 'CosyVoice 2：chunk-aware causal FM 一套权重四档 mask，流式/非流式同模型（式 18）', { size: 10, color: 'var(--ink-faint)' }));
 
   return scene(720, 292, body, { label: 'CosyVoice 三段式：LLM 出语义 token，FM 以 token 与说话人条件回归 mel，HiFi-GAN 出波形' }).svg();

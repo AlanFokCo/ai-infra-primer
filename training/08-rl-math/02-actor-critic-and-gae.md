@@ -50,7 +50,7 @@ $$
 L_V(\varphi) = \frac{1}{2} \thinspace \mathbb{E}_t\left[ \left( V_\varphi(s_t) - y_t \right)^{2} \right] \qquad (6)
 $$
 
-**符号**：期望对 on-policy rollout 缓冲里的步取。三条机制注记。其一，**半梯度（semi-gradient）约定**。 $y_t$ 依赖 $\varphi$ ，但求梯度时按常数处理（stop-gradient）：对式 (6) 求导得到的是 $-(V_\varphi(s_t) - y_t) \thinspace \nabla_\varphi V_\varphi(s_t)$ ，这不是「Bellman 残差平方」的真梯度。真梯度版本（residual gradient）另有算法、性质不同；教材对这条分界有专门讨论（[Sutton & Barto, 2018](../references.md)，[B]，§9.3、§11.5）。其二，**bootstrap 的偏差-方差位置**。TD target 的方差只含一步奖励与一步转移的随机性；代价是把 $V_\varphi$ 当前的误差直接喂回目标——critic 没收敛时，监督信号本身有偏。其三，**on-policy 移动靶**。 $V^{\pi,\gamma}$ 随 actor 的每次更新而变，critic 追的是一个移动目标。PPO 系实现对两者的相对步长有明确配比（§6 的 loss 加权与 epoch 结构）。
+**符号**：期望对 on-policy rollout 缓冲里的步取。三条机制注记。其一，**半梯度（semi-gradient）约定**。 $y_t$ 依赖 $\varphi$ ，但求梯度时按常数处理（stop-gradient）：视 $y_t$ 为常数对式 (6) 求导得 $+(V_\varphi(s_t) - y_t) \thinspace \nabla_\varphi V_\varphi(s_t)$ ，梯度下降沿其负方向更新；半梯度约定切断 $y_t$ 对 $\varphi$ 的依赖，故该方向不是「Bellman 残差平方」保留依赖时的真梯度方向。真梯度版本（residual gradient）另有算法、性质不同；教材对这条分界有专门讨论（[Sutton & Barto, 2018](../references.md)，[B]，§9.3、§11.5）。其二，**bootstrap 的偏差-方差位置**。TD target 的方差只含一步奖励与一步转移的随机性；代价是把 $V_\varphi$ 当前的误差直接喂回目标——critic 没收敛时，监督信号本身有偏。其三，**on-policy 移动靶**。 $V^{\pi,\gamma}$ 随 actor 的每次更新而变，critic 追的是一个移动目标。PPO 系实现对两者的相对步长有明确配比（§6 的 loss 加权与 epoch 结构）。
 
 TD 残差（Bellman residual）是后面一切的地基：
 
@@ -268,7 +268,7 @@ $$
 
 3.（推导 · [30]）证明「精确 $V$ 下 GAE 对任意 $\lambda$ 条件无偏」：即 $V = V^{\pi,\gamma}$ 时 $`\mathbb{E}[\hat{A}_t^{\mathrm{GAE}(\gamma,\lambda)} \mid s_t, a_t] = A^{\pi,\gamma}(s_t, a_t)`$（提示：对 $l \ge 1$ 的项，先对 $a_{t+l} \sim \pi(\cdot|s_{t+l})$ 取内层期望，用式 (3)）。这个结论与论文「 $\lambda \lt 1$ 只在价值函数不准时引入偏差」如何对上？
 
-4.（代码 · [30]）用 §6.2 的教学骨架实现 `compute_gae`，再用 $\sum_l (\gamma\lambda)^{l} \delta_{t+l}$ 的直接求和版对拍（随机 $T = 50$ 、含两个 episode 边界的合成数据，断言逐元素相等）；然后把 $\lambda$ 从 0 扫到 1，在「 $V$ 带固定比例噪声」的合成设定下画出 $`\hat{A}_0`$ 的偏差-方差曲线（5000 次独立重复估计），标出式 (14) 预言的偏差因子形状。动手前先写预测：偏差曲线应单调降、方差曲线应单调升，交点在哪个量级？校验：对拍两端在双精度下应逐元素相等、零容差。
+4.（代码 · [30]）用 §6.2 的教学骨架实现 `compute_gae`，再用 $\sum_l (\gamma\lambda)^{l} \delta_{t+l}$ 的直接求和版对拍（ $T = 50$ 、含两个 episode 边界的随机合成数据，用 allclose 断言：双精度 rtol/atol≈1e-12；Horner 递推与直接求和运算序不同，零容差逐元素相等一般不成立）；然后把 $\lambda$ 从 0 扫到 1，在「 $V$ 带固定比例噪声」的合成设定下画出 $`\hat{A}_0`$ 的偏差-方差曲线（5000 次独立重复估计），标出式 (14) 预言的偏差因子形状。动手前先写预测：偏差曲线应单调降、方差曲线应单调升，交点在哪个量级？校验：对拍两端在双精度下 allclose（rtol/atol≈1e-12）通过。
 
 ## 参考
 

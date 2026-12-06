@@ -121,13 +121,13 @@ $$
 
 原文还进一步证明：对任意满足 $\beta_1 \lt \sqrt{\beta_2}$ 的常数 $\beta_1, \beta_2$，都存在使 Adam 平均 regret 非零的在线问题（Theorem 2）。随机版（Theorem 3）把三步循环换成独立同分布抽样：以概率 $p = (1+\delta)/(C+1)$ 出大梯度 $C$（ $\delta$ 为小正数）、以概率 $1-p$ 出 $-1$，期望损失 $\mathbb{E}[f(x)] = \delta \cdot x$ 的最优点仍是 $x = -1$，而 Adam 在该分布下收敛到错误一侧（详细分析见原文）。这组构造还解释了一个工程直觉： $\beta_2$ 越大、 $v$ 的记忆越长，偶发大梯度对分母的贡献越持久——原文以此说明实践中大 $\beta_2$ 为何更稳。但 Theorem 2 的要点是：**任何**满足 $\beta_1 \lt \sqrt{\beta_2}$ 的常数组合都治不好它，只能换算法。
 
-修正只需要一行：维护历史 $\hat{v}$ 的逐坐标最大值
+修正只需要一行：维护历史 $\hat{v}$ 的逐坐标最大值（式 (6) 取「先校正再 max」变体；torch 实现为「先 max 再校正」，两变体关系与单调性限定见 §9）
 
 $$
 \hat{v}_t^{\max} = \max\left(\hat{v}_{t-1}^{\max},\ \hat{v}_t\right), \qquad \theta_t = \theta_{t-1} - \alpha_t \thinspace \frac{\hat{m}_t}{\sqrt{\hat{v}_t^{\max}}} \qquad (6)
 $$
 
-分母只增不减，于是逐坐标有效 lr 单调不增， $\Gamma_t \succeq 0$ 恢复，平均 regret 以 $O(1/\sqrt{T})$ 收敛（原文 Theorem 4 及推论）。这就是 AMSGrad。代回反例看： $\hat{v}^{\max}$ 被压在 8.1，两个小梯度步各只有 $+\alpha/\sqrt{8.1} \approx +0.35\alpha$，净漂移 $-1.05\alpha + 0.70\alpha \lt 0$，回归 $x^{\ast}$ 方向。式 (6) 与 lr schedule 还有一个关系值得记： $\alpha_t$ 单调衰减时 $\Gamma_t \succeq 0$ 更容易成立——AMSGrad 的本质是把「有效 lr 不增」从 schedule 层的近似性质，挪成算法层的逐坐标保证。PyTorch 的 Adam/AdamW 用 `amsgrad=True` 开关实现式 (6)（§9 走读），但 LLM 预训练实践中没有人打开它： $\beta_2$ 接近 1、schedule 全程衰减，「有效 lr 不增」在实践轨迹上近似成立，反例又是刻意构造的对抗形态——此条为本书评注，无单一出处。
+分母只增不减，于是逐坐标有效 lr 单调不增， $\Gamma_t \succeq 0$ 恢复，平均 regret 以 $O(1/\sqrt{T})$ 收敛（原文 Theorem 4 及推论）。这就是 AMSGrad。代回反例看： $\hat{v}^{\max}$ 被压在 8.1，两个小梯度步各只有 $+\alpha/\sqrt{8.1} \approx +0.35\alpha$，净漂移 $-1.05\alpha + 0.70\alpha \lt 0$，回归 $x^{\ast}$ 方向。式 (6) 与 lr schedule 还有一个关系值得记： $\alpha_t$ 单调衰减时 $\Gamma_t \succeq 0$ 更容易成立——AMSGrad 的本质是把「有效 lr 不增」从 schedule 层的近似性质，挪成算法层的逐坐标保证。PyTorch 的 Adam/AdamW 用 `amsgrad=True` 开关实现 AMSGrad（torch 为先 max 再校正变体，与式 (6) 的关系见 §9），但 LLM 预训练实践中没有人打开它： $\beta_2$ 接近 1、schedule 全程衰减，「有效 lr 不增」在实践轨迹上近似成立，反例又是刻意构造的对抗形态——此条为本书评注，无单一出处。
 
 ## 6. L2 ≠ weight decay：AdamW 的解耦证明
 
@@ -249,7 +249,7 @@ denom = (exp_avg_sq.sqrt() / bias_correction2**0.5).add_(eps)   # sqrt(v_hat) + 
 param.addcdiv_(exp_avg, denom, value=-step_size)         # theta <- theta - lr*m_hat/denom
 ```
 
-三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——式 (6) 的实现就是这两行。一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正；除以正标量与逐坐标 max 可交换，单调性不受影响。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
+三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——AMSGrad 的 max 机制就是这两行（torch 的校正顺序与式 (6) 不同，见下）。一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正；同一 $t$ 内除以正标量与逐坐标 max 可交换，但跨步校正因子 $1/\sqrt{1-\beta_2^t}$ 随 $t$ 变化，故「先校正再 max」（式 (6)）与「先 max 再校正」（torch）一般不相等（前者 $\ge$ 后者）；「分母单调不降」只对式 (6) 变体成立，torch 变体的分母早期可随校正因子减小而下降——三变体（论文 Algorithm 2 不校正 / 式 (6) / torch）的单调性结论各自限定。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
 
 **变体一句话**：`_multi_tensor_adam`（`foreach=True`）用 `torch._foreach_*` 族把逐元素运算按参数列表合并、摊薄 kernel launch；`_fused_adam`（`fused=True`）把整个 step 合成单个 CUDA kernel。两者的数学与 `_single_tensor_adam` 逐行相同，差别全在调度与访存。
 
