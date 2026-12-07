@@ -246,6 +246,8 @@ vLLM 的 placeholder 计数 + 乐观推进（§2 `_update_after_schedule`）+ st
 
 ## 总结
 
+本章的心智模型：机制章的公式在 V1 里各有代码形态——schedule() 的统一 token 视图不贴 phase 标签、只盯 num_computed_tokens 差值，三道钳位正是 4.3 chunk 上界的代码形；KV 三层架构把调度器接口、跨组协调、逐类型块逻辑分成三件事。V1 抢占是 recompute-only：进度清零回 waiting，恢复成本是 prefill 成本减去前缀命中节省——T=4096、命中 3072 的算例把 133 ms 压到 34.9 ms。hybrid 模型的命中协调是一个不动点循环：full 命中左→右、SWA 命中右→左，各组接受的前缀单调收缩，单调减整数列必终止，退出时各组接受同一前缀；容量规划链则把 profile 测量变成 num_blocks = ⌊M_avail/(bΣκ)⌋。AsyncScheduler 用 placeholder 计数乐观推进计数器，把 schedule(N+1) 藏进 forward(N)，教学设定下 7 ms/步变 5 ms/步（1.4×）。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | 两层分工：2.1 讲机制（块表 / 碎片上界 / COW / watermark），本章模块全量走读；interface/layout 在 v1/ 根、FullAttentionSpec/SlidingWindowSpec 不存在、watermarking ≠ KV watermark | §1、坑注 |

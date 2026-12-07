@@ -181,6 +181,8 @@ workload 形态对系统设计的传导路径有两条。其一，prompt/输出�
 
 ## 总结
 
+本章的心智模型：一条请求的墙钟时间是一条 API → tokenize → 排队 → prefill → decode 循环 → detokenize 的流水线，指标是装在这条线各段上的测量仪——TTFT 量首 token 之前的各段，TPOT / TBT 量 decode 循环，E2E = TTFT + (T_out − 1)·TPOT 把两者接起来。512 输出、步时 30 ms 的设定下 decode 循环占端到端时间的 97%，延迟优化的主战场在 decode 步时；但吞吐与延迟在同一个变量 B 上反向——命题 1 给出稳态吞吐 = B/τ_step、单请求 TBT = τ_step，增大 batch 抬高吞吐的同时同步拉长每条请求的 token 间隔。这正是 goodput 把 SLO attainment 与 per-GPU 归一写进吞吐定义的原因：裸吞吐最大的配置，往往不是百分位约束下能服务最多用户的配置。下表汇总本章论断与指标定义，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 请求链路 = API → tokenize → 排队 → prefill → decode 循环 → detokenize → 流式返回；排队在高负载下是 TTFT 主项 | §1 链路图 | §1、1.3 |

@@ -296,6 +296,8 @@ page = 1 相对 vLLM $b$ = 64 的命中粒度优势，2.2 §2 已经算过：64 
 
 ## 总结
 
+本章的心智模型：SGLang 是前端 DSL 加一个协同设计的运行时，两层间的接口契约只有一句——前端发送完整 prompt，运行时做前缀匹配与复用，多调用程序的重复前缀 KV 由此自动跨调用复用。实现的关键分离是索引与字节分开存：基数树的 TreeNode.value 是 KV 池索引而非 KV 本体，分裂只拷贝索引切片；req_to_token_pool 管请求级映射、token_to_kv_pool 管字节，page = 1 无对齐尾部损失（对 vLLM b = 64 的期望损失 32 token）。进程拓扑决定 IPC 形态：TokenizerManager → Scheduler → DetokenizerManager 三进程链走 ZMQ PUSH/PULL，TpModelWorker 与 Scheduler 同进程——省一次 IPC，代价是调度器进程兼做 GPU launch，overlap 调度正是把这份 CPU 工作藏进 GPU 时间。两种「投机」要分清：compressed FSM 的 jump forward 把确定串一次 forward 解码（当前默认走 XGrammar mask 路线、无 jump）；API speculative execution 省的是调用级 input 费（~3×），不是 token 级 draft-verify。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | SGLang = 前端 DSL + 协同设计的运行时；接口契约 = 前端发完整 prompt、运行时做匹配复用 | §1、论文 §2 / §3.1 |

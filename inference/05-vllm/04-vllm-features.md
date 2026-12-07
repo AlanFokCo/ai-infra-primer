@@ -341,6 +341,8 @@ metrics 侧（`v1/metrics/`，2026-11-23）：loggers.py（1467 行）StatLogger
 
 ## 总结
 
+本章的心智模型：八个特性不是八条独立流水线——它们挂在同一条 step 链的不同位点上，挂错位置就会把 CPU 工作塞进 GPU 关键路径；每个特性的代价主项各异（verify 算力、CPU mask、kernel 数、取回带宽、切换成本）。实现形态常常不在文件名暗示的地方：eagle / mtp 的 speculator.py 是 18 / 63 行薄壳，propose 语义由继承链第四层决定；结构化输出的 bitmask 每步 BV/8 字节（V=131072、B=64 时 1 MiB），异步填充把这份 CPU 工作与 GPU forward 重叠。LoRA 的 SGMV 把每步 launch 数压在 2n_site、与 adapter 数无关——100 个 adapter 时 2.24 ms 对 naive 的 224 ms，base 权重只读一份；但 extra keys 含 lora / mm，不同 adapter 或图片不共享 prefix cache 块。sleep mode 释放 kv_cache 池的物理页，wake_up 后旧 KV 不可信、须重建或经 connector 取回，这是 RL rollout 权重更新接口的正确性边界。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 公式 / 数值 / 锚点 | 回指 |
 | --- | --- | --- |
 | 八特性挂在 step 链的不同位点；bitmask 取用排在非阻塞 execute_model 之后（CPU 填充与 GPU forward 重叠） | §1 表、core.py step L714 序列 | §1、§3 |

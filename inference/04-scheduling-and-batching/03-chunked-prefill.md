@@ -292,6 +292,8 @@ $c$ = 32768 代入得比值 ≈ 0.47——chunk 应缩到约一半。DeepInfer c
 
 ## 总结
 
+本章的心智模型：iteration 是执行的原子单位，批内所有序列共享步时——一条 32768 token 的 prefill 独占一步，就让 64 条 decode 序列的 TBT 从 15.1 ms 尖刺到 781 ms（约 52×）；chunked prefill 把它切成 chunk 与 decode 混批，让 TBT 有界，同时 decode piggyback 进 compute-bound 的 GEMM、省掉一次独立权重读。切分不亏计算：attention FLOPs 在任意划分下精确守恒，效率损失在 KV 重读与固定开销；因此 chunk size 存在可行区间——上界由 TBT SLO 给出（50 ms 对应 2485 token），下界由 attention 强度给出（compute-bound 硬下界 ≈ 74 token），区间为空就只能诉诸 PD 分离或抢占。这个区间还随前缀移动：每 token 时间成本随已算前缀 c 上涨，静态 chunk size 开头合规、prompt 中段就漂出 SLO；DeepInfer 的 compute-quota 把它变成每步运行时求解——给定纳秒级时间预算，解二次成本模型取最大 q，同样 50 ms 预算下前缀 8192 解出 1260 token、前缀 65536 只解出 499。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 整条 prefill 独占 iteration → TBT 尖刺 = prefill 步时；8B @32768 为 781 ms vs 15.1 ms（52×） | 1.2 式 (1)、1.1 命题 1 | §1、练习 1 |

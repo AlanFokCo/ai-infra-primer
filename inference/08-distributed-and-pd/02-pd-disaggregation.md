@@ -252,6 +252,8 @@ Beyond-the-Buzz §4.1 补一个机制敏感点：MLA 每个 prefill chunk 有冗
 
 ## 总结
 
+本章的心智模型：一张卡伺候不了两个 SLO——prefill compute-bound 要 intra-op 并行压 TTFT，decode memory-bound 要大 batch 扩容量，colocated 的 goodput 只能取两个单 SLO goodput 的 min，决策耦合还迫使另一相 over-provision。PD 分离用物理隔离消干扰，每相只对自己的 SLO 负责：DistServe 13B/A100/90% 设定下 g_P = 5.6、g_D = 10 rps/GPU，连续最优配比给 3.59，整数 replication 2P+1D 给 3.33（取整损失约 7%），是 colocate 1.6 的 2.1 倍。配比不是 1:1 常数：n_P 由算力需求定、n_D 由 KV 带宽需求定（并发由 Little 定律给出），KV 流量主导时 λ 与 TPOT 在配比里精确相消，只剩 workload 形状与硬件参数。传输 vs 重算的临界量是带宽阈值而非临界长度——传输与重算都线性于 T，T 相消，阈值 BW* = κL·F_eff/(2N_act)；分离净收益 = 干扰消除 − 传输成本 − 池碎片，prefill-heavy + 大模型最利，generation-heavy + relaxed latency 则利 chunked prefill。下表汇总本章论断与公式，供查阅。
+
 | 论断 | 依据 | 回指 |
 | --- | --- | --- |
 | colocated goodput = 两个单 SLO goodput 的 min；决策耦合导致 over-provision | 式 (1)，命题 1 | §1 |

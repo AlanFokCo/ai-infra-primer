@@ -177,6 +177,8 @@ nano-batch 流水也是异步调度的算子层基础——SGLang overlap schedu
 
 ## 总结
 
+本章的心智模型：权重读与 KV 读两个主流量之外，decode 步时还有三类开销——CPU launch、中间 tensor IO、reduction 漂移——融合省 IO，CUDA Graph 省 launch，batch-invariant kernel 用固定 reduction 顺序买可复现。两类节省不在一个量级：decode 小 tensor 上融合 IO 项只省 20 μs/step，launch 项省 320 μs；330 个 kernel × 5 μs 的 launch 开销在 B = 1 时占步时 34.3%，这就是图捕获的动机。CUDA Graph 的静态三要求（指针、shape、kernel 序列固定）不排除内容动态，但 attention 的动态 shape 必须排除在图外，piecewise 正是在那里切分；batch-invariant 的代价是对所有 batch 用同一保守分区，博客实测端到端时间膨胀 2.1× / 1.6×。NanoFlow 则说明单算子 memory-bound 与端到端混合负载 compute-bound 不矛盾：nano-batch 流水把 compute / memory / network 三段资源重叠，理想加速上界为 Σ/max ≤ 3。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | pointwise 链融合省 $2(n-1)S$ HBM 字节（上界，L2 命中与 fan-out 折扣） | 命题 1、式 (1) | §2、练习 1 |

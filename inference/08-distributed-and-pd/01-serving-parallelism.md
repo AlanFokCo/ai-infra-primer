@@ -323,6 +323,8 @@ scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低�
 
 ## 总结
 
+本章的心智模型：无 backward 改变了并行的通信结构——TP 每层只剩 2 次前向归约，decode 消息缩到 2B·d_model 字节，通信开销从训练侧的带宽主导翻成 serving 侧的延迟主导（B=60 每步 1.39 ms，带宽项仅 13.7%）。因此 TP 留在 scale-up domain 内，度数上限不止显存与整除、还有 TPOT 预算；DeepInfer 的取舍是装得下、SLA 可达就不付 TP 的代价。MLA 只有一个共享 KV head，TP 切不动它、每 rank 复制全量 KV；DP attention 把 attention 按请求切分，#DP = #EP 时边界对齐——attention 块 0 次集合通信、只剩 MoE dispatch + combine 两次 all-to-all，EP 赢在 KV 读与容量而非通信次数。CP 三义必须分清：训练 ring CP（固定度、含反向）≠ LoongServe ESP（DoP 每 iteration 变）≠ DeepInfer balanced CP（release 支持 vs 生产不用）；组合决策落在 t/p/e/d 四个度数与 world 乘积约束上。下表汇总本章论断与决策表，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | serving 无 backward → TP 每层 2 次前向归约 × $L$ ，每步 $2L$ 次（非 $L$ 、非 4） | 命题 1； $L$ = 40 → 80 次 | §2、练习 1 |

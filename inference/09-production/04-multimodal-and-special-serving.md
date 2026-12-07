@@ -235,6 +235,8 @@ SGLang `dllm/algorithm/` 已有 DllmAlgorithm（base.py L30，step L83 / run L98
 
 ## 总结
 
+本章的心智模型：多模态在请求链路里插入三段——占位展开与 CPU 预处理、VE 前向、embedding 合并——patch 的三个数各服从各的取整规则：896×896 的图 ViT 见 4096 个 patch、LLM 见 484 个图像 token，每维分别 ceil 不是整体 ceil（ceil(4096/9) = 456 ≠ 484，差 28 token 就会对位错位）。fewest-patches 是单调代理而非等价代理：ViT attention 逐图 varlen 全量、二次项不跨图合并，等总 patch 数下大图集中负载更高（1×4096 对 4×1024，attention 项差 4×）；encoder cache 是第二处节省——命中跳过 ViT，embedding 算一次、chunked prefill 只切片不重跑。结构化输出的生产形态把两段成本分离：SO 编译在专用机异步跑、只进 TTFT（冷 miss 等待 max(0, t_compile − t_front)），运行时每步只 advance + mask，与 forward 重叠且 mask 时间不超 forward 时步时零增量。embedding / reranker 是 prefill-only 批形态：无 decode 循环、无跨步 KV 增长，整段准入不制造 TBT 尖刺；pooling 的 hidden state 局部性决定 CLS / MEAN 拒绝 partial prefill、LAST 例外。下表汇总本章论断与计算，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 多模态链路插入三段：占位展开 + CPU 预处理、VE 前向、embedding 合并；TTFT 串行分解 | 式 (1)；0.5 s → 0.56 s（教学假设） | §1、1.1 |

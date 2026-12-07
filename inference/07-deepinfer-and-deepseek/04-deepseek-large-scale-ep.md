@@ -152,6 +152,8 @@ config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num
 
 ## 总结
 
+本章的心智模型：两个阶段的并行度取向相反——prefill 用 HBM 允许的最小 EP/DP（每 expert batch 天然够大，小组改善均衡、减 NVLink 流量），decode 用 GPU 允许的最大 EP/DP（Wide-EP 把每卡权重流量按 ∝ 1/e 压低，EP8 的 52 expert/卡降到 EP64 的 7，流量比 7.43×）。Wide-EP 减的是每卡权重流量、不是每卡计算，提强度靠 #DP = #EP 耦合扩全局 batch；EPLB 用冗余副本摊开热 expert，生效后的残差偏斜用 moe_lb 度量（decode 1.090 对应完全均衡吞吐的 91.7%）。四个 LB 各均衡不同的量，pull vs dispatch 由信息局部性决定：prefill chunk 可分割、可延迟领取、任何引擎可命中任何前缀，本地剩余 quota 信号就够 pull；decode 序列一经调度绑定引擎并累积状态，均衡必须在放置时用全局视图按 seq count 与 total KV length 双维 dispatch。在线生产吞吐约为完全均衡离线的 80%——这是端到端在线/离线比，与 moe_lb 的 MoE 残差偏斜是两个数，不可互推。下表汇总本章论断与生产数字，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | prefill 最小 EP/DP（HBM 允许）、decode 最大 EP/DP（GPU 允许）；#DP = #EP | doc L47/L49/L57/L33 | §1、§2 |

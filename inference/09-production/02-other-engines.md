@@ -124,6 +124,8 @@ $$
 
 ## 总结
 
+本章的心智模型：选型不是「哪个引擎最强」，而是「哪条约束先卡住」——功能清单抹掉了硬件锁定、生态绑定、开源完整度三类真实差异，最硬的那条约束直接划掉多数候选。执行模型的分界已经移动：TRT-LLM 当前是 PyTorch-native（PyExecutor 每 rank 循环 + native PyTorch 模型），legacy TensorRT 编译后端已移除，「编译 vs 手写 kernel」不再是它与 vLLM / SGLang 的分界；IFB 与 LMDeploy 的 persistent batch 都是 continuous batching 的命名，不是新机制。LMDeploy 的论文级贡献是双 hardware-aware 混合精度管线（至多 61% 降延迟 / 156% 提吞吐，对照基线是现有混合精度框架而非通用部署）；W4A16 把 7B 权重压到约 3.5 GB，V100 级老卡是它的差异化阵地。三主引擎各只给一句定位与指针——vLLM 通用生态最广、SGLang 结构化程序 + 前缀复用、DeepInfer 模型族专用双平台，选型决策表落在模型 × 硬件 × 特性 × 团队四类约束上。下表汇总本章论断与选型依据，供查阅。
+
 | 论断 | 证据 | 回指 |
 | --- | --- | --- |
 | TRT-LLM 当前 = PyTorch-native（PyExecutor 每 rank 循环 + native PyTorch 模型）；legacy TensorRT 编译后端已移除 | README L290 逐字 + workflow.md 逐字（removed / cross-reference only） | §2、坑注 |

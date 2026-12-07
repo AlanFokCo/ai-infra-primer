@@ -184,6 +184,8 @@ DeepInfer QA（官方披露，doc L203-207）：(1) V4.1 KV 小（MLA + 低精�
 
 ## 总结
 
+本章的心智模型：KV offload 是带宽问题而非容量问题——容量决定放不放得下，带宽决定取回比重算便不便宜，HBM / DRAM / SSD 三层存储的带宽、延迟、容量是全部决策的输入。临界带宽 BW* = κL·F_eff/(2N_act) 在权重项主导 regime 与 T 无关（8B 在 H100 上 ≈ 4.05 GB/s），取回带宽高于它才比重算便宜；需求带宽 BW_req = κLT/t_budget 由 TTFT 预算决定，压缩是它的直接除数。工程关键是把传输藏进计算、又不占计算资源：GDR 让 NIC 直写 HBM、饱和 PCIe 而不占 SM，copy engine 则在 paged KV 的细粒度块拷贝上被逐描述符开销拖垮；decode 是否 offload 最终取决于容量约束——DeepInfer 的 V4.1 κ 小、显存池大，就不开 offload。下表汇总本章论断与数字，供查阅。
+
 | 论断 | 数字 | 回指 |
 | --- | --- | --- |
 | 三层：HBM TB/s / 百 ns / 百 GB；DRAM GPU 侧受 PCIe 单向 ~64 GB/s 封顶 / μs / TB；SSD 40 GB/s 读 / ms / 百 TB | 延迟列为 GPU 侧访问延迟，介质本征另注 | §1 表 |

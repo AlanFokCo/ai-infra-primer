@@ -201,6 +201,8 @@ $$
 
 ## 总结
 
+本章的心智模型：RL rollout 是 PPO 时间里的大头，训练侧算清显存、权重同步与 off-policy 校正之后，引擎侧还欠四件事——显存怎么在不杀进程的前提下交还、新权重从哪条通道进引擎、长 CoT 截断后怎么续跑、rollout 的时长与吞吐怎么算。两个引擎的显存切换答案粒度不同：vLLM sleep 按 level 分层（level 1 权重 offload 到 CPU、wake_up 自动恢复、仅 KV 丢弃；level 2 丢弃被改写集），SGLang 直接按 tags 点名 release/resume；「wake_up 后旧 KV 必失效」与「权重更新必 flush KV」是同一条正确性边界的两种触发。colocate 把两相串行化、付切换成本 s，disagg 把两相并行化、付常驻卡与跨集群同步 r——平衡情形下 disagg 更省 GPU·时间当且仅当 2r < s，墙钟快 2× 但卡数 2×，GPU·时间几乎打平。续跑的关键是分清两层接口：partial rollout 是轨迹层行为（abort 保留 tokens + logprobs、权重更新后续跑，前缀 KV 重建比丢弃重采便宜约 144×），sleep/wake 是引擎层显存切换；rollout 时长有结构下界——由 batch 内最长序列决定（32768 token × 5 ms = 164 s），不是经验观察。下表汇总本章论断与接口对照，供查阅。
+
 | 论断 | 证据 | 回指 |
 | --- | --- | --- |
 | 训练侧三项计算（38N + KV / t_sync ≥ 2N_a/BW / 3D-HybridEngine）只给结论不重推；引擎侧 = 显存切换 / 权重接收 / 放置 / 续跑 / 吞吐 | training 8.5 §2/§4 式 (1)(2)(3)；本章式 (3) 译文 | §1、练习 1 |

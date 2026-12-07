@@ -263,6 +263,8 @@ chunk 流水（§4）把暴露时间压到「末 chunk + aux + poll 间隔」：
 
 ## 总结
 
+本章的心智模型：并行配置面从布尔开关迁到派生面——tp_size 是 world size，attention TP 度 = tp_size // attn_dp_size // attn_cp_size，DP attention 把 KV 按 rank 切分而非整组复制（每 rank KV = κLTB/d，d=1 的 17.16 GiB 降到 d=8 的 2.14 GiB）。PD 的控制面与数据面分离：bootstrap 只做 room 撮合、无 I/O；KV 数据点对点 RDMA 直写，decode 侧先预分配槽位再收 KV，poll 到 Success 的请求才进 waiting。数据面契约是 KVArgs 注册 + KVPoll 五态 + 四抽象，P/D 两侧允许异构并行度；发送字节 = κL(T−T_hit) + aux，chunk 划分恰好覆盖 [T_hit, T)、总字节与 chunk 数无关；第一个输出 token 在 prefill 侧采样、经 aux 通道传递。两个语义坑要防：connector/ 的 BaseKVConnector 是 redis 型权重 / 文件存储，不是 PD KV 接口；mooncake 的 staging buffer 仅限非 MLA 模型。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 公式 / 证据 | 回指 |
 | --- | --- | --- |
 | `tp_size` = world size；`enable_dp_attention` 是派生量（`attn_dp_size > 1`），不是字段 | `server_args.py` L345/L355；`parallel_hook.py` L136-158 / L389 断言 | §1、坑注 |

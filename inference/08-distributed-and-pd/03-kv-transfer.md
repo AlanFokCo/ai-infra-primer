@@ -327,6 +327,8 @@ SGLang（复述 6.3 §4-6）：`disaggregation/base/conn.py` 四抽象——`KVA
 
 ## 总结
 
+本章的心智模型：P2D 传输有三个正交自由度——粒度（full / layer-wise）、方向（push / pull，initiator 视角）、时序（serialized / overlapped），layer-wise 是 overlapped 的实现前提；TTFT 预算约束的是暴露时间，不是裸传输时间。逐层流水的暴露时间在计算主导时降到 t_xfer/L：本章参数下 full serialized 暴露 85.9 ms，layer-wise 只暴露 2.68 ms，差 32 倍恰等于层数 L。egress 完全隐藏的带宽条件恒等于 BW* = κL·F_eff/(2N)，与 batch、ISL、GPU 数无关；ingress 在 KV 读主导 decode 下 ∝ 1/OSL，短输出 workload（OSL 1024→64）从 2.10 飙到 33.6 GB/s——两个方向要分开预算。传输底座回答谁来搬、带宽怎么聚合：NIXL 用插件抽象统一 memory + storage，Mooncake 用 Segment/BatchTransfer 加多网卡池化（聚合带宽 = 各 NIC 带宽之和），GDR 让 NIC 直写 HBM 不占 SM；跨 DC P/D 靠压缩变得可行，可靠性则要付代价。下表汇总本章论断与计算，供查阅。
+
 | 论断 | 计算 / 证据 | 回指 |
 | --- | --- | --- |
 | 传输三自由度：粒度（full/layer-wise）、方向（push/pull，initiator 视角）、时序（serialized/overlapped）；layer-wise 是 overlapped 的前提 | Splitwise §IV-C：<512 serialized / 大 prompt layer-wise；第二 token 开销 64%→16.5% | §1 |

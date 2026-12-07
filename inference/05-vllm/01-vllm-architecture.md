@@ -296,6 +296,8 @@ vllm/v1/
 
 ## 总结
 
+本章的心智模型：CPU 开销的答案不是算得更快，而是移出关键路径——V1 把引擎拆成 API server / EngineCore / GPU worker / DP coordinator 四类进程，让调度、组批、detokenize 这些 CPU 活与 GPU 前向重叠。同步循环里 GPU 时间占比是 t_gpu/(t_cpu+t_gpu)，8B@H100 的 ~5 ms GPU 步会被 CPU 段拖长；进程拆分后单节点 tp=4 部署是 6 个进程、tp=2 dp=4 是 17 个，每类进程只承担自己那一段活。IPC 不成为新瓶颈的关键是只发增量：diff 协议给出每步控制面字节上界 n_new·S_full + n_old·s_diff，s_diff = O(1)，64 条 decode 请求、上下文 4096 的算例把 1.02 MiB 压到 2 KiB（523×）；worker 侧配套 persistent batch，缓存整批 tensor、每步只应用 diff 而不重建。下表汇总本章论断与机制到文件的映射，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | V1 重构动机 = CPU 开销：8B@H100 GPU 步 ~5 ms，同步循环 GPU 占比 $t_{\mathrm{gpu}}/(t_{\mathrm{cpu}}+t_{\mathrm{gpu}})$；对治 = 把 CPU 活移出关键路径（blog 实测，1.7× 吞吐增益主要来自架构） | 式 (1)、§1 |

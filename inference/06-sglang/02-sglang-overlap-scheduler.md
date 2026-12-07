@@ -346,6 +346,8 @@ NanoFlow 一侧，v0.4 blog 逐字自认：「This idea is simple and has been p
 
 ## 总结
 
+本章的心智模型：把 CPU 调度藏进 GPU 时间的做法是结果处理延迟一拍——GPU 执行第 N 批时 CPU 调度第 N+1 批，下一批的输入 token 由 FutureMap 在 GPU 流上中继：CPU 只消费数据无关量，token 值从 GPU 直接解析到 GPU。bubble 消除条件是 c_cpu ≤ t_gpu，加速比 F = (c_cpu+t_gpu)/max(c_cpu,t_gpu) 至多为 2；本章数字代入 F ≈ 1.195，与 blog 实测 1.1× / 1.3× 同量级。resolve 的正确性不靠 host 同步，靠同一条 CUDA 流的 kernel 提交序：stash 先于 gather 提交，流序就是正确性栅栏；流序、WAR barrier、slot 0 padding、grammar CPU 顺序四要件缺一不可。batch_overlap/ 目录名易误导：TBO/SBO 是 GPU 上 compute↔comm 的重叠（算子层），不是本章的 CPU↔GPU 重叠（调度层）——两个机制、两个层次。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | normal 循环 GPU 每步 idle $c_s + c_p$；blog 说法：未优化引擎至多一半时间在 CPU overhead | 式 (1)、§1 |

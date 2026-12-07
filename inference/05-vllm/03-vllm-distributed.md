@@ -403,6 +403,8 @@ PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`di
 
 ## 总结
 
+本章的心智模型：一步 decode 穿过 executor → worker → model runner 三层执行件，四个并行度落在显式配置字段与通信组上——谁通信、用什么原语、走哪条路径，都由这张配置面决定。serving 没有 backward，TP 每层归约位点是 2 处、为 training 4 次的一半；但 decode 消息缩到 B 个 token，延迟项反而成了主项——消息量缩 64× 通信时间只降 28.5%，8 卡 ring 的 14 跳是与消息量无关的固定成本。这正是 NCCL / custom allreduce / symmetric memory 三条归约路径是门控快路径的原因：门函数按消息大小与互联能力判定，未命中回退 NCCL；DBO 的两半 ping-pong 把通信与计算重叠，理想加速上界 4/3（C = M 时取到），它与 AsyncScheduler 的 CPU-GPU 重叠是两个机制。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 公式 / 数值 / 锚点 | 回指 |
 | --- | --- | --- |
 | 进程数 $N_{\mathrm{proc}} = A + d + dpt + \mathbf{1}[d>1]$ ；tp=4 单节点 6、tp=2 dp=4 为 17 | 式 (1)，官方 arch_overview.md 表 | §1 |

@@ -346,6 +346,8 @@ GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 
 
 ## 总结
 
+本章的心智模型：weight-only 量化省的是权重读带宽、不是算力——decode 是 memory-bound，压位宽直接降低步时下界；三族算法的差别在怎么改量化映射让层重建误差最小。GPTQ 用二阶信息把已量化列的误差补偿到未量化列，把 OPT-66B 的 4 bit perplexity 从 RTN 的 110 压回 9.55、加 act-order 后追平全精度 9.34；AWQ 与 SmoothQuant 共用同一个逐通道缩放等价，差别只在缩放因子的选法——salient 通道由激活分布而非权重分布决定。LLM.int8() 走另一条路：outlier 特征维隔离走 fp16、其余 >99.9% 走 int8，因为 outlier 不是噪声，是模型预测性能的承载者。所有收益数字都是特定模型 × 位宽 × 粒度 × 任务设定下的论文自报结果，没有普适「无损」，端到端影响以 perplexity / task benchmark 实测为准。下表汇总本章论断与公式，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | weight-only 量化砍权重读字节，decode 强度 $`\propto 1/\mathrm{bytes}_{\mathrm{param}}`$ | bf16→4bit 强度 ×4，带宽下界 ÷4 | §1、1.2 式 (4) |

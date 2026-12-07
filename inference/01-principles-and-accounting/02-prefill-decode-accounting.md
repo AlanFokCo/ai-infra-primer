@@ -333,6 +333,8 @@ KV 的系统手段——分页与碎片（2.1）、前缀复用（2.2）、量�
 
 ## 总结
 
+本章的心智模型：prefill 是强度随 T 增长的大 matmul，decode 是每步读一遍权重加全量 KV 的访存操作，batch 只能把强度在纯权重 GEMV 与 KV 读饱和两个端点之间移动，不能突破上界。临界 batch B* 存在当且仅当饱和上界 I_sat 高于 ridge R：8B bf16 在 H100 上代入得 T_c ≈ 393，真实 serving 的全部长度区间里 decode 都没有 compute-bound 临界，凑 batch 只能把强度抬向饱和上界、永远到不了 ridge。MoE 里 FLOPs 按激活参数计、权重读却按 batch 激活的不同 expert 数计，所以均衡路由下每 expert batch = Bk/E 只取决于全局 batch、与 EP 度无关；Wide-EP 把每卡权重流量按 ∝ 1/e 压低，步时由每卡流量决定。下表汇总本章公式与数值结论，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | prefill FLOPs = 参数项 + 二次项；8B 满窗二次项占 70%， $T^{\ast} \approx 5.3 \times 10^{4}$ | 式 (1)，6.58e13 FLOPs @4096 | §2、练习 2 |

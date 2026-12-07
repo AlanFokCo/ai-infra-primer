@@ -358,6 +358,8 @@ sparse MLA 接口（FlashMLA README，2026-11-23 核实；Hopper kernel 内部�
 
 ## 总结
 
+本章的心智模型：decode 每步 query 长度只有 1，FlashAttention 的 query 并行维塌缩——整个算子族的共同出发点是从 KV 维把并行度补回来，而 split-KV 的 LSE 加权归约保证切分结果与全量 attention 逐点相等，是精确而非近似。补并行度的代价很小：8B 满窗、S = 14 时归约 IO 只占 KV 读的 0.086%；真正改变几何的是 MLA 吸收形——score 内维涨到 576、KV 读较展开形削减 57×，把算术强度推到 compute-bound 边缘。DSA 则展示稀疏化会搬动瓶颈：主 attention 每步只读 131072 行中的 512 行，但对全历史打分让 indexer K cache 反而成为带宽主项。下表汇总本章命题与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | decode q = 1 塌缩 query 并行维，grid 退化为 B × H_kv；batch 1 用 <1% GPU（博客原文） | 式 (1)，8/108 ≈ 7.4% | §1、练习 1 |

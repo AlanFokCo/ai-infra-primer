@@ -166,6 +166,8 @@ context caching + disagg 首次结合（§5）：四步——distributed API 复
 
 ## 总结
 
+本章的心智模型：六个系统的差异不在功能有无，而在 KV 走哪条路、谁编排、缺哪块开源——传输路径三型（直传 / 存储中转 / pool 统一传输）决定性能计算的形态，编排三型（内置 / 插件 / 外部）决定自建成本。vLLM 把 PD 数据面抽象成 connector（角色分件 + push/pull 双模 + MultiConnector 组合），编排在引擎外；SGLang 把 PD 做成一等部署模式，bootstrap 是纯控制面、地址协商 pull 式、数据面 push 式；Dynamo 不替换引擎，是引擎之上的编排层，KV-aware 路由按成本模型选 worker——cache-hot 不保证选中，命中信用只折 prefill 项，活跃负载可压倒亲和。两个版本与证据边界要防：TRT-LLM 当前默认是 Python transceiver V2 + NIXL，C++ transceiver 已于 1.4（2026-11）弃用，照 legacy 文档写配置会落空；MemServe 只有论文机制、无官方 repo，只作机制参照不作生产部署选项。DeepInfer 是六系统中唯一的存储为中心路线：KV 经 3FS 中转，带宽计算是 offload 取回形态而非 P2D egress/ingress，多一跳网络换跨集群前缀共享与 autoscaling 解耦。下表汇总本章六轴对照与选型论断，供查阅。
+
 | 论断 | 计算 / 证据 | 回指 |
 | --- | --- | --- |
 | vLLM PD = connector 抽象（角色分件 + push/pull 双模 + MultiConnector 组合），编排在引擎外 | KVConnectorBase_V1 L182 / NixlPull L374 / NixlPush L415 / MultiConnector L142 | §2、5.3/5.4 |

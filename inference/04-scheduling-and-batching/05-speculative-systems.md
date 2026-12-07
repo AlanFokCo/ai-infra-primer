@@ -138,6 +138,8 @@ verify 是 prefill 形态，这个事实改变调度。普通 decode 每请求�
 
 ## 总结
 
+本章的心智模型：加速比 F 由接受率 α 与成本比 c 决定，工程问题是 draft 从哪来、怎么把 propose-verify-accept 接进运行时——EAGLE 在 feature 级做自回归、用 shifted token embedding 消解采样不确定性，MTP 直接复用模型自带的 nextn 模块，REST / n-gram 用检索与查表替代 draft 模型。分布保持是路线的分水岭：EAGLE / MTP / REST 走标准拒绝采样，输出严格等于 target、可直接替换部署；Medusa 的 typical acceptance 是启发式截断，一般不保分布，以分布偏移换更长的接受前缀。draft 来源决定 c 的量级：单层 feature draft 与 nextn 的 c ≈ 1/L，layer skip 的 c ≈ 保留层占比（偏大，把 F 压到 1 附近），检索 / 查表的 c ≈ 0、低 α 也有正收益。verify 是 prefill 形态，这个事实改变调度：token 预算须按 B(γ+1) 计，PD 配比须把 verify 算力计入 D 侧，接受长度逐轮变化还带来动态 shape 与被拒分支的 KV 回滚。下表汇总本章论断与机制，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | EAGLE-1：feature 级自回归 + shifted token embedding 消不确定性；单层 draft $c \approx 1/L$，8B 设定 $F \approx 2.99$；分布保持 | §1、式 (1)、4.4 命题 1 |

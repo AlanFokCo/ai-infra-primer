@@ -296,6 +296,8 @@ $$
 
 ## 总结
 
+本章的心智模型：DeepInfer 是 DeepSeek 生产引擎的开源 release，release 边界画在「实例内 vs 跨实例」上——实例内组件全在 release（含跨 rank 的 EPLB），跨实例编排（KV cache 系统、VE-P-D 分离、DP 负载均衡）只在官方 doc 披露。架构差异不在机制有无、而在专用化深度：调度热路径是 C++ Scheduler，步型由 DP 组投票决定，ZOS 把 GPU forward(N)/sample(N) 与 CPU schedule(N+1)/post-process(N−1) 重叠——与 SGLang overlap 同一目标，官方自认同源。两个读数要分清：38 USD/GPU-hour 是 off-peak 收入而非成本，不能代入成本公式；config 侧 dspark_* 对应的引擎实现名是 DFlash，按名字找 DSpark 类会落空。下表汇总本章论断与代码锚点，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | DeepInfer = DeepSeek 生产引擎开源版：155T tokens/day、38 USD/GPU-hour 是收入非成本（官方披露，doc L17）；offline release / V4.1-Flash only / SM100 + Ascend 950 / Apache-2.0 / vLLM 主 lineage（README L3 / L7 / L35-36 / L91 / L95） | §1 |

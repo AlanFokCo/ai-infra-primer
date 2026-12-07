@@ -267,6 +267,8 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 
 ## 总结
 
+本章的心智模型：把调度粒度从「一条请求的一生」缩小到「一次前向」——迭代级调度每步重选 batch，selective batching 让 position-wise 算子摊平合批、attention 逐序列各算，paged 按需分配让 slot 完成即回收。static batching 的三种浪费（早 finish 空转、队头阻塞、padding）都来自「同进同出」约束，slot 利用率 η = ΣT_o,i/(B·max T_o,i) 是它的定量读数；饱和到达、等步时、纯 decode 前提下 continuous batching 的吞吐增益恰为 1/η，这是结构结论而非拟合值。合批能等价的机制是行独立性：position-wise 算子第 t 行输出只依赖第 t 行输入，摊平合批不改输出；attention 的 KV 与 causal mask 逐序列私有，跨序列合批会改变 softmax 归一化域。迭代级调度也有边界：长 prefill 独占一步、每步 CPU 调度开销、prefill 与 decode 的结构性资源竞争，分别留给 chunked prefill、overlap 调度与 PD 分离。下表汇总本章论断与命题，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | static batching 三浪费：早 finish 空转、队头阻塞、padding；利用率 $\eta = \sum T_{o,i} / (B \max T_{o,i}) \le 1$，等号当且仅当输出等长 | 式 (1)(2)、命题 1、§1 |

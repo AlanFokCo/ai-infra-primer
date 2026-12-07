@@ -242,6 +242,8 @@ DistServe 的实测把这条计算兑现成数字（[Zhong et al., 2024](../refe
 
 ## 总结
 
+本章的心智模型：serving 操作点是三条曲线的交点——roofline 封顶吞吐上限，batch B 同时推动吞吐、TPOT、TTFT 排队三个量，排队延迟则在利用率 ρ 逼近 1 的极点处爆炸。长上下文设定下 decode 强度远低于 ridge，换卡收益几乎全来自带宽：H100 上吞吐饱和于 β/K ≈ 6240 token/s，TPOT(B) 仿射增长，TPOT SLO 给出 batch 上限 B_max = (βτ−W)/K，操作点取它与 KV 容量上限的较小者。吞吐最优不等于 goodput 最优，因为吞吐不计延迟达标率——把 B 推到饱和附近时 TPOT 早已越限、attainment 崩塌；而 M/M/1 排队延迟按 1/(1−ρ) 增长，SLO 越紧越要留利用率余量。下表汇总本章公式与操作点结论，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | ridge point = dense 峰值算力 ÷ 带宽；H100 BF16 ≈295、H200 ≈206、B200 ≈292、B200 FP4 ≈1169 FLOP/字节 | 式 (1)；datasheet dense 表 | §2、练习 1 |

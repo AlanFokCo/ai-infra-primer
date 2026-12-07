@@ -153,6 +153,8 @@ MFU 的算法（核对时最容易错的一处）。`csrc/engine/flops_estimator
 
 ## 总结
 
+本章的心智模型：3.x 把算子的算法级公式推完，本章把每条公式对回 repo——kernel 栈六件各管 forward 的一段，映射级回答的是落在哪、版本是什么、开源版相对内部版差多少。版本是第一道阅读坎：FlashMLA 2026.09.30 移除 Hopper 与 V3 系支持，必须双锚——当前 main 面向 V4.1 的 FP8/FP4 sparse / fused kernel，Hopper 机制锚旧 commit ba89a34；DeepEP V2.5 把两族 API 统一为 EPBuffer，且 dispatch/combine 占 SM，与 KV 传输的 GDR 零 SM 不同。低精度落地是格式算术：V4.1 主 KV 528 B（MXFP8）/ 288 B（per-16 FP4）、indexer 68 B（MXFP4），都能从（元素类型、块大小、scale 类型）三元组分解成数据 + scale 字节。open vs internal 的两个官方数用占比折算对拢：decode kernel 慢 5–10% 只影响它在步时里的份额，e2e 差距 = fδ，e2e ≤5% 的相容条件是 attention 占步时 f ≤ 0.5。下表汇总本章映射论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | kernel 栈六件一手链接（README L23）+ custom TileLang ops；vendor/ 六 submodule | §1 全景图 | §1、7.1 |

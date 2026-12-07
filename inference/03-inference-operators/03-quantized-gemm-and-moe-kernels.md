@@ -196,6 +196,8 @@ V4.1-Flash 的模型侧形式化在 models 维度展开，本章只引 config �
 
 ## 总结
 
+本章的心智模型：「字节少」不等于「时间短」——算子层的任务是把量化的字节节省兑现成时间节省，兑现条件写在 roofline 的 regime 与 MoE 的形状里。W4A16 的理想加速 16/4.125 ≈ 3.88 成立当且仅当 batch 不超过 R·bytes_weight/2（H100 INT4 上界 ≈ 76）；Marlin 把 dequant 融进 mainloop，近理想加速保持到 batch 16–32，越过上界后瓶颈从带宽换到算力，字节节省就兑现不出来。MoE 把 GEMM 切得又窄又碎：每 expert 平均只收 32 个 token 而 M 轴 tile 是 128 行时，grouped GEMM 的 padding 浪费达 75%；EP 扩张存在拐点 e* = A/F——每卡流量仍按 ∝ 1/e 下降，但过了拐点（生产披露 ≈ 32）步时不再下降。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | W4A16 每权重字节 = $`q/8 + \mathrm{bytes}_{\mathrm{scale}}/g`$ ； $g$ = 128 FP16 scale → 4.125 bit、理想加速 16/4.125 ≈ 3.88（README 3.87× 同一个数） | 式 (1) | §2、练习 1 |

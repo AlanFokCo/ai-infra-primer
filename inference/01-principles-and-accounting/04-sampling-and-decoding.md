@@ -219,6 +219,8 @@ special-token 注入防护是安全要件：用户输入里若含模型的特殊
 
 ## 总结
 
+本章的心智模型：从 logits 到文本是一条「整形分布 → 采样 → 还原字节流」的管线——温度与 top-k / top-p / min-p 截断改变分布形状，processor 链与 grammar mask 决定哪些 token 合法，增量 detokenization 把 token 流还原成可流式读取的文本。top-p 核是累积质量首达 p_th 的最小降序前缀，截断后必须再归一化；repetition（乘性）与 frequency（加性）penalty 不可交换，链顺序本身就是语义。两条边界值得记住：结构化输出每步 mask 到自动机合法集，合法性是逐步不变式、一步破则全破；浮点加法不结合使 reduction order 随 batch 组成变化，greedy 也不可复现，batch-invariant kernel 固定 reduction order 才能让输出与 batch 无关。下表汇总本章论断与公式，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 温度缩放 logits 后 softmax；τ→0 退化为 greedy、τ→∞ 趋均匀 | 式 (1)；z=[2,1,0] 算例 | §1、练习 1 |

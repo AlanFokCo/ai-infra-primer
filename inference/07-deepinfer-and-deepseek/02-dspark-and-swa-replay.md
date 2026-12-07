@@ -281,6 +281,8 @@ $$
 
 ## 总结
 
+本章的心智模型：两项浪费都来自「固定配额」——fixed-5 verify 把 34.2% 的算力打在低概率 token 上，SWA 窗口态的精确重建随上下文与层数涨（20 层依赖锥要末 2,560 个 token）；DSpark 的变长 verify 与 bounded replay 分别把一个配额变成逐请求决策、另一个变成常数。变长 verify 的核心是累乘：Confidence Head 输出逐位置接受概率，cumprod 得前缀接受概率，cumprod 的单调性让全局 top-m 自动前缀封闭——按原始逐位置概率排序会破坏前缀；期望产出 E[out] = B + Σa，对 draft 预算 m 扫描 argmax 即得期望吞吐最优（总预算 Q = B + m）。ZOS 下分工是 CPU 定总预算、GPU 定逐请求长度：CPU 用 N−2 轮概率定 total_q，GPU TileLang kernel 用 N−1 轮 confidence 以 cumprod + rank counting 重算 seqlens_q；生产增益 +4–7% @ ~60 并发，conc16 反而 −1.5%——低并发下 verify 计算藏在带宽下界里，砍 verified 几乎不省墙钟，accepted 下降反成净损失。bounded replay 把注意力窗截断到重算段内（keys(i) = [max(s, i−127), i]），重建成本固定为末 128 token、与 T 和层数无关，代价是段首的近似 SWA KV；hit policy 以 H ≤ T−134（128 窗 + 6 回溯）保证回溯窗无洞，block KV 仍精确复用到 H_1。下表汇总本章论断与公式，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | DSpark 引擎实现名 DFlash（config dspark_* ↔ dflash_cfg）；draft = 128 expert top-3 小 MoE + rank256 Markov + 三层特征融合 + 块并行 noise draft | §2、config 表、坑注 |

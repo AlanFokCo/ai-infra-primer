@@ -223,6 +223,8 @@ CacheAgnostic 族四种：**FCFS** 到达序，开 `enable_priority_scheduling` 
 
 ## 总结
 
+本章的心智模型：调度器是 waiting / running / swapped 三队列的流转系统——准入决定谁进批，抢占决定 KV 池满时牺牲谁，恢复成本决定被牺牲者怎么回来。恢复成本的关键是认出 recompute 是一次 prefill 而非 T 次 decode：swap 更快当且仅当 PCIe 带宽高于临界值 β* = κL·F_eff/(N + LTd_model)，而 β* 随序列长递减（本章设定 8.64 → 5.50 GB/s），长上下文更偏向 swap 是结构结论。FastServe 的 skip-join MLFQ 按预测 prefill 时间选入队层级，保证 prefill 不被 quantum 耗尽腰斩、抢占粒度是单个 output token；代价是峰值 KV 可达 FCFS 的 7×，proactive swapping 把换入传输与计算重叠来藏住这笔开销。Llumnix 把调度再抬一层：请求连同 KV 跨实例在线迁移，批量传输被持续 decode 掩盖、只暴露尾段停拷，8B 设定按全量传输计也仅 13.4 ms、比 recompute 便宜约 10×。下表汇总本章论断与公式，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | 三队列（waiting / running / swapped）是设计空间；vLLM V1 现役无 swapped，抢占 = recompute；SGLang retract 可选 host 备份 | §1 |
