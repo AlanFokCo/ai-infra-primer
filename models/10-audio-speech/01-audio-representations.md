@@ -238,6 +238,8 @@ $$1 \times 16 \times 50 = 800 \text{ bps} = 0.8 \text{ kbps} \qquad (14)$$
 
 ## 总结
 
+本章的心智模型：音频进模型之前只有两种形态——连续谱特征（log-mel，100 fps 量级）与离散 token（semantic / acoustic 两类）；理解（识别）与压缩（重建）两条路线在「相位」这个岔口分开：特征链只取幅度、丢掉相位，这条路不可逆，要回波形只能靠 codec decoder 或 vocoder。特征侧每个参数都是预算权衡：采样率是带宽预算（Nyquist f_max = f_s/2，16k/24k/44.1k 三档），窗长一个旋钮管两个分辨率（Δt·Δf ~ 1，25 ms 窗是音素时长与谱包络可读性的折中点），100 fps 对文本约 10 fps 的速率差正是 CTC 的动机。neural codec 的设计空间在 bitrate、重建质量、token 结构三个旋钮间交易：SoundStream 8×10×75 = 6 kbps，对 384 kbps PCM 是 64 倍压缩；Mimi 的 split-RVQ 把 1 个语义 VQ 与 7 个声学 RVQ 并联，8×11×12.5 = 1.1 kbps；X-codec2 做到 0.8 kbps（320 倍）。进 LM 的形态由 token rate = fps × n_q 决定（Mimi 100 tok/s）：离散复用 softmax 基建但有信息上限，连续无硬上限但生成侧要回 codec/扩散——六家对照表是 10.2–10.4 三章的公共底座。下表汇总本章论断与参数，供查阅。
+
 | 主题 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 采样 | 式 (1)： $f_{\max} = f_s / 2$；24k/16bit 单声道 PCM = 384 kbps | 三档 16k/24k/44.1k；codec 6 kbps = 64× 压缩 |

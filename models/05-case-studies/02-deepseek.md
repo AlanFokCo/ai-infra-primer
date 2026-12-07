@@ -213,6 +213,8 @@ scoring_func = "sigmoid" + norm_topk_prob = true + routed_scaling_factor = 2.5�
 
 ## 总结
 
+本章的心智模型：DeepSeek 谱系不换架构，沿同一条架构轴加宽、加稀疏、加长窗——V2 → V3 层数 60 → 61 几乎不动，参数约 2.8 倍的增量来自 hidden 5120 → 7168、MoE 160+2 → 256+1 与 expert 中间维 1536 → 2048 三者的乘积；第 4 章的三条省算主线（MLA、DSA、细粒度 MoE 与 aux-loss-free 路由及 MTP）都在这个谱系里落地，本章只做核对、不做新推导。V3.1-Terminus 与 V3.2-Exp 的架构字段与 V3 逐字段一致，V3.2 的全部增量是一个 lightning indexer 加一套续训配方——这是「稀疏化可以 retro-fit 到存量 dense checkpoint」的谱系级证据。数字都经得起复算：671B 拆成 MoE 656.5 + attention 11.4 + dense 1.19 + 词表 1.85 + MTP 0.69；cache 每 token 每层 576 元素；成本 2.788M GPU-hours = 2664K + 119K + 5K，GPU-hours 不是货币；DSA 把 decode 读取从 9.2 GB 压到 144 MB。激活比单调走低——V2 约 8.9%、V3 约 5.5%、MoE 层内 9/257 ≈ 3.5%，与 4.5 的稀疏度谱同向。下表汇总各代增量与数字出处，供查阅。
+
 | 项 | 数字 / 公式 | 出处与去向 |
 | --- | --- | --- |
 | 谱系主线 | 同架构轴加宽加稀疏：60 → 61 层，hidden 5120 → 7168，160+2 → 256+1，8.1T → 14.8T | 谱系表；V2 [A]、V3 [A] |

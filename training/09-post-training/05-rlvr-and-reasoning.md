@@ -250,6 +250,8 @@ entropy 塌缩是长 CoT RL 的第二条失效线：朴素 PPO/GRPO 下策略熵
 
 ## 总结
 
+RLVR 用规则验证器替换学出来的 RM：reward 不学习，RM 过优化通道被结构性消除，残余攻击面只剩可猜题假阳性、过程不检与形式信号可利用。三条公开配方围绕同一个二值信号排不同的日程——R1 四阶段（冷启动 SFT → 推理 RL → 拒采 SFT 回基座重训 → 全场景 RL），R1-Zero 支线证明基座直接 GRPO 就能让 AIME 从 15.6% 到 71.0%、长度单调增长；K1.5 走 online mirror descent 变体（无 value net、每轮重置优化器）配长度惩罚与 long2short；Qwen3 的 thinking 模式融合把 thinking budget 做成副产物而非显式训练目标。长 CoT 动力学有两个归因要分开：长度增长 = 能力内化 + $1/\Vert o_i \Vert$ 归一化伪影，先用 Dr.GRPO 的方法除伪影再当证据；entropy 塌缩由 clip-higher 对治。蒸馏是另一条成本线：R1 800k SFT-only，Distill-32B 72.6% 对同基座自训 RL 47.0%——验证器消灭了代理奖励的 Goodhart 通道，但二值末端信号把瓶颈转移到 credit 分配与探索，长度与 entropy 的干预正是对着新瓶颈去的。
+
 | 组件 / 现象 | 机制与公式 | 出处与证据 |
 | --- | --- | --- |
 | RLVR reward | 式 (1)：规则验证器二值判定；无学习代理 ⇒ RM 过优化通道结构性消除；残余攻击面：可猜题假阳性、过程不检、形式信号可被利用 | R1 §2.2.2 [A]；K1.5 §2.1（N=8 猜测过滤）[A] |

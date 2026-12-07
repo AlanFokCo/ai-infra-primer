@@ -318,6 +318,8 @@ FA2 与 FA3 各一句话：FA2（[Dao, 2023](../references.md)，arXiv:2307.0869
 
 ## 总结
 
+本章的心智模型：decoder 的两项大头开销各开一条战线——KV 压缩改「存什么」，压 cache 公式里的 H_kv·d_head 项；FlashAttention 改「怎么算」，让 T² 的 scores 永不落 HBM，两条战线正交、可以叠加。砍头数一线，MQA 把共享推到 H_kv = 1 的极端（8B 形态满窗 2 GiB），代价是 K 侧行空间与 V 通道同时塌缩；GQA 把塌缩程度变成可调旋钮，GQA-8 是中间点；MLA 换思路不砍头，把每 token 的 KV 联合压进 512 维 latent 加 64 维 decoupled RoPE 分支，每 token 每层只存 576 元素，V3 满窗 10.7 GiB 对 MHA 反事实 610 GiB。RoPE 分支必须解耦是机制必然：相对位置旋转卡在低秩压缩中间、不与投影矩阵换位，吸收不进离线预计算。FlashAttention 的精确性来自 online softmax——重缩放因子只换基准不改权重——tiling 输出与标准 attention 逐点相同，HBM 流量从 Θ(T²) 降到 O(T²d²/M)，前向内存 O(T)。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | MQA | 式 (1)(2)； $H_{kv}$ = 1 | 8B 形态 cache 16 KiB/token、满窗 2 GiB；K 侧行空间与 V 通道同时塌缩 → 质量损失 |

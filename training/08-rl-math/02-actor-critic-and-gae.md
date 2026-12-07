@@ -247,6 +247,8 @@ $$
 
 ## 总结
 
+critic 把 8.1 的最优 baseline 学成网络，而 GAE 的出发点是引理： $V$ 精确时一步 TD 残差 $\delta_t$ 恰是 advantage 的无偏估计。k 步 advantage 的 PG 相关偏差被 $\gamma^{k} \Vert V - V^{\pi} \Vert_\infty$ 控制，GAE 把 k 步估计几何混合成 $\delta$ 的 $(\gamma\lambda)$ 折扣和，偏差因子 $\gamma(1-\lambda)/(1-\gamma\lambda)$ 随 $\lambda$ 单调减—— $\lambda$ 是偏差-方差旋钮，反向递推 $O(T)$ 一遍算完。bootstrap 把下游噪声与本步 credit 分离： $\lambda$ 越大，越多下游噪声混进本步 credit，分离越粗。LLM 末端奖励下这个结构退化： $\gamma = 1$、 $\lambda = 1$ 时 $`\hat{A}_t = R - V(s_t)`$，credit 困难整个转移给 critic——8.4 去 critic 的动机在此。
+
 | 主题 | 公式 | 要点 |
 | --- | --- | --- |
 | 价值三件套 | 式 (1)(2) | $A = Q - V$； $`\mathbb{E}_{a \sim \pi}[A] = 0`$（式 (3)） |

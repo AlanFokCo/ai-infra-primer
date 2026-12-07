@@ -191,6 +191,8 @@ tech report 的分数是「在作者的评测协议下」的数字：prompt 模�
 
 ## 总结
 
+本章的心智模型：VLM 训练没有引入任何新 loss——next-token CE 与纯文本 SFT 形式完全一致，全部的新东西在掩码 m_s 怎么取：loss 只落在 response 上，视觉 token 是连续向量、不在词表上、无 ground truth 可计，prompt 是条件不是目标；实现只有一句话，labels 非 response 位置置 −100。被 mask 不省 forward：屏蔽位置照常建 KV、梯度照常回传，AnyRes 图加短回答下有效 token 占比 η 可低至约 4%——packing 与 dense caption 是提 η 的两条数据工程路线。多阶段配方按参数组分工：stage 1 对齐只训 connector（冻双塔），stage 2 指令解冻 LLM（纯文本数据必留，否则指令遵循与长文能力退化），stage 3 偏好对齐用幻觉专项 chosen/rejected。幻觉可以形式化成断言集减证据集：视觉接地强度 G_t ≈ 0 就是闭眼续写，监督不对称、条件稀释、先验泄漏三机制各有数据侧与解码侧缓解，VCD 以 (1+α)·ℓ_img − α·ℓ_noise 每步两次前向换幻觉率下降。下表汇总本章论断与公式，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | loss masking | 式 (1) | loss 只落在 response；视觉 token 无 ground truth、prompt 是条件非目标；labels 置 $-100$，被 mask 位置不省 forward、梯度照常回传 |

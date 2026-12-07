@@ -232,6 +232,8 @@ decode 侧再补一项（2.4 §5 的算术强度框架）。每生成一个 toke
 
 ## 总结
 
+本章的心智模型：Kimi-K2 config 第一行的 architectures = DeepseekV3ForCausalLM 是谱系最诚实的字段——Moonshot 旗舰站在 DeepSeek-V3 的架构类上，MLA + DeepSeekMoE 已是跨实验室基座；自己的增量集中在三处：Muon 系训练稳定性、KDA/linear attention 支线、LatentMoE 更激进的稀疏度。MuonClip/QK-clip 是逐头、步后、非梯度的事后控制器（τ = 100，70k 步后自退役），与 QK-Norm、soft-capping 并列第三路线，撑起 15.5T tokens 的 zero loss spike。1T 复算说明参数去哪了：MoE ≈ 1017.3B 加 attention ≈ 6.2B，99% 是 expert 参数，激活 ≈ 30.6B 对官方 32B；MLA cache 每 token 每层 576 元素、与头数无关——heads 减半省参数与 FLOPs，不省 cache。长窗主战场由 full-attention 谱系移交 hybrid 支线：Kimi Linear 以 20 KDA + 7 MLA-NoPE 撑 1M，cache −75% 就是层数比、decode 6.3×；K3 再叠 LatentMoE 896/16 与 Attention Residuals。下表汇总谱系坐标与公式数字，供查阅。
+
 | 内容 | 公式 / 数字 | 要点 |
 | --- | --- | --- |
 | 谱系表 | §1 表（13 列约定） | 公开技术面自 Moonlight 起；vocab 163840 谱系内共享；长窗主战场移交 hybrid 支线 |

@@ -408,6 +408,8 @@ rectified flow 在这项分析上的优势来自目标结构。条件目标 $\va
 
 ## 总结
 
+本章的心智模型：生成就是一条 ODE 的 pushforward——速度场把噪声端的质量沿轨迹搬到数据端，ODE 解唯一保证轨迹互不相交，固定 x_1 就固定了输出，插值与反演免费可得；CNF 换来任意网络的架构自由，代价是精确似然的 trace 公式：散度 × 积分步数 = 维度税。FM 绕开的正是这项训练成本：conditional FM 定理证明回归条件速度场与回归边际速度场同梯度（关键步是内积线性 → 期望交换），Gaussian 路径下条件速度有闭式，训练 simulation-free——每样本一次闭式合成加一次前向，与 DDPM 的 L_simple 逐项同价。rectified flow 取线性路径 x_t = (1−t)x_0 + tε，目标速度是常向量 ε−x_0，与 DDPM ε-prediction 经 ᾱ = (1−t)²/((1−t)²+t²) 的坐标映射同族——v-prediction 就是 VP 路径的 FM；直轨迹让局部误差小、步长大，蒸馏友好。两个工程旋钮不改目标：logit-normal 的 t 采样是 log-SNR 轴上的高斯、把质量压中段；timestep shift t' = st/(1+(s−1)t) 随分辨率升向噪声端移，SD3 在 1024² 档取 s = 3。
+
 公式清单（编号为章内序号）：
 
 | 对象 | 公式 | 要点 |

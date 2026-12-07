@@ -358,6 +358,8 @@ Zero Bubble 的官方实现是论文作者基于 Megatron-LM 的 fork（sail-sg/
 
 ## 总结
 
+PP 把模型按层切成 $p$ 段后，问题变成调度：每个 stage 在每个时刻该算哪个 micro-batch 的前向还是反向。GPipe 全前向再全反向，气泡占比 $(p-1)/(m+p-1)$、峰值激活 $m$ 份；1F1B 气泡不变，但把峰值激活压到 $\le p$ 份——它重排的是执行顺序，早反向就是早释放。interleaved 用 $v$ 倍通信换气泡再除 $v$；Zero Bubble 把反向拆成 input-grad 与 weight-grad 两路，拿后者填气泡，等时长假设下 ZB-H2 气泡为 0（实测 < 1%）；DualPipe 双向流动、计算通信重叠，代价参数 ×2。边界通信每 step 全链 $4(p-1)mbTh$ bytes、与模型总参数量 $N$ 无关——PP 的通信只发生在 stage 边界，这是它敢跨节点的机制根据。
+
 | 调度 | 气泡（占总时间 / 对理想时间） | 峰值激活 | 代价与约束 | 出处 |
 | --- | --- | --- | --- | --- |
 | GPipe | 式 (5)： $(p-1)/(m+p-1)$ | $m \thinspace a$ | 显存随 $m$ 涨；flush 同步语义 | [Huang et al., 2019]，[B] |

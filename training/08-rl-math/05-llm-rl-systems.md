@@ -195,6 +195,8 @@ OpenRLHF 的设计取舍与 veRL 几乎逐项对偶（[Hu et al., 2024](../refer
 
 ## 总结
 
+把 8.1–8.4 的任何一个算法跑上 70B，遇到的是三项系统成本：四模型同驻显存、训练与推理两套引擎、每轮一次的权重同步。PPO 全配置同尺寸约 $38N$ bytes，GRPO 去 critic、RLVR 去 RM 降到 $20N$；生成阶段约占 PPO 时间 80%（7B A100 profile），引擎拆分因此不是优化而是前提。权重同步成本下界 $t_{\mathrm{sync}} \ge 2N_a/B$：70B 在 NVLink 域约 0.23 s、25 GB/s 链路约 5.6 s；两侧并行 layout 不一致，同步本质是 resharding 而非拷贝。off-policy 偏差有两个来源（版本 staleness + 引擎数值差），veRL 的 hybrid 控制模型（编排单控 + 计算多控）与 3D-HybridEngine 把这三项成本压进同一套调度——算法不变，系统才是 LLM-RL 的主战场。
+
 | 主题 | 结论 | 出处 / 锚点 |
 | --- | --- | --- |
 | 四模型显存 | PPO 全配置 $\mathrm{Mem} = 16(N_a + N_c) + 4 N_a + 2 N_r + \mathrm{KV}$（式 (1)）；同尺寸 $38N$ ；GRPO 去 critic、RLVR 去 RM 降到 $20N$ | models 1.2 式 (8)；4.2；8.4 |

@@ -335,6 +335,8 @@ DPO 官方复现 repo（eric-mitchell/direct-preference-optimization， `trainer
 
 ## 总结
 
+DPO 把 RLHF 的两个模型合成一个：KL 约束目标有闭式 Gibbs 解，反解出 reward 代入 Bradley-Terry 后配分函数 $Z(x)$ 逐 prompt 相消——3.2 的平移不可识别性正是这一步的数学支点。得到的隐式 reward 是 $\beta\log(\pi_\theta/\pi_{\mathrm{ref}})$，梯度带自动加权 $`\sigma(\hat{r}_l - \hat{r}_w)`$：排序错得越多权重越大，但 logit 无界与长度耦合是两个结构性偏置。与 PPO 的等价只在目标层（BT 精确 + MLE + 全局最优），数据分布、正则通道、KL 作用位置三层偏离；Llama-3 选 DPO 的公开理由是算力更低、IFEval 更好。家族四个修正各治一处：IPO 平方回归到靶值治无界性，KTO 用 KT 价值函数吃单边数据，SimPO 平均 logp 消 reference 加 margin，ORPO 把 odds ratio 惩罚折进 SFT——消去 $Z$ 的那一步 gauge 自由，是整个家族得以成立的前提。
+
 | 环节 | 公式 | 要点 |
 | --- | --- | --- |
 | KL 约束目标 | 式 (1) | 逐 prompt 无耦合 ⇒ 可逐 prompt 变分 |

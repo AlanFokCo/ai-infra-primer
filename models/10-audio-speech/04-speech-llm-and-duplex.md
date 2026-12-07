@@ -269,6 +269,8 @@ GPT-4o 的语音交互为闭源系统，官方公开披露极少。按证据等�
 
 ## 总结
 
+本章的心智模型：把前三章的部件装回一个系统——speech LLM 同时回答三个问题：怎么听进去（encoder + adapter，同构 8.1）、怎么说出来（Thinker-Talker / multi-stream / RQ-Transformer）、对话延迟从哪来（帧率 × 级数 × vocoder 的逐项预算）；「同时」由两半编码：interleaved chunk 让同一时间窗的证据在序列中相邻，TMRoPE 把 M-RoPE 的 t 分量改成绝对物理时间，跨模态相对位置编码的是时间差而不是序列间距。Thinker-Talker 的双轨把句子级等待改成 chunk 级等待：Talker 直读 Thinker 的 hidden 而非等整句解码，绕过文本瓶颈——「说什么」留在词面，「怎么说」已被压掉，hidden 保留生成该文本时的完整内部状态。Moshi 的 multi-stream 加 RQ-Transformer 把「一帧多码」拆成帧级 AR 乘帧内固定序，长上下文因子从 Q² 降到 1（10 分钟 cache 读从 1.3×10⁵ 条降到 7.5×10³ 条，cache 增长慢 17 倍）；Inner Monologue 把文本放第 0 位，内容规划显式化。延迟的分界由预算表画出：全双工 2 帧 = 160 ms 理论 / 200 ms 实测，级联是秒级；离散 vs 连续的收敛解是混合——连续进、离散出。下表汇总本章机制与数字，供查阅。
+
 | 主题 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 时间对齐 | 式 (1) 块交错；式 (2) TMRoPE 绝对时间轴 $t = \lfloor \tau/\Delta_0 \rfloor$ | 8.2 M-RoPE 三元组的 $t$ 分量改为物理时间；跨模态相对位置 = 时间差 |

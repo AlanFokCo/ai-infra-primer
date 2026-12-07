@@ -258,6 +258,8 @@ LLM 预训练的主流却不是 SGD-momentum：各家公开配方的 optimizer �
 
 ## 总结
 
+SGD 的行为由两个量决定：梯度真值与按 $\Sigma/B$ 缩放的噪声，最优步长因此跟着噪声尺度走——小 batch 区 $\eta \propto B$（linear scaling 的适用区），大 batch 区饱和到 $1/L$。momentum 的两种写法等价于把有效步长放大 $1/(1-\beta)$ 倍、视野拉到 $1/(1-\beta)$ 步；在二次碗上它把每步收缩率从 $(\kappa-1)/(\kappa+1)$ 改善到 $(\sqrt\kappa-1)/(\sqrt\kappa+1)$，条件数 $\kappa$ 换成 $\sqrt\kappa$。代价有两个：滞后 $\beta/(1-\beta)$ 步，以及等有效步长下噪声注入 $(1-\beta)/(1+\beta)$（ $\beta = 0.9$ 时 1/19）。机制上这是同一个平均的两面：EMA 让一致方向累积、让零均值噪声部分相消，加速与降噪都来自这个窗口。
+
 | 对象 | 公式 | 要点 |
 | --- | --- | --- |
 | mini-batch 估计 | $\mathbb{E}[\hat g_B] = g$ 、 $\mathrm{Cov} = \Sigma/B$ | 式 (2)(3)；无偏、噪声 ÷ $\sqrt B$ |

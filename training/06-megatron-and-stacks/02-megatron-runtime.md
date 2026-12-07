@@ -179,6 +179,8 @@ optimizer 侧，`DistributedOptimizer` 声明了 fully-reshardable 格式集合�
 
 ## 总结
 
+Megatron 运行时把 world size 组织成一棵进程组树：rank 按 order（默认 tp-cp-ep-dp-pp）做混合进制分解，最左轴 stride 最小，dense 网格与 expert 网格各一个 generator。一次 train step 在调度层走三分支（no-pipelining / 非交错 1F1B / 交错 1F1B），DP 域通信是 per-bucket 梯度 reduce-scatter 加参数 all-gather，约 $2N$ 元素。Distributed Optimizer 是 ZeRO 同族但落点不同：显存按 ZeRO-1 设定（bf16+fp32 梯度， $6 + 12/d$ bytes/参数），通信取 ZeRO-2 的 per-bucket RS 模式，参数不切、没有 ZeRO-3 的二次 gather。参数不切是有意取舍：避开 ZeRO-3 每层前向反向的二次 gather，把通信压在梯度归约一处；dist-ckpt 的 ShardedTensor 元数据则让这份状态在任意并行度下都能保存与读回。
+
 | 主题 | 结论 | 代码锚点 / 出处 |
 | --- | --- | --- |
 | rank 映射 | order 默认 `"tp-cp-ep-dp-pp"`，最左轴 stride 最小；式 (1)(2) | `parallel_state.py`：`RankGenerator`、`generate_masked_orthogonal_rank_groups` |

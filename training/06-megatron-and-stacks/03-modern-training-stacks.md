@@ -118,6 +118,8 @@ allenai/OLMo-core 是 OLMo 2 的训练栈（[Team OLMo et al., 2025](../referenc
 
 ## 总结
 
+算法地图落到可下载的栈上是六个名字，选型按规模 × 并行需求 × 团队栈三个轴判。Megatron-Core 是 5D 并行 + dist-opt + dist-ckpt 的可组合库，NeMo 做框架封装、Megatron-Bridge 做 HF↔Megatron 双向转换；TorchTitan 是 PyTorch 原生最小栈，模型自声明 sharding，FSDP2 + pipelining + Grain + DCP 各一件。DeepSpeed 是 ZeRO 原厂，Offload/Infinity 为独占档；OLMo-core 把 data/nn/optim/train/eval 全模块开源，是复现锚点；后训练侧 TRL/veRL/OpenRLHF 是训练引擎 + rollout 引擎 + 权重同步的三段式。这些栈的差异在覆盖面与组合方式，不在底层数学——同一套 ZeRO/TP/PP 公式穿了不同的工程外衣，选型因此是需求匹配问题而非优劣排序。
+
 | 栈 | 一句话定位 | 关键事实（核实日 2026-11-17） |
 | --- | --- | --- |
 | Megatron-Core | 5D 并行 + dist-opt + dist-ckpt 的可组合库 | repo README 双层自述；6.1/6.2 走读 |

@@ -281,6 +281,8 @@ active 侧同样闭合：attention 3.0B + 每 token 1 routed + 1 shared（ $2 \t
 
 ## 总结
 
+本章的心智模型：Llama 四代是一组受控实验——RMSNorm + Pre-LN、SwiGLU、无 bias、untied embedding 四件骨架逐代原样保留，每次只沿 KV 头数、词表、上下文与 RoPE、FFN 形态四个变量轴改一两个组件。Llama-1 的贡献是把配方定齐而不是发明组件；Llama-2 在 70B 处先破 MHA，GQA-8 把每 token cache 从 2.5 MiB 压到 320 KiB；Llama-3.1 一次走两步——词表 128256 换 token −19.5% 的多语言压缩率，代价是 8B 档 embedding 参数占比升到 13.1%，128K 窗则由 base 5×10⁵ 与六阶段约 800B token 续训撑起。Llama-4 换 MoE top-1、iRoPE 3:1 与 early fusion，10M 窗只是 claimed 数字；每一代决策的代价都能对到公式——外推出域、长尾冷启动、router 训练侧行为不可见。骨架不动的好处正是归因：任何一格 diff 都能对到单一组件改动的公式与代价，这就是把谱系当参照系的读法。下表汇总各代决策与公式数值，供查阅。
+
 | 代际决策 | 公式 / 数值 | 换掉什么 | 代价 |
 | --- | --- | --- | --- |
 | Llama-1 标准配方 | 2.8 式 (1)–(4)：RMSNorm + Pre-LN + RoPE + SwiGLU + untied | GPT-2 的 LN / learned abs / GELU / tied | 外推出域（2.5 §6），后两代各补一次 |

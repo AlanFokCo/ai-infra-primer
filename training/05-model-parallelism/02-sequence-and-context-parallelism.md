@@ -176,6 +176,8 @@ GQA 注记：换维按 head 对齐时，共享同一组 KV 的 $g = a / a_{kv}$ 
 
 ## 总结
 
+本章处理 5.1 留下的两个切不动：TP 区段之间的复制区段（norm/dropout/残差激活每卡冗余一份），以及 attention 的跨位置耦合。SP 把复制区段沿序列维切 $t$ 份，f/g 换成 all-gather/reduce-scatter 对——通信量严格恒等，因为 all-reduce 本就分解为 RS + AG；换来冗余激活除以 $t$。CP 让 attention 也沿序列切：Ring Attention 的 K/V 分块轮转 $c-1$ 步配 online softmax 逐块精确合并；causal 下连续切分倾斜比 $2c/(c+1) \to 2$，striped 取余条带与 zigzag 首末配对是两种修法，后者每 rank 负载恒定。Ulysses 走另一条路：all-to-all 换维，attention 时按 head 并、其余按序列并，受 $c \le a$ 与单消息延迟地板约束。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | SP 机制 | 复制区段沿 $s$ 切 $t$ 份；f/g 换成 $g$（AG 前向 / RS 反向）与 $\bar{g}$（RS 前向 / AG 反向），论文原记号 | 式 (1)；`mappings.py` 的 `_GatherFromSequenceParallelRegion` / `_ReduceScatterToSequenceParallelRegion` |

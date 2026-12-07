@@ -185,6 +185,8 @@ $$
 
 ## 总结
 
+后训练的目标函数由数据接口定义：全部目标只用三种数据形态，本章把它们的形状固定下来。Bradley-Terry 从随机效用公理推出 $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$，RM 的逐样本梯度力恰等于模型当前判反的概率——难样本加权是内生的，不需要额外设计。在线/离线的分界也落在接口上：期望从 $\pi_\theta$ 采样是 on-policy， $\pi_\theta$ 只出现在被求值函数里是 offline，这条判据贯穿第 8、9 章。reward 只确定到等价类 $[r] = \lbrace r + c(x) \rbrace$：逐 prompt 平移不改变任何偏好概率， $\log Z(x)$ 就是这个 gauge。这条不可识别性不是缺陷而是数学支点——DPO 的重参数化正是让 $\log Z(x)$ 在 Bradley-Terry 里逐 prompt 相消，才把显式 reward model 整个消去。
+
 | 主题 | 公式 | 要点 |
 | --- | --- | --- |
 | Bradley-Terry | 式 (1)-(3) | Gumbel 差 = logistic ⇒ $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$；Luce 公理化刻画与噪声模型同式会合 [B] |

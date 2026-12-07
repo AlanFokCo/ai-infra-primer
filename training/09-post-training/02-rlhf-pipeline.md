@@ -232,6 +232,8 @@ Llama-3 的路线选择是这个差异的直接后果：其 post-training 明确
 
 ## 总结
 
+RLHF 三段链（SFT → RM → PPO）的精度地板在标注端：72.6% 的标注员间一致率框住 RM 能学到的上限，RM 精度贴着一致率下沿。RM 目标把全 $\binom{K}{2}$ 对作单 batch 元素，逐 completion 梯度模长等于当前判反概率——争议样本收双向满力，1 epoch 即过拟合是纪律。PPO 阶段目标为 RM 分 − β·KL + γ·预训练项（β=0.02、γ=27.8），逐 token k3 KL 进 reward；实证 1.3B 胜 175B GPT-3（85%/71% 胜率），但偏见基准无改善。reward hacking 因此是结构性的：优化器是代理误差 $\varepsilon$ 的正向选择器，gap 随 KL 预算增长——KL 锚不是正则项，而是把策略按在 RM 可信流形附近的信任域。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 三通路 | SFT 13k → RM 33k → PPO 31k prompts；RM/critic 固定 6B 服务全部 policy 档 | §1；arXiv:2203.02155 §3.2 |

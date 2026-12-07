@@ -170,6 +170,8 @@ warmup、z-loss、QK-norm、grad clip、MuonClip——本书的稳定原语各�
 
 ## 总结
 
+梯度裁剪是保险丝而不是优化器：全局范数超过阈值 $\tau$ 时全体坐标等比缩放，只缩不放，位置排在累加与 all-reduce 之后。按范数裁而不按值裁的理由是方向——逐值裁剪把 $(100,1)$ 扭 44.4°，范数裁剪偏差为 0。阈值 1.0 是 GPT-3、GLM-130B、DeepSeek-V3、OLMo 2 一路沿用的惯例，配合分位数监控与触发率观察。与 Adam 的交互决定它的两种身份： $c_t$ 恒定时 $\hat{m}/\sqrt{\hat{v}}$ 免疫，罕见触发是纯保险丝；一致触发则进入归一化 regime，而 spike 过后 $v$ 的宿醉还要持续约 $1/(1-\beta_2) = 20$ 步。
+
 | 项 | 公式 / 约定 | 要点 |
 | --- | --- | --- |
 | global norm clip | 式 (1)： $c = \min(1, \tau / (\lVert g \rVert_2 + \varepsilon))$ 全体等比缩放 | 全局拼范数；只缩不放；作用于累加与 all-reduce 之后 |

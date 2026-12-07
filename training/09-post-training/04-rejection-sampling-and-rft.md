@@ -146,6 +146,8 @@ Llama-3 把 RFT 做成后训练的标准组件之一（[Grattafiori et al., 2024
 
 ## 总结
 
+RFT 是采样-筛选-回灌的循环：当前策略采 $n$ 个、验证器或 RM 打分、选 best、SFT 回灌——特异性全在数据生产侧，梯度路径与 SFT 无异。形式化后一轮 RFT 是向截断分布 $\hat{\pi} \propto \pi_\theta \cdot \mathbb{1}[y \in A]$ 的交叉熵投影，支撑集只缩不涨， $p_A(x)$ 是难度仪表盘；软加权版 $\exp(s/\alpha)$ 倾斜恰是 9.3 闭式解以自身为 reference 的第二次使用。与 RL 的分界在梯度回传的有无：STaR 原文里示性 reward 的策略梯度丢弃答错样本梯度，那一步就是筛选，RFT 是其截断采样近似。停滞因此是结构性的——解不出新题则 $p_A \approx 0$、无训练信号，rationalization 用 hint 反向生成 rationale 再入集时去掉 hint，从当前策略支撑集之外注入信号；判据表上 RFT/DPO/SFT 落 offline，PPO/GRPO/RLVR 落 on-policy，分界始终是期望从谁采样。
+
 | 环节 | 公式 | 要点 |
 | --- | --- | --- |
 | RFT 流程 | §1 四步 | 特异性全在数据生产侧；TRL 无专用 trainer，采样栈 + 筛选 + `sft_trainer.py` 拼装 |

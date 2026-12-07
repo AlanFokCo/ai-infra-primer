@@ -197,6 +197,8 @@ rope_theta: 1e7                    所有 full 层共享频率 base；GDN 层不
 
 ## 总结
 
+本章的心智模型：Qwen 谱系是一条双轨规模化链——dense 线铺尺寸档、MoE 线压激活比，Qwen3 把双轨制度化（dense 6 档 + MoE 2 档），到 Qwen3-Next 只发 MoE hybrid、dense 线缺席。技术取点是 KV 侧压缩激进、MoE 化彻底：旗舰 235B 用 16 个 query 头共享一组 KV，整窗 cache 47 GiB 对 MHA 反事实 752 GiB，且从第 0 层起层层 MoE、无 dense 前导；QK-Norm 替代 QKV bias，给 score 一个与位置、输入幅度无关的硬上界 √d_k ≈ 11.3，结构性排除饱和区。Qwen3-Next 是装配而不是发明：GDN、3:1 hybrid、512+1 top-10（ρ ≈ 2.1%）、MTP 四件套全部出自前面各章，创新在装配坐标；dense → MoE upcycling 的公开谱系归属是 Qwen2（源 Qwen2-7B），不是 Moonlight。词表是谱系里最黏的字段：四代共用 151936，2Vd ≈ 1.24B 参数换多语言压缩率，参数占比从 8B 档 15% 摊薄到 235B 的 0.5%；Qwen3-Max 是唯一填不出数字的一行，本身就是 [C] 级证据边界的实例。下表汇总各代决策与公式数字，供查阅。
+
 | 内容 | 公式 / 数字 | 要点 |
 | --- | --- | --- |
 | 谱系表 | §1 表（13 列字段约定） | 双轨制：Qwen3 = dense 6 档 + MoE 2 档；Qwen3-Next 起 dense 缺席；Qwen3-Max [C] 无法填表 |

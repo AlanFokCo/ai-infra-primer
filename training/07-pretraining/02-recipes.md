@@ -184,6 +184,8 @@ loss 目标一侧，各家普遍用 scaling-law 拟合外推目标 loss/能力�
 
 ## 总结
 
+配方是第 2 章理论的逐家实例化：七家对照表把 lr、batch、warmup、decay、wd、 $\beta$、 $\epsilon$、clip 全字段并列，未披露也入表。两条规模规律贯穿——lr 随规模降、batch 随规模涨（OLMo 2 13B > 7B 是披露的反向数据点）；batch ramp 的步数可算（ $S_{\mathrm{ramp}} = D_r \ln(B_1/B_0)/(B_1 - B_0)$），DSv3 约 15000 步、GLM-4.5 约 14400 步，ramp 段占总 tokens 2%–3%。免调参有两条路线：µP 固定参数化让坐标尺度随宽度不变（隐藏/输出 Adam lr 按 fan-in 反比、输出 init 方差按 fan-in 平方反比），µTransfer 用 40M 代理调 6.7B 目标、调参成本 7%；Moonlight 固定更新量纲（wd 0.1 + update RMS 0.2）复用 AdamW 超参。tokens 预算以 Chinchilla $D/N \approx 20$ 为标尺，405B 约 38.5、8B 约 1950 tok/param——过训是 inference-aware 的有意选择，不是偏离最优。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 配方对照表 | 七家全字段并列（§1）；未披露入表：Llama-3 的 $\beta$ / $\epsilon$ /clip、Qwen3 整行数值、GLM-4.5 的 warmup 步数与 clip | 逐字段节号见 §1 注 |

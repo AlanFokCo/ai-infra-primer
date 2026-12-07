@@ -290,6 +290,8 @@ assert torch.allclose(p1.data, p2.data, atol=1e-6, rtol=1e-5)
 
 ## 总结
 
+Adam 的心智模型是逐坐标步长：更新除以 $\sqrt{\hat{v}}$，每个坐标按自己的梯度尺度缩放，bias correction 则把零初始化 EMA 的权重和 $1-\beta^{t}$ 补回来（ $\beta_2$=0.999 时不修首步偏 3.16 倍）。这个除法带来两个反直觉后果：Adam 存在不收敛反例（AMSGrad 用 $\hat{v}^{\max}$ 修正），L2 正则与 weight decay 不再是同一回事—— $\lambda\theta$ 混进梯度后同样被 $\sqrt{\hat{v}}$ 逐坐标除小，还污染二阶矩估计。AdamW 的解耦因此不是实现细节而是数学必需：decay 直接乘在 $\theta$ 上，绕开自适应除法。LLM 惯例（ $\beta_1$=0.9、 $\beta_2$=0.95、wd=0.1、clip 1.0）与 no-wd 名单（norm/bias/embedding）都建立在这条更新式上； $\epsilon$ 的位置决定坐标落在自适应区还是线性区，分界在 $\hat{v} \approx \epsilon^{2}$。
+
 | 机制 | 公式 | 要点 |
 | --- | --- | --- |
 | 逐坐标自适应 | $\Delta\theta_i = -\eta g_i/(\sqrt{v_i}+\epsilon)$，式 (1) | 步长除以坐标梯度尺度；逐坐标缩放不变 |

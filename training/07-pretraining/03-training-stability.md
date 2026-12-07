@@ -205,6 +205,8 @@ logit max       S_max > τ（Muon 栈，τ=100）       MuonClip 自动收缩（
 
 ## 总结
 
+loss spike 的可观测形态是 grad norm 突刺先行于 loss 崩溃数步——检测因此架在梯度端，判据是滑窗 z-score（OLMo 2 工作点 $W$=1000、 $k$=7，spike score 即触发率）。触发机制分四类通道：数据（n-gram、顺序依赖）、优化器（ $\hat{v}$ 宿醉约 $1/(1-\beta_2)$ 步、Muon logit 漂移）、数值（fp16 溢出、logit 爆炸）、硬件（SDC 不可提前检出）。监控另两个量有推导支撑：update ratio 正常约 $10^{-3}$ 每步，param norm 准稳态 $\mathrm{RMS}(\theta^{\ast}) \approx \sqrt{\eta/(2\lambda)} \cdot \mathrm{RMS}(u)$，爬升即 wd 不足或更新漂移。干预四档按破坏面递增：skip batch → rewind 换数据（连优化器状态回滚）→ 重新 warmup → 局部降 LR；各家一手记录（DSv3 14.8T 零不可恢复 spike、K2 15.5T 零 spike、Llama-3 466 次中断约 78% 硬件）是这套手册的验证集。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | spike 形态 | grad norm 突刺先行于 loss 崩溃数步；检测架在梯度端 | GLM-130B §3 [A]；OLMo 2 §3 [A] |

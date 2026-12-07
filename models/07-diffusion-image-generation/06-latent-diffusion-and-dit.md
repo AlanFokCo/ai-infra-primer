@@ -295,6 +295,8 @@ $$
 
 ## 总结
 
+本章的心智模型：latent 化对扩散数学是透明的——L_simple 与 L_RF 把 x_0 换成 z_0 原样成立，砍的是每步前向成本（f8 位点削减 f² = 64 倍，attention 项按 f⁴ 降），与 solver 的步数杠杆正交、可以叠乘；两阶段分工让 VAE 管感知压缩、diffusion 管语义生成，全部代价集中在 autoencoder 重建质量这一处。压缩率有实证边界：LDM 同预算消融里 LDM-{4–16} 拉平、LDM-1 慢且 FID 差、LDM-32 被过度感知压缩限质，f4/f8 最佳；scaling factor 0.18215 做的是单位方差化，错误的 latent 尺度等于把 log-SNR 轴整体平移 2ln σ_z。主干线从 U-Net 走到 DiT：patchify 成本 24Nd² + 4N²d，p 减半让 N 乘 4、attention 项乘 16；adaLN-Zero 的 gate 零初始化让每个 block 以 identity 起步，FID 随 Gflops 对数线性下降（XL/2-G 2.27 对 LDM-4 3.60）；MMDiT 双流各自 QKV 加联合 attention，S_yz 分块意味着文本逐层被图像修正，QK-norm 把 logit 上界固定在 √d_h。效率线的动作只有三个且都不改数学骨架：更深的 latent 压缩（SANA = DC-AE f32 加 ReLU linear attention，省 attention 项约 16 倍）、更便宜的序列混合、更聪明的训练课程——PixArt-α 三阶段加 adaLN-single 把调制参数从约 27% 压到常数级，训练成本约 SD1.5 的 12%。
+
 | 对象 | 公式/数字 | 要点 |
 | --- | --- | --- |
 | latent 成本 | 式 (1)；f8 位点削减 $f^2 = 64\times$ | 感知压缩（AE）与语义生成（diffusion）两阶段分工；LDM 消融：LDM-{4–16} 拉平、LDM-1 慢、LDM-32 限质，f4/f8 最佳 |

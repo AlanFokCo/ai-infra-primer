@@ -260,6 +260,8 @@ SP 把一个 Transformer 层切成两类区段：TP 区段（线性层包围的�
 
 ## 总结
 
+本章把 5.1 的公式逐行对到 Megatron 代码上：f/g 是 `mappings.py` 里各只有 forward/backward 两行的 autograd.Function，互为镜像的根源是求和算子的反向仍是求和。三个层原语把切分规则封装成可组合件——ColumnParallelLinear 列切（生产配置把 f 折进 GEMM 的 backward 做异步 all-reduce），RowParallelLinear 行切（`input_is_parallel=True` 免 scatter），VocabParallelEmbedding 用区间掩码 + 本地查表 + 清零 + all-reduce，求和精确等于查表。attention 与 MLP 各由两对列切-行切接起来，每层两个 g 点。边界事项同样有机制根据：三条 RNG 流保 DP 副本一致、TP 分片互异；norm 归 SP 区段、RoPE 归 TP 区段，都因逐 token / 逐 head 逐 position 而零通信。
+
 | 主题 | 结论 | 出处 |
 | --- | --- | --- |
 | f/g 定义 | 式 (1)(2)：f 前向恒等/反向 all-reduce，g 前向 all-reduce/反向恒等；互为镜像的根源是求和算子的反向仍是求和 | mappings.py；5.1 |

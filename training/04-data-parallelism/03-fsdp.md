@@ -179,6 +179,8 @@ for x, y in loader:
 
 ## 总结
 
+FSDP 就是 ZeRO-3 的 PyTorch 实现，语义同源、差异全在工程：分片粒度与取回时序决定峰值显存和吞吐。FSDP1 把一组参数揉成 FlatParameter（padding 上界 $F-1$），用合并通信避开小消息的效率悬崖；峰值显存因此是常驻 $16N/d$ 加暂态全量副本，暂态由 unit 粒度与 prefetch 深度决定。单 NCCL 流上 prefetch 是排序问题——反向必须先 AG 下一层再 RS 当前层，FSDP2 固定 BACKWARD_PRE。FSDP2 改成逐参数 DTensor 分片：无 FlatParameter、state dict 免通信、无 CPU 同步，7B/8×H100 峰值降 7%。暂态压不掉，因为计算必须拿到当前 unit 的全量参数，切分只能省常驻、省不了正在算的那一份——粒度正是这两者之间的显存-吞吐旋钮。
+
 | 主题 | 公式 / 约定 | 要点 |
 | --- | --- | --- |
 | 语义对齐 | FSDP full shard = ZeRO-3，通信 ×1.5（两实现同源） | 策略映射表：`reshard_after_forward` 三档 ↔ FSDP1 枚举 ↔ ZeRO 阶（第 1 节） |

@@ -212,6 +212,8 @@ def ce_with_zloss(logits, y, c_z):
 
 ## 总结
 
+CE 在论文里是一行公式，在生产里是六层工程，而梯度始终是 $p - e_y$ 这一个向量。数值层用 logsumexp 的 max 减法守住指数范围（与 softmax 的稳定化互为对偶）；显存层用 fused/chunked CE 把 $8BTV$ 的朴素 logits 开销压到 $2M_c V$（ $B$=8、 $T$=4096 时 31.3 GiB → 0.49 GiB），FLOPs 并不省。目标层的两个改写各补一个盲区：label smoothing 把 one-hot 换成软目标、最优 logit gap 有限（约 14 nats）；z-loss 沿 CE 完全盲的平移方向加梯度 $2\log Z \cdot p$，把 $\log Z$ 指数拉回 0。这些层互不替代：稳定化管数值、分块管显存、辅助 loss 管 CE 看不见的方向。
+
 | 主题 | 公式 / 结论 | 要点 |
 | --- | --- | --- |
 | 训练侧 CE 约定 | 式 (1)(2) | per-token 平均；mask 屏蔽监督不屏蔽计算；mean 按未屏蔽数归一；变长陷阱见 1.5 式 (4) |

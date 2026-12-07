@@ -201,6 +201,8 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 
 ## 总结
 
+本章的心智模型：把 7.1–7.6 推导过的部件装回整机——SD3 的配方表没有一行是前六章没推导过的（16ch VAE + MMDiT + rectified flow + logit-normal + 三 encoder + CFG），它是已推导部件的装配图，其余系统都可以读作对这张配方表的改写。扩散系各改一处：SDXL 用 micro-conditioning 把原尺寸与裁剪坐标写进条件、以标注替代丢弃，base+refiner 是沿 t 轴的专家分工（与 4.5 MoE 沿 token 轴同构）；Imagen 改表示空间，像素级联 64→256→1024 加 noise conditioning augmentation 做误差隔离，像素空间的大 w 以 dynamic thresholding 为前提。AR 系把生成目标整个换掉：LlamaGen 原样复用 2.8 配方（VQ f16、K = 16384、256 token，FID 2.18 @ 3.1B），换来精确似然与 LLM 基建零改动；VAR 把顺序改成 next-scale prediction（10 尺度、680 token、串行 10 步，FID 1.73 @ 2B 的 -re 变体），coarse-to-fine 与扩散的频谱方向同构；Infinity 把词表改成 bitwise，bit 翻转自纠错治 exposure bias。MaskGIT 的 mask-predict 是第三族解码范式（confidence remasking，8 轮对 256 步），Emu3 把图视文统一进 next-token、tokenizer 成为系统上限；三路线分野的变量在 tokenizer 与顺序设计，不在口号——ImageNet FID 上 AR 两型已压过同基准扩散（2.18/1.73 对 2.27），开放 T2I 的人类偏好战场扩散仍占多数席位。
+
 | 对象 | 公式/数字 | 要点 |
 | --- | --- | --- |
 | SD3 配方汇总 | §1 表 | 16ch VAE + MMDiT + rectified flow + logit-normal + shift + 三 encoder + CFG；每项出处 6.3/7.4/7.5/7.6 |

@@ -216,6 +216,8 @@ I_1 ─► [段 1: p(V_1 | I_1, c_1)] ─► V_1 ─► last(Dec(V_1)) = I_2 ─
 
 ## 总结
 
+本章的心智模型：控制一个视频 DiT 能动的只有三样——喂给它的条件、它走的去噪轨迹、它的权重，多镜头叙事是三者之上的组合层；四族共享同一条工程原则「起点即原模型」：adaLN-Zero、zero-conv、LoRA 的 B 因子归到同一条公式性质，零初始化保证训练起点严格不改变基座输出。I2V 是成本极不对称的实例：Wan2.1-I2V 的 36 = 16+16+4 通道拼接（噪声 latent + 条件 latent + mask），首层增量约 10⁵ 参数、对 14B 主干约百万分之七——控制的成本全在数据与训练步数上，不在架构上；条件失配的复制捷径由 noise augmentation 与数据过滤从两端破解。三种控制信号各有几何形态：相机用 Plücker 射线图 (d, o×d) 每像素六维、moment 与取点无关，drag 用高斯图、σ_g 是软约束半径，编辑走 DDIM inversion 加 null-text、误差经 Jacobian 复合而 ∅_t 吸收引导场偏差。主体一致性用 LoRA 的 r(d+k) 低秩增量加 DreamBooth 的 prior preservation 防漂移；多镜头叙事拆成 keyframe 链的乘积，一致性只过接口帧，成本可加、可并行。下表汇总四族机制与公式，供查阅。
+
 | 族 | 机制 | 公式 | 关键性质 |
 | --- | --- | --- | --- |
 | I2V 输入拼接 | latent concat + mask | 式 (1)(2)：36 = 16+16+4（Wan2.1-I2V config） | 首层增量 $\sim 10^{5}$ 参数；binary mask 官方语义（1=preserved）+ 时间 stride 重排为 4 通道；新增投影层零初始化（起点即原模型）； $\mathcal{A} = \varnothing$ 退化回 T2V |

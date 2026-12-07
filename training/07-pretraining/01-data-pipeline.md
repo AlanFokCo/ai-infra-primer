@@ -210,6 +210,8 @@ DCLM 把同一协议产品化（[Li et al., 2024](../references.md)，[A]，§3.
 
 ## 总结
 
+数据管线是五段流水线（来源、过滤、去重、配比、tokenize+pack），每段的参数由代理模型消融定标而非直觉：FineWeb 用 1.71B 代理跑 70 余次消融，把 36T tokens 逐段筛到 15T。去重的数学是 MinHash 碰撞概率等于 Jaccard 相似度，banding 14 桶 × 8 哈希对应 0.75 阈值；逐快照去重保 20T，全局去重到 4T 反伤。配比有两条路线——Llama-3 手工表 50/25/17/8，DoReMi 用 group DRO 学配比（280M→8B、+6.5pp、2.6×）；annealing 段精数据上采样，Llama-3 8B GSM8k +24.0% 而 405B 无感。packing 把 padding 浪费从 $\mathbb{E}[L]/T$ 压到约 $\mathbb{E}[L]/(2T)$，跨文档污染用块对角 mask 或 position 重置处置——质量只能经下游 loss 测量，代理模型就是那把尺。
+
 | 段 | 机制 | 关键数值与出处 |
 | --- | --- | --- |
 | 来源与抽取 | WARC + trafilatura 抽正文（WET 锅炉板太多） | FineWeb 96 快照 → 36T tokens [A] §3.2-3.3 |

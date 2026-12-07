@@ -281,6 +281,8 @@ for epoch in range(K):
 
 ## 总结
 
+on-policy 的代价是一批 rollout 只换一次无偏梯度步，而 LLM 的 rollout 成本远高于梯度——PPO 的全部设计围绕「复用数据但不信太远」。importance sampling 的 surrogate 在 $\theta_{\mathrm{old}}$ 处与原目标一阶匹配（值与梯度都相等），但 TRPO 的单调改进界系数 $C = 4\epsilon\gamma/(1-\gamma)^2$ 尺度灾难，硬 KL 约束求解又贵；clip 目标是廉价替代： $\hat{A} > 0$ 截上、 $\hat{A} < 0$ 截下，反向永不截，构成悲观下界。多 epoch 复用让 ratio 偏离 1，clip 对陈旧数据主动折价——这不是无偏校正，而是承认偏差后的保守优化。机制上 clip 是梯度开关：ratio 越界处梯度归零，策略失去把 surrogate 推得更远的激励，信任域由目标函数自身执行而非外部约束。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | on-policy 代价 | 一批 rollout 只支撑一次无偏梯度步；LLM 场景 rollout 成本远高于梯度 | §1 |

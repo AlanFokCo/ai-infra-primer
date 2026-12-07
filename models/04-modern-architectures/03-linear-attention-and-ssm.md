@@ -349,6 +349,8 @@ Mamba-2 的 SSD 框架（[Dao & Gu, 2024](../references.md)，arXiv:2405.21060�
 
 ## 总结
 
+本章的心智模型：把 softmax 换成非负特征内积，乘法结合律就能交换结合顺序——全部历史被压进一份与 T 无关的 d_v×d_k 矩阵状态，linear attention 因此等价于矩阵状态 RNN，训练的并行形态与 decode 的递推是同一个函数。收益可以精确计数：causal FLOPs 从 2T²d 降到 4Td²，交叉点 T = 2d，head 维 128 时 T = 131072 省 512 倍；FAVOR+ 用高斯矩母函数让特征内积无偏逼近 softmax 核，但误差按 O(1/√m) 收敛，不是精确等价。家族谱系沿「这份定长状态怎么管」展开：RetNet 用固定 γ 衰减，DeltaNet 把写入变成对当前联想的一步在线梯度下降，GDN 加上遗忘与定点擦除，GDN-2 与 KDA 再把擦除和遗忘细化到解耦与逐通道；SSD 对偶说明 Mamba/S6 也在同一框架里——SSM 是 linear attention 的另一参数化。边界同样精确：固定状态的精确联想回忆不超过 d_k 对/头，随机键下信噪比按 d_k/(n-1) 衰减，擦除与遗忘只能与这条 rank 界周旋、不能取消它——这正是 4.4 hybrid 的动机。下表汇总本章论断与公式，供查阅。
+
 | 内容 | 公式 | 要点 |
 | --- | --- | --- |
 | kernel 替换 | 式 (2)： $\mathrm{sim} \approx \phi(q)^{\top}\phi(k)$ | 非负是唯一要求； $\phi = \mathrm{elu} + 1$ |

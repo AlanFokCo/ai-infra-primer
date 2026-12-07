@@ -269,6 +269,8 @@ for layer in reversed(layers):                  # 反向
 
 ## 总结
 
+ZeRO 的回答是把 DP 的三态全量复制逐阶切开：先切优化器状态（ZeRO-1， $4N + 12N/d$），再切梯度（ZeRO-2， $2N + 14N/d$），最后切参数（ZeRO-3，常驻 $16N/d$）。前两阶的通信与 DP 严格相等——梯度 reduce-scatter 加参数 all-gather 恰好替换 all-reduce 的 $2N$ 元素；ZeRO-3 因为每层前向反向都要取回参数，通信升到 $3N$、DP 的 1.5 倍。显存地板由此分层：Z1/Z2 停在 $2N$，Z3 无地板。再往外是 Offload/Infinity 把状态搬去 CPU/NVMe（PCIe 通信下界 $4N$ bytes/step、以聚合带宽补单链路），ZeRO++ 用量化与节点内副本把跨节点通信从 $3M$ 压到 $0.75M$——每一阶都在回答同一个问题：哪些状态不必每卡一份。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 三态冗余 | DP 每 rank 复制 $16N$ bytes（ $K = 12$ ）；冗余在状态存放，不在 DP 概念 | models 1.2 式 (8)；arXiv:1910.02054 §3 |

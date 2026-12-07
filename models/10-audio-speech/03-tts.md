@@ -376,6 +376,8 @@ $$
 
 ## 总结
 
+本章的心智模型：合成是识别的逆问题但不是镜像——P(x|y) 是一对多映射，同一文本有无数种合法读法，必须有潜变量 z 吸收「说话方式」（时长、韵律、音高、音色）；三条路线正是 z 的三种安置方案：级联管线拆成显式监督模块，LM 路线压进 codec token 上的 softmax 分布，FM 路线交给噪声与 infilling 构造。级联的可控性最好（每个旋钮可人工覆盖），代价是误差在模块链上逐级累积；vocoder 是三路线共用部件，HiFi-GAN 的 MPD 按质数周期 {2,3,5,7,11} 把 1D 折成 2D、周期性变竖直条纹，feature matching 构成对抗训练的自我稳定回路。LM 路线的分解沿 RVQ 层级展开：VALL-E 第一层 AR、第 2–8 层 NAR 层内并行，3s prompt 就是前缀条件化；CosyVoice 改用监督语义 token（ASR encoder 内插 VQ），CV2 直用 Qwen2.5-0.5B、25 Hz。FM 路线把 z 里最硬的对齐用输入构造直接消掉：F5-TTS 的 filler 对齐加 infilling CFM，Sway Sampling 是免重训的求积步点 warping；级联侧的对应物是 VITS 的 VAE+flow+MAS 统一目标，MAS 以 Viterbi 式 DP 给硬对齐。下表汇总三路线公式与结论，供查阅。
+
 | 对象 | 公式 / 结论 | 位置 |
 | --- | --- | --- |
 | TTS 形式化 | $P(x \mid y)$， $T \gg U$；一对多 → 潜变量 $z$ 吸收说话方式 | 式 (1)(2) |

@@ -290,6 +290,8 @@ Moonlight 官方示例实现（MoonshotAI/Moonlight `examples/toy_train.py` 的 
 
 ## 总结
 
+Muon 的出发点是矩阵参数的几何：谱范数度量单位输入的最坏功能扰动，谱约束下的最速下降解是正交化方向 $UV^{\top}$，Newton-Schulz 五次迭代不算 SVD 就把它逼近出来。Moonlight 的完整更新式是 momentum → NS₅ → 乘 $0.2\sqrt{\max(A,B)}$ 做尺度匹配 → 加 weight decay，更新 RMS 对齐 AdamW 经验区间后超参直接复用。分工按参数形状划界：隐藏矩阵给 Muon，embedding/lm_head/norm/scalar 留给 AdamW；约 2× 计算效率的说法有适用条件（compute-optimal、dense Llama 系列、grid-searched baseline），不是无条件承诺。Kimi K2 的 MuonClip 再把稳定原语搬到权重端：post-update 按 $S_{\max}$ 缩放、不进计算图，15.5T token 零 spike。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 谱几何动机 | $\lVert \Delta x \rVert \le \lVert \Delta \rVert_2 \lVert x \rVert$，式 (1) | 谱范数 = 单位输入的最坏功能扰动；只适用算子型矩阵参数 |

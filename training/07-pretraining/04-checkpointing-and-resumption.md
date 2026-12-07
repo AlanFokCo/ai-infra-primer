@@ -168,6 +168,8 @@ $$
 
 ## 总结
 
+能精确续训的 checkpoint 必须装下五个分量：参数、优化器态（含 step 计数）、三路 RNG、全局数据游标、schedule 相位——少一个就不是精确恢复。字节数 $14N$（bf16 参数 + fp32 master + fp32 $m,v$），405B 约 5.7 TB，16384 卡摊到每卡约 0.35 GB；2 TB/s 吞吐下全量写盘约 2.8 s，半个 step。保存与加载的并行度经逻辑张量 + 全局 offset 元数据解耦（resharding），异步写盘把 GPU 停顿压到 staging 的一次拷贝。干净恢复免重新 warmup，因为优化器状态是热的——warmup 保护的是早期 $\hat{v}$ 方差，恢复的热状态没有这个脆弱期；最优间隔 $T^{\ast} = \sqrt{2\delta \cdot \mathrm{MTBF}}$（466 次/54 天 ⇒ MTBF 约 2.8 h），异步压小 $\delta$ 就能更密更省。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | checkpoint 五分量 | 参数 / 优化器态（含 step 计数）/ 三路 RNG / 全局数据游标 / schedule 相位 | §1 表；pytorch-repo（教学参照） |

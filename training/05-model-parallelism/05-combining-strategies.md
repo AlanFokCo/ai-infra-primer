@@ -206,6 +206,8 @@ world size 翻倍，故障率跟着涨。组合度越高，单点故障的爆炸
 
 ## 总结
 
+组合问题是：world size 固定， $t, c, p, e, d$ 五个度数各取多少、谁放节点内谁跨节点。放置规则由通信强度与带宽层级推出——TP 强度 $8hL_p\tau$/step 且压关键路径，必须进节点（H100 节点内单向 450 GB/s 对跨节点 50 GB/s，9×）；PP 边界通信 $8h\tau$/step、与 $p$ 无关，敢跨节点；DP 最外层，可 overlap 可分层。乘积约束 world $= t \cdot c \cdot p \cdot d = t' \cdot p \cdot e \cdot d_e$ 加 rank 的混合进制映射（内层维度 stride 小，TP 组连续 rank）把配置变成进程组树。四家真实配置是同一张决策图的不同解：Llama-3 405B TP8×PP16×DP，DeepSeek-V3 PP16×EP64×ZeRO-1 不用 TP，Kimi K2 PP16(virtual)×EP16×ZeRO-1，OLMo 2 纯 HSDP——显存推大度数、通信拉回，三元权衡没有唯一答案。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 放置规则 | TP 进节点（强度 $8hL_p\tau$/step、压关键路径）；PP 跨节点（ $8h\tau$/step、与 $p$ 无关）；DP 最外层（可 overlap 可分层）；EP 折中；CP 按需 | 式 (1)(2)；§2 |

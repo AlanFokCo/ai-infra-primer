@@ -279,6 +279,8 @@ SigLIP 2（[Tschannen et al., 2025](../references.md)，arXiv:2502.14786，[A]�
 
 ## 总结
 
+本章的心智模型：ViT 对图像的适配只有一个线性层——patchify 与 conv(k=p, s=p) 是同一个对象的两种写法，把格点张量切成 N = HW/p² 个 token 的序列，之后交给标准 Transformer。patch 大小是视觉塔的「分辨率-算力」汇率：嵌入本身的 FLOPs 2HWCd 与 p 无关，p 减半却让 N 乘 4、attention 二次项乘 16——224/16 给 196 个 token，336/14 给 576 个。与文本 decoder 对照，ViT 无 causal mask、无 KV cache，读出口（[CLS] 或 pooling）成为设计变量；2D 位置编码三族里 RoPE-2D 的轴向旋转使 score 只含 (Δh, Δw)，是 8.2 M-RoPE 的二维原型。两个变体各解一个扩展问题：Swin 用窗内 attention 把二次项从 N² 压到 M²N（首 stage 缩到 1/64），shifted window 以 cyclic shift 加查表 mask 打通跨窗信息；NaViT 用分块对角 packing mask 吃下任意分辨率与宽高比；SigLIP 把 InfoNCE 换成逐对二分类，免跨样本归一化，小 batch 友好。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | patchify | conv(k=p, s=p) ≡ linear（式 (1)(2)(4)）； $N = HW/p^{2}$（式 (3)） | 224/16 → 196、336/14 → 576；嵌入 FLOPs $2HWCd$ 与 $p$ 无关； $p$ 减半 → attention ×16 |

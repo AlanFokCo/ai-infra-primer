@@ -161,6 +161,8 @@ def ep_moe_forward(x, topk_idx, topk_w, expert_fns, n_expert, e):
 
 ## 总结
 
+EP 把 expert 按卡放置、token 按路由流动：dispatch/combine 是两次 all-to-all，形式上是置换矩阵与其加权转置，无归约语义、归约在本地。通信上界每 token 每层 $2kd$ 个元素（bf16 合 $4kd$ bytes），细化后主战场在节点级去重与组限定路由；偏斜则把层时间变成 $\max_j R_j$ 的木桶——热点卡即尾延迟。capacity factor 的三项系统后果各不同：drop 丢数据与梯度，padding 浪费算力，均衡偏置（V3 的 $\gamma = 10^{-3}$ 符号步）是队列长度的积分控制器。DeepSeek-V3 的 EP64 跨 8 节点、每卡 4 expert、两级转发，路由规则为通信服务——EP 的设计变量从来不是计算，而是 token 流动的距离与分布。
+
 | 主题 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | dispatch/combine | 式 (1)： $X' = PX$、 $Y = P^{\top}(W \odot F(X'))$ | 置换矩阵与其加权转置；all-to-all 无归约语义、归约在本地 |

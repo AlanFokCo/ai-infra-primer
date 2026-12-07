@@ -103,6 +103,8 @@ herd 的描述是 CP "enable training on extremely long sequences up to 128K in 
 
 ## 总结
 
+预训练尾段有两项专项预算：staged extension 逐级抬窗，mid-training 把配比推向数学/代码/长文档——后者与 post-training 的分界是 loss 仍为 NTP、schedule 连续、量级在预训练带内。扩窗的成本可算：per-token attention 每层前向 $2Wh$，固定 token 预算下随窗长线性涨，交叉点 $W^{\ast} = N_{\mathrm{act}}/(hL)$；tokens/step 恒定意味着序列数随窗反比缩（DSv3 1920×32K = 480×128K）。DSv3 扩窗约 126B tokens，占 0.8% tokens 却占 4.3% 卡时——长窗 token 单价约 5 倍；窗长定成本，文档长度分布定长程信号（Qwen2.5-1M 75% 满长 + 25% 短）。训练长度与推理外推长度是两列：Qwen2.5-1M 训练 256K、推理 1M 靠 DCA+YaRN，32K 训练 + DCA 已能 passkey@1M 超 80%——两列不混排，因为外推是推理侧机制，不是训练预算的延伸。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | mid-training | GLM-4.5 §2.3 命名 [A] | 预训练尾段专项强化（数学 / 代码 / repo / 长文档 / agent）；分界 = loss（仍 NTP）+ schedule 连续 + 量级 |

@@ -397,6 +397,8 @@ phase 3 的机制依据有两条。第一，重建 loss 单独已足够学到内
 
 ## 总结
 
+本章的心智模型：visual tokenizer 之于图像就是 BPE 之于文本——被重建目标监督过的可学压缩决定丢什么、留什么，下游一切生成质量先被它卡一道上限；压缩输出分两族接口，连续 latent 配 diffusion、离散 token 配 AR，选择由下游生成范式定。压缩的收益可以计数：512² 图是 786432 个标量，f8 留 4096 个位点、f32 留 256、f64 只剩 64，已低于 ViT 224/16 的 196 这一量级。两族各有一个梯度难题与一个塌缩病理：VAE 用 reparameterization z = μ + σ⊙ε 把噪声挪到期望外层让梯度流通，posterior collapse 是 KL 单独最优、decoder 过强时 recon 不抵抗的死锁；VQ-VAE 用 straight-through 前向硬量化、反向拷贝梯度，commitment（β=0.25）压住量化残差，codebook collapse 是不选中就不更新的死锁。工程谱系沿三个方向扩展：VQGAN 加 LPIPS 感知监督与 PatchGAN 对抗项，RVQ 残差递推把容量扩到 K^n_q（bitrate = n_q·log2 K×帧率，第 10 章音频 codec 直接复用），LFQ 用 sign 量化隐式开出 2^d 码本；现代 AE 三档——SD-VAE f8/4ch（scaling factor 0.18215 单位方差化）、SD3/FLUX f8 16ch、DC-AE f32/f64 深压缩——是 SANA 的基石。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 压缩的收益 | $z \in \mathbb{R}^{h \times w \times c}$， $f = H/h$ | $512^{2}$ 图：f8 → 4096 位点、f32 → 256、f64 → 64；可学压缩 vs 硬切 patch |

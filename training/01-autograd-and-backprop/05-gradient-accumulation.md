@@ -183,6 +183,8 @@ for p_big, p_acc in zip(model_big.parameters(), model_acc.parameters()):
 
 ## 总结
 
+梯度累加把 batch 大小与显存解耦：大 batch 拆成 $m$ 个 micro-batch 逐个前向反向，梯度原地累加，最后统一更新一次。等价性由线性性保证，但有边界——定长 packed 序列精确成立，变长需按有效 token 数加权，且 $1/m$ 归一化只放一处。拆开后梯度估计本身不变（单次协方差仍为 $\Sigma / B_{\mathrm{tok}}$），变的是更新频率，所以等效 batch 一律换算成 tokens、schedule 随 $m$ 联动，裁剪与 unscale 排在累加完成之后。DDP 下 `no_sync` 再把 all-reduce 推迟到 optimizer step 边界，通信除以 $m$：既然更新只在累加末端发生，同步就没有理由每 micro-batch 做一次。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | 累加等价 | $m$ 份 micro-batch 平均的平均 = 大 batch 平均；梯度侧由线性性成立 | 式 (1)–(3) |

@@ -285,6 +285,8 @@ effective 侧只有行为测量能填。读法收束全章：claimed 回答的�
 
 ## 总结
 
+本章的心智模型：「支持 1M token」不是一个 config 数字，而是四堵独立的墙——attention FLOPs 随 T² 涨、KV cache 随 T 涨、softmax 熵稀释随 ln T 涨、RoPE 角度出域；任何一堵没付清，claimed context 就不等于 effective context。实数刻度：8B 形态二次项交叉点约 6 万 token，1M 处 attention 约 2.6×10¹⁷ FLOPs；cache 侧 1M 单序列 GQA-8 要 122 GiB、MLA-61 层约 65.4 GiB、KDA hybrid 约 7.5 GiB 加 20 MiB 定长状态。RoPE 缩放族是同一条逐通道压缩率曲线 η_j 的四种参数化：PI 是常数曲线、NTK 是幂律端点、YaRN 按波长分三段 ramp、LongRoPE 逐维搜索；dual-chunk 另走位置重编号，把编号上界压成与 T 无关的常数。墙三墙四不是工程开销而是统计结构与值域问题：attention mass 总量恒为 1，所需 logit 优势随 ln T 增长（attention sink 同源）；慢通道波长超出训练窗属分布外失效，修复损伤集中在快通道。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 墙一：FLOPs | $2T^{2}d$ / 层；交叉点 $`T^{*} = N/(dL) \approx 6 \times 10^{4}`$（8B 形态），式 (1)(2) | 1M 单序列 attention ≈ $2.6 \times 10^{17}$ FLOPs；FlashAttention 不省 FLOPs |

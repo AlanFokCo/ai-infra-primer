@@ -387,6 +387,8 @@ RLHF 语境交代一句：把这套梯度估计机器嵌进后训练完整链路
 
 ## 总结
 
+reward 对参数不可微，RL 的全部数学从这个硬约束出发：log-derivative trick 把 $\nabla p = p \nabla \log p$ 代入目标梯度，环境与初始分布被 $\nabla_\theta$ 清零，剩下的期望只用样本就能估——这就是 model-free 的来源。LLM 的 MDP 是退化结构（ $P$ 确定、 $r$ 末端、 $\gamma = 1$，全部随机性在策略），sequence-level 与 token-level 经链式分解同一。score 零均值让 baseline 随便减不动期望，因果引理把过去奖励剔出 credit；最优 baseline 是 score 范数加权的 Q 平均， $V^{\pi}$ 是其等权特例。方差是 REINFORCE 的硬成本：噪声地板随 $T$ 线性增长，末端奖励下 reward-to-go 空转、baseline 成为唯一杠杆——on-policy 的数据一次性与 rollout 常驻成本，正是 8.3 重要性比与 clip 的动机。
+
 | 主题 | 公式 | 要点 |
 | --- | --- | --- |
 | LLM 的 MDP 映射 | §2.2 表与状态链图 | $P$ 确定、 $r$ 末端、 $\gamma = 1$；全部随机性在策略；sequence-level ≡ token-level（链式分解） |

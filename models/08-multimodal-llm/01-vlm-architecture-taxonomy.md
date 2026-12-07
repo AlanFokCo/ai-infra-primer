@@ -192,6 +192,8 @@ $$
 
 ## 总结
 
+本章的心智模型：VLM 是与纯文本 LM 只差一个条件对象 x_img 的条件语言模型——架构问题收敛成三个选择：图像以什么形态进（理解方向几乎全走连续特征，离散化白白多付量化损失）、在哪个位置进（input-level 拼接 / cross-attention 注入 / 混合）、以多少 token 进；组件链 vision encoder → connector → LLM 是当代 VLM 的共同骨架。三个接入点各付各的价：input-level（LLaVA）融合最深，但 M = N 全额占 context、LLM 须参训；gated cross-attention（Flamingo）zero-init 门让起步恒等于原 LLM，门在零点斜率 1 保证可学开；Q-Former 压成定长 M = B = 32，token 数与分辨率解耦。token 预算是核心矛盾：336/p14 单图 576、AnyRes 4 切 2880、1 分钟视频 @1fps 15360，7B 档 KV 约 56 KB/token——这正是 8.2 压缩技术的动机。冻结策略是资产权衡：冻 LLM 保语言能力、冻 ViT 省算保表征，CLIP 特征是语义层级、像素细节是短板；参数组合 vision 0.3–1B × LLM 7–70B，connector 量级随接入点走。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | 形式化 | 式 (1) | 条件 LM：与纯文本只差 $x_{\text{img}}$；架构 = 形态 × 位置 × token 数三选择 |

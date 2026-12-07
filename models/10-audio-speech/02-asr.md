@@ -383,6 +383,8 @@ $$
 
 ## 总结
 
+本章的心智模型：ASR 的第一约束是长度不匹配——100 fps 声学帧对约 10 fps 文本标签，对齐是监督信号里缺失的中间变量；三条路线是处理它的三种方式：CTC 把对齐显式枚举为路径并精确边缘化，RNN-T 把输出依赖塞进同一格点，AED 让 cross-attention 学软对齐、换最强的输出先验。CTC 的边缘化靠动态规划才可行：路径枚举是组合数量级，forward-backward 递推在 O(TU) 内完成对全部合法路径的求和，梯度有干净的形式 P_t(k) − γ_t(k)（softmax 预测减占有后验）；代价是条件独立假设带来 peaky 行为与弱 LM，要 shallow fusion 外挂。九成声学帧没有对应标签，它们的去处是三条路线的共同底层：被 blank 显式吸收、被 attention 软聚合、或在前端被下采样——CTC/RNN-T 不堆 decoder 栈、天然流式，这是它们存在的结构理由。工程形态是谱系上的取点：Whisper 走 AED（3000 帧 → 1500 位置、多任务前缀、680k 小时弱监督），流式 chunk attention 的逐帧延迟落在 L×10 ms 到 (L+C)×10 ms 之间，LLM-based ASR 的 encoder → projector → LLM 与 8.1 的 VLM 组件链逐槽同构。下表汇总本章公式与结论，供查阅。
+
 | 对象 | 公式 / 结论 | 位置 |
 | --- | --- | --- |
 | ASR 形式化 | $P(y \mid x)$， $U \ll T$（100 fps vs ~10 fps，教学估算） | 式 (1) |

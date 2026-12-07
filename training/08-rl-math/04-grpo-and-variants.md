@@ -224,6 +224,8 @@ clip 半径差一个量级的机制可以算出来。对策略的同一处扰动
 
 ## 总结
 
+GRPO 用组内统计替换 critic：advantage 取 $(r_i - \mathrm{mean})/\mathrm{std}$，credit 分配从学出来的 $V$ 转移到同组样本的相对表现。这个替换自带偏差——含己均值使期望梯度缩为 $(G-1)/G$ 倍（常数因子，lr 可吸收），leave-one-out 才精确无偏；std 归一化则是逐问题难度加权。变体族各修一处：Dr.GRPO 删 $1/\Vert o_i \Vert$ 与 std 两处归一化（长度偏置与难度偏置），DAPO 上 clip-higher（0.2/0.28）、dynamic sampling、token 级聚合与 overlong 软惩罚，GSPO 把 ratio 提到序列级几何平均、clip 半径差一个量级、MoE 免 Routing Replay。KL 项的位置与估计器是另一条线：k3 = $(r-1) - \log r$ 无偏、恒正、低方差，进 loss 用 k3。去 critic 不是免费简化——每个变体的修正都指向组统计引入的某个具体偏置。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | GRPO 目标 | 去 critic：组内 $(r_i - \mathrm{mean})/\mathrm{std}$ 作 advantage；KL 进 loss 用 k3 | 式 (1)(2)(9)，arXiv:2402.03300 |

@@ -340,6 +340,8 @@ class ChunkedLinearCE(torch.autograd.Function):
 
 ## 总结
 
+本章把 1.1 的 vjp 框架落到每个训练算子：matmul 反向是母式，其余闭式由它推出或逐元素化简而来。softmax-CE 融合后梯度恰为 $p - e_y$，消掉 $1/p_y$ 数值奇点的同时，也给出融合算子存在的数学理由；softmax 单独反向则永不物化 $V \times V$ Jacobian（ $V$ = 128256 时单行约 31 GiB）。FlashAttention 反向只存 $O$ 与行统计、不存 $P$，反向代价约为前向的 2.5×。这些闭式同时是内存分析：反向公式需要什么，前向就必须 save 什么，1.4 的激活清单正是这张算子表的另一面。
+
 | 推导 | 结果 | 用途 |
 | --- | --- | --- |
 | matmul 反向 | $\partial L / \partial A = G B^{\top}$， $\partial L / \partial B = A^{\top} G$（式 (1)(2)） | 6ND 反向 $4N$ 的精确依据；TP 通信位置的母式（5.1） |

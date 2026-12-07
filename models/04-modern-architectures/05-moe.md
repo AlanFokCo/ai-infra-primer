@@ -342,6 +342,8 @@ MoE 的稀疏激活把 dense 层换成一个跨设备分发问题。expert 分�
 
 ## 总结
 
+本章的心智模型：MoE 把 FFN 复制成 N_e 份、每 token 只激活 k 份，参数与计算就此解耦——FLOPs 按激活参数 N_act 付，容量按总参数 N_tot 付，前者按延迟与吞吐定价，后者按显存与互联定价。稀疏度一路走高：Mixtral 8 选 2（46.7B/12.9B）、Qwen3-30B-A3B 128 选 8（30.5B/3.3B）、DeepSeek-V3 256+1 选 8（671B/37B），激活占比从 25% 压到 3.5%，同参数 dense FFN 每 token 要付约 28.6 倍 FLOPs。解耦的代价是路由成为新的失效面：aux loss 的梯度只走 P、均值回复，V3 用 sigmoid 亲和加偏置积分控制器把均衡从损失挪进选择规则；塌缩是容量的实质损失——N_e 张记忆子表只用到几张，总参数摊薄容量的承诺就失效。MTP 把同一个问题搬到输出侧：训练时链式模块预测更远 token、共享 Emb/OutHead 加密监督，推理时同一模块翻过来当 self-speculative 草稿，V3 接受率 85–90%、约 1.8× TPS。下表汇总本章论断与公式数值，供查阅。
+
 | 概念 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | MoE 层 | 式 (1)；参数 $N_e \cdot 3d\thinspace d_{\mathrm{ff}}^{(e)}$，FLOPs $(k+K_s)\cdot 6d\thinspace d_{\mathrm{ff}}^{(e)}$ | 解耦：FLOPs ∝ $N_{\mathrm{act}}$，容量 ∝ $N_{\mathrm{tot}}$；联合视角式 (2) |

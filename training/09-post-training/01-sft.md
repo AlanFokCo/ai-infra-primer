@@ -192,6 +192,8 @@ def build_sft_labels(input_ids, attention_mask, response_mask, ignore_index=-100
 
 ## 总结
 
+SFT 没有新目标函数：还是预训练那个逐 token CE，唯一变化是 loss 只计 response token——掩码即目标。掩码之下的工程语义各有梯度后果：chat template 把消息列表确定性展平（generation prompt = 不闭合 assistant 头，EOS 进 loss、BOS 单份）；多轮全轮监督让训练分布与多轮推理同构，末轮监督则是 Llama-3 的 context + final response 形态。数据侧质量压倒数量——LIMA 1000 条对 GPT-4 持平或更优 43%，16 倍数量无显著收益；LR 远低于预训练峰值（Llama-3 约 1/8），但比例无普适规则，checkpoint 按任务级评估选、loss 不可作过拟合判据。packing 的截断会切断监督目标（keep_start 保回答端），forgetting 用 replay 对冲（InstructGPT 混 10% 预训练数据）——这些都不是格式细节，而是梯度分布的设计决策。
+
 | 主题 | 结论 | 公式 / 出处 |
 | --- | --- | --- |
 | SFT 目标 | 与预训练同一个 CE + response-only 掩码（式 (1)）；定义见 models 8.3 式 (1)，本章讲工程语义 | 式 (1) |

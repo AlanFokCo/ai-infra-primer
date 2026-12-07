@@ -153,6 +153,8 @@ ramp 的位置也有共同规律：DSv3 的 ramp 占前 469B / 14.8T ≈ 3% toke
 
 ## 总结
 
+lr 日程的三个自由度各由不同机制决定：warmup 管早期安全，主体曲线管 token 预算的分配，收尾 decay 管收敛精度。warmup 有两条独立论证——Post-LN 初始化梯度近输出端大、与 $L$ 无关，以及 Adam 早期 $\hat{v}$ 方差发散（ $\rho_t \le 4$）——两者都指向初始大步长必炸，warmup 用时变全局 $\eta$ 近似逐层安全 lr，占日程 1% 以内。cosine 把预算写死，WSD 梯形的 stable 段可任意延长、任意 checkpoint 分叉 decay（约 10% tokens 足够）。linear scaling（ $\eta \propto B$）只在小步近似下成立， $B$ 超过噪声尺度后失效；critical batch 随训练漂移，配方上 lr 随规模降、batch 随规模涨，batch ramp 正是在追赶漂移的 critical batch size。
+
 | 主题 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | warmup 论证 A | models 2.7 §5（纯文字指引） | Post-LN 初始化梯度近输出端大、与 $L$ 无关 ⇒ 初始大步长必炸；warmup = 时变全局 $\eta$ 近似逐层安全 lr |

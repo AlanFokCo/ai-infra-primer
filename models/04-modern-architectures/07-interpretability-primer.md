@@ -217,6 +217,8 @@ Gemma Scope 与 transformer-circuits.pub 系列的自述局限可以压成一句
 
 ## 总结
 
+本章的心智模型：residual stream 的纯加法结构让训练好的 Transformer 变成可读、可删、可换的系统——任意中间态乘同一个 W_U 就是合法读出（logit lens），从和中删去一项就是 ablation，把一项换成它在另一输入下的取值就是 activation patching。superposition 解释了为什么直接读神经元不够：n > d 时特征以近似正交方向叠加存放，干扰方差约 (n-1)S/d，polysemanticity 是换基问题；SAE 用字典学习 h ≈ Dz 加稀疏惩罚把叠加态展开成单义特征。circuit 方法论把解释钉成因果链条：IOI 在 GPT-2 small 的 144 heads 里定位 26 个 head、7 类角色，定指标、造腐蚀、patching、knockout 完备性四步缺一不可；backup name mover 的教训是置零某 head 后行为仍在、不等于该 head 无功能。可信度分级是收尾纪律：观测提假设、因果做宣判，probing 只给相关下限，SAE 的因果断言必须过 patching。下表汇总本章方法与数值，供查阅。
+
 | 内容 | 公式 / 数值 | 要点 |
 | --- | --- | --- |
 | read-modify-write | 2.1 式 (2)： $x^{(L)} = x^{(0)} + \sum a_\ell + \sum f_\ell$ | 纯加法 → 可读、可删、可换（§1 三推论），全章地基 |
