@@ -123,7 +123,7 @@ $$
 论文 §4.1（Figure 2）的系统是四组件：**Interruptible Rollout Worker**（两类请求：generate 与 update_weights）、**Reward Service**（评 response 正确性，coding 任务抽代码跑单测）、**Trainer Workers**（持续从 replay buffer 采样攒够 batch 即更新，参数存 distributed storage，**数据只用一次**）、**Rollout Controller**（桥接三者：读 dataset → 调 generate → response 送 reward → 轨迹 + reward 入 buffer → 模型更新后调 rollout 的 update_weight）。
 
 ```
-AReaL 完全异步四组件（论文 §4.1 口径，v5）
+AReaL 完全异步四组件（按论文 §4.1，v5）
 
   dataset ──► Rollout Controller ──generate──► Interruptible Rollout Worker
                   │  ▲                              │ 持续生成，不等训练

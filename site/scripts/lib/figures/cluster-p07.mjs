@@ -872,7 +872,7 @@ function fleetAggregation() {
   body.push(arrowHead(t3.left[0], t3.left[1], 1, 0));
   body.push(cap(36, 126, '采样要均匀：15 s 采样、1 h 窗口取 240 个样本平均；只挑忙时采会系统性高估（gpu 11.2 §9 采样纪律）', { size: 9, color: 'var(--ink-faint)' }));
 
-  // 昼/夜 busy 账（本章设定 4096 卡）
+  // 昼/夜 busy 开销计算（本章设定 4096 卡）
   body.push(rampCard(UID, 'panel', 36, 140, 648, 106));
   body.push(cap(52, 160, '代入本章设定：推理 1024 卡（昼 0.5 / 夜 0.1）+ 训练 3072 卡（全天 0.85）', { size: 9.8, weight: '650' }));
   body.push(cap(150, 186, '昼 busy', { mono: true, size: 9, anchor: 'end' }));

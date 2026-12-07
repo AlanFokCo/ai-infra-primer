@@ -7,7 +7,7 @@
 网关的 least-request 策略知道引擎下一步 iteration 跑哪些请求吗？不知道。引擎的 cache-aware 调度知道集群里哪台实例持有这条请求的前缀吗？也不知道。LLM serving 的调度因此分两层，各管一段信息：**网关路由**在请求到达时决定「去哪台实例」（一次性决策，失败可 retry），**引擎内调度**在实例内决定「这条请求进哪个 iteration 的 batch」（逐 iteration 连续决策，可抢占可重排）。两层互补而非重复——本章讲第一层的策略与计算，第二层只给边界指针。
 
 ```text
-网关层（本章）                          引擎层（inference P4，recap 边界）
+网关层（本章）                          引擎层（inference P4，边界回指）
 ─────────────                          ──────────────────────────────
 请求到达 ─► 路由策略选实例              waiting queue ─► 每 iteration 组 batch
   信号：prefix index / KV util /          信号：本地块表 / 本地前缀树 /

@@ -12,7 +12,7 @@ RL 集群的计算，哪些前面已经算清、哪些本章接着讲？training
 | 两引擎拆分 | 训练引擎（Megatron/FSDP）+ 推理引擎（vLLM）分置，layout 不一致引出 resharding | training 8.5 §3 |
 | weight sync 下界 | $t_{\mathrm{sync}} \ge 2N_a / \mathrm{BW}$；70B：NVLink 600 GB/s ≈ 0.23 s、25 GB/s ≈ 5.6 s | training 8.5 §4 式 (2) |
 | 3D-HybridEngine | micro-DP 组内 all-gather，零显存冗余 | training 8.5 §4 式 (3) |
-| hybrid 控制模型 | 控制面 single-controller 编排数据流 + 数据面 multi-controller 各模型自治计算 | training 8.5 §6（模块走读归该章，本章不重做） |
+| hybrid 控制模型 | 控制面 single-controller 编排数据流 + 数据面 multi-controller 各模型自治计算 | training 8.5 §6（模块逐行讲解归该章，本章不重做） |
 | sleep/wake | vLLM 不杀进程释放/恢复显存，level 1 权重 offload 到 host、仅 KV 丢弃 | inference 9.3 §2 |
 | colocate 判据 | 平衡同步（ $T_r = T_t$、 $m = n$）disagg GPU·时间更省当且仅当 $2r \lt s$ | inference 9.3 §4 命题 1 |
 | 共卡/分卡框架 | 共卡时分复用 vs 分卡专用的每轮时间构成与判据框架 | training 8.5 练习 4 |
@@ -21,7 +21,7 @@ RL 集群的计算，哪些前面已经算清、哪些本章接着讲？training
 
 符号区分（本书符号约定 §4.3）： $n$ = rank/GPU 数（回顾 gpu/training， $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$/ $n_{\mathrm{node}}$ = fleet GPU 总数/节点数； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）；**$G$ = GRPO 组大小**（回顾 training 8.4 / inference 9.3，本章 experience 计算用此义；cluster 8.2/8.3 的 goodput $G$ 指有效时间占比，是另一个含义，读到时要区分）； $N_a$ = actor 参数量（回顾 training 8.5）； $\mathrm{BW}$ = 同步路径有效带宽（回顾 inference 9.3 译文；training 8.5 原记号 $B$ 指带宽，本维度 $B$ 指 batch）； $T_r$/ $T_t$ = rollout/训练相时长、 $s$ = colocate 切换开销、 $r$ = disagg 跨集群广播耗时（回顾 inference 9.3 §4）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟（**不是 inference 接受率**）、 $\beta$ = 每字节时间（通信模型，回顾 gpu 8.1 / training 4.1）；bytes 一律用文字写出。
 
-**边界**：四模型显存/resharding 数学/veRL hybrid 控制模型模块走读归 training 8.5（本章回顾，**不重做模块走读、不重推 resharding**）；sleep/wake 引擎内部与 colocate 判据命题 1 归 inference 9.3（本章回顾，**不重推 $2r \lt s$**）；weight sync 的 NCCL group 构建/rendezvous/失败恢复归 4.3；TransferQueue 存储内部/reward 容量/沙箱 reward 归 4.4；NVLink/NCCL 硬件机制归 gpu。代码只到**集群架构级**（部署 config / resource pool 配置 / CRD 片段，非引擎模块走读）。本章数值为官方披露（[C]/[A] 标注）或显式教学假设；教学配置标「教学用，非生产配置」（本书约定 §6.2）。
+**边界**：四模型显存/resharding 数学/veRL hybrid 控制模型模块逐行讲解归 training 8.5（本章回顾，**不重做模块逐行讲解、不重推 resharding**）；sleep/wake 引擎内部与 colocate 判据命题 1 归 inference 9.3（本章回顾，**不重推 $2r \lt s$**）；weight sync 的 NCCL group 构建/rendezvous/失败恢复归 4.3；TransferQueue 存储内部/reward 容量/沙箱 reward 归 4.4；NVLink/NCCL 硬件机制归 gpu。代码只到**集群架构级**（部署 config / resource pool 配置 / CRD 片段，非引擎模块逐行讲解）。本章数值为官方披露（[C]/[A] 标注）或显式教学假设；教学配置标「教学用，非生产配置」（本书约定 §6.2）。
 
 ## 2. RL 集群组件拓扑：谁作为什么存在
 
@@ -34,7 +34,7 @@ RL 集群的计算，哪些前面已经算清、哪些本章接着讲？training
 | reward service | Ray actor 组或独立 HTTP 服务 | 打分（RM 前向 / 规则验证 / 沙箱执行） | colocate 默认或 standalone（§6） |
 | replay buffer | driver 内存 / CPU Ray actor / 分布式 CPU 存储 | 缓存 experience 供训练消费 | 控制面/数据面分离（§5） |
 
-控制面与数据面如何联动，回顾一句（**模块走读归 training 8.5 §6，本章不重做**）：hybrid 控制模型用 single-controller（driver 单进程）编排模型间数据流顺序，用 multi-controller（各 WorkerGroup 自治）执行模型内分布式计算。集群层接着讲这条控制链如何映射到资源池与数据通路——driver 把 batch 切块 dispatch 给各 WorkerGroup、collect 拼回，experience 在组件间搬运（§5 算这条搬运）。
+控制面与数据面如何联动，回顾一句（**模块逐行讲解归 training 8.5 §6，本章不重做**）：hybrid 控制模型用 single-controller（driver 单进程）编排模型间数据流顺序，用 multi-controller（各 WorkerGroup 自治）执行模型内分布式计算。集群层接着讲这条控制链如何映射到资源池与数据通路——driver 把 batch 切块 dispatch 给各 WorkerGroup、collect 拼回，experience 在组件间搬运（§5 算这条搬运）。
 
 ```
 RL 集群组件拓扑（分离部署形态；共卡形态见 §4）
@@ -70,7 +70,7 @@ verl 怎么把「角色→资源池→物理卡」这条链落到 Ray 上？答�
 
 bundle 的资源语义是关键：`{"CPU": max_colocate_count, "GPU": 1}` 里 **GPU:1 是 Ray 逻辑资源**（4.1 §4），**CPU 数 = max_colocate_count = 每 GPU 可共驻的 worker 进程数上限**。所以一个 bundle 预留 1 张逻辑 GPU + 若干 CPU 槽位，共驻的多个角色进程各占一个 CPU 槽位、共享这张 GPU。STRICT_PACK 硬保整 PG 单节点（4.1 命题 1），每节点一 PG + 按 IP 排序 → rank 分配与节点拓扑对齐（master_addr 取自 bundle 0）。
 
-**colocate 的进程合并：WorkerDict**（`create_colocated_worker_cls` L984）。共卡时若每个角色各起一个 Ray actor，同一张卡上会有多份冗余 CUDA/distributed context。verl 的解法是 WorkerDict：**一个 Ray actor 内实例化全部角色类**，monkey-patch 各角色方法到父类，单 remote class 暴露所有角色方法（[verl, docs](../references.md)，[C]，ray_trainer 页）。这是资源层的进程合并语义（省 context 开销），不是控制模型走读（dispatch/collect 归 training 8.5 §6）。`spawn`（L714）再按角色前缀从 colocated WorkerGroup 拆出逻辑子组。
+**colocate 的进程合并：WorkerDict**（`create_colocated_worker_cls` L984）。共卡时若每个角色各起一个 Ray actor，同一张卡上会有多份冗余 CUDA/distributed context。verl 的解法是 WorkerDict：**一个 Ray actor 内实例化全部角色类**，monkey-patch 各角色方法到父类，单 remote class 暴露所有角色方法（[verl, docs](../references.md)，[C]，ray_trainer 页）。这是资源层的进程合并语义（省 context 开销），不是控制模型逐行讲解（dispatch/collect 归 training 8.5 §6）。`spawn`（L714）再按角色前缀从 colocated WorkerGroup 拆出逻辑子组。
 
 **对照 OpenRLHF**（[OpenRLHF, repo](../references.md)，教学参照，v0.12.0 `trainer/ray/launcher.py`）：`PPORayActorGroup._initiate_actors`（L240）bundles = `[{"GPU":1,"CPU":1}] × world_size`，strategy=**PACK**（L251，软约束）——整角色组一个 PG，允许跨节点散开（4.1 §5）。分数 GPU `num_gpus_per_actor=0.25`（colocate 时多角色共享一卡的 Ray 逻辑资源写法）。**两框架默认策略不同**：verl STRICT_PACK 硬保节点内 locality，OpenRLHF PACK 软允许散开——这是放置语义对照的一手锚点。
 
@@ -78,7 +78,7 @@ bundle 的资源语义是关键：`{"CPU": max_colocate_count, "GPU": 1}` 里 **
 
 ```python
 # verl resource_pool_spec：global_pool 每节点 8 进程，reward 独立池
-# 池间预留互斥（一节点只属一个池）：global 3 节点 + reward 1 节点 = 章脊 4 节点 32 卡
+# 池间预留互斥（一节点只属一个池）：global 3 节点 + reward 1 节点 = 本章统一锚点设定 4 节点 32 卡
 resource_pool_spec = {
     "global_pool": [8, 8, 8],      # 3 节点 × 8 GPU，actor/critic/ref/rollout 共卡
     "reward_pool": [8],            # reward 独立 1 节点（enable_resource_pool=True）
@@ -229,11 +229,11 @@ spec:
 
 ## 参考
 
-- [Sheng et al., 2024](../references.md)：HybridFlow: A Flexible and Efficient RLHF Framework（key: hybridflow），arXiv:2409.19256，[A]，2026-11-29 核实——single-controller/multi-controller hybrid 控制模型（回顾，模块走读归 training 8.5 §6）、3D-HybridEngine 零冗余（回顾 training 8.5 §4）、测试床带宽两档（600 GB/s / 25 GB/s）；cluster 锚编排侧（§1/§4/§5）
+- [Sheng et al., 2024](../references.md)：HybridFlow: A Flexible and Efficient RLHF Framework（key: hybridflow），arXiv:2409.19256，[A]，2026-11-29 核实——single-controller/multi-controller hybrid 控制模型（回顾，模块逐行讲解归 training 8.5 §6）、3D-HybridEngine 零冗余（回顾 training 8.5 §4）、测试床带宽两档（600 GB/s / 25 GB/s）；cluster 锚编排侧（§1/§4/§5）
 - [verl, repo](../references.md)：verl-project/verl v0.9.1（key: verl-repo），教学参照·官方实现，tag 1876b06d，2026-11-29 核实（file:line pin v0.9.1 tarball）——single_controller/ray/base.py RayResourcePool L113 / get_placement_groups L131（STRICT_PACK 默认、bundle {CPU:max_colocate_count,GPU:1} L146-148、每节点一 PG L151、IP 排序 L162）/ ResourcePoolManager L185（max_colocate_count=3 L192）/ _check_resource_available L226 / create_colocated_worker_cls L984 WorkerDict / spawn L714 / RayClassWithInitArgs L369（PlacementGroupSchedulingStrategy L398）；无 RayPlacementGroup 类；无原生 KubeRay manifest（SkyPilot + CI RayJob）（§3/§7）
 - [verl, docs](../references.md)：verl 官方 docs（key: verl-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——hybrid_flow 两层 dataflow / 三 WorkerGroup / main_task 不调度到 head；v1_async_trainer 三模式 + 官方基准 sync 22.79 h / colocate_async 14.72 h / separate_async 14.10 h；reward_loop colocate 默认 / standalone 流式 + reward router；agent_loop wake/sleep；fully_async/one_step_off HEAD 迁 verl-recipe（pin v0.9.1）（§2/§4/§6）
 - [OpenRLHF, repo](../references.md)：OpenRLHF/OpenRLHF v0.12.0（key: openrlhf-repo），教学参照·官方实现，2026-11-27，2026-11-29 核实（file:line pin v0.12.0 tarball）——launcher.py L240/L251 strategy=PACK 软 + 分数 GPU num_gpus_per_actor=0.25；Distributed/Hybrid Engine 两档；NaiveReplayBuffer cpu_offload 默认；无原生 K8S/KubeRay（SLURM srun+pyxis）（§3/§4/§5/§7）
 - [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework（key: openrlhf），arXiv:2405.11143，[A]，2026-11-29 核实——分卡放置立场（70B+）、生成阶段 ~80% 墙钟时间（回顾 training 8.5 §1/§7）（§4）
 - [Fu et al., 2025](../references.md)：AReaL: A Large-Scale Asynchronous Reinforcement Learning System for Language Reasoning，arXiv:2505.24298，[A]（key: areal），2026-11-29 核实——完全分离四组件拓扑（§4，异步集群拓扑详 4.3）；staleness 准入 / interruptible generation 详 4.3（回顾，不重推）
 - [KubeRay, repo](../references.md)：kuberay-project/kuberay v1.8.0（key: kuberay-repo），教学参照·官方实现，2026-11-29 核实——RayJob submitter 包装 ray job submit、Kueue 原生支持（§7，详 4.1）
-- training 8.5（§2 四模型显存 / §3 两引擎 / §4 weight sync resharding / §6 hybrid 控制模型模块走读 / §7 OpenRLHF 对照 / 练习 4 共卡分卡框架）、inference 9.3（§2 sleep/wake / §4 colocate 判据命题 1 $2r \lt s$ / §7 rollout 吞吐）：纯文字回顾指引，不重推、不重做模块走读（§1/§4/§5）
+- training 8.5（§2 四模型显存 / §3 两引擎 / §4 weight sync resharding / §6 hybrid 控制模型模块逐行讲解 / §7 OpenRLHF 对照 / 练习 4 共卡分卡框架）、inference 9.3（§2 sleep/wake / §4 colocate 判据命题 1 $2r \lt s$ / §7 rollout 吞吐）：纯文字回顾指引，不重推、不重做模块逐行讲解（§1/§4/§5）

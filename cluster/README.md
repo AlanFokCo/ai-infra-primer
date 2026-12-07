@@ -65,7 +65,7 @@ cluster 维度讲 K8S/Ray 平台编排层全栈——models 回答「模型是�
 
 - 7.1 在离线混部架构（`01-colocation-architecture.md`）
 - 7.2 干扰隔离与抑制（`02-interference-isolation.md`）【重】
-- 7.3 利用率账与潮汐调度（`03-utilization-tidal-scheduling.md`）
+- 7.3 利用率开销核算与潮汐调度（`03-utilization-tidal-scheduling.md`）
 
 ### Part 8 · 可观测性与集群可靠性（`08-observability-reliability/`，3 章，W4）
 
@@ -173,7 +173,7 @@ graph LR
 | --- | --- | --- |
 | 7.1 在离线混部架构 | 01-colocation-architecture.md | 已关闭 |
 | 7.2 干扰隔离与抑制 | 02-interference-isolation.md | 已关闭 |
-| 7.3 利用率账与潮汐调度 | 03-utilization-tidal-scheduling.md | 已关闭 |
+| 7.3 利用率开销核算与潮汐调度 | 03-utilization-tidal-scheduling.md | 已关闭 |
 
 ### Part 8 · 可观测性与集群可靠性（W4）
 

@@ -75,7 +75,7 @@ servingEngineSpec:
       requestGPU: 1
       vllmConfig:              # LoRA 开启 + 驻留上限（键名示意）
         enableLoRA: true
-        maxLoRAs: 8            # n_hot，与 KV 池互斥（recap inference 5.4 式 (4)）
+        maxLoRAs: 8            # n_hot，与 KV 池互斥（inference 5.4 式 (4) 已介绍）
 routerSpec:
   routingLogic: prefixaware    # 多模型路由策略（6.2）
 ```
@@ -105,7 +105,7 @@ $$\frac{M_{\mathrm{share}}}{M_{\mathrm{full}}} = \frac{1}{n_{\mathrm{model}}} + 
 正例（8B 设定， $W_{\mathrm{adp}} / W_{\mathrm{base}} = 0.0056$，inference 5.4 已讲）： $n_{\mathrm{model}} = 100$ 时比值 $= 0.01 + 0.0056 = 0.0156$——共享方案显存是全副本的 1.56%，**节省 98.4%**。 $n_{\mathrm{model}} = 10$ → 10.56%； $n_{\mathrm{model}} = 1000$ → 0.66%。节省随 $n_{\mathrm{model}}$ 增大趋近 $1 - W_{\mathrm{adp}}/W_{\mathrm{base}}$（adapter 体量占比是节省的天花板）。
 
 ```
-多模型放置：全副本 vs 共享基座 + LoRA（n_model=100，8B 章脊，权重常驻账）
+多模型放置：全副本 vs 共享基座 + LoRA（n_model=100，本章统一锚点设定 8B，权重常驻开销计算）
 
 全模型副本  M_full = n_model × W_base
   GPU0[base 16.1GB] GPU1[base 16.1GB] ...... GPU99[base 16.1GB]
@@ -113,7 +113,7 @@ $$\frac{M_{\mathrm{share}}}{M_{\mathrm{full}}} = \frac{1}{n_{\mathrm{model}}} + 
 
 共享基座 + LoRA  M_share = W_base + n_model × W_adp
   GPU0[ base 16.1GB + 热 adapter × n_hot ]   ← 一份 base 服务全部 adapter
-        │ adapter 池（主存常驻，LRU 按需换入，recap inference 5.4）
+        │ adapter 池（主存常驻，LRU 按需换入，inference 5.4 已介绍）
         [adp0 90.2MB][adp1 90.2MB] ...... [adp99 90.2MB]
   1 份 base + 100 adapter = 25.1 GB（全驻留）= 全副本的 1.56%
   请求路由：model name → 共享 base；adapter 标识 → 已驻留 Pod（§4）

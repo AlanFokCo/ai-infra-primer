@@ -80,7 +80,7 @@ function boundaryStack() {
       'workload host 面 = ∅', '例外：nvproxy GPU ioctl 白名单', '双内核不共享代码', false],
     [476, 'c', '#aebcd2', 'C Kata/FC（VM）',
       ['guest kernel — 完整 syscall 面', 'VM 内 ns/cgroup = 第一层', 'KVM 硬件虚拟化 = 第二层', 'host 只见 VMM 自身接口面'],
-      'S_jail = 24 syscalls + 30 ioctls', '与 guest 里跑什么无关', 'QEMU 路线 VMM 面 270，宽一个量级', false],
+      'FC jailer 24+30 · Kata 270', '与 guest 里跑什么无关', 'QEMU 路线 VMM 面 270，宽一个量级', false],
   ];
   cols.forEach(([x, g, stroke, name, rows, verdict, n1, n2, hot]) => {
     body.push(gradCard(UID, g, x, 104, 208, 196, stroke));
@@ -111,7 +111,7 @@ function boundaryStack() {
   body.push(noteBar(36, 396, 648, '命题 1：224/24 ≈ 9.3×（两数不同源、同单位，量级对照非同机实测）；平凡应用也要 15 个 syscalls', 10));
   body.push(sealCallout(36, 430, 648, ['假设越强（越不依赖单内核无缺陷），开销越大（§3/§5/§6）—— 隔离强度-开销权衡的结构来源']));
   body.push(cap(36, 470, '防御性教学：只读边界有几层、各层共享什么；沙箱不是安全架构的替代品（gVisor 官方列出不保护范围）', { size: 9, color: 'var(--ink-faint)' }));
-  return scene(720, 484, body, { label: '隔离边界层栈：同一不可信代码三种边界画法。A 原语组合 namespaces cgroups seccomp capabilities 减面不减内核，S_allow 包含 S_app 224 起步，仍直达 host 内核；B gVisor Sentry Go 应用内核 syscall 全拦截，Gofer 管文件系统，systrap 默认，workload host 面空集，例外 nvproxy GPU ioctl 白名单，双内核不共享代码；C Kata FC guest kernel 完整 syscall 面，VM 内 ns cgroup 第一层 KVM 第二层，host 面等于 jailer 常量 24 syscalls 加 30 ioctls，与 guest 解耦，QEMU 路线 270 宽一个量级；命题 1 224 除 24 约 9.3 倍量级对照；假设越强开销越大' }).svg();
+  return scene(720, 484, body, { label: '隔离边界层栈：同一不可信代码三种边界画法。A 原语组合 namespaces cgroups seccomp capabilities 减面不减内核，S_allow 包含 S_app 224 起步，仍直达 host 内核；B gVisor Sentry Go 应用内核 syscall 全拦截，Gofer 管文件系统，systrap 默认，workload host 面空集，例外 nvproxy GPU ioctl 白名单，双内核不共享代码；C Kata FC guest kernel 完整 syscall 面，VM 内 ns cgroup 第一层 KVM 第二层，FC host 面等于 jailer 常量 24 syscalls 加 30 ioctls，与 guest 解耦，Kata QEMU 路线 270 宽一个量级；命题 1 224 除 24 约 9.3 倍量级对照；假设越强开销越大' }).svg();
 }
 
 /* ============================================================
@@ -278,8 +278,6 @@ function firecrackerCalibers() {
   body.push(cap(272, 122, '每 VM 开销', { size: 8.5 }));
   body.push(cap(272, 140, '5 emulated devices', { size: 8.5 }));
   body.push(cap(272, 156, 'jailer second line of defense', { size: 8 }));
-  body.push(cap(272, 172, 'design.md：5/core/s', { mono: true, size: 8.5 }));
-  body.push(cap(272, 186, '（36 核例 180/s，不能与 150/s 换算）', { size: 7.5 }));
 
   body.push(gradCard(UID, 's', 476, 44, 208, 148, '#aebcd2'));
   body.push(`<text class="dia-title" x="492" y="66" font-size="10.5">SPECIFICATION（CI-enforced）</text>`);
@@ -291,43 +289,47 @@ function firecrackerCalibers() {
   body.push(cap(492, 168, '1 vCPU+128 MiB+FC-tuned kernel', { size: 7.5 }));
   body.push(cap(492, 184, '每 PR/main merge 集成测试强制', { size: 7.5, color: 'var(--ink-faint)' }));
 
-  // 第二行：启动增量 / jailer
-  body.push(gradCard(UID, 'panel', 36, 206, 316, 118, '#cbb98d'));
-  body.push(`<text class="dia-title" x="52" y="228" font-size="10.5">启动增量计算（官方增量项加减）</text>`);
-  body.push(cap(52, 248, 'minimal 125 → production 150 ms（+25）', { mono: true, size: 8.5 }));
-  body.push(cap(52, 264, 'Ubuntu 18.04 发行 kernel +900 → 1025 ms', { mono: true, size: 8.5 }));
-  body.push(cap(52, 280, '关 serial 省 ≤70 → 55 ms；静态网络 +~20', { mono: true, size: 8.5 }));
-  body.push(cap(52, 300, '并发 boot p99 不敏感：50→100 并发只 +7 ms', { size: 8.5 }));
-  body.push(cap(52, 314, '（FC-pre 146→153 ms；kernel 解压 +~40 ms）', { size: 8 }));
+  // design.md 独立来源条（移出 homepage 卡：现状 repo docs，非营销说法）
+  body.push(noteBar(36, 198, 648, 'repo design.md（独立 repo docs）：5/core/s 设计速率，36 核例 180/s —— 不能与 150/s/host 换算', 9));
 
-  body.push(gradCard(UID, 'panel', 368, 206, 316, 118, '#aebcd2'));
-  body.push(`<text class="dia-title" x="384" y="228" font-size="10.5">jailer 第二道防线（防御性边界构成）</text>`);
-  body.push(cap(384, 248, 'chroot + pid/net ns + 丢特权 + seccomp-bpf', { size: 8.5 }));
-  body.push(cap(384, 266, '白名单 24 syscalls + 30 ioctls（22 KVM）', { mono: true, size: 8.5, color: 'var(--seal-deep)', weight: '650' }));
-  body.push(cap(384, 284, 'chroot 仅 binary/tun/cgroup/该 VM 资源', { size: 8 }));
-  body.push(cap(384, 302, 'jail 创建延迟随 host mount points 超线性', { size: 8.5 }));
-  body.push(cap(384, 316, '（0 mount 2× / 500 mount 10×，10 jails 并行）', { size: 8 }));
+  // 第二行：启动增量 / jailer
+  body.push(gradCard(UID, 'panel', 36, 238, 316, 118, '#cbb98d'));
+  body.push(`<text class="dia-title" x="52" y="260" font-size="10.5">启动增量计算（官方增量项加减）</text>`);
+  body.push(cap(52, 278, 'minimal 125 → production 150 ms（+25）', { mono: true, size: 8.5 }));
+  body.push(cap(52, 292, 'Ubuntu 18.04 发行 kernel +900 → 1025 ms', { mono: true, size: 8.5 }));
+  body.push(cap(52, 306, '关 serial 省 ≤70 → 55 ms', { mono: true, size: 8.5 }));
+  body.push(cap(52, 320, '静态网络 FC/CH +~20 / QEMU +~35', { mono: true, size: 8.5 }));
+  body.push(cap(52, 334, '并发 boot p99 不敏感：50→100 只 +7 ms', { size: 8.5 }));
+  body.push(cap(52, 348, '（FC-pre 146→153 ms；kernel 解压 +~40 ms）', { size: 8 }));
+
+  body.push(gradCard(UID, 'panel', 368, 238, 316, 118, '#aebcd2'));
+  body.push(`<text class="dia-title" x="384" y="260" font-size="10.5">jailer 第二道防线（防御性边界构成）</text>`);
+  body.push(cap(384, 280, 'chroot + pid/net ns + 丢特权 + seccomp-bpf', { size: 8.5 }));
+  body.push(cap(384, 298, '白名单 24 syscalls + 30 ioctls（22 KVM）', { mono: true, size: 8.5, color: 'var(--seal-deep)', weight: '650' }));
+  body.push(cap(384, 316, 'chroot 仅 binary/tun/cgroup/该 VM 资源', { size: 8 }));
+  body.push(cap(384, 334, 'jail 创建延迟随 host mount points 超线性', { size: 8.5 }));
+  body.push(cap(384, 348, '（0 mount 2× / 500 mount 10×，10 jails 并行）', { size: 8 }));
 
   // 第三行：快照唯一性 / egress 责任
-  body.push(gradCard(UID, 'panel', 36, 338, 316, 100, '#cbb98d'));
-  body.push(`<text class="dia-title" x="52" y="360" font-size="10.5">快照与唯一性税</text>`);
-  body.push(cap(52, 380, 'MAP_PRIVATE + CoW anonymous，按需页加载', { size: 8.5 }));
-  body.push(cap(52, 398, '多次 resume 同一快照 = insecure（官方逐字）', { size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(52, 416, 'VMGenID 只 reseed 内核 PRNG；应用层 token/', { size: 8 }));
-  body.push(cap(52, 430, '随机数仍复制，唯一性应用层自保（9.2 fork）', { size: 8 }));
+  body.push(gradCard(UID, 'panel', 36, 370, 316, 100, '#cbb98d'));
+  body.push(`<text class="dia-title" x="52" y="392" font-size="10.5">快照与唯一性税</text>`);
+  body.push(cap(52, 412, 'MAP_PRIVATE + CoW anonymous，按需页加载', { size: 8.5 }));
+  body.push(cap(52, 430, '多次 resume 同一快照 = insecure（官方逐字）', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(52, 448, 'VMGenID 只 reseed 内核 PRNG；应用层 token/', { size: 8 }));
+  body.push(cap(52, 462, '随机数仍复制，唯一性应用层自保（9.2 fork）', { size: 8 }));
 
-  body.push(gradCard(UID, 'panel', 368, 338, 316, 100, '#aebcd2'));
-  body.push(`<text class="dia-title" x="384" y="360" font-size="10.5">egress 责任外置 + 代码面</text>`);
-  body.push(cap(384, 380, 'FC 不做网络过滤：guest egress 全 untrusted', { size: 8.5 }));
-  body.push(cap(384, 398, 'host-level 过滤是 host 责任（9.2 §7 接）', { size: 8.5, color: 'var(--seal-deep)' }));
-  body.push(cap(384, 416, '~50k 行 Rust（比 QEMU >1.4M 少 96%）', { size: 8.5 }));
-  body.push(cap(384, 430, '最小设备模型 = 边界窄 = 可审计面小', { size: 8 }));
+  body.push(gradCard(UID, 'panel', 368, 370, 316, 100, '#aebcd2'));
+  body.push(`<text class="dia-title" x="384" y="392" font-size="10.5">egress 责任外置 + 代码面</text>`);
+  body.push(cap(384, 412, 'FC 不做网络过滤：guest egress 全 untrusted', { size: 8.5 }));
+  body.push(cap(384, 430, 'host-level 过滤是 host 责任（9.2 §7 接）', { size: 8.5, color: 'var(--seal-deep)' }));
+  body.push(cap(384, 448, '~50k 行 Rust（比 QEMU >1.4M 少 96%）', { size: 8.5 }));
+  body.push(cap(384, 462, '最小设备模型 = 边界窄 = 可审计面小', { size: 8 }));
 
-  body.push(sealCallout(36, 452, 648, [
+  body.push(sealCallout(36, 484, 648, [
     '三个内存数字不是同一个量：<5 MB（整体承诺）≠ ≤5 MiB（VMM threads）≠ ~3 MB（实测 VMM 进程）',
     '150/s/host（paper 实测上限）≠ 5/core/s（设计速率），不能互相换算；125 ms 是 minimal config，production 150 ms',
   ], 42));
-  return scene(720, 508, body, { label: 'Firecracker 三个来源分离：paper v0.20.0 2020 m5d.metal 小于 5MB 小于 125ms 150 microVMs 每秒每 host 每容器整体承诺含 guest 侧，§5.2 实测 VMM 约 3MB CH 13 QEMU 131；homepage 营销说法小于 5MiB 125ms 150 每秒 5 emulated devices jailer 第二道防线，design.md 5 每核每秒 36 核 180 不能与 150 换算；SPECIFICATION CI-enforced VMM threads 小于等于 5MiB InstanceStart 到 init 小于等于 125ms VMM 启动 8 CPU ms compute-only guest CPU 大于 95% bare-metal；启动增量 minimal 125 production 150 Ubuntu kernel 加 900 得 1025 关 serial 省 70 得 55 并发 p99 50 到 100 只加 7ms；jailer chroot ns 丢特权 seccomp 24 syscalls 30 ioctls 22 KVM mount points 超线性 2 倍 10 倍；快照 MAP_PRIVATE CoW 多次 resume insecure VMGenID 只 reseed 内核 PRNG 应用层唯一性自保；egress 责任外置 host 50k 行 Rust 最小设备模型' }).svg();
+  return scene(720, 540, body, { label: 'Firecracker 三个来源分离：paper v0.20.0 2020 m5d.metal 小于 5MB 小于 125ms 150 microVMs 每秒每 host 每容器整体承诺含 guest 侧，§5.2 实测 VMM 约 3MB CH 13 QEMU 131；homepage 营销说法小于 5MiB 125ms 150 每秒 5 emulated devices jailer 第二道防线；repo design.md 独立来源 5 每核每秒 36 核 180 不能与 150 换算；SPECIFICATION CI-enforced VMM threads 小于等于 5MiB InstanceStart 到 init 小于等于 125ms VMM 启动 8 CPU ms compute-only guest CPU 大于 95% bare-metal；启动增量 minimal 125 production 150 Ubuntu kernel 加 900 得 1025 关 serial 省 70 得 55 静态网络 FC/CH 加约 20 QEMU 加约 35 并发 p99 50 到 100 只加 7ms；jailer chroot ns 丢特权 seccomp 24 syscalls 30 ioctls 22 KVM mount points 超线性 2 倍 10 倍；快照 MAP_PRIVATE CoW 多次 resume insecure VMGenID 只 reseed 内核 PRNG 应用层唯一性自保；egress 责任外置 host 50k 行 Rust 最小设备模型' }).svg();
 }
 
 /* ============================================================

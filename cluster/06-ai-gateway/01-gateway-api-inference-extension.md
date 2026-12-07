@@ -278,7 +278,7 @@ $$
 
 3.（计算 · [30]）加权 scoring 与 load gate（§4 例）：(a) 教学权重 (0.5/0.3/0.2) 下 A/B 各多少分、谁胜；(b) A 负载升到 $u_{\mathrm{KV}}=0.95$ 、 $D_{\mathrm{queue}}=16$ ，谁胜；(c) 若 prefix-cache-affinity-filter 在 Filter 阶段直接剔除 A，结果与 (b) 有何语义差别（filter vs score）；(d) 权重改 (0.2/0.5/0.3)，(a) 的结果反转吗？先预测 (d) 再算。校验：(a) 0.505/0.410，A；(b) 0.390 $\lt$ 0.410，B；(c) 胜者同为 B，但 filter 是硬约束（A 根本不参与 scoring），score 是软权衡（A 仍可能因权重翻盘）；(d) A 0.35 / B 0.65，B 胜——权重决定亲和的话语权。
 
-4.（代码 · [30]）InferencePool 配置走读（教学 yaml + CRD@v1.6.2）：(a) spec 的两个必填字段；(b) failureMode 默认值与 FailOpen 在 EPP 无响应时的行为；(c) targetPorts 列 9 个端口会发生什么；(d) endpointPickerRef 缺席（v1.5.0+）时谁决定 endpoint；(e) 跨 namespace 的同标签 pod 会被选中吗。校验：(a) selector + targetPorts（CRD required）；(b) FailClose；FailOpen = 网关自选 endpoint（docs 示例逐字）；(c) maxItems 8 校验拒绝；(d) 网关实现自身的路由逻辑（docs「allow usages of InferencePool without user-managed Endpoint Picker deployments」）；(e) 不会，selector 同 namespace（§2 反例）。
+4.（代码 · [30]）InferencePool 配置逐步讲解（教学 yaml + CRD@v1.6.2）：(a) spec 的两个必填字段；(b) failureMode 默认值与 FailOpen 在 EPP 无响应时的行为；(c) targetPorts 列 9 个端口会发生什么；(d) endpointPickerRef 缺席（v1.5.0+）时谁决定 endpoint；(e) 跨 namespace 的同标签 pod 会被选中吗。校验：(a) selector + targetPorts（CRD required）；(b) FailClose；FailOpen = 网关自选 endpoint（docs 示例逐字）；(c) maxItems 8 校验拒绝；(d) 网关实现自身的路由逻辑（docs「allow usages of InferencePool without user-managed Endpoint Picker deployments」）；(e) 不会，selector 同 namespace（§2 反例）。
 
 ## 参考
 

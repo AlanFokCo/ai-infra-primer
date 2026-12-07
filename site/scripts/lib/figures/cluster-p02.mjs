@@ -826,7 +826,7 @@ function drfFiveProperties() {
   body.push(cap(52, 306, '两用户 A⟨1,4⟩/B⟨3,0⟩ 时 CPU 先饱和、均衡仍成立——须零 CPU 需求的 C 先耗尽内存才暴露续涨', { size: 8 }));
 
   body.push(cap(36, 336, '四必需性质 ↔ 平台故障模式：sharing incentive = 性能隔离下界（否则租户要求物理分池）· strategy-proof = 堵需求谎报', { size: 9.5 }));
-  body.push(cap(36, 354, 'envy-free = 横向公平感 · Pareto = 不浪费；Table 2：asset fairness 缺 sharing incentive、CEEI 缺 strategy-proof，唯 DRF 全满足', { size: 9.5 }));
+  body.push(cap(36, 354, 'envy-free = 横向公平感 · Pareto = 不浪费；Table 2：asset fairness 缺 sharing incentive、CEEI 缺 strategy-proof，唯 DRF 满足四必需性质', { size: 9.5 }));
   body.push(sealCallout(36, 364, 648, 'resource monotonicity 不在五性质（Thm 6 不可能性）：内存 18→36 GB 使 B 2→1.5 任务——扩容不承诺人人受益', 9.5));
   body.push(cap(36, 404, 'population monotonicity（Thm 14）严格正需求下成立：租户退租不损害在租租户——与 resource monotonicity 方向相反勿混', { size: 9.5 }));
 
@@ -894,9 +894,9 @@ function drfPlatform() {
   body.push(cap(52, 88, 'allocate 会话里选最穷（主导份额小）者优先', { size: 8.5 }));
   body.push(cap(52, 102, '= §3 Algorithm 1 的在线化', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(gradCard(UID, 'cool', 368, 48, 316, 64, '#aebcd2', 8));
-  body.push(cap(384, 70, 'fairshare / Admission FS：历史用量', { size: 10, weight: '650' }));
-  body.push(cap(384, 88, '按 namespace 累计 resource-seconds 指数衰减', { size: 8.5 }));
-  body.push(cap(384, 102, '半衰期 240 min，不抢占运行中 job', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(384, 70, 'Volcano fairshare / Kueue Admission FS', { size: 10, weight: '650' }));
+  body.push(cap(384, 88, 'fairshare：namespace resource-seconds 半衰期 240 min，不抢占', { size: 8.5 }));
+  body.push(cap(384, 102, 'Admission FS：LocalQueue 历史用量（beta v0.15）', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(cap(36, 132, 'Kueue Fair Sharing DRS（stable v0.7）：fairSharing.weight 加权、weightedShare 记录，抢占按 DRS 排序', { size: 9.5 }));
   body.push(sunkPanel(36, 142, 648, '无抢占环：A 抢 B ⟹ DRS_A < DRS_B；B 抢 A ⟹ DRS_B < DRS_A，矛盾 → 不会互相抢占', 9.5));
 
@@ -1022,7 +1022,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '02-batch-scheduling/04-fair-sharing-multi-tenancy',
     replacesBlock: 0,
-    title: 'DRF 主导份额：9 CPU/18 GB 例 s_A = s_B = 2/3（按份额加权）',
+    title: 'DRF 主导份额：9 CPU/18 GB 例 s_A = s_B = 2/3（含加权 DRF 对照）',
     svg: drfDominantShare,
   },
   {

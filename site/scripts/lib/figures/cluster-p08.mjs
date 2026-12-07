@@ -605,14 +605,14 @@ function faultDomainExposure() {
 }
 
 /* ============================================================
- * 8.2 §5 — goodput 四项分解：时间轴互不重叠，重启项占 69%
+ * 8.2 §5 — goodput 四项分解：时间轴互不重叠，重启项占 69.9%
  * ============================================================ */
 function goodputDecomposition() {
   const UID = 'c8g';
   const body = [];
   body.push(gradDefs(UID, [['warm', '#f7edde', '#f0e1c8'], ['cool', '#eef1f4', '#e2e7ec'], ['mid', '#f4f0e3', '#ece4d0'], ['bad', '#f8ebe6', '#f1d8cf'], ['seal', '#c4503f', '#a83228']]));
 
-  body.push(cap(36, 28, '有效训练时间 G = 95.7819%：剩下的 4.2181% 切成四项互不重叠的损失 —— 重启项独占 69%，主攻压 R 不是压存档间隔', { size: 11.5, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '有效训练时间 G = 95.7819%：剩下的 4.2181% 切成四项互不重叠的损失 —— 重启项独占 69.9%，主攻压 R 不是压存档间隔', { size: 11.5, color: 'var(--ink-soft)' }));
 
   // 墙上时间总条
   body.push(cap(36, 52, '墙上时间 = 100%：', { size: 9 }));
@@ -788,7 +788,7 @@ function unicronLevers() {
 
   // Unicron 三数三场景（三张独立卡，各带场景标签）
   body.push(cap(36, 50, 'Unicron 的三个数来自三个不同场景，逐行带条件，不能横比：', { size: 9.5 }));
-  const scenes = [['68 min', '人工恢复 downtime', '256 H800 GPT-3 Megatron 恢复例', '30 hang + 9 resubmit + 14 env + 15 recompute', 'recompute 15 min 属丢失工作，非纯 R'], ['1.9×', '效率提升', '128-GPU 部署试验床', '不是 256 H800 那个恢复场景', '试验床部署效率，非恢复路径'], ['1-7 天', '集群 MTBF', '128-GPU 集群口径', '「a day to a week」', 'H800 GPT-3 负载，非 H100 405B']];
+  const scenes = [['68 min', '人工恢复 downtime', '256 H800 GPT-3 Megatron 恢复例', '30 hang + 9 resubmit + 14 env + 15 recompute', 'recompute 15 min 属丢失工作，非纯 R'], ['1.9×', '效率提升', '128-GPU 部署试验床', '不是 256 H800 那个恢复场景', '试验床部署效率，非恢复路径'], ['1-7 天', '集群 MTBF', '按 128-GPU 集群统计', '「a day to a week」', 'H800 GPT-3 负载，非 H100 405B']];
   scenes.forEach(([big, t, scene_, sub, sub2], i) => {
     const x = 36 + i * 220;
     body.push(gradCard(UID, 'cool', x, 62, 208, 96, '#aebcd2', 8));
@@ -823,7 +823,7 @@ function unicronLevers() {
   body.push(cap(36, 446, '成因轴（独立卡 60% / 域 25% / 常数 15%）决定故障率怎么随规模与放置变。τ_ckpt 已最优，偏离只亏（300 s 掉 0.824 pp）', { size: 8.8 }));
   body.push(sealBox(36, 458, 648, 26, '教学 G=95.78% 高于观测 >90% 是模型缺口使然（不含计划维护/评测/数据等待/排队），不是模型更准 —— 不要当实测值引用', 9.3));
   body.push(cap(36, 502, '实测锚：MegaScale >90% 有效时间 / 55.2% MFU@12288（算力不是 G）/ 检测 <10 min / 追平 <15 min（含重算）；Llama3 >90% / 99.4% 自动', { size: 8.5, color: 'var(--ink-faint)' }));
-  return scene(720, 514, body, { label: 'Unicron 三数三场景不能横比：68min 人工恢复是 256 H800 GPT-3 Megatron 恢复例 30hang 加 9resubmit 加 14env 加 15recompute，1.9 倍效率是 128-GPU 部署试验床，MTBF1 到 7 天是 128-GPU 集群口径；43.4% 是任务级终止率非时间占比，2%downtime 到 3 倍损失含二阶放大；杠杆双向条备机 6 到 10 加 2.612pp 压 R 加 1.473 治慢卡加 0.398 压 δ0 加 0.227 放置 256 域负 1.491 放置 512 域负 4.450 最大负杠杆；备机与压 R 可加 4.085 但同一手段不可重复申报；损失轴与成因轴不可互代；教学 G95.78% 高于观测大于 90% 是模型缺口非更准' }).svg();
+  return scene(720, 514, body, { label: 'Unicron 三数三场景不能横比：68min 人工恢复是 256 H800 GPT-3 Megatron 恢复例 30hang 加 9resubmit 加 14env 加 15recompute，1.9 倍效率是 128-GPU 部署试验床，MTBF1 到 7 天按 128-GPU 集群统计；43.4% 是任务级终止率非时间占比，2%downtime 到 3 倍损失含二阶放大；杠杆双向条备机 6 到 10 加 2.612pp 压 R 加 1.473 治慢卡加 0.398 压 δ0 加 0.227 放置 256 域负 1.491 放置 512 域负 4.450 最大负杠杆；备机与压 R 可加 4.085 但同一手段不可重复申报；损失轴与成因轴不可互代；教学 G95.78% 高于观测大于 90% 是模型缺口非更准' }).svg();
 }
 
 /* ============================================================
@@ -1175,7 +1175,7 @@ export const FIGURES = [
     dim: 'cluster',
     slug: '08-observability-reliability/02-fleet-reliability-goodput',
     afterHeading: /^## 5\. /,
-    title: 'G=95.7819%：四项损失时间轴互不重叠，重启独占 69% · C(T*) 已含 R，双计会误算成 93.33%',
+    title: 'G=95.7819%：四项损失时间轴互不重叠，重启独占 69.9% · C(T*) 已含 R，双计会误算成 93.33%',
     svg: goodputDecomposition,
   },
   {

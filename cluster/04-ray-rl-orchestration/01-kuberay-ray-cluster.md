@@ -18,7 +18,7 @@ head Pod 里的 GCS 进程崩了，worker Pod 上正在跑的 actor 会不会被
 
 符号区分（本书符号约定 §4.3）： $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $A_{\mathrm{gpu}}$ = 单节点 allocatable GPU 计数（见 cluster 1.1 式 (1)，健康通告设备数）； $F_{\mathrm{gpu}}$ = 单节点空闲 GPU 数（ $= A_{\mathrm{gpu}} - U_{\mathrm{used}}$）； $U_{\mathrm{used}}$ = 节点已被其他 actor/PG 预留的 GPU 数； $b$ = placement group 的 bundle 数； $g$ = 单 bundle 的 GPU 需求量； $D$ = pending 资源需求（GPU 数）； $r$ = workerGroup 当前 replicas； $g_{\mathrm{pod}}$ = 单 worker Pod 提供的 GPU 数。字母 $n$ 在 4.2/4.3 表示 rank 数， $N$（参数量）、 $B$（batch）、 $T$（序列长）、 $\rho$（排队利用率）、 $u_{\mathrm{GPU}}$（GPU 利用率）在各章各有固定含义；bytes 一律用文字写出。
 
-**边界**：Ray task/actor/object store 的通用原理不展开（读者已会，§2 只作最小回顾）；RL 四模型/两引擎/weight sync 数学归 training 8.5（4.2 回顾）；rollout 引擎 sleep/wake 归 inference 9.3（4.2 回顾）；NVLink 域/NCCL 硬件机制归 gpu 7.x/8.x（本章 §5 topology_strategy 只回顾域事实）；gang 死锁构造与原子准入不变式归 cluster 2.1（本章回顾不重推）；Kueue 配额/cohort 借用归 cluster 2.2（本章只讲 Ray 集成）。代码只到配置级（RayCluster/RayJob yaml / placement group 配置 / autoscalerOptions），不做 Ray core 模块走读。本章数值全部为官方披露（[C] 标注）或显式标注的教学假设；教学配置片段一律标「教学用，非生产配置」（本书约定 §6.2）。
+**边界**：Ray task/actor/object store 的通用原理不展开（读者已会，§2 只作最小回顾）；RL 四模型/两引擎/weight sync 数学归 training 8.5（4.2 回顾）；rollout 引擎 sleep/wake 归 inference 9.3（4.2 回顾）；NVLink 域/NCCL 硬件机制归 gpu 7.x/8.x（本章 §5 topology_strategy 只回顾域事实）；gang 死锁构造与原子准入不变式归 cluster 2.1（本章回顾不重推）；Kueue 配额/cohort 借用归 cluster 2.2（本章只讲 Ray 集成）。代码只到配置级（RayCluster/RayJob yaml / placement group 配置 / autoscalerOptions），不做 Ray core 模块逐行讲解。本章数值全部为官方披露（[C] 标注）或显式标注的教学假设；教学配置片段一律标「教学用，非生产配置」（本书约定 §6.2）。
 
 ## 2. Ray 四个概念回顾
 
@@ -59,7 +59,7 @@ metadata:
   name: rl-ppo-job
 spec:
   entrypoint: python3 -m verl.trainer.main_ppo trainer.nnodes=4
-  shutdownAfterJobFinishes: true      # 跑完即删集群（公有云成本口径）
+  shutdownAfterJobFinishes: true      # 跑完即删集群（公有云成本考量）
   ttlSecondsAfterFinished: 60
   backoffLimit: 0                     # spec 级：失败不自动重建集群
   submissionMode: K8sJobMode          # 默认：operator 建 submitter K8s Job

@@ -91,7 +91,7 @@
 ### 4.1 故障闭环：从坏卡信号到作业重启
 
 ```
-故障联动时序（recap 3.4 全链，环→组件映射）
+故障联动时序（3.4 全链已介绍，环→组件映射）
 
   DCGM poll 15s ──► NVSentinel health monitor ──► fatal=action≠NONE
        │ R_detect                                        │
@@ -104,7 +104,7 @@
        ▼                                          ▼
   JobSet failurePolicy restart ──► scheduler 绑定备机 ──► checkpoint 加载 ──► rendezvous 重建
        │ R_replace                    │ R_reload              │ R_rebuild
-       └──────────────────── R = 295 s（教学六环，3.4 式 (2) recap）────────┘
+       └──────────────────── R = 295 s（教学六环，3.4 式 (2) 已介绍）───────┘
 ```
 
 各环映射到组件（3.4 §7 已讲）： $R_{\mathrm{detect}}$ = DCGM/NVSentinel poll、 $R_{\mathrm{locate}}$ = flight recorder + XID 154、 $R_{\mathrm{isolate}}$ = NVSentinel cordon/drain、 $R_{\mathrm{replace}}$ = scheduler + JobSet、 $R_{\mathrm{reload}}$ = checkpoint 存储（3.3）、 $R_{\mathrm{rebuild}}$ = rendezvous + NCCL（3.2）。
@@ -126,7 +126,7 @@
 RL 闭环（4.4 + 9.3 + 4.3 已讲）：rollout 引擎池生成轨迹 → reward 服务打分（RM GPU / 规则 CPU / 沙箱 CPU，4.4 §4.1）→ code reward 经 SandboxFusion 沙箱执行（9.3）→ trainer 消费就绪 batch 训练 → weight sync 广播新权重回 rollout（4.3）。verl AgentLoop 的 wake/sleep 是这条闭环的编排接口（9.3 §3 已讲）：generate_sequences 前 wake_up 全部 async LLM server（**触发推理引擎↔训练引擎权重同步**），完成后 sleep（释 KV + 权重 offload）。
 
 ```
-RL 联动闭环（recap 4.4 数据管线 + 9.3 沙箱 + 4.3 weight sync）
+RL 联动闭环（回指 4.4 数据管线 + 9.3 沙箱 + 4.3 weight sync）
 
   rollout 引擎池 ──轨迹──► replay buffer（TransferQueue tag/value）
        ▲                        │ 采就绪 batch

@@ -1,4 +1,4 @@
-# 7.3 利用率账与潮汐调度（Utilization Accounting and Tidal Scheduling）
+# 7.3 利用率开销核算与潮汐调度（Utilization Accounting and Tidal Scheduling）
 
 > 监控大盘说 GPU 利用率 90%，财务大盘说一半机器在空转——谁在撒谎？都没撒谎，测的不是同一个量：分配率、SM activity、有效算力是三个量。本章把「利用率」拆成可判定的指标族，推出 fleet 聚合的时间×空间两层加权计算，算清昼夜训推潮汐切换的迁移成本与 break-even 窗口，再给利用率提升的 ROI 与「必要空闲」headroom 的边界 | 前置：7.1（混部架构与 reclaim）、7.2（干扰隔离）、1.2（GPU 共享策略）、5.2（serving 弹性与冷启动）；引用 gpu 11.2 §9（DCGM 指标语义）、inference 8.5 §5/§7（冗余 quota 与训推共调度）、inference 9.1 §2/§7（排队余量与成本）、training 7.4（checkpoint $\delta$），均不重推；下游 8.1（指标采集与 fleet 观测）、8.2（fleet goodput）、8.3（fleet 容量成本） | 锚点：NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C] 官方规格披露·一手权威）、Koordinator docs（[Koordinator, koordinator-docs](../references.md)，[C]）、Katalyst docs/repo（[KubeWharf, katalyst-docs](../references.md)，[C]；[KubeWharf, katalyst-repo](../references.md)，教学参照）、MLaaS（[Weng et al., 2022](../references.md)，[B]）、FGD（[Weng et al., 2023](../references.md)，[B]）、ASI（[Li et al., 2026](../references.md)，[B]）、ByteDance/Alibaba/Google 利用率一手（[ByteDance, katalyst-blog](../references.md)、[Alibaba, alibaba-colocation-blog](../references.md)，[C] 企业披露；[Bashir et al., 2021](../references.md)、[Verma et al., 2015](../references.md)，[B]）——版本与数值 2026-11-29 一手核实
 
@@ -104,7 +104,7 @@ $$
 整机潮汐走另一条路：Katalyst Tidal Colocation（≥v0.4.0）用 TideNodePool CRD（tide.katalyst.kubewharf.io/v1alpha1）把节点分成 online/offline 两池，**整机粒度独占**——一个节点同一时刻只跑 online 或 offline，不是单机混部；HPA/CronHPA 夜间把推理缩容、释放节点进 offline 池（[KubeWharf, katalyst-docs](../references.md)，[C]；[KubeWharf, katalyst-repo](../references.md)，教学参照）。独占避免了混部干扰，代价是每次切换要迁移作业（§5）。Katalyst 教程示例 reserve offline 25% / online 10%——切换不切满，留缓冲（§8 headroom）。
 
 ```text
-昼夜潮汐（整机粒度，章脊 4096 卡 = 推理 1024 + 训练 3072）
+昼夜潮汐（整机粒度，本章统一锚点设定 4096 卡 = 推理 1024 + 训练 3072）
 
   卡归属
    ^

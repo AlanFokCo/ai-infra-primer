@@ -48,7 +48,7 @@
 训练集群 T（18 节点 / 144 GPU）
   控制面（CPU 节点 ×2）                     数据面（GPU 节点 ×16 + spare/headroom）
   ┌─────────────────────────┐
-  │ Kueue ClusterQueue       │  配额准入（2.2 recap）
+  │ Kueue ClusterQueue       │  配额准入（2.2 已介绍）
   │  q_quota=128 (train)     │──────────┐
   │ Volcano gang scheduler   │  gang    │
   │ Trainer v2 controller    │          v
@@ -66,7 +66,7 @@
 **部署清单**（配置级，**教学用，非生产配置**；TrainJob schema 见 3.1 已核）：
 
 ```yaml
-# helm：GPU 使能 + 批调度 + 编排（顺序 = 依赖拓扑序，recap 1.4 命题 2）
+# helm：GPU 使能 + 批调度 + 编排（顺序 = 依赖拓扑序，1.4 命题 2 已介绍）
 # helm install gpu-operator nvidia/gpu-operator --set dcgm.enabled=true
 # helm install kueue kueue/kueue --version 0.20.8
 # helm install volcano volcano/volcano --version 1.16.1
@@ -77,7 +77,7 @@ kind: TrainJob
 metadata:
   name: pretrain-70b
   labels:
-    kueue.x-k8s.io/queue-name: train-lq   # Kueue 准入唯一增量（3.1 recap）
+    kueue.x-k8s.io/queue-name: train-lq   # Kueue 准入唯一增量（3.1 已介绍）
 spec:
   runtimeRef:
     apiGroup: trainer.kubeflow.org
@@ -88,7 +88,7 @@ spec:
     numProcPerNode: 8
     resourcesPerNode:
       limits:
-        nvidia.com/gpu: "8"      # extended resource 整数语义（1.1 recap）
+        nvidia.com/gpu: "8"      # extended resource 整数语义（1.1 已介绍）
     command: ["torchrun", "train.py"]
 ```
 
@@ -114,7 +114,7 @@ RL 集群 R（16 GPU 节点 / 128 GPU + CPU 沙箱池）
   │ reward router     │   │  train pool 48 GPU  │─────>│ agent-sandbox     │
   │ Prometheus        │   │  (separate_async)   │ reward│ warm pool 预启动   │
   └──────────────────┘   └────────────────────┘  请求   └──────────────────┘
-        Kueue 准入整集群资源 → Ray PG 原子预留 bundle（4.1 两层 gang recap）
+        Kueue 准入整集群资源 → Ray PG 原子预留 bundle（4.1 两层 gang 已介绍）
 ```
 
 两层 gang（4.1 已讲）：Kueue 准入整个 RayCluster 的资源，Ray placement group 再原子预留 bundle——两层都 all-or-nothing，缺一层就会部分分配。verl 放置（4.2 已讲）：`RayResourcePool` + `ray.util.placement_group`（STRICT_PACK 默认，每节点一 PG），rollout/train 分池走 separate_async（官方基准 sync 22.79 h → separate_async 14.10 h）。
@@ -138,7 +138,7 @@ spec:
   rayClusterSpec:
     rayVersion: "2.60.1"
     headGroupSpec:
-      rayStartParams: {num-cpus: "0"}   # head 不跑 actor（4.1 recap）
+      rayStartParams: {num-cpus: "0"}   # head 不跑 actor（4.1 已介绍）
       template:
         spec:
           containers:
@@ -167,7 +167,7 @@ serving 集群的组件最多，但骨架是「标准 API + 差异化 EPP/autosc
 **wiring**（接口见 5.1/5.3/6.1/5.2）：
 
 ```text
-serving 集群 S（24 节点 / 192 GPU，recap 8.3 章脊）
+serving 集群 S（24 节点 / 192 GPU，8.3 统一锚点设定已介绍）
   控制面（CPU 节点 ×3）              GPU 数据面（online 176）
   ┌──────────────────────┐
   │ KServe controller     │    ┌─────────────────────────────┐
@@ -177,8 +177,8 @@ serving 集群 S（24 节点 / 192 GPU，recap 8.3 章脊）
   │ NVSentinel            │    │  + decode routing sidecar    │
   └──────────────────────┘    └─────────────────────────────┘
      请求路径：Gateway → ext_proc → EPP(Filter→Score→Pick) → prefill/decode
-     KV 传输：RDMA（rdma/ib / SR-IOV / DRA，5.3 recap）
-     弹性：EPP metrics → Prometheus → KEDA → HPA（5.2 recap）
+     KV 传输：RDMA（rdma/ib / SR-IOV / DRA，5.3 已介绍）
+     弹性：EPP metrics → Prometheus → KEDA → HPA（5.2 已介绍）
 ```
 
 PD 分离（5.3 已讲）：单 InferencePool + `llm-d.ai/role` 标签 + decode routing sidecar，KV 走 RDMA（TCP fallback 慢 ~200–500×，5.3 披露）。平台选型三选一：KServe `LLMInferenceService`（声明式，自动建 Gateway+InferencePool+EPP，5.1 已讲）/ production-stack（helm，routerSpec.routingLogic）/ llm-d 原生（well-lit path）。**选型判据**：要 CRD 一站式 → KServe llmisvc；要 vLLM 原生 helm 细控 → production-stack；要最深路由定制 → llm-d + llm-d-router。三者都收敛到 GIE InferencePool + EPP（6.1）。

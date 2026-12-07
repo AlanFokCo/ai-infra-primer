@@ -17,7 +17,7 @@
 | 合计 | — | 110 | 独立时 25 | 峰值叠加 180 / 统计复用 160 |
 
 ```text
-fleet 容量-成本全链（章脊 C_cap = 192 GPU = 24 节点 × 8）
+fleet 容量-成本全链（本章统一锚点设定 C_cap = 192 GPU = 24 节点 × 8）
 
   租户需求 D_i, sigma_i（A 60/20，B 50/15）
         |
@@ -30,7 +30,7 @@ fleet 容量-成本全链（章脊 C_cap = 192 GPU = 24 节点 × 8）
         v  向上取整到节点 + headroom + 备机
   [§2] C_online = 176（22 节点）  +  备机 16（2 节点）  =  C_cap 192（24 节点）
         |                              ^
-        |                              └── recap 8.2 §7：Lambda=0.1/h, T_repair=4h
+        |                              └── 8.2 §7 已介绍：Lambda=0.1/h, T_repair=4h
         |                                  E[n_occ]=0.4，P(>2)=0.79%
         v
   [§4] quota 双约束：sum a_i <= min(sum q_quota, C_online)

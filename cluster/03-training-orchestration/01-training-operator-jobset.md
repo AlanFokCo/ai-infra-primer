@@ -139,7 +139,7 @@ spec:
   nprocPerNode: "1"
   runPolicy:
     cleanPodPolicy: Running
-    backoffLimit: 3                  # 重试额度 b=3（§4 账）
+    backoffLimit: 3                  # 重试额度 b=3（§4 开销计算）
     schedulingPolicy:
       minAvailable: 16               # gang：凑齐 16 Pod 才准入（§7）
       queue: team-a
@@ -254,7 +254,7 @@ metadata:
   name: dp16
 spec:
   failurePolicy:
-    maxRestarts: 3                   # 计预算重启上限（§6 账）
+    maxRestarts: 3                   # 计预算重启上限（§6 开销计算）
     restartStrategy: Recreate        # 默认档；无顶层 restartPolicy
     rules:
       - action: RestartJobSetAndIgnoreMaxRestarts
