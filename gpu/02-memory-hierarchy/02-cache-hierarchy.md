@@ -26,7 +26,7 @@ SM 发出一条 global load 读一个整数：数据已经在 L1 里，40.7 个�
 
 ```
 SM（×132）
- ├─ register file 256 KB ── operand 读出在执行管线内（1.2 §3，非 load 延迟口径）
+ ├─ register file 256 KB ── operand 读出在执行管线内（1.2 §3，不计入 load 延迟）
  ├─ shared/L1 统一 256 KB（carveout 切分，1.2 §4）
  │    shared 访问 29.0 cycles / L1 命中 40.7 cycles [B]
  │        │ L1 miss（按 sector 32 B 粒度向下取数）

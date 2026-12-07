@@ -1,6 +1,6 @@
 # 5.3 Softmax / LayerNorm / RMSNorm kernel（Softmax, LayerNorm and RMSNorm Kernels）
 
-> 同一个 $4096 \times 4096$ 的 fp32 矩阵做逐行 softmax，行驻留 kernel 的 HBM 下界是 134.22 MB、40.04 μs，三趟朴素实现要搬 268.44 MB、80.08 μs——差的 2 倍全部来自「输入从 HBM 读了几遍」；而 exp 的 SFU 算力地板只要 4.34 μs，远低于带宽地板，memory-bound 确定。本章给出 softmax 的 two-pass 对 online single-pass 访存计算（命题 1：归约阶段 2 读对 1 读，行驻留达 $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$ 下界）、Welford 在线方差不变式（命题 2）与 Chan 并行合并公式（命题 3，fp32 朴素方差对 $10^{4}$ 偏移数据算出 $-8$ 而 Welford 给 1.25）、LayerNorm/RMSNorm 带宽下界（命题 4）与 TransformerEngine norm kernel 走读片段 | 前置：5.1（命题 1 读下界、命题 3 shuffle 免 shared、warp/block 归约原型）、2.4（roofline 与 ridge、带宽库存）、3.4（occupancy 四约束）、4.1（向量化加载）、1.2（SFU 吞吐 16 results/cycle/SM）；下游 5.4（norm+residual+quant 融合带宽计算）、6.3（FA online softmax 指令级走读、exp2 trick 与 quad 归约） | 锚点：TransformerEngine normalization（[NVIDIA, TransformerEngine](../references.md)，教学参照 + 官方实现，main pushed 2026-11-25）、FA2 softmax.h（[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]，repo b038b4974f26）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照）、NVIDIA datasheet（[NVIDIA, datasheet](../references.md)，[C]）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
+> 同一个 $4096 \times 4096$ 的 fp32 矩阵做逐行 softmax，行驻留 kernel 的 HBM 下界是 134.22 MB、40.04 μs，三趟朴素实现要搬 268.44 MB、80.08 μs——差的 2 倍全部来自「输入从 HBM 读了几遍」；而 exp 的 SFU 算力地板只要 4.34 μs，远低于带宽地板，memory-bound 确定。本章给出 softmax 的 two-pass 对 online single-pass 访存计算（命题 1：归约阶段 2 读对 1 读，行驻留达 $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$ 下界）、Welford 在线方差不变式（命题 2）与 Chan 并行合并公式（命题 3，fp32 朴素方差对 $10^{4}$ 偏移数据算出 $-8$ 而 Welford 给 1.25）、LayerNorm/RMSNorm 带宽下界（命题 4）与 TransformerEngine norm kernel 逐行讲解片段 | 前置：5.1（命题 1 读下界、命题 3 shuffle 免 shared、warp/block 归约原型）、2.4（roofline 与 ridge、带宽库存）、3.4（occupancy 四约束）、4.1（向量化加载）、1.2（SFU 吞吐 16 results/cycle/SM）；下游 5.4（norm+residual+quant 融合带宽计算）、6.3（FA online softmax 指令级逐行讲解、exp2 trick 与 quad 归约） | 锚点：TransformerEngine normalization（[NVIDIA, TransformerEngine](../references.md)，教学参照 + 官方实现，main pushed 2026-11-25）、FA2 softmax.h（[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]，repo b038b4974f26）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照）、NVIDIA datasheet（[NVIDIA, datasheet](../references.md)，[C]）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
 
 ## 1. 读几遍决定快慢：三个问题与本章基准
 
@@ -14,7 +14,7 @@
 
 符号声明（本书符号约定 §4.3）：**本章 $n_{\mathrm{el}}$ = 总元素数**（5.1 已介绍， $n$ 专归集合通信 rank 数，不被元素数占用）； $n_{\mathrm{row}}$ = 行长（每行元素数，norm 行即 $d_{\mathrm{model}}$）；行数 = $n_{\mathrm{el}}/n_{\mathrm{row}}$，不另占字母； $d_{\mathrm{model}}$ = hidden 宽（models 的 $d$ 翻译）； $\mathrm{bytes}$ = 每元素字节（fp32 取 4、bf16 取 2；用单词 bytes 记，字母 $B$ 专归 batch、 $T$ 专归序列长）； $m$ = running max、 $\ell$ = running 指数和（online softmax，按 models 4.1 记号）； $x_i$ = 输入元素、 $y_i$ = 输出元素；Welford 状态 $\mu$ = 均值、 $M_2$ = 中心化平方和、 $c$ = 已见元素数（**本章局部计数符号，非 rank $n$**）； $\varepsilon$ = norm 稳定项、 $\gamma/\beta$ = norm 缩放/平移； $u_{\mathrm{fp32}} = 2^{-24}$ = fp32 单位舍入（5.1 已介绍）； $I$ = 算术强度、 $R$ = ridge。B/KB/MB 是单位符号，不参与上面的字母分配。
 
-**边界声明**：**online softmax 的正确性（running max/sum 增量更新 + rescale 恒等）models 4.1 §5.2 式 (15)(16) 已用归纳法证明，本章只做记号翻译、不重证**（沿用本书约定 §4.2 的处理方式）；本章新讲的是 standalone softmax kernel 的 two-pass 对 online 访存计算 + warp/block 归约映射（5.1 的原型）。FA 的 online softmax 指令级走读（exp2 trick、quad 归约、O 累加器 rescale）归 6.3，本章只引 FA2 softmax.h 的 exp2 片段作 compute 侧锚。norm+residual+quant 的融合带宽节省计算归 5.4，本章只立融合形态与去向指引。代码 scope：机制片段级（§2 教学 softmax kernel）+ TransformerEngine norm kernel 走读片段（§4，路径级 + 关键行锚，非模块全量走读）。
+**边界声明**：**online softmax 的正确性（running max/sum 增量更新 + rescale 恒等）models 4.1 §5.2 式 (15)(16) 已用归纳法证明，本章只做记号翻译、不重证**（沿用本书约定 §4.2 的处理方式）；本章新讲的是 standalone softmax kernel 的 two-pass 对 online 访存计算 + warp/block 归约映射（5.1 的原型）。FA 的 online softmax 指令级逐行讲解（exp2 trick、quad 归约、O 累加器 rescale）归 6.3，本章只引 FA2 softmax.h 的 exp2 片段作 compute 侧锚。norm+residual+quant 的融合带宽节省计算归 5.4，本章只立融合形态与去向指引。代码 scope：机制片段级（§2 教学 softmax kernel）+ TransformerEngine norm kernel 逐行讲解片段（§4，路径级 + 关键行锚，非模块全量逐行讲解）。
 
 ## 2. softmax kernel：读几遍的访存计算
 
@@ -54,7 +54,7 @@ online stream:   ↓x(max+sum融合趟)     ↓x(normalize) ↑y     = 2读1写
                  └─ 归约全在片上（5.1 warp shuffle + block partial）─┘
 ```
 
-warp/block 归约映射（5.1 §3/§4 的原型，不重推）：行驻留 kernel 每 block 负责一行，256 线程各持 $n_{\mathrm{row}}/256 = 16$ 个元素于 register。求 max：每线程先对自己 16 个元素串行取 max，再 warp shuffle 5 步归约（`__shfl_down_sync`，5.1 命题 3 免 shared），8 个 warp 的 lane0 各写 1 个 partial 进 shared（32 B），warp0 读回再 shuffle 3 步——block 级 shared 流量 64 B（5.1 命题 3）。求 sum 同构，只是把 max 换成 add。online 变体的 per-thread 状态是 $(m, \ell)$ 对，warp 内合并用 softmax 版的 Chan 公式： $m = \max(m_a, m_b)$、 $\ell = \ell_a e^{m_a - m} + \ell_b e^{m_b - m}$——与 §3 的方差 Chan 合并同构（都是「换基准 + 合并」），只是把平方和换成指数和。FA2 的 warp 内 4-thread quad 行归约（`quad_allreduce_`，softmax.h L39）是这条映射在 MMA fragment 布局下的实例，指令级走读归 6.3。
+warp/block 归约映射（5.1 §3/§4 的原型，不重推）：行驻留 kernel 每 block 负责一行，256 线程各持 $n_{\mathrm{row}}/256 = 16$ 个元素于 register。求 max：每线程先对自己 16 个元素串行取 max，再 warp shuffle 5 步归约（`__shfl_down_sync`，5.1 命题 3 免 shared），8 个 warp 的 lane0 各写 1 个 partial 进 shared（32 B），warp0 读回再 shuffle 3 步——block 级 shared 流量 64 B（5.1 命题 3）。求 sum 同构，只是把 max 换成 add。online 变体的 per-thread 状态是 $(m, \ell)$ 对，warp 内合并用 softmax 版的 Chan 公式： $m = \max(m_a, m_b)$、 $\ell = \ell_a e^{m_a - m} + \ell_b e^{m_b - m}$——与 §3 的方差 Chan 合并同构（都是「换基准 + 合并」），只是把平方和换成指数和。FA2 的 warp 内 4-thread quad 行归约（`quad_allreduce_`，softmax.h L39）是这条映射在 MMA fragment 布局下的实例，指令级逐行讲解归 6.3。
 
 compute 侧的计算确定 memory-bound。exp 走 SFU（special function unit），吞吐 16 results/cycle/SM（1.2 §2，[NVIDIA, Best Practices](../references.md) Table 5，[C]）——只有 FP32 管线（128）的 1/8。全矩阵 $n_{\mathrm{el}} = 2^{24}$ 次 exp 的 SFU 地板：
 
@@ -64,7 +64,7 @@ $$
 
 代入得 4.34 μs，远低于行驻留带宽地板 40.04 μs（约 9.2 倍裕量）——**即便 exp 是 SFU 慢指令，softmax 仍稳稳落在 memory-bound 区**。强度计算：每元素约 3 FLOP（减 max、exp、除 sum），单 pass 流量 8 B/元素， $I \approx 0.375$ FLOP/byte，远低于 fp32 ridge 20（2.4 介绍过）。所以 softmax 优化的全部杠杆在「少读几遍」，不在「算快一点」。
 
-exp2 trick（FA2 代码锚，compute 侧再省一项）：FA2 不算 $\exp(x - m)$ 而算 $\exp_2(x \log_2 e - m \log_2 e)$，softmax.h L79 注释逐字「Instead of computing exp(x - max), we compute exp2(x * log_2(e) - ...」，L86 `exp2f(__fmul_rn(tensor, scale) - max_scaled)`（[Dao et al., 2022](../references.md)，repo b038b4974f26）。机制：SFU 的原生指令是 `ex2.approx`（MUFU.EX2）， $\exp_2$ 直接映射； $\exp$ 则要先乘 $\log_2 e$ 再 ex2，多一条乘法。把 $\log_2 e$ 折进 softmax scale（ $1/\sqrt{d_{\mathrm{head}}}$ 与 $\log_2 e$ 离线合并），运行期每元素省一次乘法——rescale 因子也同步改 $\exp_2$（softmax.h L157 `exp2f((scores_max_prev - scores_max_cur) * softmax_scale_log2)`）。这是「换底数对齐硬件原生指令」的实例，FA 全量走读归 6.3。
+exp2 trick（FA2 代码锚，compute 侧再省一项）：FA2 不算 $\exp(x - m)$ 而算 $\exp_2(x \log_2 e - m \log_2 e)$，softmax.h L79 注释逐字「Instead of computing exp(x - max), we compute exp2(x * log_2(e) - ...」，L86 `exp2f(__fmul_rn(tensor, scale) - max_scaled)`（[Dao et al., 2022](../references.md)，repo b038b4974f26）。机制：SFU 的原生指令是 `ex2.approx`（MUFU.EX2）， $\exp_2$ 直接映射； $\exp$ 则要先乘 $\log_2 e$ 再 ex2，多一条乘法。把 $\log_2 e$ 折进 softmax scale（ $1/\sqrt{d_{\mathrm{head}}}$ 与 $\log_2 e$ 离线合并），运行期每元素省一次乘法——rescale 因子也同步改 $\exp_2$（softmax.h L157 `exp2f((scores_max_prev - scores_max_cur) * softmax_scale_log2)`）。这是「换底数对齐硬件原生指令」的实例，FA 全量逐行讲解归 6.3。
 
 教学 kernel（机制片段级，fp32 行驻留，每 block 一行；warp/block 归约用 5.1 原型）：
 
@@ -140,7 +140,7 @@ $$
 
 全数字代入（norm 设定 bf16， $n_{\mathrm{el}} = 2^{24}$、 $\mathrm{bytes} = 2$）：读 33.55 MB + 写 33.55 MB = 67.11 MB，带宽折算 $67.11 \times 10^{6}/(3352 \times 10^{9}) = 20.02$ μs。每行 $d_{\mathrm{model}} = 4096$ bf16 = 8192 B = 8 KB，行驻留轻松（register 每线程 16 个 fp32 = 64 B，或 shared 8 KB）。**norm 的优化杠杆与 softmax 同：少读几遍 + 融合下游算子**（§5），不在算力。
 
-TransformerEngine norm kernel 走读片段（机制片段级，路径 `transformer_engine/common/normalization/`，main pushed 2026-11-25，[NVIDIA, TransformerEngine](../references.md)；**路径漂移注**：旧 `common/layer_norm/`、`rms_norm/` 已 404，现行 `normalization/{layernorm,rmsnorm}/`）。LayerNorm tuned kernel（`layernorm/ln_fwd_kernels.cuh` `ln_fwd_tuned_kernel` L26）的执行体五段：
+TransformerEngine norm kernel 逐行讲解片段（机制片段级，路径 `transformer_engine/common/normalization/`，main pushed 2026-11-25，[NVIDIA, TransformerEngine](../references.md)；**路径漂移注**：旧 `common/layer_norm/`、`rms_norm/` 已 404，现行 `normalization/{layernorm,rmsnorm}/`）。LayerNorm tuned kernel（`layernorm/ln_fwd_kernels.cuh` `ln_fwd_tuned_kernel` L26）的执行体五段：
 
 ```
 ln_fwd_tuned_kernel（每 CTA 多行，grid-stride over rows，L85）：
@@ -178,12 +178,12 @@ norm 算完，输出还要加残差、再量化喂下一层 GEMM——这些可�
 
 ## 6. 边界：本章不做什么
 
-下界与数值稳定讲完，剩下的各有专章。本章给出 softmax 访存计算（命题 1 + §2）、Welford 不变式与 Chan 合并（命题 2/3 + §3）、norm 带宽下界与 TE 走读片段（命题 4 + §4）、融合形态与带宽汇总（§5）。代码 scope：机制片段级（§2 教学 softmax）+ TE norm 走读片段（§4，非模块全量）。其余内容的去处见下表：
+下界与数值稳定讲完，剩下的各有专章。本章给出 softmax 访存计算（命题 1 + §2）、Welford 不变式与 Chan 合并（命题 2/3 + §3）、norm 带宽下界与 TE 逐行讲解片段（命题 4 + §4）、融合形态与带宽汇总（§5）。代码 scope：机制片段级（§2 教学 softmax）+ TE norm 逐行讲解片段（§4，非模块全量）。其余内容的去处见下表：
 
 | 想深入的方向 | 章节 |
 | --- | --- |
 | online softmax 正确性证明（本章直接沿用，不重证） | models 4.1 §5.2 |
-| FA online softmax 指令级走读（exp2 trick 全量、quad 归约、O rescale、tiling，用本章 §2 访存计算与 exp2 锚作入口） | 6.3 |
+| FA online softmax 指令级逐行讲解（exp2 trick 全量、quad 归约、O rescale、tiling，用本章 §2 访存计算与 exp2 锚作入口） | 6.3 |
 | norm+residual+quant 融合带宽节省与预算约束（用本章 §4/§5 作 norm 实例与下界） | 5.4 |
 | GEMM epilogue fusion 代码实体 | 5.2 §7 |
 | 多 GPU 归约消息量 | 8.1/8.2 |
@@ -212,12 +212,12 @@ norm 算完，输出还要加残差、再量化喂下一层 GEMM——这些可�
 1.（计算 · [10]）softmax 访存代入（本章基准 $4096 \times 4096$ fp32、 $\mathrm{BW} = 3352$ GB/s）：(a) two-pass / online single-pass / 行驻留三变体的 HBM 流量与带宽折算时间；(b) 行驻留的 shared 预算条件， $n_{\mathrm{row}} = 4096$ fp32 每行字节是否满足；(c) 归约阶段 two-pass 对 online 各读几遍。校验：(a) 268.44 / 201.33 / 134.22 MB、80.08 / 60.06 / 40.04 μs（§2 表）；(b) 16 KB 低于 227 KB（§2）；(c) 2 对 1（命题 1）。
 2.（计算 · [20]）数值稳定与带宽计算：(a) 用 fp32 复算 $x = [10001, 10002, 10003, 10004]$ 的朴素方差 $E[x^{2}] - E[x]^{2}$ 与 Welford 方差，先预测朴素公式的符号再算；(b) 验证 RMSNorm tuned 的 $M_2/n + \mu^{2} = E[x^{2}]$（用 $[1..8]$）；(c) norm bf16 $4096 \times 4096$ 的读+写字节与带宽折算时间；(d) exp SFU 地板（式 (3)）对行驻留带宽地板的比值，判 bound。校验：(a) 朴素 $-8.0$、Welford 1.25（§3）；(b) 25.5（§4）；(c) 67.11 MB、20.02 μs（命题 4）；(d) 4.34 / 40.04 ≈ 0.108，memory-bound（§2）。
 3.（推导 · [30]）补全命题 3 的证明（Chan 合并）：(a) 写出并集均值的加权推导；(b) 把 $\sum_{A \cup B}(x-\mu)^{2}$ 按组拆，对 A 组做基准平移 $\sum_A(x-\mu)^{2} = M_{2,a} + c_a(\mu_a-\mu)^{2}$，逐句说明交叉项为何消去；(c) 代入 $\mu_a - \mu = \frac{c_b}{c}(\mu_a-\mu_b)$ 推出合并项 $\frac{c_a c_b}{c}(\mu_a-\mu_b)^{2}$，用 §3 的 8 元素例（ $M_2 = 42$）逐位核对；(d) 边界： $c_b = 0$ 时式 (5) 退化为恒等，说明合并公式对空组成立。校验：(c) 与 §3 数值一致（ $\mu = 4.5$、 $M_2 = 42$）；(d) $c_b=0$ 给 $\mu = \mu_a$、 $M_2 = M_{2,a}$（代入锚）。
-4.（代码 · [30]）softmax 教学实现与 TE norm 走读：(a) 用 §2 教学 kernel 结构写 fp32 行驻留 softmax（PyTorch 教学版，非优化实现），对 `torch.softmax(x, dim=-1)` 断言 allclose（容差 $10^{-5}$），先预测输出是否随 block 尺寸改变及理由；(b) 在 TE `ln_fwd_kernels.cuh` 找出 tuned（Welford，L100）与 general（two-pass，L246-270）两条路径，说明 rs 公式差异；(c) 指出 `rmsnorm_fwd_kernels.cuh` L102 的 `rn*m2 + mu*mu` 为何等于均方（命题 3 推论）；(d) 找出 fp8_out 分支的 amax/scale 行，说明它对应 §5 哪种融合。校验：(a) allclose 容差 $10^{-5}$、输出不随 block 尺寸变（精确性）；(b) L109 对 L271（§4）；(c) $E[x^{2}] = M_2/n + \mu^{2}$（§4）；(d) norm+quant 融合（§5、5.4）。
+4.（代码 · [30]）softmax 教学实现与 TE norm 逐行讲解：(a) 用 §2 教学 kernel 结构写 fp32 行驻留 softmax（PyTorch 教学版，非优化实现），对 `torch.softmax(x, dim=-1)` 断言 allclose（容差 $10^{-5}$），先预测输出是否随 block 尺寸改变及理由；(b) 在 TE `ln_fwd_kernels.cuh` 找出 tuned（Welford，L100）与 general（two-pass，L246-270）两条路径，说明 rs 公式差异；(c) 指出 `rmsnorm_fwd_kernels.cuh` L102 的 `rn*m2 + mu*mu` 为何等于均方（命题 3 推论）；(d) 找出 fp8_out 分支的 amax/scale 行，说明它对应 §5 哪种融合。校验：(a) allclose 容差 $10^{-5}$、输出不随 block 尺寸变（精确性）；(b) L109 对 L271（§4）；(c) $E[x^{2}] = M_2/n + \mu^{2}$（§4）；(d) norm+quant 融合（§5、5.4）。
 
 ## 参考
 
 - [NVIDIA, TransformerEngine](../references.md)：NVIDIA/TransformerEngine repo（key: transformerengine），教学参照 + 官方实现，main pushed 2026-11-25 contents API 一手核实——normalization/layernorm/ln_fwd_kernels.cuh（ln_fwd_tuned_kernel L26：向量化 load+fp32 L86-98、stats.compute Welford L100、rs=rsqrtf(rn*m2+eps) L109、normalize L121/gamma+beta L127/fp8 scale L140/amax L129/store L144、gamma/beta register 驻留 L66-74；ln_fwd_general_kernel L169：two-pass mean L246-255/var L258-270/rs L271）；normalization/rmsnorm/rmsnorm_fwd_kernels.cuh（tuned L25：rs=rsqrtf(rn*m2+mu*mu+eps) L102「we could optimize here to count mean square directly」L100-101；general L161：直接 Σx² L236-248/rs L249）+ rmsnorm_fwd_mxfp8.cu（norm+MXFP8 cast，见 5.4）；utils.cuh（parallel Welford / Chan's update formulae 注释 L660、warp_chan_upd_dynamic L672-701：n_ab L687/delta L690/m2_ab L691/m_ab L692、Stats compute L727-761/per-warp two-pass 基例 L844-864）；**路径漂移注**：旧 common/layer_norm·rms_norm 404 → normalization/{layernorm,rmsnorm}
-- [Dao et al., 2022](../references.md)：FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness（key: flashattention），arXiv:2205.14135，[A]，repo b038b4974f26（2026-11-25）——csrc/flash_attn/src/softmax.h：scale_apply_exp2 L67（exp2 trick 注释 L79「Instead of computing exp(x - max), we compute exp2(x * log_2(e) - ...」+ exp2f L86）、softmax_rescale_o L137（scores_scale=exp2f((max_prev-max_cur)*scale_log2) L157/row_sum*=L158/acc_o*=L160）、quad_allreduce_ L39（warp 4-thread 行归约）；本章只引 exp2/quad 片段作 compute 侧锚，FA 全量指令级走读归 6.3；online softmax 正确性证明归 models 4.1 §5.2（直接沿用，不重证）
+- [Dao et al., 2022](../references.md)：FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness（key: flashattention），arXiv:2205.14135，[A]，repo b038b4974f26（2026-11-25）——csrc/flash_attn/src/softmax.h：scale_apply_exp2 L67（exp2 trick 注释 L79「Instead of computing exp(x - max), we compute exp2(x * log_2(e) - ...」+ exp2f L86）、softmax_rescale_o L137（scores_scale=exp2f((max_prev-max_cur)*scale_log2) L157/row_sum*=L158/acc_o*=L160）、quad_allreduce_ L39（warp 4-thread 行归约）；本章只引 exp2/quad 片段作 compute 侧锚，FA 全量指令级逐行讲解归 6.3；online softmax 正确性证明归 models 4.1 §5.2（直接沿用，不重证）
 - [NVIDIA, Best Practices](../references.md)：CUDA C++ Best Practices Guide 13.5（key: cuda-best-practices），[C] 官方规格披露·一手权威，2026-11-25——Table 5 CC 9.0 SFU 16 / FP32 128 results/cycle/SM（§2 exp 算力地板）；Register Pressure / spill 与 occupancy（§4 融合预算，见 5.4）
 - [NVIDIA, CUDA Programming Guide](../references.md)：CUDA C++ Programming Guide 13.5（key: cuda-programming-guide），[C] 官方规格披露·一手权威，2026-11-25——Warp Shuffle Functions（__shfl_down_sync 归约，5.1 的原型出处）；shared memory 容量与 opt-in（行驻留条件）
 - [NVIDIA, PTX ISA](../references.md)：NVIDIA PTX ISA 9.5（key: ptx-isa），[C] 官方规格披露·一手权威，2026-11-25——ex2.approx（SFU 原生 exp2，§2 exp2 trick 硬件 backing）；shfl.sync（warp 归约）；redux.sync（5.1 已介绍）

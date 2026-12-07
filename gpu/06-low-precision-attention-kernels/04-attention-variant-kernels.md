@@ -1,6 +1,6 @@
 # 6.4 注意力变体 kernel（Attention Variant Kernels）
 
-> MLA 吸收后 score 内维从 192 涨到 576，V4.1 又变成 512——这两个数各是哪两截拼的，混了会怎样。64×512 的输出矩阵占掉半个寄存器堆，FA3 的 pingpong 直接放不下，FlashMLA 用 seesaw 调度顶上。decode 每步 query 只有 1 行，split-KV 切出来的 partial 状态在 GPU 上一步步拼回完整输出。本章回顾 models 4.1 的 absorption 等价与 inference 3.1 的变体策略（不重新推导），交付 GPU 侧片段级走读：FlashMLA 双版本锚（V3 Hopper seesaw + V4.1 Blackwell FP8/FP4）、GQA/MQA head 共享与 PackGQA（命题 1）、paged block table gather、DSA indexer 的 top-k gather、FlashInfer split-KV reduction kernel 与 scheduler，收尾给变体选择决策表 | 前置：6.3（FA 走读、命题 1 tile 预算、命题 2 流量计算与 $\eta$ 修正）、models 4.1 §4（MLA absorption 回顾源）、inference 3.1（split-KV/cascade/FlashMLA 几何/DSA 策略回顾源）、inference 2.1（块表式 (3)）、5.1（warp/block 归约）、4.1（coalescing）、6.1（FP8/FP4 格式计算）；下游 11.2（实测 drill-down） | 锚点：FlashMLA（[DeepSeek-AI, FlashMLA](../references.md)，教学参照 + 官方实现，双版本锚 main 395cb3afbb33 + ba89a3466e9470ad08ab39738d4e7bb66989e1e7）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，0.7.6 commit 5228ea6be8ec）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
+> MLA 吸收后 score 内维从 192 涨到 576，V4.1 又变成 512——这两个数各是哪两截拼的，混了会怎样。64×512 的输出矩阵占掉半个寄存器堆，FA3 的 pingpong 直接放不下，FlashMLA 用 seesaw 调度顶上。decode 每步 query 只有 1 行，split-KV 切出来的 partial 状态在 GPU 上一步步拼回完整输出。本章回顾 models 4.1 的 absorption 等价与 inference 3.1 的变体策略（不重新推导），交付 GPU 侧片段级逐行讲解：FlashMLA 双版本锚（V3 Hopper seesaw + V4.1 Blackwell FP8/FP4）、GQA/MQA head 共享与 PackGQA（命题 1）、paged block table gather、DSA indexer 的 top-k gather、FlashInfer split-KV reduction kernel 与 scheduler，收尾给变体选择决策表 | 前置：6.3（FA 逐行讲解、命题 1 tile 预算、命题 2 流量计算与 $\eta$ 修正）、models 4.1 §4（MLA absorption 回顾源）、inference 3.1（split-KV/cascade/FlashMLA 几何/DSA 策略回顾源）、inference 2.1（块表式 (3)）、5.1（warp/block 归约）、4.1（coalescing）、6.1（FP8/FP4 格式计算）；下游 11.2（实测 drill-down） | 锚点：FlashMLA（[DeepSeek-AI, FlashMLA](../references.md)，教学参照 + 官方实现，双版本锚 main 395cb3afbb33 + ba89a3466e9470ad08ab39738d4e7bb66989e1e7）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，0.7.6 commit 5228ea6be8ec）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
 
 ## 1. 几何决定 kernel：本章基准与代码 scope
 
@@ -15,19 +15,19 @@
 
 | 基准 | 几何 | 硬件与用途 | 来源 |
 | --- | --- | --- | --- |
-| V3 MLA（§2 走读） | $H_q$ = 128、 $d_{\mathrm{latent}}$ = 512、 $d_{\mathrm{rope}}$ = 64、bf16 | H800 SXM5（deep-dive 原始 benchmark 值：3.35 TB/s、throttled 峰值约 865 TFlops） | [DeepSeek-AI, 2024](../references.md)，[A]；FlashMLA ba89a34 |
+| V3 MLA（§2 逐行讲解） | $H_q$ = 128、 $d_{\mathrm{latent}}$ = 512、 $d_{\mathrm{rope}}$ = 64、bf16 | H800 SXM5（deep-dive 原始 benchmark 值：3.35 TB/s、throttled 峰值约 865 TFlops） | [DeepSeek-AI, 2024](../references.md)，[A]；FlashMLA ba89a34 |
 | V4.1 MLA（§2 对照） | 共享 KV 向量 512 元素 = 448 latent + 64 rope、 $H_q$ = 64、FP8/FP4 KV | B200（CUDA 13.3，README 报告 1460/950 TFlops） | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]；FlashMLA main |
 | 8B GQA（§3/§6 数值） | $T$ = 4096、 $d_{\mathrm{head}}$ = 128、 $H_q$ = 32、 $H_{kv}$ = 8、 $g$ = 4、bf16 | H100 SXM（按 6.3 本章基准，3352 GB/s、ridge 295） | 6.3 基准表 |
 
 符号声明（本书符号约定 §4.3）： $T$ = KV 序列长， $B$ = batch， $s_q$ = 每请求 query token 数（decode 无投机时 = 1，按 inference 3.1）； $d_{\mathrm{latent}}/d_{\mathrm{rope}}$ = MLA latent/rope 维（models $d_c/d_R$ 翻译）， $d_{\mathrm{qk}} = d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = score 内维， $d_h$ = qk_nope head 维（V3 = 128，models 4.1 记号；式 (1) 分母 $\sqrt{d_h + d_{\mathrm{rope}}}$ 是吸收前的原缩放， $\sqrt{192}$）， $d_v$ = value 侧维度（V3 kernel 值 512，§2）； $b$ = page size（token 数，按 inference 2.1）； $K_{\mathrm{top}}$ = DSA 选择行数（inference 3.1 的 $K$ 翻译，避与 GEMM 维冲突）； $S$ = split 数， $g = H_q/H_{kv}$； $\kappa$ = 每 token 每层 KV 字节（inference 1.2 式 (3)）； $R_{\mathrm{file}}$ = 65536； $\mathrm{bytes}$ 不占字母； $I$ = 算术强度。B/KB/MB 单位豁免。
 
-**回顾边界**（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与瓶颈侧翻转（带宽对算力，inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。**代码 scope：片段级走读**（本书约定 §4.2）——FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量走读归 6.3，本章不重复。**与 6.3 的 split-KV 分工**：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令走读。
+**回顾边界**（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与瓶颈侧翻转（带宽对算力，inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。**代码 scope：片段级逐行讲解**（本书约定 §4.2）——FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量逐行讲解归 6.3，本章不重复。**与 6.3 的 split-KV 分工**：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令逐行讲解。
 
 **版本锚**：FlashMLA **双锚**——main commit 395cb3afbb33（2026-10-27，仅 SM100/SM103，V4.1）+ commit ba89a3466e9470ad08ab39738d4e7bb66989e1e7（V3 Hopper，main README L3 链接全 SHA）；main 于 2026.09.30 移除 Hopper 与 V3/V3.2/V4.0 支持并改 FP8/FP4 KV 格式（README L3 breaking change 逐字）。FlashInfer **0.7.6**（commit 5228ea6be8ec，contents API 核实——repo 372 MB，tarball 截断规避）。
 
 > **坑**：把 FlashMLA 当前 main 当 Hopper MLA decode 读。触发条件：2026.09.30 之后 clone main 找 V3 的 bf16 kernel；现象：`csrc/cuda_kernels/` 下只有 sm100/smxx，sm90 目录整个不存在，按旧文档对代码全部落空；规避：Hopper absorbed 机制锚 ba89a34（本章 §2 基准），V4.1 内容锚 main，两版勿混。
 
-## 2. MLA kernel：两代几何与 FlashMLA 双锚走读
+## 2. MLA kernel：两代几何与 FlashMLA 双锚逐行讲解
 
 吸收之后 score 打在缓存 latent 上。先回顾吸收形等价（models 4.1 §4.3-4.4，不重新推导）：K 侧把上投影吸进 query、V 侧把加权和提到上投影之前：
 
@@ -48,7 +48,7 @@ V3 的 576 = 512 latent + 64 rope（config 字段 kv_lora_rank=512、qk_rope_hea
 
 > **坑**：V4.1 几何写 512+64=576。触发条件：照搬 V3 的 kv_lora_rank=512 推 V4.1；现象：kernel 几何、KV 字节计算、TMA 份数（576/64=9 对 512/64=8）全错；规避：V4.1 共享 KV 向量共 512 元素（448 latent + 64 rope），64 维 rope 已含在 512 内且一并量化（README 逐字「The 64 RoPE dimensions are quantized as well, so there is no bfloat16 part」）。
 
-**V3 Hopper absorbed kernel 走读**（ba89a34，`csrc/kernels/sm90/decode/dense/`）。几何：BLOCK_SIZE_M=64、PAGE_BLOCK_SIZE=64（config.h L7-8）——Q tile 64 行（decode $s_q$ = 1 时 M 维铺 head， $H_q$ = 128 分两块），KV 按 64-token 页读。寄存器预算（6.3 命题 1 的 MLA 实例）：输出 64×512 fp32 = 32768 寄存器，deep-dive L21 逐字「Each 64×512 output matrix occupies 32,768 32-bit registers. With only 65,536 32-bit registers per SM, we can store only one output matrix per SM」——**单输出矩阵/SM，双输出 pingpong 不可行**。解法分两步：
+**V3 Hopper absorbed kernel 逐行讲解**（ba89a34，`csrc/kernels/sm90/decode/dense/`）。几何：BLOCK_SIZE_M=64、PAGE_BLOCK_SIZE=64（config.h L7-8）——Q tile 64 行（decode $s_q$ = 1 时 M 维铺 head， $H_q$ = 128 分两块），KV 按 64-token 页读。寄存器预算（6.3 命题 1 的 MLA 实例）：输出 64×512 fp32 = 32768 寄存器，deep-dive L21 逐字「Each 64×512 output matrix occupies 32,768 32-bit registers. With only 65,536 32-bit registers per SM, we can store only one output matrix per SM」——**单输出矩阵/SM，双输出 pingpong 不可行**。解法分两步：
 
 其一，**输出竖切**。`traits.h` 的 GMMA op selector 用 `Shape<BLOCK_M, HEAD_DIM_V/2, PAGE>`（L39/44）——O 切成 O_L/O_R 各 64×256 = 16384 寄存器，两个 warpgroup（NUM_THREADS=256，L24）各持一半；V 同步切成 V0L/V0R/V1L/V1R。其二，**seesaw 调度**：每轮取两个 KV block（K0/K1），两个 WG 各算一份 QK（p0/p1），共享一个 running max，交错更新本半区并交叉更新对方半区（deep-dive 步骤 0-11，L27-38）；deep-dive L42 逐字「This schedule can be viewed as a 'ping-pong' variant using one output matrix—we call it 'seesaw' scheduling. It's mathematically equivalent to FlashAttention's online softmax algorithm」。半区更新的 rescale 因子是「自上次更新以来全部 max 位移的累积因子」（O_R 的因子是两个 scale 之积）——正确性就是 online softmax 不变量按半区维护（models 4.1 式 (16)，回顾不重证）：两个半区的贡献最终都落在同一全局 max 基准上。与 6.3 §7 的三代对照接上：FA3 双输出 pingpong（寄存器够）、FlashMLA 单输出 seesaw（寄存器减半）、FA4 TMEM（约束移除）。
 
@@ -72,7 +72,7 @@ seesaw 调度（ba89a34 deep-dive 步骤 0-11，L27-38；[0]/[1] = warpgroup 编
 [0] O_L ← O_L·rescale(scale1) + p1·V1L                  ← 跨 WG 更新：WG0 用 WG1 的 p1
 
 rescale = 换基准因子（≤1，exp(m_old − m_new) 方向）；deep-dive 原文 scale
-记号为其倒数（inference 3.1 §5 译注口径）。重叠：WG0 做 softmax/rescale
+记号为其倒数（inference 3.1 §5 译注设定）。重叠：WG0 做 softmax/rescale
 （CUDA/SFU）时 WG1 占 TC，反之亦然；TMA 在数据不再需要后立即发射。
 ```
 
@@ -92,7 +92,7 @@ $$
 
 ## 3. GQA/MQA kernel：head 共享省的是哪一遍读
 
-GQA 的节省计算 models 4.1 §3 已交付（cache 按 $H_{kv}$ 份存、广播在视图层不产生新字节）——kernel 侧的问题更细：不打包时，同一份 KV 的 HBM 流量要付几遍。答案是 $g$ 遍—— $g$ 个 query head 的 CTA 各读一遍。FA2 的 head 映射逐字可查：`gK = local_tile(mK(_, bidh / params.h_h_k_ratio, _), ...)`（flash_fwd_kernel.h L157）——query head bidh 整除 $g$ 得 KV head， $g$ 个相邻 bidh 的 CTA 读同一段 K/V。省回这遍读有两条路（6.3 §6 的 $\sigma$ 机制，此处走读代码实体）：
+GQA 的节省计算 models 4.1 §3 已交付（cache 按 $H_{kv}$ 份存、广播在视图层不产生新字节）——kernel 侧的问题更细：不打包时，同一份 KV 的 HBM 流量要付几遍。答案是 $g$ 遍—— $g$ 个 query head 的 CTA 各读一遍。FA2 的 head 映射逐字可查：`gK = local_tile(mK(_, bidh / params.h_h_k_ratio, _), ...)`（flash_fwd_kernel.h L157）——query head bidh 整除 $g$ 得 KV head， $g$ 个相邻 bidh 的 CTA 读同一段 K/V。省回这遍读有两条路（6.3 §6 的 $\sigma$ 机制，此处逐行讲解代码实体）：
 
 **命题 1**（GQA head 共享带宽节省）。设 $g$ 个 query head 共享一份 KV，完美共享设定下 KV 的 HBM 流量为无共享的 $1/g$；decode（ $s_q$ = 1、无 causal 结构）下 PackGQA 精确达到该界。**证明**（路线：计数 + 构造，两步）。计数：无共享时 $H_q$ 个 CTA 列各读全量 KV，流量 $H_q \cdot T \cdot 2 d_{\mathrm{head}} \cdot \mathrm{bytes}$；完美共享下每份 KV 只从 HBM 读一次，流量 $H_{kv} \cdot T \cdot 2 d_{\mathrm{head}} \cdot \mathrm{bytes}$，比值 $H_{kv}/H_q = 1/g$。构造（decode PackGQA）： $g$ 个 head 的 query（各 1 行）打包成 $g$ 行 Q tile，一个 CTA 读一次 KV 服务 $g$ 行——KV 装载次数从 $H_q$ 降到 $H_{kv}$，界精确成立。causal prefill 的打包计数与 $\sigma$ 的成立条件留作练习 3。∎
 
@@ -114,17 +114,17 @@ $$
 
 TMA 与 paged 的兼容分两路（FA3，6.3 §5 的补充）：页尺寸对齐时走 **TMA per-page**——`paged_kv_manager.get_indices_for_K_TMA()` 给出页号，每页一条 TMA copy（mainloop L752-754），tensor-map 的 box 落在单页内；页尺寸任意（PagedKVNonTMA）时退 **cp.async gather**（L757 `load_K<Seqlenk_mask>`），pipeline 换 `PipelineAsync`（L284-286 条件分支，无 TMA 的 tx-count 语义，改线程 arrive 计数）。代价：FP8 headdim 大于 192 的 paged 配置禁用 IntraWGOverlap（tile_size.h L51 注释逐字「PagedKV uses more registers so we disabled IntraWGOverlap」）——gather 的地址状态吃寄存器，6.3 命题 1 的预算在 paged 路径上更紧。
 
-vLLM v1 的 backend 族（inference 3.1 §6 已介绍，接口级不重走读）：`vllm/v1/attention/backends/` 按 kernel 族 × 硬件 × KV 几何一个 backend，`flash_attn.py` 的 build 产出 block_table + scheduler_metadata + max_num_splits 传给 FA varlen 接口。GPU 侧增量一句：max_num_splits 三态（0 启发式 / CUDA Graph 固定上界 / batch-invariant = 1）对应 §6 scheduler 的切分决策——引擎接口与 kernel 决策是同一件事的两端。
+vLLM v1 的 backend 族（inference 3.1 §6 已介绍，接口级不重复逐行讲解）：`vllm/v1/attention/backends/` 按 kernel 族 × 硬件 × KV 几何一个 backend，`flash_attn.py` 的 build 产出 block_table + scheduler_metadata + max_num_splits 传给 FA varlen 接口。GPU 侧增量一句：max_num_splits 三态（0 启发式 / CUDA Graph 固定上界 / batch-invariant = 1）对应 §6 scheduler 的切分决策——引擎接口与 kernel 决策是同一件事的两端。
 
 ## 5. DSA indexer kernel：选择链的 GPU 侧
 
 稀疏化后主路只读 0.39% 的行，带宽瓶颈搬去了 indexer。先回顾选择链（inference 3.1 §7，不重新推导）：indexer 对全历史打分（ReLU 加权内积、小维 $d_I$ = 128、头间共享）→ candidate block max 池化预选（选 $K_b$ 块，精确性条件回顾 inference 3.1 命题 4）→ DeepSelect token top-k（ $K_{\mathrm{top}}$ = 512）→ 主路只 gather 选中行。GPU 侧增量三件：
 
-其一，**打分 kernel 是 MQA logits GEMV（general matrix-vector multiply，矩阵-向量乘）**：indexer query 对全量 $T$ 行 indexer K 做加权内积，形态是 query 多头共享一份 indexer K 的窄 GEMM——DeepGEMM 的 mqa_logits kernel（lightning indexer 组件，[DeepSeek-AI, DeepGEMM](../references.md)，教学参照；GEMM mainloop 走读归 5.2/6.2）。其二，**top-k gather 的访存**：选中 indices（[B, s_q, K_top] int32，页地址已 bake，inference 3.1 §7 接口值）驱动主路按行 gather——每行 512 元素（V4.1）连续、行间任意跳转，与 §4 paged gather 同模式但粒度更细（token 级对页级）； $K_{\mathrm{top}}$ = 512 行 × 528 B = 264 KiB/请求/层，对全量 $T$ = 131072 行的 0.39%。其三，**瓶颈搬家计算**（回顾 inference 3.1 式 (10)，代入 V4.1 生产格式）：主路读 $K_{\mathrm{top}} \kappa L$，bf16 教学反事实 20 MiB/步，**FP8 528 B 生产设定 10.3 MiB/步**（512×528×40 层）；indexer 读全量 $`T d_I \cdot \mathrm{bytes}_I \cdot L`$，bf16 值 1.25 GiB/步——**比值须钉设定**：对 bf16 教学反事实主路（20 MiB）为 64 倍、MXFP4 indexer 省 3.76 倍后仍 17 倍（inference 3.1 原计算设定）；对 FP8 生产主路（10.3 MiB）则 bf16 indexer 为 124 倍、生产 MXFP4 indexer（约 340 MiB）约 33 倍——稀疏化把带宽瓶颈从主 KV 搬到 indexer K，indexer 精度成为新杠杆（格式计算归 6.1，量化 kernel 归 6.2）。DeepSelect 的 scan/filter/compact 与期望界（inference 3.1 式 (9)）回顾不重新推导；其 PTX 级优化（比较/位操作、浮点加法代整数加法）属 5.1 reduction 原语的变体，本章只立接口。
+其一，**打分 kernel 是 MQA logits GEMV（general matrix-vector multiply，矩阵-向量乘）**：indexer query 对全量 $T$ 行 indexer K 做加权内积，形态是 query 多头共享一份 indexer K 的窄 GEMM——DeepGEMM 的 mqa_logits kernel（lightning indexer 组件，[DeepSeek-AI, DeepGEMM](../references.md)，教学参照；GEMM mainloop 逐行讲解归 5.2/6.2）。其二，**top-k gather 的访存**：选中 indices（[B, s_q, K_top] int32，页地址已 bake，inference 3.1 §7 接口值）驱动主路按行 gather——每行 512 元素（V4.1）连续、行间任意跳转，与 §4 paged gather 同模式但粒度更细（token 级对页级）； $K_{\mathrm{top}}$ = 512 行 × 528 B = 264 KiB/请求/层，对全量 $T$ = 131072 行的 0.39%。其三，**瓶颈搬家计算**（回顾 inference 3.1 式 (10)，代入 V4.1 生产格式）：主路读 $K_{\mathrm{top}} \kappa L$，bf16 教学反事实 20 MiB/步，**FP8 528 B 生产设定 10.3 MiB/步**（512×528×40 层）；indexer 读全量 $`T d_I \cdot \mathrm{bytes}_I \cdot L`$，bf16 值 1.25 GiB/步——**比值须钉设定**：对 bf16 教学反事实主路（20 MiB）为 64 倍、MXFP4 indexer 省 3.76 倍后仍 17 倍（inference 3.1 原计算设定）；对 FP8 生产主路（10.3 MiB）则 bf16 indexer 为 124 倍、生产 MXFP4 indexer（约 340 MiB）约 33 倍——稀疏化把带宽瓶颈从主 KV 搬到 indexer K，indexer 精度成为新杠杆（格式计算归 6.1，量化 kernel 归 6.2）。DeepSelect 的 scan/filter/compact 与期望界（inference 3.1 式 (9)）回顾不重新推导；其 PTX 级优化（比较/位操作、浮点加法代整数加法）属 5.1 reduction 原语的变体，本章只立接口。
 
-## 6. decode split-KV：reduction kernel 指令走读（FlashInfer）
+## 6. decode split-KV：reduction kernel 指令逐行讲解（FlashInfer）
 
-切出来的 partial 状态由 MergeState kernel 拼回去。先回顾策略与正确性（inference 3.1 §2，不重新推导）：KV 切 $S$ 段、各段独立算 partial attention、产出 (O_i, LSE_i) 状态、段间用 LSE 加权归约（命题 1：结合交换、与全量逐点相等）。流量代价 $\eta$ 归 6.3 §6（本章值 2.76%）。本节走读归约在 GPU 上的指令实现（FlashInfer 0.7.6，`include/flashinfer/attention/cascade.cuh`）。
+切出来的 partial 状态由 MergeState kernel 拼回去。先回顾策略与正确性（inference 3.1 §2，不重新推导）：KV 切 $S$ 段、各段独立算 partial attention、产出 (O_i, LSE_i) 状态、段间用 LSE 加权归约（命题 1：结合交换、与全量逐点相等）。流量代价 $\eta$ 归 6.3 §6（本章值 2.76%）。本节逐行讲解归约在 GPU 上的指令实现（FlashInfer 0.7.6，`include/flashinfer/attention/cascade.cuh`）。
 
 **MergeStateKernel**（L45）：grid 按 (pos, head) 铺——`tx = threadIdx.x` 切 head_dim 向量、`ty = threadIdx.y` 映 head、`blockIdx.x` 映 token 位置。每 (pos, head) 的归约序列：
 
@@ -176,14 +176,14 @@ $$
 
 ## 8. 边界：本章不做什么
 
-变体走读收尾，剩下的各有专章。本章交付 MLA 两代几何与 FlashMLA 双锚片段（§2）、GQA 共享命题与 PackGQA（§3）、paged gather（§4）、DSA GPU 侧三件（§5）、FlashInfer reduction/scheduler 走读（§6）、决策表（§7）。代码 scope：片段级走读（FlashMLA 双锚 + FlashInfer merge/scheduler + FA paged/PackGQA 片段）。其余去处见下表。
+变体讲解收尾，剩下的各有专章。本章交付 MLA 两代几何与 FlashMLA 双锚片段（§2）、GQA 共享命题与 PackGQA（§3）、paged gather（§4）、DSA GPU 侧三件（§5）、FlashInfer reduction/scheduler 逐行讲解（§6）、决策表（§7）。代码 scope：片段级逐行讲解（FlashMLA 双锚 + FlashInfer merge/scheduler + FA paged/PackGQA 片段）。其余去处见下表。
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| FA 模块全量走读与 tile 预算/流量计算 | 6.3 |
+| FA 模块全量逐行讲解与 tile 预算/流量计算 | 6.3 |
 | MLA 模型侧形式化（V4.1 低秩构造） | models |
 | DSA 选择链算法与期望界、cascade 正确性 | inference 3.1 |
-| vLLM 引擎模块全量走读 | inference 5.3 |
+| vLLM 引擎模块全量逐行讲解 | inference 5.3 |
 | 格式位布局 | 6.1 |
 | 量化 kernel | 6.2 |
 | 实测 drill-down | 11.2 |
@@ -196,7 +196,7 @@ $$
 | --- | --- | --- |
 | MLA 吸收形等价回顾 models 4.1（不重推）；K/V 同源，KV 读一遍服务两个 GEMM | 式 (1) | §2 |
 | 两代几何勿混：V3 576 = 512 latent + 64 rope（bf16 1152 B）；V4.1 512 = 448 + 64（FP8 528 B / FP4 288 B，rope 一并量化） | §2 表、式 (2) | §2、练习 1 |
-| 64×512 输出 = 32768 regs = $R_{\mathrm{file}}$/2 → 单输出 seesaw：O_L/O_R 竖切（GMMA HEAD_DIM_V/2）+ 双 KV block 交错，半区 online softmax 不变量 | §2 走读 | §2、练习 2 |
+| 64×512 输出 = 32768 regs = $R_{\mathrm{file}}$/2 → 单输出 seesaw：O_L/O_R 竖切（GMMA HEAD_DIM_V/2）+ 双 KV block 交错，半区 online softmax 不变量 | §2 逐行讲解 | §2、练习 2 |
 | 576 = 9×64 → 9 次 TMA copy 逐份启动 GEMM；EVICT_FIRST（无复用流式）对 FA3 EVICT_LAST（有复用） | traits.h L82-83、splitkv L47 | §2、练习 2 |
 | 命题 1：GQA 完美共享 KV 流量为无共享的 $1/g$；decode PackGQA 精确达界（67.1 → 16.8 MB）；causal prefill 打包计数近似守恒 | 命题 1 计数式 | §3、练习 3 |
 | $I_{\mathrm{GQA}}$ = 2g/bytes = 4（memory）对 $I_{\mathrm{MLA}}$ = 241.8（compute 边缘）——几何定杠杆 | 式 (3) | §3、§7 |
@@ -211,15 +211,15 @@ $$
 1.（计算 · [10]）两代几何与格式计算：(a) V3 与 V4.1 的 $d_{\mathrm{qk}}$ 各是多少、各由哪两截拼成；(b) V4.1 FP8 形 528 B 与 FP4 形 288 B 各拆成数据 + scale 两项（式 (2)）；(c) 528 B 对 V3 bf16 1152 B 的倍数；(d) V3 一个 64×576 K block 的 TMA 份数（每份 64×64）与 V4.1 512 维的对应份数。校验：(a) 576 = 512+64 / 512 = 448+64（§2 表，勿混）；(b) 512+16 / 256+32；(c) 2.18×；(d) 9 对 8（576/64 与 512/64）。
 2.（计算 · [20]）seesaw 预算计算：(a) 64×512 fp32 输出的寄存器数与 $R_{\mathrm{file}}$ 的比值，先预测「双输出 pingpong 是否可行」再算；(b) O_L/O_R 各占多少寄存器，两个 WG 各持一半后 block 内输出总量；(c) 9 份 TMA 每份字节（bf16）与整块字节；(d) 对照 6.3 命题 1： $d_{\mathrm{head}}$ = 128 的 FA3 双输出为何可行（每 WG 64 regs acc_o）。校验：(a) 32768 = 65536/2，不可行（deep-dive L21 逐字）；(b) 16384、32768；(c) 8192 B、73728 B = 72 KB；(d) 6.3 §3/§7。
 3.（推导 · [30]）补全命题 1 并对照 MLA：(a) 写出无共享/完美共享的 KV 流量计数式，推出 ÷g；(b) 证明 decode PackGQA 精确达界（构造：g 行 Q tile、KV 装载次数 $H_q \to H_{kv}$）；(c) causal prefill 打包计数： $g$ = 4、 $T_M$ = 128、 $T_N$ = 64、 $T$ = 4096 时打包每 KV head 装载 $\sum_{i=0}^{127} \lceil (i+1)/2 \rceil = 4160$ 对不打包 $4 \times 1056 = 4224$，解释近似守恒与 decode 侧 ÷g 的差异（提示：causal 下每 CTA 的 KV 范围随 token 位置变，打包细化 token 粒度）；(d) 用式 (3) 与 $I_{\mathrm{MLA}}$ 式说明 GQA-4 与 MLA-128 的杠杆差异。校验：(a)(b) 命题 1 路线；(c) 4160/4224 = 0.985（6.3 练习 3(d) 同数）；(d) 4 对 241.8（§3）。
-4.（代码 · [30]）FlashInfer 走读（版本锚 5228ea6be8ec）：先写预测再对照——(a) MergeStateKernel 的 LSE 是什么底数？用哪两条 SFU 指令？(b) 两个空态合并会出什么 NaN，代码哪两处守卫？(c) scheduler 二分的目标函数与约束是什么，max_grid_size 怎么来的？(d) plan 与 run 各在哪一侧执行、plan 为什么能跨层复用？校验：(a) base 2（cascade.cuh L42 注释逐字）、ptx_exp2/ptx_log2；(b) (-inf)-(-inf) 与 0/0，clamp + d_sum 守卫（L56-57 注释）；(c) 式 (5)，occupancy API 实测（scheduler.cuh L86/96）；(d) CPU/GPU，同 step 序列长度相同（decode.py L2179/L3237，inference 3.1 §4 回顾）。
+4.（代码 · [30]）FlashInfer 逐行讲解（版本锚 5228ea6be8ec）：先写预测再对照——(a) MergeStateKernel 的 LSE 是什么底数？用哪两条 SFU 指令？(b) 两个空态合并会出什么 NaN，代码哪两处守卫？(c) scheduler 二分的目标函数与约束是什么，max_grid_size 怎么来的？(d) plan 与 run 各在哪一侧执行、plan 为什么能跨层复用？校验：(a) base 2（cascade.cuh L42 注释逐字）、ptx_exp2/ptx_log2；(b) (-inf)-(-inf) 与 0/0，clamp + d_sum 守卫（L56-57 注释）；(c) 式 (5)，occupancy API 实测（scheduler.cuh L86/96）；(d) CPU/GPU，同 step 序列长度相同（decode.py L2179/L3237，inference 3.1 §4 回顾）。
 
 ## 参考
 
 - [DeepSeek-AI, FlashMLA](../references.md)：deepseek-ai/FlashMLA repo（key: flashmla），教学参照 + 官方实现，双版本锚（2026-11-25 fresh tarball 核实）——**main 395cb3afbb33**：README L3（2026.09.30 移除 Hopper/V3 系 breaking change 逐字）、L7（V4.1 sparse/fused）、L25（2026.09.10 release）、L41（1460/950 TFlops B200 CUDA 13.3 逐字）、L79（SM100/SM103）、L138（decode 仅 FP8/FP4）、L140-143（528/288 B 格式逐字）；csrc/cuda_kernels/sm100/prefill/dense/collective/sm100_fmha_mla_fwd_mainloop_tma_warpspecialized.hpp。**ba89a3466e9470ad08ab39738d4e7bb66989e1e7**：README L81（head_dim_k 576/512、head_dim_v 512）；csrc/kernels/params.h L6-9（ModelType 枚举）；sm90/decode/dense/config.h L7-11（BLOCK_SIZE_M/PAGE_BLOCK_SIZE/HEAD_DIM_K=576/HEAD_DIM_V=512）；traits.h L24（NUM_THREADS=256）/L39/44（GMMA HEAD_DIM_V/2）/L82-83（barriers_K0[9]）；splitkv_mla.cuh L20-23（get_AorC_row_idx）/L36-49（launch_kv_tiles_copy_tma、EVICT_FIRST L47）；docs/20250422-new-kernel-deep-dive.md L21（32768/65536 逐字）/L25（O_L/O_R）/L27-38（步骤 0-11，seesaw 图依据）/L42（seesaw 逐字）/L54（9 TMA 逐字）
 - [Ye et al., 2025](../references.md)：FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving，arXiv:2501.01005，[A]（key: flashinfer），0.7.6 commit 5228ea6be8ec（2026-11-25 contents API 核实）——include/flashinfer/attention/cascade.cuh（MergeStateKernel L45、base-2 注释 L42、空态守卫注释 L56-57、MergeStateInPlaceKernel L90、threadblock_sync_state L125、warp_sync_state L147、MergeStatesKernel L224、PersistentVariableLengthMergeStatesKernel L378、host MergeState L583）；scheduler.cuh（PartitionPagedKVCacheBinarySearchMinNumPagePerBatch L74-98、new_batch_size L86/96、PrefillBinarySearchKVChunkSize L101-123）；flashinfer/decode.py（BatchDecodeWithPagedKVCacheWrapper L1338、plan L2179、run L3237）；cascade.py（merge_state L42、MultiLevelCascadeAttentionWrapper L226、plan L401、run L537）；jit/core.py（common_nvcc_flags L186、arch flags L194-202）
-- [Kwon et al., 2023](../references.md)：Efficient Memory Management for Large Language Model Serving with PagedAttention，arXiv:2309.06180，[A]（key: vllm）——paged KV 与块表语义源头（inference 2.1 回顾）；vLLM v1 backend 族接口回顾 inference 3.1 §6（本章不重走读）
+- [Kwon et al., 2023](../references.md)：Efficient Memory Management for Large Language Model Serving with PagedAttention，arXiv:2309.06180，[A]（key: vllm）——paged KV 与块表语义源头（inference 2.1 回顾）；vLLM v1 backend 族接口回顾 inference 3.1 §6（本章不重复逐行讲解）
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——V3 MLA 几何（kv_lora_rank 512 + qk_rope 64 = 576、H_q 128）
 - [DeepSeek-AI, V4.1-Flash config.json](../references.md)：[W]（key: v41-flash-config）——head_dim 512 = 448 latent + 64 rope（config 无 kv_lora_rank 字段、引擎导出 448）、num_attention_heads = 64（即 $H_q$ = 64，§2 强度代入）、40 层；模型侧形式化归 models
-- [DeepSeek-AI, DeepGEMM](../references.md)：deepseek-ai/DeepGEMM repo（key: deepgemm），教学参照 + 官方实现，commit 5081f8513af5——mqa_logits（lightning indexer）kernel，DSA 打分 GEMV（§5）；mainloop 走读归 5.2/6.2
+- [DeepSeek-AI, DeepGEMM](../references.md)：deepseek-ai/DeepGEMM repo（key: deepgemm），教学参照 + 官方实现，commit 5081f8513af5——mqa_logits（lightning indexer）kernel，DSA 打分 GEMV（§5）；mainloop 逐行讲解归 5.2/6.2
 - [Dao et al., 2022](../references.md)：FlashAttention，arXiv:2205.14135，[A]（key: flashattention）——repo b038b4974f26：flash_fwd_kernel.h L157（bidh/h_h_k_ratio head 映射）、L597-598（paged block_table 翻译）；hopper/ PackGQA 与 PagedKVNonTMA 锚见 6.3 参考（tile_scheduler.hpp L108/L605、mainloop L56/L284-286/L752-757、tile_size.h L51）
 - 跨维度指引（纯文字）：models 4.1 §4（MLA 构造与 absorption 式 (11)-(14)）、§3（GQA 广播视图）；inference 3.1 §2（split-KV 命题 1 与式 (4)）、§4（BSR/plan-run/cascade 命题 2）、§5（FlashMLA 几何与 $I_{\mathrm{MLA}}$ 式 (8)）、§6（vLLM backend 接口）、§7（DSA 选择链与式 (9)(10)）；inference 2.1（块表式 (3)）、1.2（ $\kappa$ 式 (3)）；gpu 6.3（命题 1/2、§5 EVICT_LAST、§7 三代 overlap）、6.1（MX/NVFP4 格式计算）、5.1（归约原语）、4.1（coalescing）、2.4（roofline）

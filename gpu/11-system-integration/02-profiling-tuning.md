@@ -104,7 +104,7 @@ nsys 三段分解 ──► duty 低？──是──► 系统级分支（§5�
       ▼
 按时间贡献取 top kernel ──► NCU 采集
       │
-      ├─ I_ach = FLOPs_ach / bytes_ach（DRAM 口径，2.4 式 (8)）
+      ├─ I_ach = FLOPs_ach / bytes_ach（按 DRAM 计，2.4 式 (8)）
       ├─ u_B / u_F ← SOL；C ← achieved occupancy × ILP × s_warp
       ▼
   I_ach ≥ R？──是──► compute-bound：看 u_F 与指令 mix（5.2 / 6.1）

@@ -46,7 +46,7 @@ const sunkBand = (x, y, w, h, lines) => {
 };
 
 /* ============================================================
- * 3.1 §1（block 0）— CE 数据流：shape 走读 + V 维放大 + mask
+ * 3.1 §1（block 0）— CE 数据流：shape 讲解 + V 维放大 + mask
  * ============================================================ */
 function cePipeline() {
   const UID = 't3a';
@@ -58,7 +58,7 @@ function cePipeline() {
   // 主链（左栏渐变卡，纵向缓动脉冲）
   const CX = 168, CW = 224, CH = 46;
   const chain = [
-    ['data', 52, 'H [B, T, d]', '隐状态'],
+    ['data', 52, 'H [B, T, d]', '隐状态（d = model width）'],
     ['proj', 116, 'LM 头 matmul', 'W_out [d, V]'],
     ['data', 180, 'logits z [B, T, V]', '未归一化（文档写明）'],
     ['op', 244, '行内 logsumexp', '式 (3) · autocast 下 fp32'],
@@ -426,7 +426,7 @@ function auxWeighting() {
 }
 
 /* ============================================================
- * 3.2 §6（block 0）— DPO 数据流（TRL 口径）
+ * 3.2 §6（block 0）— DPO 数据流（TRL 设定）
  * ============================================================ */
 function dpoDataflow() {
   const UID = 't3g';

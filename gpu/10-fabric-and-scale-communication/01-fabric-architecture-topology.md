@@ -111,7 +111,7 @@ GPU3 ─ NIC3 ──── leaf(rail 3) ──── NIC3 ─ GPU3
   同号 rail 跨机只经本 rail 的 leaf，1 交换跳；各 rail 是独立 leaf-spine 平面）
 ```
 
-**跳数对比**（rail 对齐的延迟收益）：同号 GPU 跨机（GPU_i 对 GPU_i）走各自 rail 的 leaf，**1 交换跳**；跨 rail（GPU_i 对 GPU_j）若直接走源 rail 出口，要 leaf_i → spine → leaf_j **3 跳**。rail-optimized 配 NVSwitch 给出第三条路：官方逐字「utilize their internal NVSwitch path to talk across a NIC that is just one switch hop away」——源 GPU 先经节点内 NVSwitch 把数据搬到**目的 rail 对应的本地 GPU**，再从那张 NIC 出口，到目的节点同 rail NIC 仍只 1 交换跳（NCCL 的 PXN 路径，blog 逐字「first move data on a GPU on the same rail as the destination, then send it to the destination without crossing rails」；工程走读归 10.2）。**rail 对齐把「跨 rail 3 跳」变成「域内搬运 + 1 跳」**，域内 NVLink 带宽远高于机间（9×，见 7.2 §7），多搬一跳域内不亏。
+**跳数对比**（rail 对齐的延迟收益）：同号 GPU 跨机（GPU_i 对 GPU_i）走各自 rail 的 leaf，**1 交换跳**；跨 rail（GPU_i 对 GPU_j）若直接走源 rail 出口，要 leaf_i → spine → leaf_j **3 跳**。rail-optimized 配 NVSwitch 给出第三条路：官方逐字「utilize their internal NVSwitch path to talk across a NIC that is just one switch hop away」——源 GPU 先经节点内 NVSwitch 把数据搬到**目的 rail 对应的本地 GPU**，再从那张 NIC 出口，到目的节点同 rail NIC 仍只 1 交换跳（NCCL 的 PXN 路径，blog 逐字「first move data on a GPU on the same rail as the destination, then send it to the destination without crossing rails」；工程讲解归 10.2）。**rail 对齐把「跨 rail 3 跳」变成「域内搬运 + 1 跳」**，域内 NVLink 带宽远高于机间（9×，见 7.2 §7），多搬一跳域内不亏。
 
 **集合带宽 × NIC 数推导**（本章关键计算），三步：
 
@@ -187,7 +187,7 @@ $$
 
 rail 对齐在软件侧有三个落点：GPU-NIC 的 PCIe 亲和、NCCL 的 rail 策略、子网管理的配置流。
 
-**GPU-NIC rail 对齐**（9.2 已介绍）：每 GPU 的 NIC 挂本地 PCIe switch/root complex 下（同上游 root complex，GDR 三道门之一），各 NIC 独立 x16——9.2 命题 2「独立 PCIe 路径」前提的物理落点。rail 编号对齐：GPU_i 配 NIC_i、NIC_i 接 leaf_i（§4），NCCL 拓扑检测据此把 channel 映射到 rail（`src/graph/topo.cc`/`paths.cc`，10.2 走读）。
+**GPU-NIC rail 对齐**（9.2 已介绍）：每 GPU 的 NIC 挂本地 PCIe switch/root complex 下（同上游 root complex，GDR 三道门之一），各 NIC 独立 x16——9.2 命题 2「独立 PCIe 路径」前提的物理落点。rail 编号对齐：GPU_i 配 NIC_i、NIC_i 接 leaf_i（§4），NCCL 拓扑检测据此把 channel 映射到 rail（`src/graph/topo.cc`/`paths.cc`，10.2 逐行讲解）。
 
 **NCCL rail 策略**（[NVIDIA, nccl-docs](../references.md)，[C]）：`NCCL_IB_HCA` 过滤语法 `<hca>[:<port>[:<rail>[:<plane>]]]`——显式指定 rail/plane；`NCCL_IB_RAIL_POLICY`（2.30.5+）对 ConnectX SuperNIC 自动分配 rail/plane。多 channel 跨 NIC（MAXCHANNELS 64，8.4 已介绍）把消息拆到各 rail；SHARP 流式聚合同样要求每 HCA rail 一条聚合流、leaf 同 rail（10.2）。**rail 对齐是「拓扑—PCIe—通信库」三层一致的设计**：物理接线（§4）、PCIe 亲和（9.2）、channel 映射（10.2）任何一层错位，聚合带宽（式 (6)）就打折。
 
@@ -233,12 +233,12 @@ rail 对齐在软件侧有三个落点：GPU-NIC 的 PCIe 亲和、NCCL 的 rail
 - [Al-Fares et al., 2008](../references.md)：A Scalable, Commodity Data Center Network Architecture（key: al-fares），[B] 老经典无 arXiv，SIGCOMM 2008 pp 63-74，DOI 10.1145/1402958.1402967，Crossref 2026-11-25 再核——fat-tree/Clos 无阻塞收敛出处锚；PDF 可达出处残留（ACM 403 / UCSD TLS / CCR 404），k-port 公式按本书骨架独立重推（§3）
 - [NVIDIA, quantum-switch](../references.md)：NVIDIA Quantum InfiniBand 交换机（key: quantum-switch），[C] 官方规格披露·一手权威，2026-11-25——Quantum-2：64×400G / 128×200G、32 OSFP、1U、51.2 Tb/s **双向**（=64×400G×2）、SHARPv3；Quantum-X800 Q3400-RA：144×800G、72 OSFP、4U、4×Quantum-3 ASIC、200G/lane SerDes、Switching 115.2 Tbps **单向**（与双向标法不同，必注）、SHARPv4 + adaptive routing + telemetry CC、「two-level fat tree ... up to 10,368 NICs」逐字（§1/§3/§5）
 - [NVIDIA, ib-cluster-topology](../references.md)：IB Cluster Bring-Up Procedure — Setting the InfiniBand Cluster Topology（key: ib-cluster-topology），[C] 官方规格披露，2026-10-22 更新——「Fat-Tree is NVIDIA's recommended topology, AI factory should based on rail optimized」/「each GPU rail ... onto a different first level (LEAF) switch」/「NVSwitch path ... just one switch hop away」逐字；PTP excel → topology file → confirm 工程流（§2/§3/§4/§7）
-- [NVIDIA, nccl-all2all-blog](../references.md)：Doubling all2all Performance with NCCL 2.12（key: nccl-all2all-blog），[C] 开放技术博客、非闭源，2022-02-28——rail-optimized「NIC-0 ... same leaf switch (L0)」、PXN「first move data on a GPU on the same rail as the destination」、「lighter connections between rails」逐字（§4；PXN 工程走读归 10.2）
+- [NVIDIA, nccl-all2all-blog](../references.md)：Doubling all2all Performance with NCCL 2.12（key: nccl-all2all-blog），[C] 开放技术博客、非闭源，2022-02-28——rail-optimized「NIC-0 ... same leaf switch (L0)」、PXN「first move data on a GPU on the same rail as the destination」、「lighter connections between rails」逐字（§4；PXN 工程讲解归 10.2）
 - [IBTA, ibta-spec](../references.md)：IBTA InfiniBand Architecture Specification（key: ibta-spec），[C] 官方规格披露，2026-11-25——Vol 1/2 Release 2.1；subnet manager 提供路由 + QoS；全文 member-gated，SM 机制经 networking docs/OpenSM 互证（§2）
 - [NVIDIA, networking docs](../references.md)：NVIDIA Networking docs（key: nvidia-networking-docs），[C] 官方规格披露，2026-11-25——OFED RoCE 页（无 SM / LID=0 / GID / APM 不支持逐字）、OpenSM（linux-rdma/opensm）/ UFM 管理面（§2/§7）
 - [NVIDIA, nccl-docs](../references.md)：NCCL User Guide（key: nccl-docs），[C] 官方规格披露，2.32.3（滞后 repo 2.32.7 注）——`NCCL_IB_ADAPTIVE_ROUTING` IB 默认开 / RoCE 默认关逐字、`NCCL_IB_HCA` rail/plane 语法、`NCCL_IB_RAIL_POLICY`（2.30.5+）（§5/§7）
-- [NVIDIA, nccl](../references.md)：NVIDIA/nccl（key: nccl），教学参照 + 官方实现，2.32.7-1 / 351f33fd fresh tarball——`src/transport/net_ib/init.cc` `NCCL_PARAM(IbAdaptiveRouting, "IB_ADAPTIVE_ROUTING", -2)` L12；topo/paths rail 映射走读归 10.2（§5/§7）
+- [NVIDIA, nccl](../references.md)：NVIDIA/nccl（key: nccl），教学参照 + 官方实现，2.32.7-1 / 351f33fd fresh tarball——`src/transport/net_ib/init.cc` `NCCL_PARAM(IbAdaptiveRouting, "IB_ADAPTIVE_ROUTING", -2)` L12；topo/paths rail 映射逐行讲解归 10.2（§5/§7）
 - [NVIDIA, connectx7](../references.md)：ConnectX-7 NDR 400G（key: connectx7），[C] 官方规格披露，2026-11-25——单口 NDR 4×100G/lane = 400G = 50 GB/s 单向（NIC 线速限 regime，见 9.2 §4）（§1/§4）
 - [NVIDIA, connectx8](../references.md)：ConnectX-8 SuperNIC（key: connectx8），[C] 官方规格披露，2026-11-25——800G = 100 GB/s 单向；Quantum-X800 平台每 GPU 至多 1.6 Tb/s = 2×CX8（§6）
 - [NVIDIA, gb200-nvl72](../references.md)：GB200 NVL72 规格（key: gb200-nvl72），[C] 官方规格披露，2026-11-25——72 Blackwell GPU + 36 Grace、18 compute tray + 9 switch tray、NVLink 聚合 130 TB/s 双向（=72×1.8 TB/s）；域几何 7.1 已介绍、不重新推导（§6）
-- 9.1 / 9.2 / 9.3 / 7.1 / 7.2 / 8.2 / 8.4 / 10.2 / 10.3 / 10.4（纯文字指引，不挂链接）：IB vs RoCE 链路层与 LID/GID（9.1）、GDR 带宽计算与多 NIC 聚合 PCIe 前提（9.2 命题 2）、拥塞控制与 PFC/DCBX 配置（9.3）、NVLink 域几何与单对/聚合区分（7.1）、节点出口 400 GB/s 与 9×（7.2 §7）、ring 带宽项与分层环跨域字节（8.2）、NCCL channel（8.4）、拓扑感知集合/SHARP/PXN 走读（10.2）、a2a 拥塞（10.3）、点对点拓扑映射（10.4）——机制见各源章，本章不重推
+- 9.1 / 9.2 / 9.3 / 7.1 / 7.2 / 8.2 / 8.4 / 10.2 / 10.3 / 10.4（纯文字指引，不挂链接）：IB vs RoCE 链路层与 LID/GID（9.1）、GDR 带宽计算与多 NIC 聚合 PCIe 前提（9.2 命题 2）、拥塞控制与 PFC/DCBX 配置（9.3）、NVLink 域几何与单对/聚合区分（7.1）、节点出口 400 GB/s 与 9×（7.2 §7）、ring 带宽项与分层环跨域字节（8.2）、NCCL channel（8.4）、拓扑感知集合/SHARP/PXN 逐行讲解（10.2）、a2a 拥塞（10.3）、点对点拓扑映射（10.4）——机制见各源章，本章不重推

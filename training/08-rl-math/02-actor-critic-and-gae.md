@@ -1,6 +1,6 @@
 # 8.2 Actor-Critic 与 GAE（Actor-Critic and Generalized Advantage Estimation）
 
-> 8.1 的最优 baseline 推导落在一个不可查表的对象上：价值函数 V。本章把这个 V 学成网络。先建 critic 的学法（TD(0) 目标与 Bellman 残差），再证一个关键引理：一步残差 δ 恰好是 advantage 的一步无偏估计。然后是 GAE 的完整推导——k 步 advantage 的指数加权等于 TD 残差的 (γλ) 折扣和，配偏差-方差权衡的定量式与 GAE 论文的 γ-just 框架。工程侧走读 actor-critic 联合 loss 与 CleanRL `ppo.py`（文件级）。最后落在 LLM 场景：末端奖励下 value 函数的退化形态，以及 token 级 credit assignment 的困难——这是 8.4 GRPO 去 critic 的伏笔 | 前置：8.1（策略梯度定理、baseline 无偏性与最优 baseline）、3.2 §5（on-policy 的定义）、2.4（梯度裁剪——实现走读处用到） | 锚点：GAE 论文（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL（vwxyzjn/cleanrl repo，`cleanrl/ppo.py`，教学参照）、Sutton & Barto 教材 [B]
+> 8.1 的最优 baseline 推导落在一个不可查表的对象上：价值函数 V。本章把这个 V 学成网络。先建 critic 的学法（TD(0) 目标与 Bellman 残差），再证一个关键引理：一步残差 δ 恰好是 advantage 的一步无偏估计。然后是 GAE 的完整推导——k 步 advantage 的指数加权等于 TD 残差的 (γλ) 折扣和，配偏差-方差权衡的定量式与 GAE 论文的 γ-just 框架。工程侧代码讲解 actor-critic 联合 loss 与 CleanRL `ppo.py`（文件级）。最后落在 LLM 场景：末端奖励下 value 函数的退化形态，以及 token 级 credit assignment 的困难——这是 8.4 GRPO 去 critic 的伏笔 | 前置：8.1（策略梯度定理、baseline 无偏性与最优 baseline）、3.2 §5（on-policy 的定义）、2.4（梯度裁剪——实现讲解处用到） | 锚点：GAE 论文（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL（vwxyzjn/cleanrl repo，`cleanrl/ppo.py`，教学参照）、Sutton & Barto 教材 [B]
 
 ## 1. 从 baseline 到 critic：8.1 留下的问题
 
@@ -8,7 +8,7 @@
 
 本章按问题链推进： $V$ 怎么从样本学（§2-3）→ 学到的 $V$ 怎么变成低方差的 advantage 估计（§4-5，GAE）→ 两个网络的 loss 怎么拼、生产实现长什么样（§6）→ LLM 的末端奖励结构让这套机器退化成什么样（§7）。
 
-本章的数值约定：一般 MDP 的数值例用 CleanRL 默认超参（下文走读处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例用同一套设定。
+本章的数值约定：一般 MDP 的数值例用 CleanRL 默认超参（下文讲解处给出并核对）；LLM 段落一律取无折扣（γ 恒为 1）的退化结构。全章数值例用同一套设定。
 
 ## 2. V、Q 与 Bellman 方程
 
@@ -140,7 +140,7 @@ $$
 
 > **提点**：该构造与 TD( $\lambda$ )（[Sutton & Barto](../references.md)，[B]）同型——TD( $\lambda$ ) 估计的是价值函数，GAE 估计的是 advantage（论文原注）。
 
-## 6. Actor-Critic 联合 loss 与 CleanRL 走读
+## 6. Actor-Critic 联合 loss 与 CleanRL 代码讲解
 
 ### 6.1 三项联合 loss
 
@@ -165,7 +165,7 @@ rollout（当前 π_θ 采 N_traj 条轨迹，缓冲 states / actions / rewards 
         └────────────── 一次 backward 同更 θ 与 φ ──────────────┘
 ```
 
-### 6.2 CleanRL `ppo.py` 文件级走读
+### 6.2 CleanRL `ppo.py` 文件级讲解
 
 CleanRL 是单文件教学实现仓库（vwxyzjn/cleanrl repo，教学参照；下述代码事实核实于 2026-11-17，文件 `cleanrl/ppo.py`）。它是 PPO 实现——clip 目标本身归 8.3，本章只看它的 actor-critic 骨架与 GAE 计算。
 

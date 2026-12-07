@@ -1,6 +1,6 @@
 # 9.3 DPO 家族：直接偏好优化（The DPO Family: Direct Preference Optimization）
 
-> 本章讲一族「不训显式 reward model、直接在偏好数据上优化策略」的方法。主线是 DPO 的完整推导链：KL 约束 RLHF 目标有闭式最优解；把最优解反解成 reward 的表达式，代入 Bradley-Terry 模型后配分函数 $Z(x)$ 自行消去——这一步正是 3.2 §3 平移不可识别性起作用的地方；由此得到直接优化策略的 DPO 目标。随后分析 DPO 与 PPO 何时等价、何时偏离，再逐家拆四个修正：IPO（ ΨPO 框架与过拟合分析）、KTO（Kahneman-Tversky 价值函数、单边数据）、SimPO（reference-free 平均 log prob 隐式 reward + margin）、ORPO（SFT + odds ratio 单阶段），最后给家族对照总表与 TRL 实现走读 | 前置：3.2（偏好接口、Bradley-Terry 模型、平移不可识别性、在线/离线分界定义）、9.2（RM 训练与 PPO 管线）、8.3（PPO 目标与 clip）、3.1（CE 训练侧数值纪律） | 锚点：DPO（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]，论文 + eric-mitchell/direct-preference-optimization 官方 repo）、IPO（[Azar et al., 2023](../references.md)，arXiv:2310.12036，[B]）、KTO（[Ethayarajh et al., 2024](../references.md)，arXiv:2402.01306，[A]）、SimPO（[Meng et al., 2024](../references.md)，arXiv:2405.14734，[A]）、ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）、Bradley-Terry 1952 [B]、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
+> 本章讲一族「不训显式 reward model、直接在偏好数据上优化策略」的方法。主线是 DPO 的完整推导链：KL 约束 RLHF 目标有闭式最优解；把最优解反解成 reward 的表达式，代入 Bradley-Terry 模型后配分函数 $Z(x)$ 自行消去——这一步正是 3.2 §3 平移不可识别性起作用的地方；由此得到直接优化策略的 DPO 目标。随后分析 DPO 与 PPO 何时等价、何时偏离，再逐家拆四个修正：IPO（ ΨPO 框架与过拟合分析）、KTO（Kahneman-Tversky 价值函数、单边数据）、SimPO（reference-free 平均 log prob 隐式 reward + margin）、ORPO（SFT + odds ratio 单阶段），最后给家族对照总表与 TRL 实现逐行讲解 | 前置：3.2（偏好接口、Bradley-Terry 模型、平移不可识别性、在线/离线分界定义）、9.2（RM 训练与 PPO 管线）、8.3（PPO 目标与 clip）、3.1（CE 训练侧数值纪律） | 锚点：DPO（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]，论文 + eric-mitchell/direct-preference-optimization 官方 repo）、IPO（[Azar et al., 2023](../references.md)，arXiv:2310.12036，[B]）、KTO（[Ethayarajh et al., 2024](../references.md)，arXiv:2402.01306，[A]）、SimPO（[Meng et al., 2024](../references.md)，arXiv:2405.14734，[A]）、ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）、Bradley-Terry 1952 [B]、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
 
 ## 1. 问题：能不能把 RLHF 的两个模型合成一个
 
@@ -296,7 +296,7 @@ $$
 
 > **坑**：读 TRL 配置时，ORPO 的 $\lambda$ 在 TRL 里命名为 `beta`，与 DPO 的 $\beta$ 同名异物——照 DPO 的经验值填 ORPO 的 `beta`，正则强度整个错位。
 
-## 10. 家族对照总表与实现走读
+## 10. 家族对照总表与实现讲解
 
 五家摆在一起，四个问题一次对照：各家目标形态、reference 需求、数据形态、锚定机制差在哪（「长度处理」指目标对回答长度的隐式偏置控制；「锚定机制」指防止策略无限漂移的部件）：
 
@@ -314,13 +314,13 @@ $$
 - 「锚定」一列的分歧是设计哲学的分歧：DPO/IPO/KTO 保留 $\pi_{\mathrm{ref}}$ 作为显式锚（闭式解的血统），SimPO/ORPO 放弃显式锚、改用 margin 或 SFT 项来防漂移——放弃 KL 锚换来的自由度由「不过度漂移」的实证承诺背书，而非目标层保证。
 - 长度偏置是全家族的公共战场：DPO 的 sum logp 隐式偏置（§4）、IPO 论文外 TRL 补的 token 平均（§6）、SimPO 的平均 logp 显式归一（§8）、ORPO 的几何平均定义（§9）——同一问题的四种处理方式。
 
-TRL main 分支的对照走读（教学参照 + 官方实现，2026-11-18 核实）：
+TRL main 分支的对照讲解（教学参照 + 官方实现，2026-11-18 核实）：
 
 - **DPO 主链**在 `trl/trainer/dpo_trainer.py` 的 `_compute_loss`：`ref_logps = ref_per_token_logps.sum(dim=1)`（token 求和，§4 长度耦合的实现层证据）；`chosen_logratios = chosen_logps - ref_chosen_logps`；`f_divergence_type == "reverse_kl"` 下 `delta_score = chosen_scores - rejected_scores`；`loss_type == "sigmoid"` 时 `per_sequence_loss = -F.logsigmoid(self.beta * delta_score)`——式 (6) 的逐行落地。
 - **IPO 分支**：`(ipo_delta - 1/(2*self.beta))**2`（式 (10)，含 §6 所述 token 平均）。
-- **KTO** 在 `trl/trainer/kto_trainer.py`（§7 已走读）；**ORPO** 移入 `trl/experimental/orpo/orpo_trainer.py`（§9 已走读）。
+- **KTO** 在 `trl/trainer/kto_trainer.py`（§7 已讲解）；**ORPO** 移入 `trl/experimental/orpo/orpo_trainer.py`（§9 已讲解）。
 
-DPO 官方复现 repo（eric-mitchell/direct-preference-optimization， `trainers.py` 的 `dpo_loss`，[A]）更贴论文原文： `pi_logratios = policy_chosen_logps - policy_rejected_logps`、 `logits = pi_logratios - ref_logratios`（注释即「also known as $h_\pi^{y_w, y_l}$」）、`losses = -F.logsigmoid(beta * logits)`；IPO 分支 `(logits - 1/(2*beta))**2` 直接标注「Eq. 17」。另有 `reference_free=True` 开关（ref 对数比置零——隐式均匀参考，是消融件而非论文主张）。输入格式侧（chosen/rejected 同 batch 对半拼接的前向复用）3.2 §6 已走读，此处不重复。
+DPO 官方复现 repo（eric-mitchell/direct-preference-optimization， `trainers.py` 的 `dpo_loss`，[A]）更贴论文原文： `pi_logratios = policy_chosen_logps - policy_rejected_logps`、 `logits = pi_logratios - ref_logratios`（注释即「also known as $h_\pi^{y_w, y_l}$」）、`losses = -F.logsigmoid(beta * logits)`；IPO 分支 `(logits - 1/(2*beta))**2` 直接标注「Eq. 17」。另有 `reference_free=True` 开关（ref 对数比置零——隐式均匀参考，是消融件而非论文主张）。输入格式侧（chosen/rejected 同 batch 对半拼接的前向复用）3.2 §6 已讲解，此处不重复。
 
 想深入的方向，按下表跳转：
 

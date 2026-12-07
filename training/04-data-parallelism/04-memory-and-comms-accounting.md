@@ -1,4 +1,4 @@
-# 4.4 显存与通信的统一账（The Unified Memory and Communication Ledger）
+# 4.4 显存与通信的统一核算（The Unified Memory and Communication Ledger）
 
 > 本章把前三章的计算合成一张总表。先给单卡显存的五项分解公式：参数分片、梯度分片、optimizer 分片、激活、通信 buffer。然后填真实数字——7B / 70B / 405B / 1T 四个规模配上 DP / ZeRO / FSDP 各档，在 H100 80 GiB / H200 141 GiB / B200 192 GiB 三档卡上逐格判定装不装得下（含一个算到临界值的例子）。接着算每 step 的通信总量并换算成时间。最后是 MFU 的定义与三家披露方式对照（Llama-3 直报、DeepSeek-V3 由 GPU-hours 反推、OLMo 2 不报），以及 DP/ZeRO/FSDP 家族内部的策略决策树 | 前置：4.1（DP all-reduce 通信量）、4.2（ZeRO 三阶切分推导）、4.3（FSDP 峰值公式与策略映射）、1.4（激活占用与 checkpointing）；models 1.2 式 (5)(8)（ $6ND$ 与 $16N$ 分解） | 锚点：[Grattafiori et al., 2024]（Llama-3 herd，[A]）、[DeepSeek-AI, 2024]（[A]）、[Team OLMo et al., 2025]（[A]）、[Rajbhandari et al., 2020]（ZeRO，[A]）、[Zhao et al., 2023]（FSDP，[A]）
 
@@ -104,7 +104,7 @@ selective recompute 把每层激活从系数 $34 + 5as/h = 194$ 压到 34（1.4 
 
 字节数要换成时间才有意义，换算是带宽除法。以 7B、全局 batch 400 万 token 为例（梯度通信约 $28 \times 10^{9}$ bytes ≈ 26.1 GiB）：
 
-- $d$=8 单节点内：NVLink 单向 450 GB/s（H100 节点内公开规格 900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2），通信下界约 62 ms。该 $d$ 下每 GPU 分到 50 万 token，每步计算 $6N \times 5 \times 10^{5} \approx 2.1 \times 10^{16}$ FLOPs，按 400 TFLOPS 有效吞吐（指实测可持续的单卡 FLOPS，不是峰值）约 52 s。通信只占计算的 0.12%，overlap 毫无压力。
+- $d$=8 单节点内：NVLink 单向 450 GB/s（H100 节点内公开规格 900 GB/s 为双向总和；发送字节按单向计，方向设定见 gpu 7.2），通信下界约 62 ms。该 $d$ 下每 GPU 分到 50 万 token，每步计算 $6N \times 5 \times 10^{5} \approx 2.1 \times 10^{16}$ FLOPs，按 400 TFLOPS 有效吞吐（指实测可持续的单卡 FLOPS，不是峰值）约 52 s。通信只占计算的 0.12%，overlap 毫无压力。
 
 - $d$=512（64 节点）：每 GPU 约 7800 token，计算时间缩到约 0.82 s。通信量不变（ $28 \times 10^{9}$ bytes）。跨节点 IB 按每 GPU 400 Gb/s = 50 GB/s 计——OLMo 2 的 Jupiter 集群就是每 8 卡节点配 8 张 400 Gb/s 网卡（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§6.1）——通信约 0.56 s。藏不住的话，占 step 的 68%。
 
@@ -186,10 +186,10 @@ DeepSeek-V3 的缺口在芯片内：通信内核占用 SM（H800 共 132 个 SM�
 │      │      跨机流量 ÷ d_s（4.3 式 (1)）；或 reshard_after_forward=int 折中
 │      ├─ 峰值仍超 ──► 先动激活：selective → full checkpoint（1.4 决策表；
 │      │      代价 2–7% / 30–40% step 时间），再动 micro-batch + 累积（1.5）
-│      └─ 加卡也不可行 ──► CPU offload（4.2 的 ZeRO-Offload 账；
-│             FSDP 侧 offload_policy，带宽下界账见 4.3 §3）
+│      └─ 加卡也不可行 ──► CPU offload（4.2 的 ZeRO-Offload 开销；
+│             FSDP 侧 offload_policy，带宽下界计算见 4.3 §3）
 │
-└─ 判定线之外：激活或单步延迟成为瓶颈 ──► 引入 TP/PP（P5；组合总账归 5.5）
+└─ 判定线之外：激活或单步延迟成为瓶颈 ──► 引入 TP/PP（P5；组合核算归 5.5）
 ```
 
 两条总则贯穿全章。其一，同样装得下时，取分片更浅的。ZeRO-1/2 的通信与 DDP 相同；ZeRO-3 用 ×1.5 通信换 $16N/d$ 的无地板下降。分片深度是纯的显存-通信权衡，不存在「越深越先进」。

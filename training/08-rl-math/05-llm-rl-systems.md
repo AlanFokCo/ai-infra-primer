@@ -1,6 +1,6 @@
 # 8.5 LLM-RL 的系统实现（Systems for LLM-RL: Four Models, Two Engines, and Weight Sync）
 
-> 8.1-8.4 讲的是算法：策略梯度、GAE、PPO clip、GRPO 组基线。把其中任何一个跑上 70B 模型，就会遇到三项系统成本：第一，四个模型要同时驻留显存；第二，训练与推理要拆成两套引擎；第三，每轮迭代都要把新权重同步回 rollout 侧。本章逐项算清这三项成本，主走读 veRL（HybridFlow 论文的 hybrid 控制模型与 3D-HybridEngine resharding），对照 OpenRLHF | 前置：8.3（PPO 目标与 clip）、8.4（GRPO / DAPO / GSPO）、4.2（ZeRO 显存计算）、6.2（Megatron 运行时）、6.3（训练栈定位） | 锚点：veRL / HybridFlow 论文 + verl-project/verl repo（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）、OpenRLHF 论文 + OpenRLHF/OpenRLHF repo（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、FSDP（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]）、TRL（[HuggingFace, huggingface/trl repo](../references.md)，教学参照）
+> 8.1-8.4 讲的是算法：策略梯度、GAE、PPO clip、GRPO 组基线。把其中任何一个跑上 70B 模型，就会遇到三项系统成本：第一，四个模型要同时驻留显存；第二，训练与推理要拆成两套引擎；第三，每轮迭代都要把新权重同步回 rollout 侧。本章逐项算清这三项成本，以 veRL 为主要逐行讲解对象（HybridFlow 论文的 hybrid 控制模型与 3D-HybridEngine resharding），对照 OpenRLHF | 前置：8.3（PPO 目标与 clip）、8.4（GRPO / DAPO / GSPO）、4.2（ZeRO 显存计算）、6.2（Megatron 运行时）、6.3（训练栈定位） | 锚点：veRL / HybridFlow 论文 + verl-project/verl repo（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）、OpenRLHF 论文 + OpenRLHF/OpenRLHF repo（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、FSDP（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]）、TRL（[HuggingFace, huggingface/trl repo](../references.md)，教学参照）
 
 ## 1. 一次 RL iteration 的数据流：为什么这是系统问题
 
@@ -49,7 +49,7 @@ $$
 
 ## 3. rollout / train 引擎拆分
 
-① 为什么不直接复用训练引擎做采样。先看负载形态：自回归解码逐 token 串行，每一步都要把全量权重读一遍，是典型的 memory-bandwidth-bound 负载。推理引擎（vLLM）的 PagedAttention、连续批处理、KV cache 分页管理，正是为这种负载做的——内部机制归 inference 维度（PagedAttention 与分页管理见 inference 2.1，连续批处理见 4.1，模块走读见 5.2），本章只说明接口事实。训练引擎（Megatron 归 6.x、FSDP 归 4.3）的 TP/PP 切分是为训练吞吐优化的，层间通信模式与 decode 完全不匹配。§1 那个 80% 的 profile 已经说明生成阶段是主瓶颈：引擎选错，整轮都被拖慢。
+① 为什么不直接复用训练引擎做采样。先看负载形态：自回归解码逐 token 串行，每一步都要把全量权重读一遍，是典型的 memory-bandwidth-bound 负载。推理引擎（vLLM）的 PagedAttention、连续批处理、KV cache 分页管理，正是为这种负载做的——内部机制归 inference 维度（PagedAttention 与分页管理见 inference 2.1，连续批处理见 4.1，模块讲解见 5.2），本章只说明接口事实。训练引擎（Megatron 归 6.x、FSDP 归 4.3）的 TP/PP 切分是为训练吞吐优化的，层间通信模式与 decode 完全不匹配。§1 那个 80% 的 profile 已经说明生成阶段是主瓶颈：引擎选错，整轮都被拖慢。
 
 ② 拆分后的形态（本章核心图）：
 
@@ -149,7 +149,7 @@ staleness 之外还有第二个更隐蔽的 off-policy 来源：**同一份权�
 
 工程上先消掉能消的部分。veRL 的 `verl/trainer/ppo/v1/trainer_base.py` 里，`_compute_old_log_prob` 提供两种模式（其 docstring 的说明）。bypass 模式直接用 rollout 引擎返回的 `rollout_log_probs` 当 $\pi_{\theta_{\mathrm{old}}}$ ，即两策略设定： $\pi_{\mathrm{rollout}}$ 与 $\pi_\theta$ 。decoupled 模式由训练引擎对 rollout 产出的 token 重算一遍 old logp，作为 PPO 更新的近端锚点，即三策略设定： $\pi_{\mathrm{rollout}}$ 、 $\pi_{\mathrm{old}}$ 、 $\pi_\theta$ ；`rollout_log_probs` 仍保留给 rollout 校正用。重算的好处是让 PPO ratio 的分子分母出自同一套 kernel，引擎数值差从主更新的 ratio 里消掉；剩下的真实采样分布与重算锚点之间的差，交给截断 IS / 拒采样处理。序列级 ratio 的粒度选择（token 级 vs 序列级的方差对照）归 8.4 的 GSPO，本节只说明系统侧的接入点。
 
-## 6. veRL 走读：hybrid 控制模型与文件地图
+## 6. veRL 代码讲解：hybrid 控制模型与文件地图
 
 一个 RLHF 数据流该由谁来指挥，HybridFlow 论文从控制模型的二分说起（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]，§1-§2）。RLHF 数据流里，每个节点是一个分布式 LLM 程序，每条边是多对多的数据广播。纯 single-controller（传统 RL 框架的形态）用一个中心进程指挥一切，连节点内的分布式计算也要由中心逐卡下发控制，dispatch 开销随卡数上涨。纯 multi-controller（既有 RLHF 系统的形态）让每个模型自治，但节点间的数据依赖被嵌套进各自的分布式程序里，表达和改排都不灵活。
 
@@ -163,8 +163,8 @@ repo 现状（组织已由 volcengine/verl 更名 verl-project/verl；下列路�
 - **训练器族**：`verl/trainer/ppo/v1/`——`trainer_base.py`（共享主循环：①-⑤ 的编排）、`trainer_sync.py`（同步）、`trainer_colocate_async.py` 与 `trainer_separate_async.py`（共卡 / 分卡两种异步放置，§3 两模式的代码对应物）、`replay_buffer.py`。
 - **算法核**：`verl/trainer/ppo/core_algos.py`——`AdvantageEstimator` 枚举一行一个变体（GAE / GRPO / GRPO_VECTORIZED / GRPO_PASSK / GDPO / RLOO / REINFORCE_PLUS_PLUS 及其 baseline 版 / REMAX / GPG / OPO），`AdaptiveKLController` / `FixedKLController` / `get_kl_controller`（KL 系数控制器），`kl_penalty`（下节展开）。
 - **训练引擎层**：`verl/workers/engine/base.py` 的 `BaseEngine` 定义引擎接口（`train_batch` / `infer_batch` / `forward_backward_batch` 等），实现分布在 `verl/workers/engine/fsdp/` 与 `verl/workers/engine/megatron/`——4.3 与 6.x 的栈在这一层被插进 RL 回路。
-- **rollout 层**：`verl/workers/rollout/vllm_rollout/`（§4 已走读）；`verl/single_controller/base/`（`worker.py` / `worker_group.py` / `decorator.py`）与 `verl/single_controller/ray/base.py` 是 hybrid 控制模型中 single-controller 那一半的机制实现。
-- **off-policy 校正**：`verl/trainer/ppo/rollout_corr_helper.py`（§5 已走读）。
+- **rollout 层**：`verl/workers/rollout/vllm_rollout/`（§4 已讲解）；`verl/single_controller/base/`（`worker.py` / `worker_group.py` / `decorator.py`）与 `verl/single_controller/ray/base.py` 是 hybrid 控制模型中 single-controller 那一半的机制实现。
+- **off-policy 校正**：`verl/trainer/ppo/rollout_corr_helper.py`（§5 已讲解）。
 
 ## 7. OpenRLHF 对照
 
@@ -220,8 +220,8 @@ OpenRLHF 的设计取舍与 veRL 几乎逐项对偶（[Hu et al., 2024](../refer
 
 ## 参考
 
-- [Sheng et al., 2024](../references.md)：HybridFlow: A Flexible and Efficient RLHF Framework（veRL 论文），arXiv:2409.19256，[A]（key: verl）——hybrid 控制模型与分层 API（§4）、3D-HybridEngine 与 Table 2（§5）、实现与实测结果（§7-§8）；repo 走读：verl-project/verl 的 `verl/trainer/main_ppo.py`、`verl/trainer/ppo/v1/`（`trainer_base.py` 的 `_compute_old_log_prob` 双模式、`trainer_sync.py` / `trainer_colocate_async.py` / `trainer_separate_async.py`）、`verl/trainer/ppo/core_algos.py`（`AdvantageEstimator`、`kl_penalty`、KL 控制器）、`verl/trainer/ppo/trainer_utils.py`（`apply_kl_penalty`）、`verl/trainer/ppo/rollout_corr_helper.py`（截断 IS 与拒采样）、`verl/workers/engine/`（`BaseEngine` 与 fsdp / megatron 实现）、`verl/workers/rollout/vllm_rollout/`（`update_weights`、`release` / `resume`）、`verl/checkpoint_engine/`（NCCL / NIXL / Mooncake 多后端）、`verl/single_controller/`；路径核实于 2026-11-17
-- [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework，arXiv:2405.11143，[A]（key: openrlhf）——分卡放置立场（§3.1）、生成阶段 80% profile（§3.2）、摘要加速比结果；repo 走读：OpenRLHF/OpenRLHF 的 `openrlhf/cli/train_ppo_ray.py`、`openrlhf/trainer/ppo_trainer.py`、`openrlhf/trainer/ray/ppo_actor.py`（`broadcast_to_vllm`、NCCL 广播与 CUDA IPC 双路径）、`openrlhf/trainer/ray/vllm_engine.py`（`update_weight` / `update_weight_cuda_ipc`）；路径核实于 2026-11-17
+- [Sheng et al., 2024](../references.md)：HybridFlow: A Flexible and Efficient RLHF Framework（veRL 论文），arXiv:2409.19256，[A]（key: verl）——hybrid 控制模型与分层 API（§4）、3D-HybridEngine 与 Table 2（§5）、实现与实测结果（§7-§8）；repo 讲解：verl-project/verl 的 `verl/trainer/main_ppo.py`、`verl/trainer/ppo/v1/`（`trainer_base.py` 的 `_compute_old_log_prob` 双模式、`trainer_sync.py` / `trainer_colocate_async.py` / `trainer_separate_async.py`）、`verl/trainer/ppo/core_algos.py`（`AdvantageEstimator`、`kl_penalty`、KL 控制器）、`verl/trainer/ppo/trainer_utils.py`（`apply_kl_penalty`）、`verl/trainer/ppo/rollout_corr_helper.py`（截断 IS 与拒采样）、`verl/workers/engine/`（`BaseEngine` 与 fsdp / megatron 实现）、`verl/workers/rollout/vllm_rollout/`（`update_weights`、`release` / `resume`）、`verl/checkpoint_engine/`（NCCL / NIXL / Mooncake 多后端）、`verl/single_controller/`；路径核实于 2026-11-17
+- [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework，arXiv:2405.11143，[A]（key: openrlhf）——分卡放置立场（§3.1）、生成阶段 80% profile（§3.2）、摘要加速比结果；repo 讲解：OpenRLHF/OpenRLHF 的 `openrlhf/cli/train_ppo_ray.py`、`openrlhf/trainer/ppo_trainer.py`、`openrlhf/trainer/ray/ppo_actor.py`（`broadcast_to_vllm`、NCCL 广播与 CUDA IPC 双路径）、`openrlhf/trainer/ray/vllm_engine.py`（`update_weight` / `update_weight_cuda_ipc`）；路径核实于 2026-11-17
 - [Kwon et al., 2023](../references.md)：vLLM: Efficient Memory Management for Large Language Model Serving with PagedAttention，arXiv:2309.06180，[A]（key: vllm）——rollout 引擎锚点（内部机制归 inference 5.1 / 5.2）
 - [Shoeybi et al., 2019](../references.md)：Megatron-LM，arXiv:1909.08053，[A]（key: megatron-lm）——训练引擎锚点之一（运行时归 6.2）
 - [Zhao et al., 2023](../references.md)：PyTorch FSDP，arXiv:2304.11277，[A]（key: fsdp）——训练引擎锚点之二（机制归 4.3）

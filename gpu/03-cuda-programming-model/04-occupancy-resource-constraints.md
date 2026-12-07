@@ -160,12 +160,12 @@ Graphs 视图的曲线是锯齿状——每个台阶跳变对应一个粒度悬�
 
 ## 7. 本章的边界与深入方向
 
-本章讲粒度修正式 (1)-(3)、occupancy API 语义、register 悬崖与 launch_bounds 命题 1、隐藏条件反解式 (5) 与 compute-bound 命题 2、carveout API 与 shared 悬崖、NCU 读法；代码只到机制片段级（§2 API 换算、§3 launch_bounds），不做模块走读。以下方向各有专章：
+本章讲粒度修正式 (1)-(3)、occupancy API 语义、register 悬崖与 launch_bounds 命题 1、隐藏条件反解式 (5) 与 compute-bound 命题 2、carveout API 与 shared 悬崖、NCU 读法；代码只到机制片段级（§2 API 换算、§3 launch_bounds），不做模块逐行讲解。以下方向各有专章：
 
 | 想深入的方向 | 章节 |
 | --- | --- |
 | tile 几何 ↔ shared/register 预算的推导（本章式 (1) 是其 occupancy 层回代点） | 4.3（tiling）/ 6.3（FA tile 约束） |
-| GEMM register 分摊与 mainloop 走读 | 5.2 |
+| GEMM register 分摊与 mainloop 逐行讲解 | 5.2 |
 | roofline / MFU 与 bound 类型判定（本章只回顾入口） | 2.4 |
 | spill 的精确带宽-延迟代价 | 2.3 |
 | stall reason 实测与 occupancy drill-down | 11.2 |

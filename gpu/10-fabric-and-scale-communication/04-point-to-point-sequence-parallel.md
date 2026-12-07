@@ -18,7 +18,7 @@
 
 符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数，即 CP 度数；training 5.2 用 $c$、models 4.6 用 $P$，此处统一译 $n$）； $T$ = 序列长（training 5.2 $s \to T$ 翻译）； $B$ = batch（training $b \to B$）； $T_{\mathrm{blk}} = T/n$ = 每 rank 序列块长（序列维分片，非 GEMM tile）； $M$ = 消息字节（本章 $M_{\mathrm{blk}}$ = 每步 KV 块消息、 $M_{\mathrm{KV}}$ = 全序列 K+V 总字节，见 §5）； $\alpha$ = 每消息固定延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $H_q, H_{kv}$ = query/KV head 数， $g = H_q/H_{kv}$（按 6.3）； $d_{\mathrm{head}}$ = head 维， $h = d_{\mathrm{model}} = H_q \cdot d_{\mathrm{head}}$； $\mathrm{bytes}$ = 每元素字节数（bf16 取 2，bytes 仅作单位记号、不当符号用）； $F_{\mathrm{eff}}$ = 有效算力（教学假设）； $t_{\mathrm{comm}}, t_{\mathrm{compute}}, t_{\mathrm{ring}}$ = 每步通信/计算时间与 ring 总时间（时间用小写 $t$ 下标，大写 $T$ 指序列长）； $R_{\mathrm{comm}}$ = 通信 ridge（本章局部符号，§4）； $u^{\prime}$ = 半块对工作量单位 = 满块对之 1/4（training 5.2 §4 设定）。 符号区分： $N$ 在本书指参数量，本章不涉及。
 
-**机制边界**（本书约定 §4.2）：models 4.6 §3.2 的分块机制（Q 常驻 + KV 轮转 + online softmax 逐块合并、两个不变量）与 training 5.2 §3–§5 的 CP 通信量（ring 式 (2)、causal 均衡式 (3)(4)、Ulysses 换维式 (5)）前面已讲，本章只做符号翻译（ $c \to n$、 $s \to T$、 $b \to B$、 $a_{kv} \to H_{kv}$）不重推；online softmax 引理见 models 4.1，FA kernel 分块摄入与 SRAM 驻留见 6.3。本章新增的是**跨设备通信实现**：send/recv transport 底座、每步 overlap 条件、三模式对照（all-gather KV 计算为本章新增）、双缓冲调度、拓扑映射。代码只到 NCCL API 签名与 transport 片段（模块全量走读见 8.4，DeepEP 全量走读见 10.3）。**测量设定**按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
+**机制边界**（本书约定 §4.2）：models 4.6 §3.2 的分块机制（Q 常驻 + KV 轮转 + online softmax 逐块合并、两个不变量）与 training 5.2 §3–§5 的 CP 通信量（ring 式 (2)、causal 均衡式 (3)(4)、Ulysses 换维式 (5)）前面已讲，本章只做符号翻译（ $c \to n$、 $s \to T$、 $b \to B$、 $a_{kv} \to H_{kv}$）不重推；online softmax 引理见 models 4.1，FA kernel 分块摄入与 SRAM 驻留见 6.3。本章新增的是**跨设备通信实现**：send/recv transport 底座、每步 overlap 条件、三模式对照（all-gather KV 计算为本章新增）、双缓冲调度、拓扑映射。代码只到 NCCL API 签名与 transport 片段（模块全量逐行讲解见 8.4，DeepEP 全量逐行讲解见 10.3）。**测量设定**按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
 
 **序列并行范围**：本章「序列并行」以 CP 族（attention 序列维切分）为主体；training 5.2 §2 的狭义 SP（TP 复制区段激活回收，all-gather / reduce-scatter 对）计算见该处，transport 底座即 8.1 集合原语，本章不展开。
 
@@ -131,7 +131,7 @@ $$
 **证明**（写步依赖链 → 归纳步起点 → 求和，三步）。其一，双缓冲调度的依赖链：compute $k$ 等 recv $k$ 完成（数据依赖），group $k$ 等 compute $k-1$ 完成（缓冲写后读，见下坑）；step 0 算常驻本地块、不受通信门控。其二，归纳：若 $t_{\mathrm{comm}} \le t_{\mathrm{compute}}$，步 $k$ 起点 $k \thinspace t_{\mathrm{compute}}$（recv 已在上一步计算期间完成）；否则步 $k$ 起点 $k \thinspace t_{\mathrm{comm}}$（计算等通信）。其三， $n$ 个计算步、 $n-1$ 个收发步，求和即式 (6)。∎ 代入本章算例几何： $t_{\mathrm{ring}} = 16 \times 5.498 = 87.96$ ms；串行基线（无重叠） $t_{\mathrm{serial}} = 16 \times 5.498 + 15 \times 5.369 = 168.49$ ms——**重叠省 47.8%**。注意：每层 attention 前向、单 microbatch；「完全隐藏」指通信时间被计算完全覆盖、步时间 = 计算时间，不是通信流量为零。
 
 ```
-双缓冲轮转时序（rank r，缓冲 A/B 交替，非 causal 口径）：
+双缓冲轮转时序（rank r，缓冲 A/B 交替，非 causal 设定）：
 
 step k    compute 流: [ attn(Q_r, A) ]              [ attn(Q_r, B) ]
           comm 流:    [ send A→r+1 | recv B←r-1 ]   [ send B→r+1 | recv A←r-1 ]
@@ -188,7 +188,7 @@ $$
 
 **all-gather 时序计算**：ring all-gather 时间 ≈ $n-1$ 步 × 每步 $M_{\mathrm{KV}}/n$ 过最慢边——代入跨机 50 GB/s： $15 \times 0.268 \times 10^{9} / (50 \times 10^{9}) \approx 80.5$ ms；attention 本体 $n \times t_{\mathrm{compute}} = 87.96$ ms（FLOPs 总量不变，models 4.6 不变量已介绍）。两者串行 ≈ 168.5 ms——**恰是 ring 的无重叠串行基线**（§4 命题 2）。ring overlap 把这 168.5 ms 压到 87.96 ms：这是「ring pass 不是量的优化、是时序的优化」的定量读法。all-gather 可与前段 QKV 投影计算重叠部分隐藏，但 attention 需要全量 KV、gather 本身不能与 attention 重叠——关键路径位置与 ring 结构不同。
 
-**buffer 预注册对照**（DeepEP，[DeepSeek-AI, deepep](../references.md)，教学参照，双锚 v1.2.1 / main V2.5）：ring 轮转的工作缓冲须预注册（NCCL buffer 注册、跨机 GDR MR 注册，9.2 已介绍）——与 EP dispatch/combine 的预注册 EPBuffer/Bucket（V2.5 接口锚，10.3 走读）同一模式：buffer 预注册 + transport 直写，省逐步注册开销。差异在流量模式：ring 是邻居均匀负载（§3），EP a2a 是完全图突发 + 热 expert incast（10.3）——同一预注册模式、两种流量下的拥塞行为不同，拥塞控制归 9.3/10.3。
+**buffer 预注册对照**（DeepEP，[DeepSeek-AI, deepep](../references.md)，教学参照，双锚 v1.2.1 / main V2.5）：ring 轮转的工作缓冲须预注册（NCCL buffer 注册、跨机 GDR MR 注册，9.2 已介绍）——与 EP dispatch/combine 的预注册 EPBuffer/Bucket（V2.5 接口锚，10.3 逐行讲解）同一模式：buffer 预注册 + transport 直写，省逐步注册开销。差异在流量模式：ring 是邻居均匀负载（§3），EP a2a 是完全图突发 + 热 expert incast（10.3）——同一预注册模式、两种流量下的拥塞行为不同，拥塞控制归 9.3/10.3。
 
 ## 6. transport 选择与拓扑映射：逻辑环到物理 fabric
 
@@ -236,10 +236,10 @@ causal 保守设定（§4 推论 zigzag 充分条件）把跨机阈值翻倍到 
 | --- | --- |
 | online softmax 引理与分块合并正确性 | models 4.1 |
 | FA kernel 分块摄入、SRAM 驻留、合并实现 | 6.3 |
-| CP 组配置与并行状态走读 | training 6.2 |
-| NCCL 模块全量走读（环构建图搜索、proxy 状态机、协议） | 8.4 |
+| CP 组配置与并行状态逐步讲解 | training 6.2 |
+| NCCL 模块全量逐行讲解（环构建图搜索、proxy 状态机、协议） | 8.4 |
 | fabric 工程（拓扑感知环构建、rail 对齐、SHARP、多 NIC 调优） | 10.2 |
-| a2a 拥塞与 DeepEP 全量走读 | 10.3 |
+| a2a 拥塞与 DeepEP 全量逐行讲解 | 10.3 |
 | GDR 硬件机制 | 9.2 |
 | 实测 overlap timeline drill-down（Nsight Systems comm/compute 重叠分析） | 11.2 |
 
@@ -271,9 +271,9 @@ causal 保守设定（§4 推论 zigzag 充分条件）把跨机阈值翻倍到 
 ## 参考
 
 - [Liu et al., 2023](../references.md)：Ring Attention with Blockwise Transformers for Near-Infinite Context，arXiv:2310.01889，[A]（key: ring-attention）——blockwise 机制与「fully overlapping the communication of key-value blocks with the computation」abstract 逐字；官方 repo haoliuhl/ringattention（原 lhao499/llm_large_context 301 redirect，JAX GPU/TPU 实现，ringattention_jax.py / shard_map）；分块机制见 models 4.6、CP 通信量见 training 5.2（§2/§4）
-- [NVIDIA, nccl](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e）fresh tarball 核实——src/nccl.h.in ncclSend L739 / ncclRecv L758（count/datatype 配对 + 「This operation is blocking for the GPU」+ group 逐字）/ ncclGroupStart L873 / ncclGroupEnd L883；src/transport.cc L15-20 p2p/shm/net/collNet；p2p.cc p2pMap L358 / useRead L410；net.cc sendProxyProgress L1327（模块全量走读归 8.4）（§3/§6）
+- [NVIDIA, nccl](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e）fresh tarball 核实——src/nccl.h.in ncclSend L739 / ncclRecv L758（count/datatype 配对 + 「This operation is blocking for the GPU」+ group 逐字）/ ncclGroupStart L873 / ncclGroupEnd L883；src/transport.cc L15-20 p2p/shm/net/collNet；p2p.cc p2pMap L358 / useRead L410；net.cc sendProxyProgress L1327（模块全量逐行讲解归 8.4）（§3/§6）
 - [NVIDIA, nvidia-datasheet](../references.md)：NVIDIA H100 datasheet（key: nvidia-datasheet），[C] 官方规格披露·一手权威——BF16 dense 989.5 TFLOPS（ $F_{\mathrm{eff}}$ 教学假设的峰值参照）（§1）
 - [DeepSeek-AI, deepep](../references.md)：deepseek-ai/DeepEP repo（key: deepep），教学参照（官方实现），双锚 tag v1.2.1（机制）/ main V2.5（接口）——EPBuffer/Bucket 预注册对照、a2a incast 归 10.3（§5）
 - models 4.6 / 4.1（纯文字指引，不挂链接）：Ring Attention 分块机制与两个不变量（4.6 §3.2）、online softmax 引理（4.1 §5）——前面已讲，本章不重推（§2/§4）
 - training 5.2 / 5.3 / 4.1 / 1.1（纯文字指引，不挂链接）：CP ring 通信量式 (2)、causal 均衡式 (3)(4)（striped/zigzag 归属）、Ulysses 式 (5) 与度数约束（5.2 §3–§5）、PP send/recv（5.3）、α-β 模型（4.1 式 (3)）、反向 2× 结构设定（1.1）——前面已讲，本章不重推（§2/§3/§4/§5）
-- 2.4 / 6.3 / 7.2 / 7.3 / 8.1 / 8.4 / 9.2 / 9.3 / 10.1 / 10.2 / 10.3 / 11.2（纯文字指引，不挂链接）：roofline ridge（2.4）、FA kernel 与 head 符号（6.3）、有效带宽 370.8 GB/s 与 α 教学假设（7.2）、peer 映射（7.3）、原语语义 API 与 $M_c$（8.1）、transport/proxy 模块走读（8.4）、GDR 与 NIC 带宽 regime（9.2）、拥塞控制（9.3）、rail-optimized 与 NVL72（10.1）、拓扑感知环构建（10.2）、a2a 拥塞 DeepEP（10.3）、实测 overlap timeline（11.2）——机制出处与延伸（§1/§3/§4/§5/§6/§7）
+- 2.4 / 6.3 / 7.2 / 7.3 / 8.1 / 8.4 / 9.2 / 9.3 / 10.1 / 10.2 / 10.3 / 11.2（纯文字指引，不挂链接）：roofline ridge（2.4）、FA kernel 与 head 符号（6.3）、有效带宽 370.8 GB/s 与 α 教学假设（7.2）、peer 映射（7.3）、原语语义 API 与 $M_c$（8.1）、transport/proxy 模块逐行讲解（8.4）、GDR 与 NIC 带宽 regime（9.2）、拥塞控制（9.3）、rail-optimized 与 NVL72（10.1）、拓扑感知环构建（10.2）、a2a 拥塞 DeepEP（10.3）、实测 overlap timeline（11.2）——机制出处与延伸（§1/§3/§4/§5/§6/§7）

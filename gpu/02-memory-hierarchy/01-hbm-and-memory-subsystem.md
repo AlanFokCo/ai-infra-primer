@@ -20,7 +20,7 @@ H100 SXM 的 datasheet 印显存带宽 3.35 TB/s，whitepaper Table 3 印 3352 G
 
 单位约定：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s（datasheet 十进制）；GiB 按 $2^{30}$ B（nvidia-smi 二进制，§6）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 的 50 MB 按 whitepaper 印法（归 2.2）。符号（本书符号约定 §4.3）： $n_{\mathrm{stack}}$ = 栈数； $n_{\mathrm{ch}}$ = 每栈通道数； $f_{\mathrm{pin}}$ = pin rate（每 pin 每秒传输次数）； $w_{\mathrm{ch}}$ = **每通道**位宽（HBM3 = 64 bit）； $\mathrm{BW}$ = 带宽。bytes 不占字母，B/KB/MB/GB/TB 是单位符号豁免。
 
-> **说明**：本章只讲 HBM 带宽的微架构来源（栈几何逐项推导）、ECC 开销、内存控制器地址映射与容量库存，无代码走读（纯硬件机制章）。带宽的测量方法（nvbandwidth）、层级带宽-延迟-容量全表与 roofline 归 2.4；访存合并判定归 4.1；缓存层级归 2.2；生产侧 ECC 计数与 XID 故障归 11.3。各处去向见章末 lookup 表。
+> **说明**：本章只讲 HBM 带宽的微架构来源（栈几何逐项推导）、ECC 开销、内存控制器地址映射与容量库存，无代码逐行讲解（纯硬件机制章）。带宽的测量方法（nvbandwidth）、层级带宽-延迟-容量全表与 roofline 归 2.4；访存合并判定归 4.1；缓存层级归 2.2；生产侧 ECC 计数与 XID 故障归 11.3。各处去向见章末 lookup 表。
 
 ## 2. HBM 栈结构：TSV、channel 与 1024-bit 常量
 

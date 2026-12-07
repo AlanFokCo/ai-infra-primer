@@ -18,7 +18,7 @@
 
 | 链路 | 每 GPU 带宽 | 出处 |
 | --- | --- | --- |
-| H100 节点内 NVLink | 900 GB/s（双向总和；单向 450） | 厂商公开规格（4.4 §4 同设定；方向口径见 gpu 7.2） |
+| H100 节点内 NVLink | 900 GB/s（双向总和；单向 450） | 厂商公开规格（4.4 §4 同设定；方向设定见 gpu 7.2） |
 | H800 节点内 NVLink | 160 GB/s | DSv3 论文 §3.2.2（[DeepSeek-AI, 2024](../references.md)，[A]）——「NVLink offers a bandwidth of 160 GB/s, roughly 3.2 times that of IB (50 GB/s)」 |
 | 跨节点 IB / RoCE | 400 Gb/s = 50 GB/s | Llama-3 herd（"400 Gbps interconnects between GPUs"，[Grattafiori et al., 2024](../references.md)，[A]，§3.3.1）；OLMo 2 Jupiter 每节点 8 张 400 Gbps IB 卡（[Team OLMo et al., 2025](../references.md)，[A]，§6.1）；Kimi K2 每节点 8×400 Gbps RoCE（[Kimi Team, 2025](../references.md)，[A]，§2.4.1） |
 
@@ -175,13 +175,13 @@ herd Figure 5 原文实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、
 ③ MoE？──是──► e 整除 expert 数且每卡 expert 权重装得下
 │    all-to-all 跨节点 ⇒ node-limited routing 或调度重叠（5.4；DSv3/K2 两种答案）
 │
-④ p = 使「三态分片 + 激活分片 ≤ 单卡容量」的最小深度（显存五项账归 4.4 式 (1)）
+④ p = 使「三态分片 + 激活分片 ≤ 单卡容量」的最小深度（显存五项开销归 4.4 式 (1)）
 │    校验：气泡 (p−1)/(m+p−1) ≤ 容忍度，否则加 m 或开 interleaved（5.3）
 │
 ⑤ d ← world ÷ (t·c·p)；MoE 时 d_e ← world ÷ (t'·e·p)，校验 d·c = e·d_e（式 (4)）
 │    ZeRO/FSDP 深度按 4.4 §6 决策树
 │
-⑥ 回代总账：§5 表逐维字节 ÷ 链路带宽 < 单步计算时间（4.4 §4 口径）；
+⑥ 回代核算：§5 表逐维字节 ÷ 链路带宽 < 单步计算时间（按 4.4 §4 计算）；
 │    显存五项（4.4 式 (1)）≤ 标称容量并留 buffer 余量
 └─ 任一校验失败：回到对应步骤换档，或判定 world size / 硬件不满足
 ```

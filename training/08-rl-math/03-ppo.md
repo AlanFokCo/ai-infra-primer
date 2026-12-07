@@ -1,6 +1,6 @@
 # 8.3 PPO 完整推导（Proximal Policy Optimization: A Full Derivation）
 
-> 本章把 PPO 从头推一遍：先算 on-policy 的数据浪费成本，再讲 importance sampling 与 surrogate objective 的一阶近似性质；TRPO 的单调改进界与 KL 硬约束只给结论与成本（共轭梯度求解不展开）；然后是 clip 目标的逐情形推导、悲观下界性质、多 epoch 复用的陈旧偏差分析；最后收进完整算法流程、实现细节清单（逐条配失效模式）与 CleanRL `ppo.py` 的逐行走读 | 前置：8.1（策略梯度定理、baseline 无偏性）、8.2（GAE、actor-critic 联合 loss）；LLM 侧的 RLHF 全链归 9.2、系统实现归 8.5 | 锚点：PPO 原文（[Schulman et al., 2017](../references.md)，arXiv:1707.06347，[B]）、TRPO（[Schulman et al., 2015](../references.md)，arXiv:1502.05477，[B]）、GAE（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL `cleanrl/ppo.py`（教学参照，主走读）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]，前瞻引用）
+> 本章把 PPO 从头推一遍：先算 on-policy 的数据浪费成本，再讲 importance sampling 与 surrogate objective 的一阶近似性质；TRPO 的单调改进界与 KL 硬约束只给结论与成本（共轭梯度求解不展开）；然后是 clip 目标的逐情形推导、悲观下界性质、多 epoch 复用的陈旧偏差分析；最后收进完整算法流程、实现细节清单（逐条配失效模式）与 CleanRL `ppo.py` 的逐行讲解 | 前置：8.1（策略梯度定理、baseline 无偏性）、8.2（GAE、actor-critic 联合 loss）；LLM 侧的 RLHF 全链归 9.2、系统实现归 8.5 | 锚点：PPO 原文（[Schulman et al., 2017](../references.md)，arXiv:1707.06347，[B]）、TRPO（[Schulman et al., 2015](../references.md)，arXiv:1502.05477，[B]）、GAE（[Schulman et al., 2016](../references.md)，arXiv:1506.02438，[B]）、CleanRL `cleanrl/ppo.py`（教学参照，主要讲解对象）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]，前瞻引用）
 
 ## 1. on-policy 的代价：一批数据只换一次梯度
 
@@ -217,9 +217,9 @@ PPO 论文自身的敏感性证据分三组，按原样引用（[Schulman et al.
 
 还有一条跨章纪律要记下：PPO 的全部稳定性结论都建立在「critic 与 reward 可信」的前提上。LLM 场景里 reward 来自另一个模型（RM），过度优化 RM 的代理奖励会触发 reward hacking——目标侧的分析归 9.2。当 reward 退化成规则验证器（数学答案对错）时，critic 的训练信号同时退化，这正是 8.4 去掉 critic 的动机。本章的式 (7)-(10) 在两个场景里原样成立，变的只是 $\hat{A}$ 的来源与可信度。
 
-在 LLM 场景里定位一句：PPO 是 InstructGPT 式 RLHF 的原始优化器，「KL 进 reward、四模型驻留」的全链形态归 9.2；工程栈（rollout/train 引擎分离、权重同步）归 8.5。TRL 已于 2026-02 移除 `ppo_trainer.py`（2026-11-17 经 GitHub API 核实 `trl/trainer/` 目录已无此文件），所以 PPO 的实现走读对象是 CleanRL 与 OpenRLHF。
+在 LLM 场景里定位一句：PPO 是 InstructGPT 式 RLHF 的原始优化器，「KL 进 reward、四模型驻留」的全链形态归 9.2；工程栈（rollout/train 引擎分离、权重同步）归 8.5。TRL 已于 2026-02 移除 `ppo_trainer.py`（2026-11-17 经 GitHub API 核实 `trl/trainer/` 目录已无此文件），所以 PPO 的实现讲解对象是 CleanRL 与 OpenRLHF。
 
-## 8. CleanRL `ppo.py` 逐行走读
+## 8. CleanRL `ppo.py` 逐行讲解
 
 以 vwxyzjn/cleanrl 仓库的 `cleanrl/ppo.py` 为准（教学参照；下列行级事实核实于 2026-11-17）。默认配置：并行环境数 $N_{\mathrm{env}} = 4$ 、 $T = 128$ 步、 $K = 4$ epoch、4 个 minibatch、 $\epsilon = 0.2$ 、 $\gamma = 0.99$ 、 $\lambda = 0.95$ 、lr $2.5 \times 10^{-4}$ 退火、 $c_1 = 0.5$ 、 $c_2 = 0.01$ 、梯度裁剪 0.5。
 
@@ -269,7 +269,7 @@ for epoch in range(K):
         # Adam 反传；approx_kl > target_kl 则 break
 ```
 
-**buffer 边界与 bootstrap**。两段代码的接口处有一个容易写错的语义点。rollout 末状态的 $V(s_{T})$ 要用于 GAE 递推的 bootstrap（`next_value` 参与最后一个 $\delta$ ）；`nextnonterminal` 则把 done 处的自举切断——episode 终止时不从下一状态取值。Atari 类环境还要区分 termination（真终止）与 truncation（步数上限截断）：时限感知（time-limit-aware）的做法在截断处保留自举，否则长 episode 的 return 会被系统性低估。CleanRL `ppo.py` 里 `next_done = np.logical_or(terminations, truncations)` 把两者合并，GAE 自举在两处都切断——这是一个已知的简化处理；严格做法应只在真终止处切断。dones 数组的存储约定在 8.2 的 CleanRL 走读里交代。
+**buffer 边界与 bootstrap**。两段代码的接口处有一个容易写错的语义点。rollout 末状态的 $V(s_{T})$ 要用于 GAE 递推的 bootstrap（`next_value` 参与最后一个 $\delta$ ）；`nextnonterminal` 则把 done 处的自举切断——episode 终止时不从下一状态取值。Atari 类环境还要区分 termination（真终止）与 truncation（步数上限截断）：时限感知（time-limit-aware）的做法在截断处保留自举，否则长 episode 的 return 会被系统性低估。CleanRL `ppo.py` 里 `next_done = np.logical_or(terminations, truncations)` 把两者合并，GAE 自举在两处都切断——这是一个已知的简化处理；严格做法应只在真终止处切断。dones 数组的存储约定在 8.2 的 CleanRL 讲解里交代。
 
 > **坑**：把 truncation 当 termination 一并切断 GAE 自举——触发条件是带步数上限的环境，后果是长 episode 的 return 被系统性低估；规避办法是截断处保留自举。上面的合并写法是已知简化，照抄到这类环境会踩中。
 
@@ -277,7 +277,7 @@ for epoch in range(K):
 
 与真实实现的差别在于：真实栈要处理连续动作分布（`Normal` 的对数概率按维求和）、LSTM 状态重放、多 GPU 与向量环境的边界（truncation 与 termination 分开处理 bootstrap）等分支；骨架只保留语义主线。
 
-工业栈对照一句。OpenRLHF 的 PPO 损失在 `openrlhf/models/loss.py` 的 `PolicyLoss`（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]；路径核实于 2026-11-17）——它的 clip 半径已解耦为 `clip_eps_low` / `clip_eps_high`，即 8.4 §6 DAPO clip-higher 的形态在工业栈里已是内置项；四模型驻留与 rollout/train 分离的系统走读归 8.5。教学参照的另一个入口是 CleanRL 文档站给出的基准对照：`ppo.py` 在经典控制三任务上的平均回报与 OpenAI Baselines 同量级（其文档页表格数值：CartPole-v1 490.04 ± 6.12 对 497.54 ± 4.02 等）。「单文件实现足以复现参考结果」，这是把它选作主走读对象的理由。
+工业栈对照一句。OpenRLHF 的 PPO 损失在 `openrlhf/models/loss.py` 的 `PolicyLoss`（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]；路径核实于 2026-11-17）——它的 clip 半径已解耦为 `clip_eps_low` / `clip_eps_high`，即 8.4 §6 DAPO clip-higher 的形态在工业栈里已是内置项；四模型驻留与 rollout/train 分离的系统讲解归 8.5。教学参照的另一个入口是 CleanRL 文档站给出的基准对照：`ppo.py` 在经典控制三任务上的平均回报与 OpenAI Baselines 同量级（其文档页表格数值：CartPole-v1 490.04 ± 6.12 对 497.54 ± 4.02 等）。「单文件实现足以复现参考结果」，这是把它选作主要讲解对象的理由。
 
 ## 总结
 
@@ -292,7 +292,7 @@ on-policy 的代价是一批 rollout 只换一次无偏梯度步，而 LLM 的 r
 | 陈旧偏差 | 多 epoch 复用使 $r_t$ 偏离 1，clip 对陈旧数据主动折价；非无偏校正 | §4.2（本书推导） |
 | 完整算法 | 式 (10) + rollout → GAE → $K$ epoch minibatch；MuJoCo 设置 $T$=2048、 $K$=10、 $M$=64、 $\epsilon$=0.2 | 式 (10) 与 §5 |
 | 实现细节 | adv 归一化（minibatch 级）、value clip（非论文）、熵奖励、KL early-stop、 $c_1$ 与分离网络、Adam $\epsilon$=1e-5 + lr 退火 | §6，CleanRL 13 条 |
-| CleanRL 走读 | ratio log 域、双 KL 诊断（k1/k3）、clipfrac、`max(-·)` 写法、early-stop 跳本 epoch 剩余 minibatch | §8，`cleanrl/ppo.py` |
+| CleanRL 讲解 | ratio log 域、双 KL 诊断（k1/k3）、clipfrac、`max(-·)` 写法、early-stop 跳本 epoch 剩余 minibatch | §8，`cleanrl/ppo.py` |
 
 ## 练习
 
@@ -309,5 +309,5 @@ on-policy 的代价是一批 rollout 只换一次无偏梯度步，而 LLM 的 r
 - [Schulman et al., 2017](../references.md)：Proximal Policy Optimization Algorithms，arXiv:1707.06347，[B]（key: ppo）——clip 目标式 (7)（论文式 (7)）、总目标式 (10)（论文式 (9)）、自适应 $\beta$ 规则（论文 §4）与本章 §6 实验设置
 - [Schulman et al., 2015](../references.md)：Trust Region Policy Optimization，arXiv:1502.05477，[B]（key: trpo）——恒等式 (1)、surrogate 式 (2)(3)、Theorem 1（式 (5)）、硬约束式 (6) 与 CG + 线搜索、 $\delta$=0.01
 - [Schulman et al., 2016](../references.md)：High-Dimensional Continuous Control Using Generalized Advantage Estimation，arXiv:1506.02438，[B]（key: gae）—— $`\hat{A}_t`$ 估计（完整推导归 8.2）
-- [Huang et al., vwxyzjn/cleanrl repo](../references.md)（key: cleanrl，教学参照）——`cleanrl/ppo.py` 走读对象、13 条实现细节与默认配置、Baselines 曲线对齐
-- [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework，arXiv:2405.11143，[A]（key: openrlhf）——`openrlhf/models/loss.py` `PolicyLoss` 的解耦 clip；系统走读归 8.5
+- [Huang et al., vwxyzjn/cleanrl repo](../references.md)（key: cleanrl，教学参照）——`cleanrl/ppo.py` 讲解对象、13 条实现细节与默认配置、Baselines 曲线对齐
+- [Hu et al., 2024](../references.md)：OpenRLHF: An Easy-to-use, Scalable and High-performance RLHF Framework，arXiv:2405.11143，[A]（key: openrlhf）——`openrlhf/models/loss.py` `PolicyLoss` 的解耦 clip；系统讲解归 8.5

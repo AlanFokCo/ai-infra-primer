@@ -46,7 +46,7 @@
   ├─ 处置：RESTART_APP / RESET_GPU（deferred）/ Drain and Reset / RMA（§3-7）
   │
   ▼
-系统层恢复（recap，不重推）
+系统层恢复（inference 8.5 / training 7.4 已介绍，不重推）
   ├─ serving：rerouting 到健康实例（inference 8.5 §6）
   ├─ training：隔离坏卡 → 换卡 → checkpoint 续训（training 7.4 §5-6）
   ▼

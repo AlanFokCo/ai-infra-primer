@@ -28,10 +28,10 @@ $$
 
 > **坑**：变长 response 下，各 micro-batch 的 $N_{\mathrm{tok}}$ 不相等。若逐块先 mean、再等权平均，结果不等于全局 token 平均——分母随 mask 浮动，loss 曲线与梯度尺度会一起悄悄漂移，且不报错。修正权重是 $n_i / \sum_j n_j$（推导与反例见 1.5 式 (4)，这里不重复）。
 
-数据流与 shape 如下（单卡情形；分块与并行版本见 §3）：
+数据流与 shape 如下（单卡情形；分块与并行版本见 §3； $d$ 为 model width，即 hidden size、attention 切 head 前的宽度）：
 
 ```
-H [B, T, d] ── LM 头 matmul（2BTdV FLOPs）──► logits z [B, T, V]   ← 2BTV bytes（bf16，§3 的账）
+H [B, T, d] ── LM 头 matmul（2BTdV FLOPs）──► logits z [B, T, V]   ← 2BTV bytes（bf16，§3 的计算）
                                                   │  行内 logsumexp（式 (3)）
                                                   ▼
                                           逐 token ℓ [B, T]

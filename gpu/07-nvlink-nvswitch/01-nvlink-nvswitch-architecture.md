@@ -1,6 +1,6 @@
 # 7.1 NVLink / NVSwitch 架构（NVLink / NVSwitch Architecture）
 
-> 头条 900 GB/s 是双向总和——18 links × 25 GB/s 单向怎么乘出 450 再翻倍到 900？NVLink、NVSwitch、NVLink-C2C、NV-HBI 四条互连各连什么对象，带宽为什么差一个量级？本章交付五块：NVLink 五代几何与带宽乘法链（1.0 P100 → 5.0 B200，方向约定）、NVSwitch 非阻塞 crossbar 与端口清点（Hopper 4 chips × 3.2 TB/s 双向 / Blackwell NVLink Switch 9 trays × 144 ports）、NVLink 域聚合带宽恒等式（7.2 / 14.4 / 130 TB/s，命题 1）、三层互连分层（NV-HBI die-to-die / NVLink-C2C CPU-GPU / NVLink GPU-GPU）、NVLS 网内聚合流量计算与 vs PCIe 7×/14× 核对 | 前置：1.1（世代表与 NV-HBI/C2C 区分坑注）、2.4（层级带宽表 NVLink/PCIe 行与方向约定）；下游 7.2（P2P 带宽计算与节点拓扑）、7.3（GPUDirect P2P）、8.4/10.2（NVLS 走读与 IB SHARP 对照）、11.1（服务器形态） | 锚点：Pascal / Volta / Ampere / Hopper / Blackwell 五份 whitepaper（[NVIDIA, Pascal whitepaper](../references.md)、[NVIDIA, Volta whitepaper](../references.md)、[NVIDIA, Ampere whitepaper](../references.md)、[NVIDIA, Hopper whitepaper](../references.md)、[NVIDIA, Blackwell brief](../references.md)，[C] 官方规格披露·一手权威）、NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、GB200 blog（[NVIDIA, GB200 blog](../references.md)，[C] 开放技术博客）、NVLink/NVSwitch 产品页（[NVIDIA, NVLink/NVSwitch](../references.md)，[C]）、NVLink-C2C 产品页（[NVIDIA, NVLink-C2C](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C]）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 头条 900 GB/s 是双向总和——18 links × 25 GB/s 单向怎么乘出 450 再翻倍到 900？NVLink、NVSwitch、NVLink-C2C、NV-HBI 四条互连各连什么对象，带宽为什么差一个量级？本章交付五块：NVLink 五代几何与带宽乘法链（1.0 P100 → 5.0 B200，方向约定）、NVSwitch 非阻塞 crossbar 与端口清点（Hopper 4 chips × 3.2 TB/s 双向 / Blackwell NVLink Switch 9 trays × 144 ports）、NVLink 域聚合带宽恒等式（7.2 / 14.4 / 130 TB/s，命题 1）、三层互连分层（NV-HBI die-to-die / NVLink-C2C CPU-GPU / NVLink GPU-GPU）、NVLS 网内聚合流量计算与 vs PCIe 7×/14× 核对 | 前置：1.1（世代表与 NV-HBI/C2C 区分坑注）、2.4（层级带宽表 NVLink/PCIe 行与方向约定）；下游 7.2（P2P 带宽计算与节点拓扑）、7.3（GPUDirect P2P）、8.4/10.2（NVLS 逐行讲解与 IB SHARP 对照）、11.1（服务器形态） | 锚点：Pascal / Volta / Ampere / Hopper / Blackwell 五份 whitepaper（[NVIDIA, Pascal whitepaper](../references.md)、[NVIDIA, Volta whitepaper](../references.md)、[NVIDIA, Ampere whitepaper](../references.md)、[NVIDIA, Hopper whitepaper](../references.md)、[NVIDIA, Blackwell brief](../references.md)，[C] 官方规格披露·一手权威）、NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、GB200 blog（[NVIDIA, GB200 blog](../references.md)，[C] 开放技术博客）、NVLink/NVSwitch 产品页（[NVIDIA, NVLink/NVSwitch](../references.md)，[C]）、NVLink-C2C 产品页（[NVIDIA, NVLink-C2C](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C]）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
@@ -18,7 +18,7 @@ H100 SXM 的 NVLink 头条带宽是 900 GB/s，可 whitepaper 的乘法链是 18
 
 符号声明（本书符号约定 §4.3）： $n_{\mathrm{link}}$ = 每 GPU link 数； $n_{\mathrm{lane}}$ = 每 link 每方向差分对数； $r_{\mathrm{lane}}$ = 每 lane 信令速率（Gbps）； $n_{\mathrm{port}}$ = 每 NVSwitch 芯片端口数； $n_{\mathrm{GPU}}$ = 域内 GPU 数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）；下标 uni / bidir 标单向 / 双向。 $n$ 专归 rank 数（7.2/8.x 章首声明），本章 GPU 数一律 $n_{\mathrm{GPU}}$； $N$ 专归参数量，本章不占用。单位约定：GB/s = $10^{9}$ B/s、TB/s = $10^{12}$ B/s（十进制，datasheet 印法）；Tbit/s ÷ 8 = TB/s（bit 转 byte）。
 
-**边界声明**：P2P 带宽/延迟计算与 nvbandwidth 测量归 7.2；GPUDirect P2P API 与 PCIe ACS/IOMMU 限制归 7.3；NVLS 代码走读归 8.4，IB SHARP 与 fabric 工程归 10.2；服务器形态与供电散热归 11.1。本章只交付互连硬件几何与带宽计算。代码 scope：机制片段级（无代码走读）。
+**边界声明**：P2P 带宽/延迟计算与 nvbandwidth 测量归 7.2；GPUDirect P2P API 与 PCIe ACS/IOMMU 限制归 7.3；NVLS 代码逐行讲解归 8.4，IB SHARP 与 fabric 工程归 10.2；服务器形态与供电散热归 11.1。本章只交付互连硬件几何与带宽计算。代码 scope：机制片段级（无代码逐行讲解）。
 
 ## 2. NVLink 五代：带宽是乘出来的
 
@@ -198,13 +198,13 @@ NVLS（NVLink SHARP）是 NVSwitch 的网内聚合能力：multicast（一对多
 
 Hopper wp 逐字：「hardware acceleration of collective operations with multicast and NVIDIA SHARP in-network reductions. Accelerated collectives include write broadcast (all_gather), reduce_scatter, and broadcast atomics. In-fabric multicast and reductions provide up to 2x throughput gain while significantly reducing latency for small block size collectives」，并「significantly reduces the load on SMs」。可用性：第三代 NVSwitch（NVLink4）+ Hopper 及以后 GPU（NCCL docs NCCL_NVLS_ENABLE 节逐字「NVLink SHARP is available in third-generation NVSwitch systems (NVLink4) with Hopper and later GPU architectures」，[NVIDIA, NCCL docs](../references.md)，[C]）。Blackwell NVLink Switch 新增 SHARP FP8 支持，brief 逐字「4X bandwidth efficiency」。
 
-流量计算（**教学推导**，机制级；精确协议流程与 kernel 走读归 8.4），分三步：
+流量计算（**教学推导**，机制级；精确协议流程与 kernel 逐行讲解归 8.4），分三步：
 
 1. **ring 的发送量**：每 rank 发送 $2(n-1)/n \cdot M$（推导见 training 4.1 式 (2)，符号作 $d \to n$ 替换，不重推；此处 $n$ = rank 数、每 GPU 一个 rank， $M$ = 消息总字节——域 GPU 数本章其余处记 $n_{\mathrm{GPU}}$）。
 2. **NVLS 的发送量**：机制级图景是每 GPU 把自有 $M$ 字节写入 multicast 组（发送 $M$），NVSwitch 在交换侧完成归约、把全和 $M$ 字节回送每 GPU（接收 $M$）——每 rank 发送 $M$。
 3. **比值**：对比 ring 的 $2(n-1)/n \cdot M$，比值 $2(n-1)/n$： $n = 8$ 时 1.75， $n \to \infty$ 时趋于 2。这正是 wp「up to 2x throughput gain」的流量侧来源（「up to」是上界披露，非保证值；增益以 GPU 注入带宽为瓶颈，交换侧 multicast 复制流量由非阻塞端口容量承担，§3 式 (3)）。
 
-延迟侧：ring 走 $2(n-1)$ 跳，NVLS 发送-归约-回送约 2 跳，小消息延迟显著下降（wp 逐字）。SM 侧：归约计算从 SM 移进交换芯片，通信 kernel 的 SM 占用下降（NCCL 协议与 kernel 走读归 8.4）。
+延迟侧：ring 走 $2(n-1)$ 跳，NVLS 发送-归约-回送约 2 跳，小消息延迟显著下降（wp 逐字）。SM 侧：归约计算从 SM 移进交换芯片，通信 kernel 的 SM 占用下降（NCCL 协议与 kernel 逐行讲解归 8.4）。
 
 全数字实例（ $n = 8$， $M = 1$ GB，单向有效带宽取 370.8 GB/s $= 18 \times 20.6$——NCCL per-link 模型值，推导见 7.2 §3，教学推导）：ring 每 rank 发送 $2 \times 7/8 \times 1 = 1.75$ GB，带宽项 $1.75 \times 10^{9} / (370.8 \times 10^{9}) \approx 4.72$ ms；NVLS 每 rank 发送 1 GB，带宽项 $10^{9} / (370.8 \times 10^{9}) \approx 2.70$ ms——比值 1.75，与 $2(n-1)/n$ 闭合。NVLS 算法选择与 NVLS_TREE 多节点变体归 8.4，NVLS vs IB SHARP 与 CollNet 集成归 10.2。
 
@@ -228,7 +228,7 @@ $$
 | --- | --- |
 | P2P 带宽/延迟计算与节点拓扑 | 7.2 |
 | GPUDirect P2P API 与 PCIe ACS/IOMMU 限制 | 7.3 |
-| NVLS 代码走读、IB SHARP 与 fabric 工程 | 8.4 / 10.2 |
+| NVLS 代码逐行讲解、IB SHARP 与 fabric 工程 | 8.4 / 10.2 |
 | 跨域对分带宽与机间 fabric | 10.1 / 10.2 |
 | GDR 与 NIC 瓶颈 | 9.2 |
 | 统一内存 page fault 迁移 | 3.2 |

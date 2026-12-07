@@ -59,7 +59,7 @@ DP 有两组，分工不同：`_DATA_PARALLEL_GROUP`（`"dp"`）与 `_DATA_PARAL
 
 最后一条现状注记。`parallel_state.py` 的模块 docstring 声明：这套「全局单网格 + 全局变量存组」正在向显式传组迁移，新机制是 `megatron/core/process_groups_config.py` 的 `ProcessGroupCollection`，新特性必须显式传入进程组。本节描述的全局网格仍是默认训练路径，也是所有 accessor（`get_tensor_model_parallel_group()` 等）的底层事实源。
 
-## 2. 一次 train step 的数据流：`get_forward_backward_func` 走读
+## 2. 一次 train step 的数据流：`get_forward_backward_func` 逐行讲解
 
 一个 train step 的入口固定在 `megatron/training/training.py` 的 `train_step`（行 2986），四步成链：先清零梯度缓冲（`model_chunk.zero_grad_buffer()` 与 `optimizer.zero_grad()`），再调 `get_forward_backward_func()`（`megatron/core/pipeline_parallel/schedules.py` 行 53）拿到本配置对应的 schedule 函数，然后跑完全部 micro-batch 的前向反向，最后 `optimizer.step()`。分支开关写在 `get_forward_backward_func` 末尾（行 161-167），共三分支：
 
@@ -129,7 +129,7 @@ PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执
 4.2 推导的 ZeRO 分阶，在 Megatron 里的对应物叫 `DistributedOptimizer`（`megatron/core/optimizer/distrib_optimizer.py` 行 202；类 docstring 自述 "Optimizer that shards state across data-parallel ranks"），外加一层 DDP 缓冲。官方文档（repo 内 `docs/user-guide/features/dist_optimizer.md`）把它直接声明为 ZeRO 论文分片思想在 DP 域的落地（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）。一个 step 拆成五段看（按文档 Data Flow 节的顺序 + 代码锚点）：
 
 1. **梯度缓冲与分片映射**。每个 model chunk 的参数摊平进一块连续梯度缓冲（`_ParamAndGradBuffer`，param_and_grad_buffer.py）。缓冲先 padding 到 $d$ 的整数倍，再按连续区间均分，rank $r$ 持有第 $r$ 段。`_build_model_gbuf_param_range_map`（distrib_optimizer.py 行 281）为每个参数建四重 Range：gbuf_world（参数在全缓冲的区间）、gbuf_world_in_bucket（bucket 内区间）、gbuf_local（本 rank 区间内的段）、param（参数自身的哪一片归本 rank）。注意**切分不尊重参数边界**：一个参数可以被相邻两个 DP rank 各持有一段，optimizer 的一切操作都走缓冲 view（该方法 docstring 原文："each created range references a shard (or subset) of the full parameter"）。
-2. **反向 + per-bucket reduce-scatter**。wgrad 产出即累加进缓冲，bucket 就绪即异步 RS（§2 已走读）。
+2. **反向 + per-bucket reduce-scatter**。wgrad 产出即累加进缓冲，bucket 就绪即异步 RS（§2 已讲解）。
 3. **RS 完成态**。每个 rank 只有自己区间内的梯度是归约完毕的，区间外的内容作废（官方文档的 16 元素示例原话：rank 0 拿到元素 [0:4]，"remaining 12 elements are garbage"）。
 4. **分片更新**。`optimizer.step()`（`megatron/core/optimizer/optimizer.py` 的 `MixedPrecisionOptimizer.step`，行 1076）→ `prepare_grads` 把本 rank 区间的梯度 cast 成 fp32 main grad（`_copy_model_grads_to_main_grads`）→ unscale 与 NaN 检查 → clip → 内层 optimizer 只在本 rank 的 fp32 master 分片上更新——fp32 master 与两阶矩估计都只有 $12N / d$ 量级。
 5. **参数回写 + all-gather**。`_copy_main_params_to_param_buffer`（distrib_optimizer.py 行 3305）把更新后的 fp32 分片 cast 回 bf16、写进参数缓冲的本 rank 区间；`start_param_sync`（param_and_grad_buffer.py 行 441）对参数缓冲发 all-gather（`all_gather_into_tensor`）。模块里的参数本来就是缓冲的 view，AG 落地后下一 step 的前向直接可读；`overlap_param_gather` 开启时这次 AG 与下一 step 的前向重叠，DDP 的前向 pre-hook 按 bucket 等待参数就绪。

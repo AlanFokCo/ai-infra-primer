@@ -61,7 +61,7 @@ warp 调度与依赖追踪（单 processing block）：
 
 ```
 warp scheduler（每 processing block 1 个，单发射，1.2 命题 1）
-  resident warps（64/4 = 16 slots/scheduler，均分口径反推）
+  resident warps（64/4 = 16 slots/scheduler，均分设定反推）
         │ 逐 warp 判 eligible：
         ├─ 源寄存器就绪？（scoreboard：pending 写回已清除）
         ├─ 执行管线可用？（FP32/TC/LSU/SFU 不忙）
@@ -178,7 +178,7 @@ ILP 和 TLP 都能补隐藏并发，但都不能无限拉高：两者都要寄�
 
 代入式 (4)：C1 配 ILP 2、C2 配 ILP 4，乘积都是 64，都藏住 HBM——但 C2 的 ILP 4 要求每 warp 4 条独立 load 在飞，地址寄存器压力更高。最优 $R_{\mathrm{th}}$ 取决于 kernel 的延迟结构与独立指令数，编程模型侧的 launch_bounds 控制归 3.4。
 
-异步 MMA 是第三条轴（回指 1.3 §5）：wgmma 异步发射后 warp-group 可继续做 CUDA Core 工作（softmax/地址/TMA），Tensor Core 在后台算——这是**跨管线**的重叠，不占 warp 的 load-ILP，也不直接占 occupancy。它把「等 MMA 结果」的 execution dependency 从 warp 的关键路径上挪走，等效于增加了可用并发。FlashAttention-3 的 warp specialization（一组 warp 专做 TMA、一组专做 MMA、一组专做 softmax）就是这条轴的 kernel 级运用（指令级走读归 6.3）。
+异步 MMA 是第三条轴（回指 1.3 §5）：wgmma 异步发射后 warp-group 可继续做 CUDA Core 工作（softmax/地址/TMA），Tensor Core 在后台算——这是**跨管线**的重叠，不占 warp 的 load-ILP，也不直接占 occupancy。它把「等 MMA 结果」的 execution dependency 从 warp 的关键路径上挪走，等效于增加了可用并发。FlashAttention-3 的 warp specialization（一组 warp 专做 TMA、一组专做 MMA、一组专做 softmax）就是这条轴的 kernel 级运用（指令级逐行讲解归 6.3）。
 
 > **提点**：延迟隐藏的本质是「用并发换等待」——硬件不能缩短 HBM 的物理延迟（479 周期是访存路径的结构性固有延迟），但可以用足够多的在飞请求让瓶颈资源在每个周期都有活干。Little's law 只是把这个「并发换等待」的守恒关系写成公式。
 

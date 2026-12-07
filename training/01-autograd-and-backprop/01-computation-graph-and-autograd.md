@@ -37,7 +37,7 @@ x [B,T,d1] ─┐
                                                         种子：dL/dL = 1（标量损失的默认 adjoint）
 ```
 
-把这张图形式化：计算图（computation graph）是有向无环图（directed acyclic graph, DAG）。节点是算子实例（一次 `mm`、一次 `add`），边是 tensor（算子的输入输出）。无环是训练图的结构性事实：decoder-only LLM 的前向是无环数据流，梯度沿边反向流动时遇不到环。无环还有一个直接的工程含义：DAG 必有拓扑序，「反向按逆拓扑序逐节点执行」才有定义——§6.1 的引擎调度就建立在这上面。反例顺便定边界：带环的数据流（比如未展开的状态回环、隐式平衡模型（implicit equilibrium model，如 DEQ））拓扑序不存在，反向调度无从谈起——无环因此必须写进定义。按时间展开的 RNN 恰是无环的：BPTT 就在展开 DAG 的逆拓扑序上执行。
+把这张图形式化：计算图（computation graph）是有向无环图（directed acyclic graph, DAG）。节点是算子实例（一次 `mm`、一次 `add`），边是 tensor（算子的输入输出）。无环是训练图的结构性事实：decoder-only LLM 的前向是无环数据流，梯度沿边反向流动时遇不到环。无环还有一个直接的工程含义：DAG 必有拓扑序（topological order，即把 DAG 节点排成「所有边都从前指向后」的线性顺序），「反向按逆拓扑序逐节点执行」才有定义——§6.1 的引擎调度就建立在这上面。反例顺便定边界：带环的数据流（比如未展开的状态回环、隐式平衡模型（implicit equilibrium model，如 DEQ））拓扑序不存在，反向调度无从谈起——无环因此必须写进定义。按时间展开的 RNN 恰是无环的：BPTT 就在展开 DAG 的逆拓扑序上执行。
 
 DAG 不是树。残差连接 $y = x + h(x)$ 让 $x$ 同时被两个算子消费（fan-out），损失沿多条路径依赖同一个 tensor。梯度侧的对应规则是「沿全部路径求和」——这是多元链式法则的直接推论：若 $x$ 被 $f_a$ 与 $f_b$ 消费，则
 
@@ -59,9 +59,9 @@ $$
 
 矩阵乘法有结合律，所以从哪头开始乘是自由选择的；但两种顺序的成本天差地别。先看从右往左：它要先算两个 $n \times n$ 矩阵之积（ $O(n^{3})$ ），逐层压出全链 Jacobian，最后再乘向量；而且每个 $J_k$ 得先物化出来，占 $n_k \times n_{k-1}$ 个元素。
 
-物化的代价有多大？代入现实尺度： $d$ = 4096 的逐位置算子作用在 $M$ = 4096 个 token 上，每个 token 对应一个 $4096 \times 4096$ 的 Jacobian，bf16 下共 $M d^{2} \times 2$ bytes = 128 GiB。这只是一层、一个 step、一份 Jacobian；32 层的 8B 模型，整卡显存连这一层 Jacobian 的零头都放不下。
+物化的代价有多大？代入现实尺度： $d$ = 4096 的逐位置算子作用在 $M$ = 4096 个 token 上，每个 token 对应一个 $4096 \times 4096$ 的 Jacobian，bf16 下共 $M d^{2} \times 2$ bytes = 128 GiB。这只是一层、一个 step、一份 Jacobian；8B 模型单张 80 GB 卡放不下这一层 Jacobian（128 GiB），更不用说 32 层。
 
-FLOPs 同样不成立：从右往左乘全链，每 token 约 $K n^{3}$， $K$ = 32、 $n$ = 4096 时约 $2.2 \times 10^{12}$——是同 token 前向（ $2N \approx 1.4 \times 10^{10}$ ）的 150 倍以上。
+FLOPs 同样不成立：从右往左乘全链，每 token 约 $2K n^{3}$（matmul 按 $2mnk$ 计数，与 models 1.2 式 (1) 同一约定）， $K$ = 32、 $n$ = 4096 时约 $4.4 \times 10^{12}$——是同 token 前向（ $2N \approx 1.4 \times 10^{10}$ ）的约 300 倍。
 
 从左往右才是反向传播。定义逐节点 adjoint $`\bar{x}_k`$ $:= \partial L / \partial x_k \in \mathbb{R}^{1 \times n_k}$，递推：
 

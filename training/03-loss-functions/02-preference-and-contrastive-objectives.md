@@ -1,6 +1,6 @@
 # 3.2 偏好与对比目标的接口（Interfaces of Preference and Contrastive Objectives）
 
-> 本章做一件事：把后训练全部目标的接口形态定义清楚。偏好数据 $(x, y_w, y_l)$ 配 Bradley-Terry 模型 $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$，从随机效用公理完整推导；reward 的平移不可识别性，即 $r$ 与 $r + c(x)$ 的等价类——9.3 DPO 重参数化的伏笔；对比目标接口（InfoNCE 一句带过，链 models 6.2）；在线 / 离线目标的分界定义（第 8、9 章判据表的定义源）；最后是后训练目标一览表与 TRL DPOTrainer 的输入格式走读 | 前置：3.1（CE 训练侧约定、logsumexp 稳定形式）、models 1.1（NLL / CE）、models 6.2（InfoNCE 推导）| 锚点：TRL `dpo_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Bradley & Terry 1952 [B]（无 arXiv）、Christiano et al. [B]、DPO [A]
+> 本章做一件事：把后训练全部目标的接口形态定义清楚。偏好数据 $(x, y_w, y_l)$ 配 Bradley-Terry 模型 $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$，从随机效用公理完整推导；reward 的平移不可识别性，即 $r$ 与 $r + c(x)$ 的等价类——9.3 DPO 重参数化的伏笔；对比目标接口（InfoNCE 一句带过，链 models 6.2）；在线 / 离线目标的分界定义（第 8、9 章判据表的定义源）；最后是后训练目标一览表与 TRL DPOTrainer 的输入格式逐行讲解 | 前置：3.1（CE 训练侧约定、logsumexp 稳定形式）、models 1.1（NLL / CE）、models 6.2（InfoNCE 推导）| 锚点：TRL `dpo_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Bradley & Terry 1952 [B]（无 arXiv）、Christiano et al. [B]、DPO [A]
 
 ## 1. 接口问题：后训练目标只用三种数据形态
 
@@ -14,7 +14,7 @@ SFT → RM → PPO 的三段链与 DPO 家族加起来，数据接口只有三�
 
 先把接口定下来再谈目标，是有原因的：接口决定目标函数能看见什么。示范接口只携带「正确回答是什么」；偏好接口只携带「同一 prompt 下谁更好」；采样接口携带「当前策略的行为分布加逐样本标量」。一个目标能表达什么偏好结构、能识别什么参数（§3 的不可识别性）、要不要在训练循环里养一个采样引擎（§5 的分界），都在接口选定时决定——目标函数的数学形态是接口的下游。
 
-本章的任务是把定义固定下来：每个接口的概率模型是什么、目标函数的期望取自谁。各目标的完整推导、实现走读与失效模式在各自的定义章（§6 一览表给指针）。本章只有一处例外：Bradley-Terry 模型是全部偏好目标的公共件，它的推导就放在这里（§2）；它带出的不可识别性结论（§3），是 9.3 整条 DPO 推导链的伏笔。
+本章的任务是把定义固定下来：每个接口的概率模型是什么、目标函数的期望取自谁。各目标的完整推导、实现讲解与失效模式在各自的定义章（§6 一览表给指针）。本章只有一处例外：Bradley-Terry 模型是全部偏好目标的公共件，它的推导就放在这里（§2）；它带出的不可识别性结论（§3），是 9.3 整条 DPO 推导链的伏笔。
 
 ## 2. Bradley-Terry：从随机效用到 $\sigma(r_w - r_l)$
 
@@ -112,13 +112,13 @@ $$
 
 注意，判据落在「采样」而非「求值」上。offline 目标照样把 $\pi_\theta$ 当作函数反复查询——DPO 每步都要算 $\log \pi_\theta(y_w \mid x)$——它免除的只是「从 $\pi_\theta$ 生成新样本」这一个动作。这一个动作的存废决定系统形态：on-policy 目标必须配 rollout 基础设施（推理引擎、权重同步、staleness 管理，计算见 8.5），offline 目标一台纯训练栈就够。
 
-三个实例把定义坐实。SFT： $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只在被求值位置——offline。DPO：期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的走读）——offline。它不需要 rollout 引擎，这是它相对 PPO 省下的工程开销。PPO：surrogate 的期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理——落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
+三个实例把定义坐实。SFT： $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只在被求值位置——offline。DPO：期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的讲解）——offline。它不需要 rollout 引擎，这是它相对 PPO 省下的工程开销。PPO：surrogate 的期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理——落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
 
 一个边界情形值得留意：拒绝采样微调（RFT）每轮先用当前模型采样、筛分、再 SFT。单轮内部是 offline——数据采完即冻结，训练不再采样；跨轮看，数据分布随策略漂移，又带 on-policy 的味。按本章判据它落 offline：每一轮的目标函数里，没有以 $\pi_\theta$ 为采样分布的期望。
 
 「数据来自谁」与「目标期望取自谁」是两件事，分界定义只管后者（RFT 的完整形态见 9.4）。这条分界的全部用途在第 8、9 章：样本效率、staleness 校正、要不要为 rollout 单独养一个推理引擎，都先由「期望取自谁」决定（判据表见 9.4）。
 
-## 6. 后训练目标一览与 TRL 接口走读
+## 6. 后训练目标一览与 TRL 接口逐行讲解
 
 把七个目标摆上同一张表，看各自要什么数据、要不要 rollout 引擎（本章只立接口；定义章指针见末列）：
 
@@ -136,7 +136,7 @@ $$
 
 表的用法：拿到一个新目标，先归格——数据形态落进三种接口的哪一种、采样分布是谁。两个答案定了，它的实现需求（要不要 rollout 引擎、要不要 ref 模型、batch 结构怎么拼）就跟着定了。第 8、9 章的每一章都是这张表一行的展开：RL 侧（8.3 / 8.4）把「采样」行的数学补齐（策略梯度、clip、组基线），后训练侧（9.1-9.5）把「静态数据」行的工程补齐（数据配比、失效模式、配方）。
 
-接口的实现形态以 TRL 为准走读一遍（huggingface/trl repo，教学参照 + 官方实现；`trl/trainer/dpo_trainer.py`，2026-11-17 核实）：
+接口的实现形态以 TRL 为准讲解一遍（huggingface/trl repo，教学参照 + 官方实现；`trl/trainer/dpo_trainer.py`，2026-11-17 核实）：
 
 ```
 (x, y_w, y_l)  ──tokenize──►  {prompt_ids, chosen_ids, rejected_ids}
@@ -166,7 +166,7 @@ $$
 
 > **坑**：batch 布局必须是前半 chosen、后半 rejected。自定义 collator 若交错混排，chosen 与 rejected 的 logratio 会配错序列——不报错、loss 照常下降，但差分对象已经错配，目标函数静默换成另一个。规避：首个 batch 打印分界处的 `completion_mask` 核对。
 
-走读之外补两条机制注记。其一，chosen 与 rejected 拼进同一个 batch 不是收纳癖。两条序列共享 prompt 前缀，对半拼接让一次前向同时产出两支的 logp，kernel 利用率与显存占用都按一个 batch 计；`ref_logps.chunk(2, dim=0)` 的注释（"batch is [chosen, rejected]"）就是这个布局的断言。
+讲解之外补两条机制注记。其一，chosen 与 rejected 拼进同一个 batch 不是收纳癖。两条序列共享 prompt 前缀，对半拼接让一次前向同时产出两支的 logp，kernel 利用率与显存占用都按一个 batch 计；`ref_logps.chunk(2, dim=0)` 的注释（"batch is [chosen, rejected]"）就是这个布局的断言。
 
 其二，序列级 logp 是对 completion 段**求和**而非求平均（源码 `sum(dim=1)`）。长回答的总 logp 天然更低，DPO 目标因此对长度有隐式偏置；把求和换成平均正是 SimPO 的平均 logp 隐式 reward 的出发点之一（见 9.3 的家族对照）。接口层的归约选择（sum vs mean）在这里又一次改变目标语义，与 3.1 §1 的 mean 归约注记同源。
 

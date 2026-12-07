@@ -1,6 +1,6 @@
 # 10.3 EP all-to-all 通信实现（EP All-to-All Communication Implementation）
 
-> MoE 的 dispatch/combine 是两次 all-to-all——a2a 没有归约语义，SHARP 网内聚合用不上，字节必须自己搬。DeepEP 的 normal 两阶段（NVLink 域聚合 + 机间 RDMA）管大消息、low-latency 纯 RDMA hook 管小消息，V2.5 把两族统一成 EPBuffer 又移除了 NVSHMEM。EP 扩过 32 收益递减，瓶颈增量在 GPU 侧 transport，incast 拥塞条件可以列成不等式。training 5.4 的 EP 训练计算与 inference 3.3/7.4/8.1 的 serving 语义前面已讲，本章对 deepseek-ai/DeepEP 做**双锚模块走读**（机制 tag v1.2.1 / 接口 main V2.5），落到 transport/kernel 级：normal 两阶段 WarpRole 走读、low-latency hook 与 IBGDA、V2.5 统一 EPBuffer + NCCL Gin、a2a 消息量与拥塞计算（命题 1/2/3）、大规模 EP 通信开销 | 前置：training 5.4（EP 训练计算，已介绍）、inference 3.3（DeepEP serving 语义 + EP 拐点命题 3，已介绍）、inference 7.4（Wide-EP/EPLB，已介绍）、inference 8.1（a2a 共享出口时间模型，已介绍）、8.1（a2a 消息量命题 1）、9.2（GDR，已介绍）、9.3（拥塞，已介绍）、10.1（fabric/rail）、10.2（rail 映射/SHARP）；下游 10.4（CP/Ring Attention） | 锚点：DeepEP（[DeepSeek-AI, DeepEP](../references.md)，教学参照 + 官方实现，**双锚**机制 tag v1.2.1 / commit 9af0e0d0 + 接口 main V2.5 / commit f6aa38fe，fresh tarball 全量 file:line）、NCCL（[NVIDIA, NCCL](../references.md)，教学参照，2.32.7-1 / 351f33fd，a2a 对照 + Gin 后端）、NCCL 2.12 blog（[NVIDIA, NCCL 2.12 blog](../references.md)，[C]）、ConnectX-7（[NVIDIA, ConnectX-7](../references.md)，[C]）、DCQCN（[Zhu et al., 2015](../references.md)，[B]）——代码锚 2026-11-25 一手核实
+> MoE 的 dispatch/combine 是两次 all-to-all——a2a 没有归约语义，SHARP 网内聚合用不上，字节必须自己搬。DeepEP 的 normal 两阶段（NVLink 域聚合 + 机间 RDMA）管大消息、low-latency 纯 RDMA hook 管小消息，V2.5 把两族统一成 EPBuffer 又移除了 NVSHMEM。EP 扩过 32 收益递减，瓶颈增量在 GPU 侧 transport，incast 拥塞条件可以列成不等式。training 5.4 的 EP 训练计算与 inference 3.3/7.4/8.1 的 serving 语义前面已讲，本章对 deepseek-ai/DeepEP 做**双锚模块逐行讲解**（机制 tag v1.2.1 / 接口 main V2.5），落到 transport/kernel 级：normal 两阶段 WarpRole 逐行讲解、low-latency hook 与 IBGDA、V2.5 统一 EPBuffer + NCCL Gin、a2a 消息量与拥塞计算（命题 1/2/3）、大规模 EP 通信开销 | 前置：training 5.4（EP 训练计算，已介绍）、inference 3.3（DeepEP serving 语义 + EP 拐点命题 3，已介绍）、inference 7.4（Wide-EP/EPLB，已介绍）、inference 8.1（a2a 共享出口时间模型，已介绍）、8.1（a2a 消息量命题 1）、9.2（GDR，已介绍）、9.3（拥塞，已介绍）、10.1（fabric/rail）、10.2（rail 映射/SHARP）；下游 10.4（CP/Ring Attention） | 锚点：DeepEP（[DeepSeek-AI, DeepEP](../references.md)，教学参照 + 官方实现，**双锚**机制 tag v1.2.1 / commit 9af0e0d0 + 接口 main V2.5 / commit f6aa38fe，fresh tarball 全量 file:line）、NCCL（[NVIDIA, NCCL](../references.md)，教学参照，2.32.7-1 / 351f33fd，a2a 对照 + Gin 后端）、NCCL 2.12 blog（[NVIDIA, NCCL 2.12 blog](../references.md)，[C]）、ConnectX-7（[NVIDIA, ConnectX-7](../references.md)，[C]）、DCQCN（[Zhu et al., 2015](../references.md)，[B]）——代码锚 2026-11-25 一手核实
 
 ## 1. 三个问题与本章基准
 
@@ -14,15 +14,15 @@ MoE 一层前向要两次 all-to-all：dispatch 把 token 按路由发到 expert
 
 **本章基准**：主基准 **H800 8-GPU 节点**（NVLink 有效 ~160 GB/s，按 DeepEP README 性能表）+ **每 GPU 一张单口 ConnectX-7 NDR 400G**（线速 50 GB/s，[NVIDIA, ConnectX-7](../references.md)，[C]）；模型几何取 **DeepSeek-V3**（hidden 7168、top-8、256 routed expert、58 MoE 层，training 5.4 已介绍）；精度 **FP8 dispatch / BF16 combine**（按 README 性能表）。normal 测试 **4096 token/rank**、low-latency 测试 **128 token/rank**（tests/test_internode.py L297 默认 4096 / test_low_latency.py，README 性能表）。延迟常数 $\alpha_{\mathrm{NVL}} = 2$ μs 为**教学假设**（按 7.2/8.1）， $\alpha_{\mathrm{NET}}$ 取 RDMA 单跳 μs 量级（inference 3.3 §6 已介绍）；H100 对照行 NVLink 单向 450 / NIC 50 = 9×（7.2 §7 已介绍）。
 
-**双锚声明**（继承 inference 3.3）：DeepEP 机制讲解锚 **tag v1.2.1**（commit 9af0e0d0e74f3577af1979c9b9e1ac2cad0104ee，2025-09-15，V1 最后版本）；接口走读锚 **当前 main V2.5**（commit f6aa38fe06cd4a0489e7730365d4e0114970a2f3，2026-10-21）。
+**双锚声明**（继承 inference 3.3）：DeepEP 机制讲解锚 **tag v1.2.1**（commit 9af0e0d0e74f3577af1979c9b9e1ac2cad0104ee，2025-09-15，V1 最后版本）；接口逐行讲解锚 **当前 main V2.5**（commit f6aa38fe06cd4a0489e7730365d4e0114970a2f3，2026-10-21）。
 
 > **注意**（版本漂移）：「normal NVLink+RDMA 两阶段 / low-latency 纯 RDMA hook IBGDA」是 **V1 语义**；当前 main V2.5 已统一 EPBuffer + NCCL Gin + NVSHMEM 全移除——**把 V1 机制当当前 main 接口写是事实错误**。V2.5 的「IBGDA」仅存注释，后端实为 **NCCL Gin GDAKI**（DOCA GPUNetIO）。本章 §4-5 讲 V1 机制（v1.2.1 锚）、§6 讲 V2.5 接口（main 锚），两处分开标注。
 
 符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数）； $e$ = EP 度（expert 并行卡数，按 inference 记号， $e$ 与 $n$ 在 EP 组内同值）； $k$ = top-k（每 token 选中 expert 数）； $B$ = batch（ $B_{\mathrm{local}}$ 单 DP 组本地 batch，按 inference 用法）； $d_{\mathrm{model}}$ = hidden 维； $M$ = 消息总字节（a2a 每 rank 输入总量，§3）； $\alpha_{\mathrm{NVL}}$ / $\alpha_{\mathrm{NET}}$ = 每消息固定延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta = 1/\mathrm{BW}$ = 每字节传输时间； $\sigma$ = 偏斜度（ $\max_j R_j / \bar{R}$，training 5.4 已介绍，§7 局部）； $C$ = NIC 线速（§7 局部）。 符号区分： $N$、 $T$ 在本书别处指参数量与序列长，本章不涉及；时间统一用 $T_{\mathrm{comm}}$ / $T_{\mathrm{normal}}$ 下标。
 
-**机制边界**（本书约定 §4.2）：training 5.4（置换矩阵 $P$、每 token $2kd$ 上界、命中分布 $\mathbb{E}[D]$、木桶 $\max_j R_j$）、inference 3.3（dispatch 字节 $Bk d_{\mathrm{model}} \mathrm{bytes}$、EP 拐点 $\tau(e)=\max(A/e,F)+g(e)$）、inference 7.4、inference 8.1、8.1、9.2、9.3 的结论前面已讲，本章只引用不重推；本章新增的是 **transport/kernel 级实现**——DeepEP repo 双锚走读 + a2a 拥塞 GPU 侧计算 + 大规模 EP transport 瓶颈。
+**机制边界**（本书约定 §4.2）：training 5.4（置换矩阵 $P$、每 token $2kd$ 上界、命中分布 $\mathbb{E}[D]$、木桶 $\max_j R_j$）、inference 3.3（dispatch 字节 $Bk d_{\mathrm{model}} \mathrm{bytes}$、EP 拐点 $\tau(e)=\max(A/e,F)+g(e)$）、inference 7.4、inference 8.1、8.1、9.2、9.3 的结论前面已讲，本章只引用不重推；本章新增的是 **transport/kernel 级实现**——DeepEP repo 双锚逐行讲解 + a2a 拥塞 GPU 侧计算 + 大规模 EP transport 瓶颈。
 
-**走读深度**：本章对 DeepEP 做**模块走读**（双锚：V1 normal/LL kernel + V2.5 EPBuffer/Gin 全量）；NCCL 只作 a2a 对照与 Gin 后端片段，模块全量走读见 8.4。**测量设定**按 7.2（本书约定 §6.2）：数值为 Python 独立重算 + DeepEP README 已发表性能表，不是新跑 benchmark。
+**讲解深度**：本章对 DeepEP 做**模块逐行讲解**（双锚：V1 normal/LL kernel + V2.5 EPBuffer/Gin 全量）；NCCL 只作 a2a 对照与 Gin 后端片段，模块全量逐行讲解见 8.4。**测量设定**按 7.2（本书约定 §6.2）：数值为 Python 独立重算 + DeepEP README 已发表性能表，不是新跑 benchmark。
 
 ## 2. 回顾：EP 通信开销与 serving 语义
 
@@ -38,7 +38,7 @@ MoE 一层前向要两次 all-to-all：dispatch 把 token 按路由发到 expert
 | Wide-EP prefill 最小 / decode 最大；EPLB 冗余 + moe_lb 1.090 | inference 7.4 §1-3 | 跨机占比 $1-8/e$ + lb_* 原语（§8） |
 | a2a 每 rank $(n-1)/n \cdot M$、每 peer $M/n$ | 8.1 命题 1 | EP 特化消息量（§3） |
 
-serving 语义的关键回顾（inference 3.3 §6，不重新推导）：V3 normal kernel 两阶段——IB 50 GB/s 发到目标节点同序号 GPU、NVLink 160 GB/s 转发到目标 expert 所在 GPU，占 20 SM、与计算重叠；decode 需要另一族 kernel，因为消息小、延迟主导，两阶段多一跳延迟、带宽优势在小消息上体现不出来。dispatch 字节 $`\mathrm{bytes}_{\mathrm{dispatch}} = B k d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}`$（inference 3.3 式 (6)）；V4.1 decode 每卡每层 1.97 MB、摊到 64 rank 逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级，延迟主导。**这就是 low-latency kernel 存在的定量依据**，§5 走读它的 hook 实现。
+serving 语义的关键回顾（inference 3.3 §6，不重新推导）：V3 normal kernel 两阶段——IB 50 GB/s 发到目标节点同序号 GPU、NVLink 160 GB/s 转发到目标 expert 所在 GPU，占 20 SM、与计算重叠；decode 需要另一族 kernel，因为消息小、延迟主导，两阶段多一跳延迟、带宽优势在小消息上体现不出来。dispatch 字节 $`\mathrm{bytes}_{\mathrm{dispatch}} = B k d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}`$（inference 3.3 式 (6)）；V4.1 decode 每卡每层 1.97 MB、摊到 64 rank 逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级，延迟主导。**这就是 low-latency kernel 存在的定量依据**，§5 逐行讲解它的 hook 实现。
 
 ## 3. a2a 消息量与流量模式：为什么 SHARP 用不上
 
@@ -56,7 +56,7 @@ $$
 
 **a2a vs all-reduce 流量模式**（8.1 §4 已介绍，不重新推导）：ring all-reduce 每 rank 只与 prev/next 两邻居通信、 $2(n-1)$ 步转发、邻居链路持续均匀负载；a2a 是完全图，每 rank 同时向 $n-1$ 个 peer 各发 $M/n$、单跳直达、无多步转发。压力差两条：其一，a2a 要**全 bisection 带宽**（任意对同时满带宽，10.1 fat-tree 1:1 无阻塞已介绍），ring 只要邻居链路；其二，a2a 有**突发性与偏斜 incast**（热 expert 多对一同时涌入，§7）。NVSwitch 非阻塞对均衡（均匀）流量线速（7.2 §4 已介绍），但偏斜路由打破流量均衡——这是 EP 拥塞的根源。
 
-## 4. DeepEP normal 模式走读（v1.2.1 锚）：两阶段 WarpRole
+## 4. DeepEP normal 模式逐行讲解（v1.2.1 锚）：两阶段 WarpRole
 
 normal kernel 把「NVLink 域聚合 + 机间 RDMA」落成代码，入口是 `Buffer` 类（deep_ep/buffer.py L13，[DeepSeek-AI, DeepEP](../references.md)，教学参照，**v1.2.1 锚**）。ctor（L33-37）持 `num_nvl_bytes` / `num_rdma_bytes`（两域预注册缓冲）、`low_latency_mode`、`num_qps_per_rank=24`、`allow_nvlink_for_low_latency_mode`；`num_sms=20`（L30，V3 占 20/132 SM，training 5.4 已介绍）。`dispatch`（L305）/ `combine`（L387）按域分派：intranode 走 `intranode_dispatch`（csrc/deep_ep.cpp L306）、internode 走 `internode_dispatch`（L654）。
 
@@ -92,7 +92,7 @@ normal internode dispatch 两阶段（源 node A.GPU_i → 目的 node B.GPU_j�
 
 **性能锚**（README v1.2.1 性能表，已发表，H800 + CX7）：intranode EP8 dispatch/combine **153/158 GB/s**（NVLink）；internode EP16 **43/43**、EP32 **58/57**、EP64 **51/50 GB/s**（RDMA）。注意：internode「Bottleneck bandwidth」= 节点去重 RDMA 字节 / 时间（tests/test_internode.py L179 `dispatch_bf16_rdma_send_bytes = num_rdma_token_sent * hidden * 2`，FP8 因子 $(1+4/128)/2$，L194），即命题 1 的去重计算；EP64 51 GB/s 趋近 CX7 线速 50，说明两阶段把 RDMA 段喂满了。
 
-## 5. DeepEP low-latency 模式走读（v1.2.1 锚）：纯 RDMA hook
+## 5. DeepEP low-latency 模式逐行讲解（v1.2.1 锚）：纯 RDMA hook
 
 decode 消息小、延迟主导，normal 两阶段多一跳 NVLink 延迟不划算；low-latency kernel 的办法是**纯 RDMA 单跳 + hook 重叠**。LL dispatch/combine kernel（csrc/kernels/internode_ll.cu L40-41 / L555-556，`__launch_bounds__(1024, 1)`）绕过两阶段转发，RDMA 直发目的 GPU（`translate_dst_rdma_rank` 的 LL 分支译成具体 GPU，§4）。
 
@@ -180,7 +180,7 @@ $e=8$ 全 NVLink（~160 GB/s）， $e=64$ 近 88% 流量下 RDMA（~50 GB/s）�
 
 四成分合起来就是 $g(e)$ 单调不减的 transport 机制。
 
-**EPLB 通信影响**（inference 7.4 已介绍，不重新推导）。EPLB 把热 expert 复制多份摊到不同卡压 $\sigma$（moe_lb decode 1.090 → 吞吐 91.7%），代价是冗余副本的权重/梯度通信：`lb_prefetch_weights` 计算前经 NVLink 推原 expert 权重 + 量化 scale 到冗余槽、`lb_reduce_grads` 反向归约 FP32 梯度回原 expert（§6，ep.py L854/L886）。权重量级锚：V4.1 单 expert 每层 18.8 MB（MXFP4，inference 7.4 §2 已介绍），decode EP64 每 GPU 1 冗余 → 权重 shuffle 每 rearrange 周期（10000 步）搬一次、摊薄到每步小；但 `lb_prefetch_weights` 是每前向预取，NVLink 域内带宽高可藏进计算。EPLB 用「冗余副本通信」换「incast 拥塞下降」，是 §7 拥塞治理的模型侧手段；引擎侧 shuffle（symm_mem/NCCL P2P）归 inference 7.4，本章只走读 DeepEP 原语层。
+**EPLB 通信影响**（inference 7.4 已介绍，不重新推导）。EPLB 把热 expert 复制多份摊到不同卡压 $\sigma$（moe_lb decode 1.090 → 吞吐 91.7%），代价是冗余副本的权重/梯度通信：`lb_prefetch_weights` 计算前经 NVLink 推原 expert 权重 + 量化 scale 到冗余槽、`lb_reduce_grads` 反向归约 FP32 梯度回原 expert（§6，ep.py L854/L886）。权重量级锚：V4.1 单 expert 每层 18.8 MB（MXFP4，inference 7.4 §2 已介绍），decode EP64 每 GPU 1 冗余 → 权重 shuffle 每 rearrange 周期（10000 步）搬一次、摊薄到每步小；但 `lb_prefetch_weights` 是每前向预取，NVLink 域内带宽高可藏进计算。EPLB 用「冗余副本通信」换「incast 拥塞下降」，是 §7 拥塞治理的模型侧手段；引擎侧 shuffle（symm_mem/NCCL P2P）归 inference 7.4，本章只逐行讲解 DeepEP 原语层。
 
 **NVLink 域 vs 跨机 a2a 的放置结论**： $e \le 8$ 收节点内（全 NVLink，3.2×/9× 带宽优势）； $e > 8$ 必跨机，靠两阶段节点去重（命题 1）+ rail 对齐（10.2 §3）+ EPLB 压偏斜把 $g(e)$ 压低；Wide-EP decode 取最大 $e$ 是为减每卡权重流量（inference 7.4 已介绍），通信代价由 Mega MoE 重叠（inference 3.3 §5 已介绍）与 EPLB 兜底。整超节点单 EP 组（doc L297）把多 job NVLink 干扰内部化——与 10.2 §7 fabric rail 隔离同构。
 
@@ -196,7 +196,7 @@ $e=8$ 全 NVLink（~160 GB/s）， $e=64$ 近 88% 流量下 RDMA（~50 GB/s）�
 | GDR 硬件机制 | 9.2 |
 | 拥塞控制完整机制 | 9.3 |
 | fabric 拓扑/rail/SHARP | 10.1/10.2 |
-| NCCL 模块全量走读 | 8.4 |
+| NCCL 模块全量逐行讲解 | 8.4 |
 | CP/Ring Attention | 10.4 |
 
 代码只到 DeepEP 模块级（双锚）与 NCCL 机制片段。
@@ -225,15 +225,15 @@ $e=8$ 全 NVLink（~160 GB/s）， $e=64$ 近 88% 流量下 RDMA（~50 GB/s）�
 1.（计算 · [10]）a2a 消息量与 EP 输入代入（8.1 命题 1、式 (1)）：(a) $n=64$、 $M=1$ GB 每 rank/每 peer 各多少 GB；(b) normal 每 rank dispatch 输入（ $B_{\mathrm{local}}=4096$、 $k=8$、 $d_{\mathrm{model}}=7168$、FP8 1.03125 B）多少 MB；(c) LL 每副本 FP8 字节（ $7168 + 7168/128 \times 4 + 16$）与 128 token × top-8 dispatch 总字节。校验：(a) 0.98438 / 0.015625 GB；(b) 242.2 MB；(c) 7408 B / 7.586 MB，与 §3/§5 逐数一致。
 2.（计算 · [20]）normal vs LL 延迟与大规模 EP 代入（命题 2、§8， $\alpha_{\mathrm{NVL}}=2$ μs、 $`\mathrm{BW}_{\mathrm{NVL}}=160`$ GB/s）：(a) decode 逐 peer 30.72 KB 的 $\Delta T$ 多少 μs、prefill 1 MB 的 $\Delta T$；(b) LL EP256 dispatch 带宽（7.586 MB / 194 μs）多少 GB/s、对 README；(c) $e=64/128$ 跨机占比 $1-8/e$；(d) EPLB moe_lb 1.090 对应吞吐比。先预测 (a) 小消息哪项主导再算。校验：(a) 2.19 / 8.25 μs（小消息 ≈ α_NVL）；(b) 39.1 GB/s（README 39）；(c) 87.5% / 93.75%；(d) 91.7%，与 §5/§8 一致（容差 1%）。
 3.（推导 · [30]）证明命题 2（normal vs LL 延迟差，正文留作练习）并闭环命题 1/3：(a) 写 normal 两跳临界路径（RDMA $\alpha_{\mathrm{NET}}+m\beta_{\mathrm{NIC}}$ + NVLink $\alpha_{\mathrm{NVL}}+m\beta_{\mathrm{NVL}}$）与 LL 单跳，相减得式 (2)；(b) 说明小消息 $\Delta T \approx \alpha_{\mathrm{NVL}}$、大消息两阶段靠命题 1 节点去重赢带宽；(c) 证命题 1 节省比 $D_{\mathrm{card}}/D_{\mathrm{node}}$（数 RDMA 副本粒度）；(d) 证命题 3 incast 条件（均衡入口 $C$ → 偏斜 $\sigma C$ → $\sigma>1$ 累积），给 $\sigma=1$ 反例。校验：(a) 与 §5 式 (2) 一致；(c) 7.6/3.6=2.11×；(d) $\sigma=1$ 入口 $C$ 不累积，与 §7 一致。
-4.（代码 · [30]）DeepEP 双锚走读（机制 v1.2.1 / 接口 main V2.5）：(a) v1.2.1 internode.cu WarpRole 五角色与 translate_dst_rdma_rank 的 normal/LL 分支；(b) v1.2.1 internode_ll.cu SEND/RECV 相门控与 ibgda_device.cuh mlx5 WQE；(c) main ep.py EPBuffer 与 hybrid_dispatch.cuh gin.put<ncclTeamTagRail>；(d) 全 repo grep NVSHMEM/IBGDA 验证移除（仅 README L18 + 三处注释）；(e) context.cpp Gin 后端探测。校验：(a) L370-376 / L74-75；(b) L87/L248 + configs.cuh L20-21 / ibgda_device.cuh L63；(c) ep.py L208 / hybrid_dispatch.cuh L179/L445；(d) NVSHMEM 仅 README L18、IBGDA 注释 hybrid_dispatch.cuh L441/L444 + hybrid_combine.cuh L482；(e) context.cpp L126，与 §4/§5/§6 一致。
+4.（代码 · [30]）DeepEP 双锚逐行讲解（机制 v1.2.1 / 接口 main V2.5）：(a) v1.2.1 internode.cu WarpRole 五角色与 translate_dst_rdma_rank 的 normal/LL 分支；(b) v1.2.1 internode_ll.cu SEND/RECV 相门控与 ibgda_device.cuh mlx5 WQE；(c) main ep.py EPBuffer 与 hybrid_dispatch.cuh gin.put<ncclTeamTagRail>；(d) 全 repo grep NVSHMEM/IBGDA 验证移除（仅 README L18 + 三处注释）；(e) context.cpp Gin 后端探测。校验：(a) L370-376 / L74-75；(b) L87/L248 + configs.cuh L20-21 / ibgda_device.cuh L63；(c) ep.py L208 / hybrid_dispatch.cuh L179/L445；(d) NVSHMEM 仅 README L18、IBGDA 注释 hybrid_dispatch.cuh L441/L444 + hybrid_combine.cuh L482；(e) context.cpp L126，与 §4/§5/§6 一致。
 
 ## 参考
 
 - [DeepSeek-AI, DeepEP](../references.md)：deepseek-ai/DeepEP repo（key: deepep），教学参照 + 官方实现，**双锚 fresh tarball 全量 file:line**（2026-11-25）。**机制锚 tag v1.2.1**（commit 9af0e0d0e74f3577af1979c9b9e1ac2cad0104ee，2025-09-15）：deep_ep/buffer.py class Buffer L13 / num_sms 20 L30 / ctor L33-37（num_nvl_bytes/num_rdma_bytes/low_latency_mode/num_qps_per_rank 24/allow_nvlink_for_low_latency_mode）/ dispatch L305 / combine L387 / internode_dispatch L435 / low_latency_dispatch L530-535 / return_recv_hook 逐字 L561-562 / NVSHMEM_DISABLE_P2P L96-99；csrc/deep_ep.cpp intranode_dispatch L306 / internode_dispatch L654 / internode_combine L935 / low_latency_dispatch L1091；csrc/kernels/configs.cuh NUM_MAX_NVL_PEERS 8 L3 / SEND_PHASE 1 RECV_PHASE 2 L20-21；internode.cu dispatch template L355-358 / WarpRole L370-376 / translate_dst_rdma_rank L74-75 / rdma_rank·nvl_rank L100 / kRDMASender L462 / kRDMAAndNVLForwarder「RDMA consumers and NVL producers」L690-691 /「Forward tokens from RDMA buffer」L738 / nvshmemi_ibgda_put_nbi_warp L149·L672 / kNumDispatchRDMASenderWarps 7 L1008；internode_ll.cu dispatch L40-41 / combine L555-556（__launch_bounds__ 1024,1）/ SEND 相 L87 / RECV 相 L248 / put_nbi_warp L164 / amo_nonfetch_add L231 / nvshmemi_get_p2p_ptr NVLink L162-166；ibgda_device.cuh mlx5_wqe_ctrl_seg L63 / put_nbi_warp L339 / quiet L495；setup.py NVSHMEM L19-25；README normal L5 / LL L7 / intranode 153·158 L19 / internode EP16 43·EP32 58·EP64 51·50 / LL EP8 77·114 L32 / EP256 194·360 L37 / News #173 L39 / hook 逐字 L270 / zero-SM 逐字 L290 / NVSHMEM_DIR L82；tests/test_internode.py num_tokens 4096 L297 / rdma_idx 节点去重 L50-52 / rdma_send_bytes L179 / fp8_factor L194；test_low_latency.py 每副本字节 L138。**接口锚 main V2.5**（commit f6aa38fe06cd4a0489e7730365d4e0114970a2f3，2026-10-21）：deep_ep/buffers/ep.py EPBuffer L208 / hybrid docstring L217-219 / allow_hybrid_mode L255 / QP 解析 L553-558（direct L554 / hybrid L558）/ dispatch L562 / combine L770 / lb_prefetch_weights L854 / lb_reduce_grads L886 / EPHandle L27；base.py BufferBase L4 / allocator.py BufferAllocator L10；csrc/buffers/ep.hpp EPBuffer L23 / get_dispatch_buffer_size L183 / Direct L192 / Hybrid L199；comm/handle.cuh ncclGin L21 / ctor L31 / VASignalAdd L113 / wait L123-125；impls/ep/dispatch.cuh dispatch_impl L31-32 / gin.put_value L155-156；hybrid_dispatch.cuh hybrid_dispatch_impl L34-35 / gin.put<ncclTeamTagRail> L179-183·L445-451 / IBGDA 注释 L441·L444；hybrid_combine.cuh IBGDA 注释 L482；csrc/kernels/comm/context.cpp Gin 探测 L126 / get_gin_min_stride L65 / ncclWindow_t L219；README V2.5 L11-18（NVSHMEM 移除 L18）/ features L25-32 / EP 占 SM L39 / 单 EPBuffer L107 / do_cpu_sync L160-162 / EP_DISABLE_GIN L406 / EP_GIN_GDAKI_DEBUG L428 / Requirements L45-56（§4/§5/§6/§8）
-- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，2.32.7-1 / 351f33fd——nccl.h.in ncclAlltoAll L648（a2a 对照，8.1）；gin/gin_host.cc ncclGetGinType L28 / ncclGetRailedGinType L36（V2.5 Gin 后端）；transport/net_ib/gdaki/doca-gpunetio（GDAKI = GPU Direct Async Kernel-Initiated，Gin RDMA 实现）；paths.cc PATH_PXN L243（a2a PXN）；模块全量走读归 8.4（§6/§8）
+- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，2.32.7-1 / 351f33fd——nccl.h.in ncclAlltoAll L648（a2a 对照，8.1）；gin/gin_host.cc ncclGetGinType L28 / ncclGetRailedGinType L36（V2.5 Gin 后端）；transport/net_ib/gdaki/doca-gpunetio（GDAKI = GPU Direct Async Kernel-Initiated，Gin RDMA 实现）；paths.cc PATH_PXN L243（a2a PXN）；模块全量逐行讲解归 8.4（§6/§8）
 - [NVIDIA, NCCL 2.12 blog](../references.md)：Doubling all2all Performance with NCCL 2.12（key: nccl-all2all-blog），[C] 开放技术博客——PXN + message aggregation → all2all 2×（a2a 对照，10.2 §3 已介绍）（§8）
 - [NVIDIA, ConnectX-7](../references.md)：ConnectX-7 NDR 400G（key: connectx7），[C] 官方规格披露·一手权威——Max total 400Gb/s = 50 GB/s 单向（§1/§5/§8，9.2 已介绍）
 - [Zhu et al., 2015](../references.md)：Congestion Control for Large-Scale RDMA Deployments（DCQCN，key: dcqcn），[B] 老经典无 arXiv，SIGCOMM 2015——RP/CP/NP + ECN/CNP + 16:1/32:1 incast 评估（§7 回顾，9.3 详展）
 - training 5.4（纯文字指引，不挂链接）：dispatch/combine 置换矩阵 $P$ 与加权转置（§1）、每 token $2kd$ 上界与命中分布 $\mathbb{E}[D]$ 卡级 7.6/节点 5.3/组限定 3.6（§2）、木桶 $\max_j R_j$（§4）、V3 EP64 两阶段 20 SM 与组限定 $M=4$（§6）——EP 训练计算见该章，本章不重推（§2/§3/§4/§7）
 - inference 3.3 / 7.4 / 8.1（纯文字指引，不挂链接）：normal/LL serving 语义 + dispatch 字节式 (6) + decode 逐 peer KB 延迟主导（3.3 §6）、EP 拐点命题 3 $\tau(e)=\max(A/e,F)+g(e)$ $e^{\ast}=32$（3.3 §5）、Mega MoE 重叠（3.3 §5）；Wide-EP prefill 最小/decode 最大 + EPLB 冗余 moe_lb 1.090 + 负载粒度 CV∝√(e/E) 命题 2 + EP>32 doc L295/L297 + 单 expert 18.8 MB（7.4 §1-3）；a2a 共享出口时间模型（8.1 §4）——serving 语义见各源章，本章不重推（§2/§5/§8）
-- 8.1 / 9.2 / 9.3 / 10.1 / 10.2 / 8.4 / 10.4（纯文字指引，不挂链接）：a2a 每 rank/每 peer 命题 1 与流量模式（8.1）、GDR 硬件路径与带宽 min/persistent mapping（9.2）、DCQCN/PFC/IB CC 机制（9.3）、fat-tree 1:1 与 rail-optimized（10.1）、rail 映射/SHARP/多作业干扰（10.2）、NCCL 模块全量走读与 proxy（8.4）、CP/Ring Attention（10.4）——前面已讲，本章不重推（§3/§5/§6/§7/§8/§9）
+- 8.1 / 9.2 / 9.3 / 10.1 / 10.2 / 8.4 / 10.4（纯文字指引，不挂链接）：a2a 每 rank/每 peer 命题 1 与流量模式（8.1）、GDR 硬件路径与带宽 min/persistent mapping（9.2）、DCQCN/PFC/IB CC 机制（9.3）、fat-tree 1:1 与 rail-optimized（10.1）、rail 映射/SHARP/多作业干扰（10.2）、NCCL 模块全量逐行讲解与 proxy（8.4）、CP/Ring Attention（10.4）——前面已讲，本章不重推（§3/§5/§6/§7/§8/§9）

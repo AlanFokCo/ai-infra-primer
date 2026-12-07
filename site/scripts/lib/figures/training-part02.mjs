@@ -367,7 +367,7 @@ function adamChannels() {
   body.push(edge([380, 290], [430, 290], { pulse: true, dur: 1.5, delay: 1.3, uid: UID, eid: 'h', strong: true }));
   body.push(arrowHead(430, 290, 1, 0));
 
-  body.push(sealNote(36, 336, 648, 'torch 实现的分岔只有一行：param.mul_(1 − lr·wd)（AdamW）vs grad.add(param)（L2）—— §9 源码走读'));
+  body.push(sealNote(36, 336, 648, 'torch 实现的分岔只有一行：param.mul_(1 − lr·wd)（AdamW）vs grad.add(param)（L2）—— §9 源码逐行讲解'));
   return scene(720, 376, body, { label: 'Adam 的 m/v 双通道经偏差校正汇合更新；L2 把 λθ 混进梯度通道被 √v̂ 缩放，AdamW 让 λθ 直通参数' }).svg();
 }
 

@@ -44,7 +44,7 @@ $$
 I_{\mathrm{decode}}(T, B) = \frac{B \left(2N + 4 L T d_{\mathrm{model}}\right)}{2N + B \cdot 2 L H_{kv} d_{\mathrm{head}} T \cdot \mathrm{bytes}}
 $$
 
-**分母口径**：权重项取存储字节 $N_{\mathrm{full}} \times 2 = 1.61 \times 10^{10}$（含输入 embedding），与分子 matmul 计数 $2N = 1.50 \times 10^{10}$ 不同（models 2.4 §6 同口径，见 inference 1.2 §3）；按 matmul N 代入得 I≈2.6，所引 2.5 为存储口径。
+**分母统计方式**：权重项取存储字节 $N_{\mathrm{full}} \times 2 = 1.61 \times 10^{10}$（含输入 embedding），与分子 matmul 计数 $2N = 1.50 \times 10^{10}$ 不同（与 models 2.4 §6 同一统计方式，见 inference 1.2 §3）；按 matmul N 代入得 I≈2.6，所引 2.5 按存储字节计算。
 
 回顾结论（数值均为 models 2.4 §6 已给出，锚点家族 Llama-3.1-8B）：
 

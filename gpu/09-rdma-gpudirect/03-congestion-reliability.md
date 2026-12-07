@@ -39,7 +39,7 @@ GPU 侧的影响链先立起来，后面逐节填机制：
   ├─► 队列堆积 ─► 排队延迟涨 ─► α（每消息延迟）涨
   ├─► PFC pause 反压 ─► 上游停发 ─► 有效带宽降（HoL/victim flow）
   └─► ECN/FECN 标记 ─► DCQCN/IBTA CC 降速 ─► BW_eff 降 ─► β_eff = 1/BW_eff 涨
-        └─► 集合通信带宽项 2(n-1)/n·M·β_eff 涨（recap 8.2 式 (2)）
+        └─► 集合通信带宽项 2(n-1)/n·M·β_eff 涨（8.2 式 (2) 已介绍）
               └─► 同步语义取 max ─► 一条慢 rail 拖慢整个集合（§7）
                     └─► 通信暴露涨 ─► training step / inference 传输预算恶化
 ```

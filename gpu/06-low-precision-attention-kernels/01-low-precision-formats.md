@@ -130,7 +130,7 @@ NVFP4 块（16 元素）：[UE4M3 scale 1B][E2M1 ×16 = 8B]  → 9B/16 = 0.5625 
 
 > **坑**：以为 FP4 元素在任何路径都跑 4 倍。触发条件：把 FP4 操作数喂进 MXF8F6F4 unpacked 路径；现象：该路径 UMMA_K = 32（与 FP8 同），FP4 只跑 2 倍而非 4 倍；规避：4 倍须走 packed MXF4/NVFP4 专用 MMA（UMMA_K = 64）。DeepGEMM 注释逐字：「an FP4xFP4 pair uses the dedicated MXF4 MMA (packed 4-bit operands, K-major only, UMMA_K=64); all other combinations use the MXF8F6F4 MMA (unpacked operands, UMMA_K=32)」（`sm100_fp8_fp4_gemm_1d1d.cuh` L51-52），且 MXF4 断言 BLOCK_K = 256、K-major、gran_k = 32（L77/L84-85）。FP6 走 unpacked 路径，无独立峰值（同 FP8 速率）。
 
-INT4 的硬件路径要单独钉一句：PTX 在 sm_75/sm_80 族列出原生 INT4 MMA（1.3 矩阵），但 Hopper/Blackwell 官方表未列独立 INT4 峰值——**INT4 在 Hopper/Blackwell 主要是存储格式而非计算格式**。W4A16 部署把 INT4 权重 dequant 成 FP16 再走 FP16 MMA（Marlin 路线，6.2 走读），省的是权重读带宽，算力仍按 FP16 峰值计。这与 FP8/FP4 的「原生低精度 MMA」是两条不同的硬件路径，§6 汇总。
+INT4 的硬件路径要单独钉一句：PTX 在 sm_75/sm_80 族列出原生 INT4 MMA（1.3 矩阵），但 Hopper/Blackwell 官方表未列独立 INT4 峰值——**INT4 在 Hopper/Blackwell 主要是存储格式而非计算格式**。W4A16 部署把 INT4 权重 dequant 成 FP16 再走 FP16 MMA（Marlin 路线，6.2 逐行讲解），省的是权重读带宽，算力仍按 FP16 峰值计。这与 FP8/FP4 的「原生低精度 MMA」是两条不同的硬件路径，§6 汇总。
 
 ## 6. scale 消费路径与格式选择：衔接 6.2
 
@@ -139,10 +139,10 @@ scale 算出来之后由谁乘回去，有三条硬件消费路径，对应三�
 | 路径 | scale 粒度 | 施加位置 | 代表 | 本章/下游 |
 | --- | --- | --- | --- | --- |
 | ① epilogue 全局 scale | per-tensor / per-channel | GEMM 收尾一次性乘 | W8A8 INT8（SmoothQuant） | inference 3.2 §5 已介绍 |
-| ② 软件 mainloop 分段提升 | fine-grained（K 方向每 128） | 每段乘 scale 提升到 FP32 主累加器 | DeepGEMM SM90 FP8 | 5.2 §10 / 6.2 走读 |
+| ② 软件 mainloop 分段提升 | fine-grained（K 方向每 128） | 每段乘 scale 提升到 FP32 主累加器 | DeepGEMM SM90 FP8 | 5.2 §10 / 6.2 逐行讲解 |
 | ③ 硬件 block-scaling MMA | per-32 / per-16 块 | Tensor Core 指令原生消费 SFA/SFB | Blackwell tcgen05 MX/NVFP4 | 本节 + 6.2 |
 
-路径①最便宜（scale 不进 mainloop），但粒度粗、outlier 容忍度低；路径②把细粒度 scale 折进累加结构——scale 在 K 方向每 128 元素一变，无法折进一个事后全局 scale，必须分段累加、段末乘 $`\mathrm{scale}_a \times \mathrm{scale}_b`$ 提升（5.2 §10 已走读 DeepGEMM promotion L329-345，6.2 补 scale 读取与谓词选择的指令级增量）；路径③把 scale 喂进指令本身——DeepGEMM sm100 kernel 签名含 `tensor_map_sfa`/`tensor_map_sfb`（`sm100_fp8_fp4_gemm_1d1d.cuh` L44-45），SFA/SFB 经 TMA 载入、tcgen05 block-scaling MMA 原生消费，软件免手工乘 scale。**NVFP4/MXFP4 的块 scale 走路径③，这是 Blackwell FP4 吞吐翻倍的指令基础**（1.3 §6 已标 `kind::mxf4nvf4`）；而 INT4 在 Hopper 无原生 MMA，dequant 必须软件做进 mainloop（路径②的变体，6.2 Marlin lop3 走读）。
+路径①最便宜（scale 不进 mainloop），但粒度粗、outlier 容忍度低；路径②把细粒度 scale 折进累加结构——scale 在 K 方向每 128 元素一变，无法折进一个事后全局 scale，必须分段累加、段末乘 $`\mathrm{scale}_a \times \mathrm{scale}_b`$ 提升（5.2 §10 已逐行讲解 DeepGEMM promotion L329-345，6.2 补 scale 读取与谓词选择的指令级增量）；路径③把 scale 喂进指令本身——DeepGEMM sm100 kernel 签名含 `tensor_map_sfa`/`tensor_map_sfb`（`sm100_fp8_fp4_gemm_1d1d.cuh` L44-45），SFA/SFB 经 TMA 载入、tcgen05 block-scaling MMA 原生消费，软件免手工乘 scale。**NVFP4/MXFP4 的块 scale 走路径③，这是 Blackwell FP4 吞吐翻倍的指令基础**（1.3 §6 已标 `kind::mxf4nvf4`）；而 INT4 在 Hopper 无原生 MMA，dequant 必须软件做进 mainloop（路径②的变体，6.2 Marlin lop3 逐行讲解）。
 
 格式选择决策表（硬件路径增量；量化算法怎么选归 inference 3.2，不重新推导）：
 
@@ -154,7 +154,7 @@ scale 算出来之后由谁乘回去，有三条硬件消费路径，对应三�
 | MoE routed expert | FP4（MXFP4/NVFP4） | Blackwell 原生 block-scaling（4 倍） | §4 + §5 |
 | KV cache | FP8 / FP4 | 量化格式计算归 inference 2.3 | 指针 |
 
-小结与衔接 6.2：本章交付了格式计算（位布局/范围/ULP/累加精度/scale 编码/吞吐核对/消费路径），6.2 在此基础上走读 dequant 融合 kernel 的指令级实现——INT4 怎么用 lop3 + magic-number 在寄存器里即时还原成 FP16（Marlin）、fine-grained scale 怎么读进 mainloop 并分段提升（DeepGEMM）、dequant 的带宽节省与指令开销怎么算。格式选择最终落到「精度 × 硬件 × batch 形态」三元组，算法侧与算子语义侧的完整决策表见 inference 3.2 §8 与 3.3 §8。
+小结与衔接 6.2：本章交付了格式计算（位布局/范围/ULP/累加精度/scale 编码/吞吐核对/消费路径），6.2 在此基础上逐行讲解 dequant 融合 kernel 的指令级实现——INT4 怎么用 lop3 + magic-number 在寄存器里即时还原成 FP16（Marlin）、fine-grained scale 怎么读进 mainloop 并分段提升（DeepGEMM）、dequant 的带宽节省与指令开销怎么算。格式选择最终落到「精度 × 硬件 × batch 形态」三元组，算法侧与算子语义侧的完整决策表见 inference 3.2 §8 与 3.3 §8。
 
 想深入的方向与去处：
 
@@ -164,7 +164,7 @@ scale 算出来之后由谁乘回去，有三条硬件消费路径，对应三�
 | FA 的 FP8 路径 | 6.3 |
 | 量化算法（GPTQ/AWQ/SmoothQuant）怎么选 | inference 3.2 |
 | MMA 指令几何与格式支持矩阵 | 1.3 |
-| 两级累加的 GEMM 走读 | 5.2 §10 |
+| 两级累加的 GEMM 逐行讲解 | 5.2 §10 |
 | KV cache 量化格式 | inference 2.3 |
 
 ## 总结
@@ -200,4 +200,4 @@ scale 算出来之后由谁乘回去，有三条硬件消费路径，对应三�
 - [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——Table 3 逐精度峰值（FP64 TC 66.9 / TF32 494.7 / BF16-FP16 989.4 / FP8 1978.9 / INT8 1979 TOPS）
 - [NVIDIA, Blackwell brief](../references.md)：NVIDIA Blackwell Architecture Technical Brief（key: blackwell-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——第 5 代 Tensor Core FP4/FP6 + OCP MX、Table 1 数据类型
 - [NVIDIA, CUTLASS](../references.md)：NVIDIA/cutlass repo（key: cutlass），教学参照 + 官方实现，2026-11-25——浮点编码 include/cutlass/exmy_base.h（NanInfEncoding 枚举 IEEE_754/CANONICAL_ONLY/NONE；UE4M3 = FpBitRepresentation<uint8_t,8,4,3,CANONICAL_ONLY,false> 无符号、E2M1 NONE、UE8M0 纯指数；exponent_bias = 2^(E-1)-1）
-- [DeepSeek-AI, DeepGEMM](../references.md)：deepseek-ai/DeepGEMM repo（key: deepgemm），教学参照 + 官方实现，版本锚 commit 5081f8513af5（2026-11-25）——sm100_fp8_fp4_gemm_1d1d.cuh（MXF4 vs MXF8F6F4 注释 L51-52、UMMA_K = kIsMXF4?64:32 L68、BLOCK_K 256/128 L77、K-major + gran_k 32 L84-85、tensor_map_sfa/sfb L44-45）；格式位布局与逐格式吞吐本章增量，两级累加走读归 5.2 §10 / 6.2
+- [DeepSeek-AI, DeepGEMM](../references.md)：deepseek-ai/DeepGEMM repo（key: deepgemm），教学参照 + 官方实现，版本锚 commit 5081f8513af5（2026-11-25）——sm100_fp8_fp4_gemm_1d1d.cuh（MXF4 vs MXF8F6F4 注释 L51-52、UMMA_K = kIsMXF4?64:32 L68、BLOCK_K 256/128 L77、K-major + gran_k 32 L84-85、tensor_map_sfa/sfb L44-45）；格式位布局与逐格式吞吐本章增量，两级累加逐行讲解归 5.2 §10 / 6.2

@@ -1,6 +1,6 @@
 # 2.2 Adam → AdamW 完整推导（Adam and AdamW: A Full Derivation）
 
-> Adam 加 AdamW 是 LLM 预训练事实上的标准优化器，本章把它从头推完。先讲为什么每个坐标要自己的步长，再推 bias correction 的几何级数来源与 ε 的位置；然后是两个反直觉的事实：Adam 有不收敛的反例（AMSGrad 修正），L2 与 weight decay 在 Adam 下是两回事（AdamW 解耦）。最后给 LLM 超参惯例的逐家对照、param groups 的 no-wd 名单与参数占比，并逐行走读 `torch.optim.AdamW` 源码、与教学实现对拍 | 前置：2.1（SGD 与 momentum、梯度噪声 $\Sigma/B$ 的约定）、1.3（fp32 master weights）；models 1.2 式 (8)（优化器状态内存的计算）、models 2.7（LN Jacobian 引理，用于 §8）| 锚点：`torch.optim.AdamW`（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现）、DeepSeek-V3 技术报告 [A]、OLMo 2 [A]、Llama-2 [A]、Llama-3 herd [A]、GPT-3 [B]；Adam 原文 [B]、AdamW [A]、AMSGrad [B]
+> Adam 加 AdamW 是 LLM 预训练事实上的标准优化器，本章把它从头推完。先讲为什么每个坐标要自己的步长，再推 bias correction 的几何级数来源与 ε 的位置；然后是两个反直觉的事实：Adam 有不收敛的反例（AMSGrad 修正），L2 与 weight decay 在 Adam 下是两回事（AdamW 解耦）。最后给 LLM 超参惯例的逐家对照、param groups 的 no-wd 名单与参数占比，并逐行讲解 `torch.optim.AdamW` 源码、与教学实现对拍 | 前置：2.1（SGD 与 momentum、梯度噪声 $\Sigma/B$ 的约定）、1.3（fp32 master weights）；models 1.2 式 (8)（优化器状态内存的计算）、models 2.7（LN Jacobian 引理，用于 §8）| 锚点：`torch.optim.AdamW`（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现）、DeepSeek-V3 技术报告 [A]、OLMo 2 [A]、Llama-2 [A]、Llama-3 herd [A]、GPT-3 [B]；Adam 原文 [B]、AdamW [A]、AMSGrad [B]
 
 ## 1. 动机：为什么每个坐标要独立步长
 
@@ -14,9 +14,9 @@ $$
 
 **符号**： $\theta_i$：参数第 $i$ 个坐标； $g_i$：该坐标的 batch 梯度； $v_i$：坐标梯度二阶矩的在线估计； $\epsilon > 0$：数值下限项。效果很直观：梯度大的坐标步长自动缩小，梯度小的坐标相对放大。代一组整数看效果：某坐标历史尺度 v = 100、当前梯度 g = 10，取 $\eta$ = 1、ε 可忽略，步长 ≈ 10/10 = 1；另一个坐标 v = 1、g = 10，步长 ≈ 10。同一个 lr 下，大尺度坐标走得小、小尺度坐标走得大——这正是逐坐标自适应要的行为。
 
-**命题**（逐坐标缩放不变性）：式 (1) 还有一个关键性质——把某坐标的梯度放大 $c$ 倍，步长不变。**验证**（一行）： $v_i$ 同步涨 $c^{2}$ 倍，开方后与分子的倍数恰好相约。「各坐标梯度尺度不同」由此不再是优化的障碍。剩下三个问题： $v$ 怎么估（EMA 系数）、分子用什么（momentum）、估计偏差怎么修（bias correction）。这就是 Adam 的全部结构。
+**命题**（逐坐标缩放不变性， $\epsilon$ 可忽略时精确成立）：式 (1) 还有一个关键性质——把某坐标的梯度放大 $c$ 倍，步长不变。**验证**（一行）： $v_i$ 同步涨 $c^{2}$ 倍，开方后与分子的倍数恰好相约（分母的 $\epsilon$ 不随 $c$ 缩放，故精确成立需 $\sqrt{v_i} \gg \epsilon$； $\epsilon$ 主导时退回线性 regime，见 §4）。「各坐标梯度尺度不同」由此不再是优化的障碍。剩下三个问题： $v$ 怎么估（EMA 系数）、分子用什么（momentum）、估计偏差怎么修（bias correction）。这就是 Adam 的全部结构。
 
-本章参数占比统一用 8B 档模型（Llama-3.1-8B，逐项计算见 models 1.2）；动力学数字例只用原文默认与 LLM 惯例两组超参，取值随文给出；源码走读以 torch 2.8 为准（§9）。
+本章参数占比统一用 8B 档模型（Llama-3.1-8B，逐项计算见 models 1.2）；动力学数字例只用原文默认与 LLM 惯例两组超参，取值随文给出；源码逐行讲解以 torch 2.8 为准（§9）。记号随原文： $\eta$ 与 $\alpha$ 同指 lr（Adam 原文写 $\eta$，§5 的 Reddi 反例与 §6 的 AdamW 原文写 $\alpha$）；式 (9) 的 $\eta_t$ 是 schedule 乘子、 $\alpha$ 为基础 lr，两者相乘才是当步 lr。
 
 ## 2. Adam 的完整形式
 
@@ -46,6 +46,7 @@ g_t ──► m ← β1·m + (1−β1)·g ──► m̂ = m/(1−β1^t) ──�
  └──► v ← β2·v + (1−β2)·g⊙g ──► v̂ = v/(1−β2^t) ──┘        ↑            ↑
    L2 写法：g ← g + λθ（λθ 进 m、v 两通道，被 √v̂ 逐坐标缩放）   │            └ 梯度项：逐坐标归一
    AdamW 写法：θ ← θ·(1−ηλ)（λθ 不经过 m / v / √v̂）─────────┘   wd 项：与梯度历史无关
+   ⊙ 为逐元素乘（g⊙g 即逐坐标平方）
 ```
 
 超参的默认值：原文对被测问题推荐 $\beta_1 = 0.9$、 $\beta_2 = 0.999$、 $\epsilon = 10^{-8}$、 $\eta = 10^{-3}$。LLM 预训练的惯例有偏移（ $\beta_2 = 0.95$ 等），逐家出处见 §7。
@@ -117,7 +118,7 @@ $$
 
 净漂移约 $+0.68\alpha$ / 循环——Adam 稳定地走向 $x = +1$。此时 $\bar{f}(+1) - \bar{f}(-1) = 2(C-2)/3 > 0$：算法停在可行域内**最坏**的点， $R_T / T$ 收敛到正常数而非零（原文 Theorem 1；同一问题上 SGD 与 AdaGrad 正常收敛）。
 
-机制诊断一句话：罕见的大梯度被自己贡献的 $v$ 除掉（ $\sqrt{v} \approx C$ ），量级信息恰好被逐坐标归一化抹掉，只留下符号；而小梯度步里 $v$ 回落、有效 lr $\alpha/\sqrt{\hat{v}}$ 回升。论文把病根定位到收敛分析所需的量 $\Gamma_t = \sqrt{V_t}/\alpha_t - \sqrt{V_{t-1}}/\alpha_{t-1}$（ $V_t = \mathrm{diag}(v_t)$ ）：逐坐标有效 lr 不增，等价于 $\Gamma_t \succeq 0$。Adam/RMSprop 的 $v$ 可减， $\Gamma_t$ 可以不定号；原 Adam 证明误设了它半正定。
+机制诊断一句话：罕见的大梯度被自己贡献的 $v$ 除掉（ $\sqrt{v} \approx C$ ），量级信息恰好被逐坐标归一化抹掉，只留下符号；而小梯度步里 $v$ 回落、有效 lr $\alpha/\sqrt{\hat{v}}$ 回升。论文把病根定位到收敛分析所需的量 $\Gamma_t = \sqrt{V_t}/\alpha_t - \sqrt{V_{t-1}}/\alpha_{t-1}$（ $V_t = \mathrm{diag}(v_t)$ ）：逐坐标有效 lr 不增，等价于 $\Gamma_t \succeq 0$（ $\succeq$ 为矩阵版「大于等于」，即 $\Gamma_t$ 半正定；这里 $\Gamma_t$ 是对角阵，等价于逐对角元 $\ge 0$ ）。Adam/RMSprop 的 $v$ 可减， $\Gamma_t$ 可以不定号；原 Adam 证明误设了它半正定。
 
 原文还进一步证明：对任意满足 $\beta_1 \lt \sqrt{\beta_2}$ 的常数 $\beta_1, \beta_2$，都存在使 Adam 平均 regret 非零的在线问题（Theorem 2）。随机版（Theorem 3）把三步循环换成独立同分布抽样：以概率 $p = (1+\delta)/(C+1)$ 出大梯度 $C$（ $\delta$ 为小正数）、以概率 $1-p$ 出 $-1$，期望损失 $\mathbb{E}[f(x)] = \delta \cdot x$ 的最优点仍是 $x = -1$，而 Adam 在该分布下收敛到错误一侧（详细分析见原文）。这组构造还解释了一个工程直觉： $\beta_2$ 越大、 $v$ 的记忆越长，偶发大梯度对分母的贡献越持久——原文以此说明实践中大 $\beta_2$ 为何更稳。但 Theorem 2 的要点是：**任何**满足 $\beta_1 \lt \sqrt{\beta_2}$ 的常数组合都治不好它，只能换算法。
 
@@ -221,9 +222,9 @@ opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.1},
 
 参数占比（Llama-3.1-8B 数值，取自 models 1.2 的逐项计算）。embedding $V \cdot d = 128256 \times 4096 \approx 5.25 \times 10^{8}$，占总参数 $8.03 \times 10^{9}$ 的 6.5%——embedding 是否进 decay 是可观的正则化决策。norm 参数 $(2L+1) \cdot d = 65 \times 4096 \approx 2.7 \times 10^{5}$，占 0.003%。bias 在现代 LLM 里普遍不存在（Llama-3.1 与 OLMo 2 的线性层均无 bias），no-wd 名单里的 bias 一项主要对应含 bias 的老架构。结论：no-wd 名单动的几乎不是参数占比，而是这些张量的训练动力学。
 
-## 9. `torch.optim.AdamW` 源码逐行走读
+## 9. `torch.optim.AdamW` 源码逐行讲解
 
-`torch.optim.AdamW` 的源码里，weight decay 落在哪一行？以 torch 2.8 为准逐行走读（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现；下述行级事实已对照源码核实）。
+`torch.optim.AdamW` 的源码里，weight decay 落在哪一行？以 torch 2.8 为准逐行讲解（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现；下述行级事实已对照源码核实）。
 
 **入口分流（`torch/optim/adamw.py`）**。`class AdamW(Adam)` 只做一件事：以 `decoupled_weight_decay=True` 调 `Adam.__init__`。`__setstate__` 在载入旧 checkpoint 时强制该旗标为 True（向后兼容）。函数式入口 `adamw(...)` 同样转调 `adam(...)` 并置同一旗标。也就是说，AdamW 的全部计算与 Adam 共享一份实现，分岔只在 weight decay 一行。由此还得到库层面的一个对照：`torch.optim.Adam(weight_decay=λ)`（默认 `decoupled_weight_decay=False`）走的是式 (8) 的 L2 路径，与 `torch.optim.AdamW` 的差异恰好是 §6 证明的那一处——两个类的名字之差，就是 Prop 2 的内容之差。
 
@@ -249,7 +250,7 @@ denom = (exp_avg_sq.sqrt() / bias_correction2**0.5).add_(eps)   # sqrt(v_hat) + 
 param.addcdiv_(exp_avg, denom, value=-step_size)         # theta <- theta - lr*m_hat/denom
 ```
 
-三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——AMSGrad 的 max 机制就是这两行（torch 的校正顺序与式 (6) 不同，见下）。一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正；同一 $t$ 内除以正标量与逐坐标 max 可交换，但跨步校正因子 $1/\sqrt{1-\beta_2^t}$ 随 $t$ 变化，故「先校正再 max」（式 (6)）与「先 max 再校正」（torch）一般不相等（前者 $\ge$ 后者）；「分母单调不降」只对式 (6) 变体成立，torch 变体的分母早期可随校正因子减小而下降——三变体（论文 Algorithm 2 不校正 / 式 (6) / torch）的单调性结论各自限定。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
+三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——AMSGrad 的 max 机制就是这两行（torch 的校正顺序与式 (6) 不同，见下）。一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正；同一 $t$ 内除以正标量与逐坐标 max 可交换，但跨步校正因子 $1/\sqrt{1-\beta_2^t}$ 随 $t$ 变化，故「先校正再 max」（式 (6)）与「先 max 再校正」（torch）一般不相等（前者 $\ge$ 后者）；两者中只式 (6) 的分母单调不降（论文不校正变体 raw max 亦单调不降），torch 变体的分母早期可随校正因子减小而下降——三变体（论文 Algorithm 2 不校正 / 式 (6) / torch）的单调性结论各自限定。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
 
 **变体一句话**：`_multi_tensor_adam`（`foreach=True`）用 `torch._foreach_*` 族把逐元素运算按参数列表合并、摊薄 kernel launch；`_fused_adam`（`fused=True`）把整个 step 合成单个 CUDA kernel。两者的数学与 `_single_tensor_adam` 逐行相同，差别全在调度与访存。
 
@@ -275,7 +276,7 @@ for t in range(1, 26):
     opt.step()
     teach_adamw_step(p1.data, g, m, v, t, 3e-4, 0.9, 0.95, 1e-8, 0.1)
 assert torch.allclose(p1.data, p2.data, atol=1e-6, rtol=1e-5)
-# 容差口径：fp32 下逐元素运算顺序不同（实测 25 步最大差 1.2e-7）；float64 下差在 1e-16 量级
+# 容差设定：fp32 下逐元素运算顺序不同（实测 25 步最大差 1.2e-7）；float64 下差在 1e-16 量级
 ```
 
 想深入的方向，按下表跳转：

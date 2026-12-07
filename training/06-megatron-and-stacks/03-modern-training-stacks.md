@@ -4,7 +4,7 @@
 
 ## 1. Megatron 家族：Core / NeMo / Bridge 的三层分工
 
-Megatron-LM repo 的 README 把自己拆成两层，原话照录：Megatron Core 是 "a composable library with GPU-optimized building blocks for custom training frameworks"——一个可组合的库，提供 transformer 构件、TP/PP/DP/EP/CP 并行与混合精度；Megatron-LM 是 "a reference example that includes Megatron Core plus pre-configured training scripts"——Core 加预配置脚本的参考实现。6.1/6.2 走读过的全部路径（`megatron/core/` 下的并行原语、进程组、调度、optimizer、dist-ckpt）都在 Core 层。本章的栈事实全部以 2026-11-17 的核实为准；显存类数字统一按 bf16 混合精度计算。
+Megatron-LM repo 的 README 把自己拆成两层，原话照录：Megatron Core 是 "a composable library with GPU-optimized building blocks for custom training frameworks"——一个可组合的库，提供 transformer 构件、TP/PP/DP/EP/CP 并行与混合精度；Megatron-LM 是 "a reference example that includes Megatron Core plus pre-configured training scripts"——Core 加预配置脚本的参考实现。6.1/6.2 讲解过的全部路径（`megatron/core/` 下的并行原语、进程组、调度、optimizer、dist-ckpt）都在 Core 层。本章的栈事实全部以 2026-11-17 的核实为准；显存类数字统一按 bf16 混合精度计算。
 
 ```
 HF 生态模型/权重 ◄──双向转换──► Megatron-Bridge ──┐
@@ -50,11 +50,11 @@ pytorch/torchtitan 的 README 首行标语是 "A PyTorch-native platform for pre
 
 先代入一组整数，看看两档差多少（此处换 64B 模型，只为让两档都出整数；练习 1 用 70B 重算）：64 卡、bf16、64B 模型，dist-opt 单卡 (4 + 12/64) × 640 亿字节 = 2680 亿字节（268 GB），FSDP2 单卡 16 × 640 / 64 = 160 亿字节（16 GB）。dist-opt 的 268 GB 单卡装不下——它的显存杠杆本来就在模型并行维，6.2 §4 已说明。
 
-阅读路径上两栈也互补。要理解并行机制本身，TorchTitan 的组合式写法让「机制 → 原生 API」的映射直接可见：4.3 的 FSDP2、5.3 的 pipelining schedule 都是原生组件，没有中间封装层。要理解生产级大栈的全部边角——进程组树、混合精度状态机、分布式 ckpt 的分片映射——Megatron-Core 是绕不开的。6.1（原语）→ 6.2（运行时）的走读顺序就是推荐阅读顺序。
+阅读路径上两栈也互补。要理解并行机制本身，TorchTitan 的组合式写法让「机制 → 原生 API」的映射直接可见：4.3 的 FSDP2、5.3 的 pipelining schedule 都是原生组件，没有中间封装层。要理解生产级大栈的全部边角——进程组树、混合精度状态机、分布式 ckpt 的分片映射——Megatron-Core 是绕不开的。6.1（原语）→ 6.2（运行时）的讲解顺序就是推荐阅读顺序。
 
 ## 3. DeepSpeed：ZeRO 原厂与组合用法的现状
 
-ZeRO 的原厂实现在 deepspeedai/DeepSpeed 的 `deepspeed/runtime/zero/`，4.2 §6 已做文件级走读，此处不重复。与 Megatron 的组合范式由 Megatron-DeepSpeed 仓承载：TP/PP 走 Megatron，ZeRO 分片走 DeepSpeed。该仓随组织更名现居 `deepspeedai/Megatron-DeepSpeed`，最近一次提交是 2025-08-14（核实 2026-11-17）；对照之下，DeepSpeed 主仓 2026-11 仍在日更。组合需求为什么在降温？Megatron-Core 自带 dist-opt 之后，「Megatron 并行 + ZeRO-1/2 分片」不再需要外挂 DeepSpeed（机制见 6.2 §4）——此句为本书分析读法。
+ZeRO 的原厂实现在 deepspeedai/DeepSpeed 的 `deepspeed/runtime/zero/`，4.2 §6 已做文件级讲解，此处不重复。与 Megatron 的组合范式由 Megatron-DeepSpeed 仓承载：TP/PP 走 Megatron，ZeRO 分片走 DeepSpeed。该仓随组织更名现居 `deepspeedai/Megatron-DeepSpeed`，最近一次提交是 2025-08-14（核实 2026-11-17）；对照之下，DeepSpeed 主仓 2026-11 仍在日更。组合需求为什么在降温？Megatron-Core 自带 dist-opt 之后，「Megatron 并行 + ZeRO-1/2 分片」不再需要外挂 DeepSpeed（机制见 6.2 §4）——此句为本书分析读法。
 
 DeepSpeed 仍独占一档：ZeRO-Offload / ZeRO-Infinity 的 CPU/NVMe 卸载（4.2 §5 的 $4N$ bytes/step PCIe 下界计算），在卡少模型大场景没有替代品。另两项独有能力的出处如下：ZeRO++ 的跨节点通信三件套（qwZ / hpZ / qgZ，跨节点 $3M \to 0.75M$ ，4.2 §5.3），以及配置面 `zero_optimization.stage` 的枚举语义（1/2/3 = 这一阶新切优化器状态 / 梯度 / 参数，4.2 §6）。
 
@@ -66,8 +66,8 @@ allenai/OLMo-core 是 OLMo 2 的训练栈（[Team OLMo et al., 2025](../referenc
 
 后训练栈在预训练栈之外多了 rollout 引擎与权重同步这一层。TRL / veRL / OpenRLHF 三个栈在这里只给接口定位，数学与系统展开见 8.4 / 8.5：
 
-- TRL（huggingface/trl，[教学参照 + 官方实现](../references.md)）：HF 生态的 SFT / DPO / GRPO trainer 库，中小规模与教学场景的标准入口。其偏好数据接口（DPOTrainer 的输入格式）已在 3.2 走读过。TRL 与本章对照的各栈的关系是：训练循环全部交给 HF Trainer，并行能力继承 transformers / accelerate 生态——大规模 RL 不是它的设计目标。
-- veRL（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）：字节的 RL 训练框架。核心是 hybrid 控制模型：数据流编排用单控制器、模型内计算用多控制器；训练引擎可插 Megatron 或 FSDP——8.5 的主走读对象之一。
+- TRL（huggingface/trl，[教学参照 + 官方实现](../references.md)）：HF 生态的 SFT / DPO / GRPO trainer 库，中小规模与教学场景的标准入口。其偏好数据接口（DPOTrainer 的输入格式）已在 3.2 讲解过。TRL 与本章对照的各栈的关系是：训练循环全部交给 HF Trainer，并行能力继承 transformers / accelerate 生态——大规模 RL 不是它的设计目标。
+- veRL（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）：字节的 RL 训练框架。核心是 hybrid 控制模型：数据流编排用单控制器、模型内计算用多控制器；训练引擎可插 Megatron 或 FSDP——8.5 的主要讲解对象之一。
 - OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）：Ray + vLLM 组合的 RLHF 栈，actor / critic / reward / ref 四模型按 Ray actor 分布、rollout 交 vLLM——8.5 的对照对象。
 
 三个栈共享的系统问题，恰好就是 8.5 的章节目录：四模型同驻的显存占用、训练引擎与 rollout 引擎之间的权重同步成本、rollout 与训练版本错位带来的 off-policy 校正。本章只给接口定位：这些栈对「训练引擎」的要求，正是本章对照的各训练栈的产出形态——一个能 forward/backward/step 并能导出权重的大模型实例。
@@ -75,7 +75,7 @@ allenai/OLMo-core 是 OLMo 2 的训练栈（[Team OLMo et al., 2025](../referenc
 三者的共同结构就是 8.5 的三段式，训练栈与推理栈的边界由此划清：
 
 ```
-┌──────────── 训练栈（本章各栈） ────────────┐   权重同步（每 iteration 广播，8.5 的账）
+┌──────────── 训练栈（本章各栈） ────────────┐   权重同步（每 iteration 广播，8.5 的计算）
 │  actor 训练引擎：forward/backward/optimizer │ ◄──────────────┐
 └─────────────────────────────────────────────┘                │
         ▲ prompts + 经验数据                                    │
@@ -113,7 +113,7 @@ allenai/OLMo-core 是 OLMo 2 的训练栈（[Team OLMo et al., 2025](../referenc
 | ZeRO 各阶显存与通信计算 | 4.2 |
 | FSDP/FSDP2 的 per-param 分片 | 4.3 |
 | 并行度组合与通信总量 | 5.5 |
-| Megatron 层栈原语与运行时走读 | 6.1/6.2 |
+| Megatron 层栈原语与运行时讲解 | 6.1/6.2 |
 | 后训练 RL 的权重同步与显存 | 8.5 |
 
 ## 总结
@@ -122,7 +122,7 @@ allenai/OLMo-core 是 OLMo 2 的训练栈（[Team OLMo et al., 2025](../referenc
 
 | 栈 | 一句话定位 | 关键事实（核实日 2026-11-17） |
 | --- | --- | --- |
-| Megatron-Core | 5D 并行 + dist-opt + dist-ckpt 的可组合库 | repo README 双层自述；6.1/6.2 走读 |
+| Megatron-Core | 5D 并行 + dist-opt + dist-ckpt 的可组合库 | repo README 双层自述；6.1/6.2 讲解 |
 | NeMo / Megatron-Bridge | 框架封装层 / HF↔Megatron 双向转换 | `NVIDIA/NeMo` 重定向至 `NVIDIA-NeMo/Speech`；Bridge 在 `NVIDIA-NeMo/Megatron-Bridge` |
 | TorchTitan | PyTorch 原生最小栈，模型自声明 sharding | FSDP2 + pipelining schedule + Grain + DCP；`rl` 目录已存在（练习 2） |
 | DeepSpeed | ZeRO 原厂；Offload/Infinity 独占档 | 主仓日更；Megatron-DeepSpeed 组合仓 2025-08 后无新提交 |

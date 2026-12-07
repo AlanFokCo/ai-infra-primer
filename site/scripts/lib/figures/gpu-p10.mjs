@@ -858,7 +858,7 @@ function deepepNormal() {
   body.push(cap(36, 376, 'V3 组限定：D_card 7.6 / D_node 3.6 = 2.11× —— 多份副本搬运留 NVLink 域（~160 GB/s），跨机只发去重一份', { size: 9.5 }));
 
   body.push(cap(36, 400, 'README 性能表（H800+CX7）：intranode EP8 153/158 GB/s（NVLink）；internode EP64 51/50 —— 趋 CX7 线速，RDMA 段喂满', { size: 9.5 }));
-  body.push(sealCallout(36, 410, 648, 26, ['V2.5（main 锚）：hybrid 模式为两阶段后继（gin.put<ncclTeamTagRail>、multi-rail 友好）；接口走读归 §6 —— 勿把 V1 机制当当前接口']));
+  body.push(sealCallout(36, 410, 648, 26, ['V2.5（main 锚）：hybrid 模式为两阶段后继（gin.put<ncclTeamTagRail>、multi-rail 友好）；接口逐行讲解归 §6 —— 勿把 V1 机制当当前接口']));
 
   return scene(720, 448, body, { label: 'DeepEP normal 两阶段：源 GPU_i 经 RDMA 把去重后每节点一份发到目的节点同 nvl_rank GPU_i，Forwarder 从 RDMA 缓冲消费经 NVLink 转发到 expert 卡 GPU_j；逐副本 242.2 MB 对节点去重 109 MB 省 2.22 倍，V3 组限定 7.6 除 3.6 等于 2.11 倍' }).svg();
 }

@@ -1,6 +1,6 @@
 # 5.4 算子融合原理（Operator Fusion）
 
-> 一条 $k = 4$ 的逐元素算子链作用在 prefill 的 33.55 MB 激活上，未融合要搬 $8 \times 33.55 = 268.44$ MB、融合后只剩首读尾写 67.11 MB——省 201.33 MB、60.06 μs，全部来自 $(k-1)$ 个中间 tensor 免落地 HBM；但融合把中间值压进 register，寄存器压力涨、occupancy 掉，不是无条件免费。本章给出融合带宽节省计算（命题 1： $k$ 个单输入单输出逐元素算子省 $2(k-1) n_{\mathrm{el}} \cdot \mathrm{bytes}$）、融合的 register/shared 预算约束（命题 2）、三类融合策略（逐元素链 / reduction+逐元素 / GEMM epilogue）、FlashAttention 的 fusion 视角（沿用 models 4.1 IO 定理，见 6.3）、torch.compile/Inductor 与 Triton 的自动化（沿用 inference 3.4）与 fusion 限制、NanoFlow 设备内重叠 | 前置：5.3（norm/softmax 行驻留与带宽下界、reduction+逐元素融合形态）、5.2 §7（GEMM epilogue fusion 代码实体）、3.4（occupancy 四约束、register pressure）、2.4（roofline）、4.3（tiling 复用）；下游 6.3（FA tiling+online softmax 融合全量走读）、6.2（dequant 融合进 GEMM mainloop） | 锚点：Triton（[triton-lang, Triton](../references.md)，教学参照 + 官方实现）、PyTorch Inductor（[PyTorch Team, PyTorch](../references.md)，教学参照）、NanoFlow（[Zhu et al., 2024](../references.md)，arXiv:2408.12757，[A]）、TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）、TransformerEngine（[NVIDIA, TransformerEngine](../references.md)，教学参照）、CUTLASS epilogue（[NVIDIA, CUTLASS](../references.md)，教学参照）、FlashAttention（[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）——代码锚 2026-11-25 一手核实
+> 一条 $k = 4$ 的逐元素算子链作用在 prefill 的 33.55 MB 激活上，未融合要搬 $8 \times 33.55 = 268.44$ MB、融合后只剩首读尾写 67.11 MB——省 201.33 MB、60.06 μs，全部来自 $(k-1)$ 个中间 tensor 免落地 HBM；但融合把中间值压进 register，寄存器压力涨、occupancy 掉，不是无条件免费。本章给出融合带宽节省计算（命题 1： $k$ 个单输入单输出逐元素算子省 $2(k-1) n_{\mathrm{el}} \cdot \mathrm{bytes}$）、融合的 register/shared 预算约束（命题 2）、三类融合策略（逐元素链 / reduction+逐元素 / GEMM epilogue）、FlashAttention 的 fusion 视角（沿用 models 4.1 IO 定理，见 6.3）、torch.compile/Inductor 与 Triton 的自动化（沿用 inference 3.4）与 fusion 限制、NanoFlow 设备内重叠 | 前置：5.3（norm/softmax 行驻留与带宽下界、reduction+逐元素融合形态）、5.2 §7（GEMM epilogue fusion 代码实体）、3.4（occupancy 四约束、register pressure）、2.4（roofline）、4.3（tiling 复用）；下游 6.3（FA tiling+online softmax 融合全量逐行讲解）、6.2（dequant 融合进 GEMM mainloop） | 锚点：Triton（[triton-lang, Triton](../references.md)，教学参照 + 官方实现）、PyTorch Inductor（[PyTorch Team, PyTorch](../references.md)，教学参照）、NanoFlow（[Zhu et al., 2024](../references.md)，arXiv:2408.12757，[A]）、TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）、TransformerEngine（[NVIDIA, TransformerEngine](../references.md)，教学参照）、CUTLASS epilogue（[NVIDIA, CUTLASS](../references.md)，教学参照）、FlashAttention（[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）——代码锚 2026-11-25 一手核实
 
 ## 1. 中间 tensor 的往返税：三个问题与本章基准
 
@@ -14,7 +14,7 @@ decode 一步要 launch 几百个 kernel，其中大量是逐元素小算子—�
 
 符号声明（本书符号约定 §4.3）： $k$ = 融合链上算子数； $n_{\mathrm{el}}$ = 单 tensor 元素数（5.1/5.3 已介绍， $n$ 专归 rank 数）； $\mathrm{bytes}$ = 每元素字节（bf16 取 2；用单词 bytes 记，不占字母）； $d_{\mathrm{model}}$ = hidden 宽（models $d$ 翻译）； $B$ = batch、 $T$ = 序列长（沿用 inference 记号）； $R_{\mathrm{th}}$ = registers/thread、 $S_{\mathrm{sh}}$ = shared bytes/block、 $\mathcal{O}$ = occupancy（3.4 已介绍，**符号区分： $R$ = ridge， $R_{\mathrm{th}}$ = registers/thread**）； $I$ = 算术强度； $S$ = 单 tensor 字节（§2/练习 3，按 inference 3.4 语义；**符号区分**：§3 的 $S/P$ 为 FA score/概率矩阵，按 models 4.1 记号，别于 §2 的 tensor 字节记号）； $S_{\mathrm{ff}}$ = FFN 中间 tensor 字节（§2）； $\tau_c, \tau_m, \tau_n$ = NanoFlow compute/memory/network 段时间（沿用 inference 3.4 式 (4)）； $w$ = 融合链每线程同时驻留的中间值个数（§4 局部）。B/KB/MB/MiB 是单位符号，不参与上面的字母分配。
 
-**边界声明**：融合 IO 节省的算法级计算 inference 3.4 命题 1 已给出（ $2(n-1)S$，本章 $n \to k$ 翻译、按关键推导重列计数并实例化到 kernel 侧）；本章新讲的是 **register/shared 预算约束（命题 2）+ 三类融合策略的 kernel 实体 + Triton block-level 编程**。torch.compile/Inductor 的 Dynamo/guards/graph break 机制与 NanoFlow nano-batch 流水见 inference 3.4（§4/§7），本章只补 kernel/codegen 侧的视角。FlashAttention 的 IO 定理见 models 4.1 §5.4（不重推），FA 全量指令级走读归 6.3；GEMM epilogue 代码实体见 5.2 §7；norm kernel 行驻留见 5.3。代码 scope：机制片段级（§5 Triton 教学 kernel），不做 Inductor/Triton 编译器模块全量走读。
+**边界声明**：融合 IO 节省的算法级计算 inference 3.4 命题 1 已给出（ $2(n-1)S$，本章 $n \to k$ 翻译、按关键推导重列计数并实例化到 kernel 侧）；本章新讲的是 **register/shared 预算约束（命题 2）+ 三类融合策略的 kernel 实体 + Triton block-level 编程**。torch.compile/Inductor 的 Dynamo/guards/graph break 机制与 NanoFlow nano-batch 流水见 inference 3.4（§4/§7），本章只补 kernel/codegen 侧的视角。FlashAttention 的 IO 定理见 models 4.1 §5.4（不重推），FA 全量指令级逐行讲解归 6.3；GEMM epilogue 代码实体见 5.2 §7；norm kernel 行驻留见 5.3。代码 scope：机制片段级（§5 Triton 教学 kernel），不做 Inductor/Triton 编译器模块全量逐行讲解。
 
 ## 2. 融合带宽节省计算：(k−1) 个中间 tensor 免落地
 
@@ -51,11 +51,11 @@ decode 一步要 launch 几百个 kernel，其中大量是逐元素小算子—�
 
 **① 逐元素链**。最规整的一类：链上每个算子输出元素只依赖对应输入元素，无跨元素依赖，所以整条链可以逐元素并行、中间值全程在 register。命题 1 直接适用。Inductor 的 pointwise fusion pass 与 Triton 的手写融合 kernel（§5）都属此类。残差加 + ReLU、SiLU + mul（SwiGLU 激活）、FP8 cast 链是生产实例（inference 3.4 §2 的 TileKernels fused SwiGLU+quant）。
 
-**② reduction + 逐元素**。归约算子（norm 的 mean/var、softmax 的 max/sum）后接逐元素链（normalize、 $\gamma/\beta$、量化 cast）。这类融合的前提是**行驻留**（5.3 命题 4）：整行装进 register/shared 后，归约与下游逐元素算子都能就地完成，中间值不落地。5.3 §4 走读的 TransformerEngine norm kernel 正是此类——Welford 归约 + normalize + $\gamma/\beta$ + FP8 scale/amax 在一个 kernel 里（`ln_fwd_kernels.cuh` L100-146），`rmsnorm_fwd_mxfp8.cu` 专做 RMSNorm + MXFP8 cast。归约类算子天生 memory-bound（5.3），融合下游逐元素算子省的是 normalize 输出的那一趟 HBM 往返。
+**② reduction + 逐元素**。归约算子（norm 的 mean/var、softmax 的 max/sum）后接逐元素链（normalize、 $\gamma/\beta$、量化 cast）。这类融合的前提是**行驻留**（5.3 命题 4）：整行装进 register/shared 后，归约与下游逐元素算子都能就地完成，中间值不落地。5.3 §4 逐行讲解的 TransformerEngine norm kernel 正是此类——Welford 归约 + normalize + $\gamma/\beta$ + FP8 scale/amax 在一个 kernel 里（`ln_fwd_kernels.cuh` L100-146），`rmsnorm_fwd_mxfp8.cu` 专做 RMSNorm + MXFP8 cast。归约类算子天生 memory-bound（5.3），融合下游逐元素算子省的是 normalize 输出的那一趟 HBM 往返。
 
-**③ GEMM epilogue**。GEMM mainloop 算完，累加器还在 register，epilogue 把 bias/激活/量化 scale 接在写回路径上（5.2 §7 已走读，不重复）：CUTLASS 的 `ThreadEpilogueOp = FusionCallbacksTraits::Operation`（`sm90_epilogue_tma_warpspecialized.hpp` L122）注入逐 fragment 的 visitor 树，`LinCombPerColBiasEltAct`（operations.hpp L240）一趟完成 $D = \mathrm{activation}(\alpha \cdot \mathrm{acc} + \beta \cdot C + \mathrm{bias})$。中间值全在 register/shared，没有一个中间 tensor 落 HBM——若 bias/激活拆成独立 kernel，每个都要一趟「读 D + 写 D」往返（ $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$/趟， $n_{\mathrm{el}}$ = GEMM 输出元素数，5.2 设定；D/C 为该章 GEMM 输出/输入矩阵记号）。GEMM epilogue 融合的特殊性：它融进的是 **compute-bound** 主 kernel 的尾巴，省 IO 的同时不额外占 mainloop 的 Tensor Core 时间（epilogue 走 CUDA Core，5.2 §7）。dequant 融合进 GEMM mainloop（Marlin W4A16）是更激进的一类，归 6.2。
+**③ GEMM epilogue**。GEMM mainloop 算完，累加器还在 register，epilogue 把 bias/激活/量化 scale 接在写回路径上（5.2 §7 已逐行讲解，不重复）：CUTLASS 的 `ThreadEpilogueOp = FusionCallbacksTraits::Operation`（`sm90_epilogue_tma_warpspecialized.hpp` L122）注入逐 fragment 的 visitor 树，`LinCombPerColBiasEltAct`（operations.hpp L240）一趟完成 $D = \mathrm{activation}(\alpha \cdot \mathrm{acc} + \beta \cdot C + \mathrm{bias})$。中间值全在 register/shared，没有一个中间 tensor 落 HBM——若 bias/激活拆成独立 kernel，每个都要一趟「读 D + 写 D」往返（ $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$/趟， $n_{\mathrm{el}}$ = GEMM 输出元素数，5.2 设定；D/C 为该章 GEMM 输出/输入矩阵记号）。GEMM epilogue 融合的特殊性：它融进的是 **compute-bound** 主 kernel 的尾巴，省 IO 的同时不额外占 mainloop 的 Tensor Core 时间（epilogue 走 CUDA Core，5.2 §7）。dequant 融合进 GEMM mainloop（Marlin W4A16）是更激进的一类，归 6.2。
 
-**FlashAttention：最大的融合先例**（fusion 视角，models 4.1 IO 定理不重推）。朴素 attention 把 $Q K^{\top}$ 的 score 矩阵 $S$ 与概率矩阵 $P$（此处 $S/P$ 为 FA 矩阵记号，按 models 4.1，别于 §2 的 tensor 字节 $S$）各物化一份 $[H, T, T]$ 落 HBM，softmax 与 $PV$ 再读回—— $T^{2}$ 对象被写出读回共四趟（models 4.1 §5.1）。FlashAttention 把 tiling + online softmax + rescale 融进一个 kernel： $S, P$ 从生到死都在 SRAM，HBM 只读写 $Q, K, V, O$ 本身，IO 复杂度从 naive 的 $\Theta(T^{2})$ 降到 $O(T^{2} d_{\mathrm{head}}^{2}/M_{\mathrm{SRAM}})$（models 4.1 式 (17)， $d \to d_{\mathrm{head}}$、 $M \to M_{\mathrm{SRAM}}$ 翻译， $M_{\mathrm{SRAM}}$ = 可用 SRAM 元素计、非消息字节，推导见该章 §5.4，本章不重推）。这是融合原理的同一项计算——中间 tensor 免 HBM 往返——只是省的量级是 $T^{2}$ 而非小 tensor。FA 的 tiling + online softmax 指令级走读（Q outer / KV inner、shared tile 布局、register 累加器、tile↔预算约束）归 6.3；本章只立「FA 是融合」的视角与去向指引。
+**FlashAttention：最大的融合先例**（fusion 视角，models 4.1 IO 定理不重推）。朴素 attention 把 $Q K^{\top}$ 的 score 矩阵 $S$ 与概率矩阵 $P$（此处 $S/P$ 为 FA 矩阵记号，按 models 4.1，别于 §2 的 tensor 字节 $S$）各物化一份 $[H, T, T]$ 落 HBM，softmax 与 $PV$ 再读回—— $T^{2}$ 对象被写出读回共四趟（models 4.1 §5.1）。FlashAttention 把 tiling + online softmax + rescale 融进一个 kernel： $S, P$ 从生到死都在 SRAM，HBM 只读写 $Q, K, V, O$ 本身，IO 复杂度从 naive 的 $\Theta(T^{2})$ 降到 $O(T^{2} d_{\mathrm{head}}^{2}/M_{\mathrm{SRAM}})$（models 4.1 式 (17)， $d \to d_{\mathrm{head}}$、 $M \to M_{\mathrm{SRAM}}$ 翻译， $M_{\mathrm{SRAM}}$ = 可用 SRAM 元素计、非消息字节，推导见该章 §5.4，本章不重推）。这是融合原理的同一项计算——中间 tensor 免 HBM 往返——只是省的量级是 $T^{2}$ 而非小 tensor。FA 的 tiling + online softmax 指令级逐行讲解（Q outer / KV inner、shared tile 布局、register 累加器、tile↔预算约束）归 6.3；本章只立「FA 是融合」的视角与去向指引。
 
 ## 4. 融合的预算约束：register pressure 与 occupancy 降
 
@@ -73,7 +73,7 @@ decode 一步要 launch 几百个 kernel，其中大量是逐元素小算子—�
 
 ## 5. 自动化：torch.compile / Inductor 与 Triton block-level
 
-自动决定融合哪些算子靠编译器：手写融合 kernel（5.3 的 TE norm、§3 的 CUTLASS epilogue）覆盖关键路径，长尾逐元素链交给编译器。torch.compile 的两段分工（inference 3.4 §4 已介绍，不重推机制）：Dynamo（前端）把 Python 字节码捕获成 FX graph、并记录 guards（shape/dtype/常量假设）；Inductor（默认后端）把 FX graph lowering 成融合后的 Triton kernel。**本章 kernel 侧增量**：Inductor 的 fusion pass 在 FX graph 上把相邻的 pointwise 节点（及可融合的 reduction 节点）分组，每组生成一个 Triton kernel——命题 1 的节省由它自动执行，分组边界受 §4 的 register 预算与算子兼容性约束。graph break（数据依赖控制流或不支持 op）切断图、断点回退 eager，融合也就断在 break 处；dynamic shape 用符号维 + guards，guard 失效触发 recompile（inference 3.4 §4）。vLLM 的 VLLM_COMPILE 在此之上加 caching/piecewise/shape specialization/custom passes（inference 3.4 §4 设定，引擎编译模块全量走读归 inference 5.3）。
+自动决定融合哪些算子靠编译器：手写融合 kernel（5.3 的 TE norm、§3 的 CUTLASS epilogue）覆盖关键路径，长尾逐元素链交给编译器。torch.compile 的两段分工（inference 3.4 §4 已介绍，不重推机制）：Dynamo（前端）把 Python 字节码捕获成 FX graph、并记录 guards（shape/dtype/常量假设）；Inductor（默认后端）把 FX graph lowering 成融合后的 Triton kernel。**本章 kernel 侧增量**：Inductor 的 fusion pass 在 FX graph 上把相邻的 pointwise 节点（及可融合的 reduction 节点）分组，每组生成一个 Triton kernel——命题 1 的节省由它自动执行，分组边界受 §4 的 register 预算与算子兼容性约束。graph break（数据依赖控制流或不支持 op）切断图、断点回退 eager，融合也就断在 break 处；dynamic shape 用符号维 + guards，guard 失效触发 recompile（inference 3.4 §4）。vLLM 的 VLLM_COMPILE 在此之上加 caching/piecewise/shape specialization/custom passes（inference 3.4 §4 设定，引擎编译模块全量逐行讲解归 inference 5.3）。
 
 Triton 提供手写融合的 block-level 路线（[triton-lang, Triton](../references.md)，教学参照 + 官方实现；**repo 漂移注**：openai/triton 301 → triton-lang/triton）。block-level 编程指用户以「一个 program 处理一个数据块」的粒度写 kernel，块内元素级并行由编译器映射到 warp/thread——比 CUDA 的 thread-level 高一层抽象，比 TileLang 的 tile 调度解耦（inference 3.4 §5）更贴近逐元素融合。教学片段（融合 residual add + ReLU， $k=2$ 逐元素链，中间值 $x+r$ 驻留 register）：
 
@@ -93,7 +93,7 @@ def fused_add_relu(x_ptr, r_ptr, y_ptr, n_el, BLOCK: tl.constexpr):
     tl.store(y_ptr + offs, y, mask=mask)        # 写输出（HBM）
 ```
 
-这段代码的关键：`BLOCK` 是块大小（编译期常量），决定每 program 处理的元素数与每线程 register 负载——`BLOCK` 越大，单线程摊到的元素越多、 $R_{\mathrm{th}}$ 越高（命题 2），occupancy 越低；Triton 的 autotune 在候选 `BLOCK`/`num_warps` 里选点，正是 §4 预算约束的工程求解。未融合的 add 与 relu 各是一个 kernel（中间 $x+r$ 落 HBM），融合后 `tl.maximum(x+r, 0)` 的中间值在 register，省一趟往返（命题 1， $k=2$ 省 $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$）。Triton 编译器把块内 `tl.arange` 映射到线程、把 `tl.load/store` 映射到向量化访存（4.1 的 ld.global.v4），fusion 与 codegen 的内部机制归编译器（本章不做模块走读）。TileLang 是同类声明式路线（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]，tile 抽象 + 调度空间解耦，inference 3.4 §5），TileKernels 的 fused SwiGLU+quant 是其算子库实证。
+这段代码的关键：`BLOCK` 是块大小（编译期常量），决定每 program 处理的元素数与每线程 register 负载——`BLOCK` 越大，单线程摊到的元素越多、 $R_{\mathrm{th}}$ 越高（命题 2），occupancy 越低；Triton 的 autotune 在候选 `BLOCK`/`num_warps` 里选点，正是 §4 预算约束的工程求解。未融合的 add 与 relu 各是一个 kernel（中间 $x+r$ 落 HBM），融合后 `tl.maximum(x+r, 0)` 的中间值在 register，省一趟往返（命题 1， $k=2$ 省 $2 n_{\mathrm{el}} \cdot \mathrm{bytes}$）。Triton 编译器把块内 `tl.arange` 映射到线程、把 `tl.load/store` 映射到向量化访存（4.1 的 ld.global.v4），fusion 与 codegen 的内部机制归编译器（本章不做模块逐行讲解）。TileLang 是同类声明式路线（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]，tile 抽象 + 调度空间解耦，inference 3.4 §5），TileKernels 的 fused SwiGLU+quant 是其算子库实证。
 
 ## 6. fusion 限制与 NanoFlow 设备内重叠
 
@@ -109,15 +109,15 @@ $$
 
 ## 7. 边界：本章不做什么
 
-节省计算与预算约束讲完，剩下的各有专章。本章给出融合 IO 节省（命题 1 + §2）、register/shared 预算（命题 2 + §4）、三类策略与 FA fusion 视角（§3）、torch.compile/Triton 自动化（§5）、限制与 NanoFlow 互补（§6）。Inductor/Triton 编译器内部不做模块走读；代码 scope：机制片段级（§5 Triton 教学 kernel）。其余内容的去处见下表：
+节省计算与预算约束讲完，剩下的各有专章。本章给出融合 IO 节省（命题 1 + §2）、register/shared 预算（命题 2 + §4）、三类策略与 FA fusion 视角（§3）、torch.compile/Triton 自动化（§5）、限制与 NanoFlow 互补（§6）。Inductor/Triton 编译器内部不做模块逐行讲解；代码 scope：机制片段级（§5 Triton 教学 kernel）。其余内容的去处见下表：
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| FA tiling+online softmax 全量指令级走读（IO 定理见 models 4.1，用本章 §3 fusion 视角作入口） | 6.3 |
+| FA tiling+online softmax 全量指令级逐行讲解（IO 定理见 models 4.1，用本章 §3 fusion 视角作入口） | 6.3 |
 | dequant 融合进 GEMM mainloop（Marlin，用本章 §3 epilogue/mainloop 融合作底座） | 6.2 |
-| GEMM epilogue 代码实体全量走读 | 5.2 §7 |
+| GEMM epilogue 代码实体全量逐行讲解 | 5.2 §7 |
 | norm/softmax 行驻留、带宽下界与 norm+quant 融合（5.3 用本章命题 1 算带宽） | 5.3 |
-| torch.compile/NanoFlow 引擎机制与编译模块走读 | inference 3.4/5.3 |
+| torch.compile/NanoFlow 引擎机制与编译模块逐行讲解 | inference 3.4/5.3 |
 | 实测 drill-down | 11.2 |
 
 ## 总结
@@ -147,11 +147,11 @@ $$
 
 ## 参考
 
-- [triton-lang, Triton](../references.md)：Triton repo（key: triton），教学参照 + 官方实现，2026-11-24——block-level DSL（tl.load/tl.store/tl.arange、@triton.jit、BLOCK constexpr、autotune）；**repo 漂移注**：openai/triton 301 → triton-lang/triton；Triton 论文 MAPL 2019 无 arXiv，按教学参照处理；§5 教学融合 kernel 的 DSL  backing，编译器内部不做模块走读
+- [triton-lang, Triton](../references.md)：Triton repo（key: triton），教学参照 + 官方实现，2026-11-24——block-level DSL（tl.load/tl.store/tl.arange、@triton.jit、BLOCK constexpr、autotune）；**repo 漂移注**：openai/triton 301 → triton-lang/triton；Triton 论文 MAPL 2019 无 arXiv，按教学参照处理；§5 教学融合 kernel 的 DSL  backing，编译器内部不做模块逐行讲解
 - [PyTorch Team, PyTorch](../references.md)：PyTorch repo（key: pytorch），教学参照 + 官方实现，2026-11-24——Inductor fusion pass（pointwise/reduction 节点分组 → Triton codegen）、Dynamo guards、graph break、dynamic shape（§5，机制见 inference 3.4 §4）
 - [Zhu et al., 2024](../references.md)：NanoFlow: Towards Optimal Large Language Model Serving Throughput（key: nanoflow），arXiv:2408.12757，[A]，2026-11-25 export API 再核（第一作者 Kan Zhu）+ efeslab/Nanoflow——intra-device nano-batch 流水 + execution unit scheduling、 $\tau_{\mathrm{pipe}} \approx \max$、 $F_{\max} \le 3$、1.91× / 50–72% optimal（摘要值，README 68.5% 另注）；§6 沿用 inference 3.4 §7
 - [Wang et al., 2025](../references.md)：TileLang: A Composable Tiled Programming Model for AI Systems（key: tilelang），arXiv:2504.17577，[A]，2026-11-25 再核（第一作者 Lei Wang）+ tile-ai/tilelang——tile 抽象 DSL、调度空间与数据流解耦、多硬件后端；§5 声明式融合对照（inference 3.4 §5）
-- [NVIDIA, TransformerEngine](../references.md)：NVIDIA/TransformerEngine repo（key: transformerengine），教学参照 + 官方实现，main pushed 2026-11-25——normalization/rmsnorm/rmsnorm_fwd_mxfp8.cu（RMSNorm+MXFP8 cast 融合）+ ln_fwd_kernels.cuh fp8_out 分支（amax/scale，norm+quant 融合）；§3 reduction+逐元素策略实体（5.3 已走读）
-- [NVIDIA, CUTLASS](../references.md)：NVIDIA/cutlass repo（key: cutlass），教学参照 + 官方实现，版本锚 4.9.0（commit 5c179edeb3e2，2026-11-25）——epilogue/collective/sm90_epilogue_tma_warpspecialized.hpp（ThreadEpilogueOp fusion L122）+ epilogue/fusion/operations.hpp L240（LinCombPerColBiasEltAct）；§3 GEMM epilogue 策略实体（5.2 §7 已走读，本章不重复全量）
-- [Dao et al., 2022](../references.md)：FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness（key: flashattention），arXiv:2205.14135，[A]，2026-11-25——tiling + online softmax 融合、 $S,P$ 不落 HBM、IO 复杂度 $O(T^{2} d^{2}/M)$（§3 fusion 视角，IO 定理见 models 4.1 §5.4 不重推，指令级走读归 6.3）
+- [NVIDIA, TransformerEngine](../references.md)：NVIDIA/TransformerEngine repo（key: transformerengine），教学参照 + 官方实现，main pushed 2026-11-25——normalization/rmsnorm/rmsnorm_fwd_mxfp8.cu（RMSNorm+MXFP8 cast 融合）+ ln_fwd_kernels.cuh fp8_out 分支（amax/scale，norm+quant 融合）；§3 reduction+逐元素策略实体（5.3 已逐行讲解）
+- [NVIDIA, CUTLASS](../references.md)：NVIDIA/cutlass repo（key: cutlass），教学参照 + 官方实现，版本锚 4.9.0（commit 5c179edeb3e2，2026-11-25）——epilogue/collective/sm90_epilogue_tma_warpspecialized.hpp（ThreadEpilogueOp fusion L122）+ epilogue/fusion/operations.hpp L240（LinCombPerColBiasEltAct）；§3 GEMM epilogue 策略实体（5.2 §7 已逐行讲解，本章不重复全量）
+- [Dao et al., 2022](../references.md)：FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness（key: flashattention），arXiv:2205.14135，[A]，2026-11-25——tiling + online softmax 融合、 $S,P$ 不落 HBM、IO 复杂度 $O(T^{2} d^{2}/M)$（§3 fusion 视角，IO 定理见 models 4.1 §5.4 不重推，指令级逐行讲解归 6.3）
 - [NVIDIA, Best Practices](../references.md)：CUDA C++ Best Practices Guide 13.5（key: cuda-best-practices），[C] 官方规格披露·一手权威，2026-11-25——Register Pressure（-maxrregcount/__launch_bounds__、低 occupancy 多 registers 减 spill + 高 ILP）；§4 融合预算约束的官方说明

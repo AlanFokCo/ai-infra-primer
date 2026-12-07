@@ -529,7 +529,7 @@ function umMigration() {
     body.push(arrowHead(steps[i + 1].left[0], steps[i + 1].left[1], 1, 0));
   }
 
-  // 迁移带宽账（生长条）
+  // 迁移带宽核算（生长条）
   body.push(cap(36, 172, '迁移时间下界 = 总字节 ÷ 互连带宽（PCIe Gen5 x16 理论单向 64 GB/s）：', { size: 10, color: 'var(--ink-soft)' }));
   body.push(cap(150, 201, '2 MiB 单页', { mono: true, size: 9, anchor: 'end' }));
   body.push(`<rect class="dia-bar dia-bar-warm sig-bar" style="--i:0" x="160" y="190" width="41" height="16" rx="3"/>`);

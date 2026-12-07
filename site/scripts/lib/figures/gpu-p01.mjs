@@ -201,7 +201,7 @@ function genCompare() {
     body.push(cap(160 + v * 0.18 + 8, y + 11, `${v}`, { mono: true, size: 9.5 }));
   });
 
-  // 能效账（每瓦 BF16）
+  // 能效核算（每瓦 BF16）
   body.push(cap(36, 318, '每瓦 BF16 dense（TFLOPS/W）：峰值 ÷ TDP', { size: 10 }));
   const eff = [['H100', 1.41, false], ['HGX B200', 2.25, true], ['GB200', 2.08, false]];
   eff.forEach(([lab, v, hot], i) => {
@@ -401,7 +401,7 @@ function carveout() {
 }
 
 /* ============================================================
- * 1.2 §5（afterHeading）— occupancy 四约束取 min（C1 走读）
+ * 1.2 §5（afterHeading）— occupancy 四约束取 min（C1 逐步讲解）
  * ============================================================ */
 function occupancyMin() {
   const UID = 'g1d';
@@ -794,7 +794,7 @@ function warpScheduler() {
 }
 
 /* ============================================================
- * 1.4 §4（afterHeading）— Little's law：藏住 HBM 延迟的并发账
+ * 1.4 §4（afterHeading）— Little's law：藏住 HBM 延迟的并发核算
  * ============================================================ */
 function littlesLaw() {
   const UID = 'g1j';
@@ -839,7 +839,7 @@ function littlesLaw() {
   body.push(sealCallout(36, 346, 648, 26, ['坑：服务率误取 LSU 发射率（1 load/cycle）配 479 ⇒ 479 warp，远超 64 slots，高估 9.2× —— λ 与 t_lat 须指同一排队系统']));
   body.push(cap(52, 386, '全芯片带宽延迟积 ≈ 877 KB 在飞（3352 GB/s × 261.6 ns）；shared 只需 116 sectors（服务率 4/cycle × 29 cycles）', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 400, body, { label: 'Little\'s law 并发账：HBM 服务率 0.434 sectors/cycle 乘延迟 478.8 得 208 sectors，折 52 条 warp load，ILP 1 需 occupancy 0.81；ILP 翻倍所需 occupancy 减半' }).svg();
+  return scene(720, 400, body, { label: 'Little\'s law 并发核算：HBM 服务率 0.434 sectors/cycle 乘延迟 478.8 得 208 sectors，折 52 条 warp load，ILP 1 需 occupancy 0.81；ILP 翻倍所需 occupancy 减半' }).svg();
 }
 
 /* ============================================================
@@ -988,7 +988,7 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '01-gpu-microarchitecture/02-sm-internals',
     afterHeading: /^## 5\. /,
-    title: 'occupancy 物理上界：四约束取 min（C1 走读 → O = 0.5）',
+    title: 'occupancy 物理上界：四约束取 min（C1 逐步讲解 → O = 0.5）',
     svg: occupancyMin,
   },
   {

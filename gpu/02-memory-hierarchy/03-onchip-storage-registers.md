@@ -27,7 +27,7 @@ register 访问不算「访存延迟」：register 读出不是一条 load 指�
 端口与 bank 结构官方未披露（闭源细节，见 1.2 §3）。本节给**机制层教学模型**（教学模型描述 bank 分区与 operand 收集的一般机制，不是对 Hopper 具体 bank 数/collector 实现的断言；官方披露值只有容量与分区）。register bank 冲突指一条指令的多个源操作数落在同一 bank，而一个 bank 每周期只能服务一个操作数读出，operand 读出被串行化。operand collector（操作数收集器）是 register file 与执行管线之间的缓冲结构，跨多个周期把一条指令所需的 operand 收集齐——收集期间调度器可以先发射 operand 已就绪的其他指令，把「收集 operand」与「发射指令」解耦。没有 collector 时，一条指令的 bank 冲突会卡住发射槽；有 collector 时，冲突的代价被缓冲吸收，发射侧尽量不空转。
 
 ```
-register file operand 供给（教学模型，bank 数为假设口径）
+register file operand 供给（教学模型，bank 数为假设值）
 ┌────────────────────────────────────────────────────┐
 │ register file 分区（每 processing block 64 KB）     │
 │  bank 0   bank 1   bank 2   bank 3   ← 假设 4 bank │
@@ -73,7 +73,7 @@ stride-32 的 32 路冲突把有效带宽压到峰值的 $1/32$： $128/32 = 4$ 
 // 动态 shared 96 KB opt-in（机制例证，非优化实现）
 __global__ void tile_kernel(float* out) {
     extern __shared__ float buf[];   // 动态 shared，大小由 launch 第三参定
-    // ... tile 数据搬入 buf、block 内复用（tiling 账归 4.3）
+    // ... tile 数据搬入 buf、block 内复用（tiling 开销计算归 4.3）
 }
 // host 侧：
 int maxbytes = 98304;                // 96 KB > 48 KB，必须 opt-in

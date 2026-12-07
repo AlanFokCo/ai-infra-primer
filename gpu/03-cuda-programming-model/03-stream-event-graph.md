@@ -250,7 +250,7 @@ async → graph 每 kernel 省 $\Delta = 0.4$ μs；create + instantiate 约 400
 
 ## 7. 本章的边界与深入方向
 
-本章讲 stream 顺序语义与默认 stream 陷阱、event 计时与依赖、copy engine 与 overlap 三条件、三资源流水 makespan（命题 1）、graph 三阶段与摊销（命题 2）、work queue 假依赖、优先级与抢占边界；代码只到机制片段级（§3 计时与 fork/join、§4 chunk 化、§5 capture 三阶段），不做模块走读。以下方向各有专章：
+本章讲 stream 顺序语义与默认 stream 陷阱、event 计时与依赖、copy engine 与 overlap 三条件、三资源流水 makespan（命题 1）、graph 三阶段与摊销（命题 2）、work queue 假依赖、优先级与抢占边界；代码只到机制片段级（§3 计时与 fork/join、§4 chunk 化、§5 capture 三阶段），不做模块逐行讲解。以下方向各有专章：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

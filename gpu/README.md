@@ -50,7 +50,7 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 ### Part 5 · Kernel 计算优化与并行原语（`05-kernel-compute-primitives/`，4 章，W3）· kernel 深水区②
 
 - 5.1 Reduction 与 Scan（`01-reduction-scan.md`）【重】
-- 5.2 GEMM kernel 设计与走读（`02-gemm-kernel-design.md`）【重】
+- 5.2 GEMM kernel 设计与逐行讲解（`02-gemm-kernel-design.md`）【重】
 - 5.3 Softmax / LayerNorm / RMSNorm kernel（`03-softmax-layernorm-rmsnorm.md`）
 - 5.4 算子融合原理（`04-operator-fusion.md`）
 
@@ -58,7 +58,7 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 
 - 6.1 低精度格式与 Tensor Core（`01-low-precision-formats.md`）
 - 6.2 量化 kernel（`02-quantization-kernels.md`）
-- 6.3 FlashAttention kernel 走读（`03-flashattention-kernel.md`）【重】
+- 6.3 FlashAttention kernel 逐行讲解（`03-flashattention-kernel.md`）【重】
 - 6.4 注意力变体 kernel（`04-attention-variant-kernels.md`）
 
 ### Part 7 · 节点内互连 NVLink/NVSwitch（`07-nvlink-nvswitch/`，3 章，W4）
@@ -72,7 +72,7 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 - 8.1 集合原语与消息量账（`01-collective-primitives.md`）
 - 8.2 Ring 算法（`02-ring-algorithms.md`）【重】
 - 8.3 Tree / 双二叉树算法（`03-tree-algorithms.md`）
-- 8.4 NCCL 实现走读（`04-nccl-implementation.md`）
+- 8.4 NCCL 实现讲解（`04-nccl-implementation.md`）
 
 ### Part 9 · RDMA 与 GPUDirect（`09-rdma-gpudirect/`，3 章，W5）
 
@@ -160,7 +160,7 @@ graph LR
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 5.1 Reduction 与 Scan | 01-reduction-scan.md | 已关闭 |
-| 5.2 GEMM kernel 设计与走读 | 02-gemm-kernel-design.md | 已关闭 |
+| 5.2 GEMM kernel 设计与逐行讲解 | 02-gemm-kernel-design.md | 已关闭 |
 | 5.3 Softmax / LayerNorm / RMSNorm kernel | 03-softmax-layernorm-rmsnorm.md | 已关闭 |
 | 5.4 算子融合原理 | 04-operator-fusion.md | 已关闭 |
 
@@ -170,7 +170,7 @@ graph LR
 | --- | --- | --- |
 | 6.1 低精度格式与 Tensor Core | 01-low-precision-formats.md | 已关闭 |
 | 6.2 量化 kernel | 02-quantization-kernels.md | 已关闭 |
-| 6.3 FlashAttention kernel 走读 | 03-flashattention-kernel.md | 已关闭 |
+| 6.3 FlashAttention kernel 逐行讲解 | 03-flashattention-kernel.md | 已关闭 |
 | 6.4 注意力变体 kernel | 04-attention-variant-kernels.md | 已关闭 |
 
 ### Part 7 · 节点内互连 NVLink/NVSwitch（W4）
@@ -188,7 +188,7 @@ graph LR
 | 8.1 集合原语与消息量账 | 01-collective-primitives.md | 已关闭 |
 | 8.2 Ring 算法 | 02-ring-algorithms.md | 已关闭 |
 | 8.3 Tree / 双二叉树算法 | 03-tree-algorithms.md | 已关闭 |
-| 8.4 NCCL 实现走读 | 04-nccl-implementation.md | 已关闭 |
+| 8.4 NCCL 实现讲解 | 04-nccl-implementation.md | 已关闭 |
 
 ### Part 9 · RDMA 与 GPUDirect（W5）
 

@@ -390,7 +390,7 @@ function lop3Dequant() {
   });
   body.push(cap(36, 216, 'HI 路径', { size: 9, color: 'var(--ink-faint)' }));
 
-  // 常数账
+  // 常数核算
   const consts = ['EX=0x6400=1024', 'SUB=0x6408=1032', 'MUL=0x2c00=1/16', 'ADD=0xd480=−72'];
   consts.forEach((t, i) => {
     const n = node({ id: `k${i}`, x: 36 + i * 164, y: 230, w: 150, h: 34, role: 'plain', title: t, mono: true, titleSize: 9.5 });

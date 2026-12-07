@@ -8,7 +8,7 @@ Megatron-Core 是 Megatron-LM 拆出来的可复用库层，代码树按「切�
 
 ```
 megatron/core/
-├── parallel_state.py        # 进程组树：initialize_model_parallel（5.5 式 (5) 的实现；走读归 6.2）
+├── parallel_state.py        # 进程组树：initialize_model_parallel（5.5 式 (5) 的实现；讲解归 6.2）
 ├── tensor_parallel/         # 本章主场：单算子怎么切
 │   ├── layers.py            # ColumnParallelLinear / RowParallelLinear / VocabParallelEmbedding
 │   ├── mappings.py          # f/g 与 scatter/gather/SP 区段算子（autograd.Function）
@@ -20,14 +20,14 @@ megatron/core/
 │   ├── mlp.py               # MLP：linear_fc1 + activation + linear_fc2
 │   ├── transformer_layer.py # TransformerLayer：norm 位置与残差接线
 │   └── transformer_config.py# TransformerConfig（sequence_parallel 等开关）
-├── pipeline_parallel/       # schedules.py：1F1B / interleaved（5.3 的实现；走读归 6.2）
-├── optimizer/               # distributed optimizer（ZeRO-1/2 同族；走读归 6.2）
+├── pipeline_parallel/       # schedules.py：1F1B / interleaved（5.3 的实现；讲解归 6.2）
+├── optimizer/               # distributed optimizer（ZeRO-1/2 同族；讲解归 6.2）
 ├── dist_checkpointing/      # 并行度无关 checkpoint（衔接 7.4）
 ├── models/                  # GPT 等模型定义
 └── datasets/                # 数据管线（衔接 7.1）
 ```
 
-这三层各回答一个问题：tensor_parallel/ 管「单个矩阵乘怎么切」，transformer/ 管「切好的算子怎么接成一个 Transformer 层」，parallel_state.py 管「rank 怎么分组」（5.5 的 group 树，代码走读见 6.2）。5.1 的公式落在切分层，本章的接线在连接层。本章的代码事实以 main 分支 2026-11-17 核实的版本为准；数字实例与教学脚本统一用 2 路 TP 的小配置。
+这三层各回答一个问题：tensor_parallel/ 管「单个矩阵乘怎么切」，transformer/ 管「切好的算子怎么接成一个 Transformer 层」，parallel_state.py 管「rank 怎么分组」（5.5 的 group 树，代码讲解见 6.2）。5.1 的公式落在切分层，本章的接线在连接层。本章的代码事实以 main 分支 2026-11-17 核实的版本为准；数字实例与教学脚本统一用 2 路 TP 的小配置。
 
 ## 2. f/g 的 autograd 实现：mappings.py
 
@@ -244,7 +244,7 @@ GPU 路径之外还有一条 CPU 路径：`_initialize_affine_weight_cpu` 先在
 
 SP 把一个 Transformer 层切成两类区段：TP 区段（线性层包围的中间部分，张量按 hidden/head 维分片）与 SP 区段（norm、dropout、残差，张量按序列维分片 $[s/t, b, h]$）。切分规则与通信恒等的推导见 5.2，本节给出边界上的实现事实：norm 和 RoPE 各站在哪一侧。
 
-**Norm 站在 SP 区段**。RMSNorm / LayerNorm 是逐 token 算子：归一化沿 hidden 维计算，参数是逐 hidden 维的增益向量。SP 区段的张量序列维分片、hidden 维全量，所以 norm 在本地分片上直接算，零通信。增益权重在 TP 组内复制持有：增益只有 $h$ 个元素，相对两侧线性层的 $h \times h_{ff}$ 级矩阵低两个量级，复制的参数量开销可忽略（2.2 §8 的参数计算同一设定）。其梯度因为「同一份复制权重收到组内多个分片的梯度」而需要组内归约——这部分折进 DP 的梯度归约里统一处理（实现见 6.2 的 DDP 走读）。实现注记：Megatron 的 torch 原生 norm 路径（`ops/norm/torch_norm.py` 的 `WrappedTorchNorm`）对 `sequence_parallel` 配置直接 assert 拒绝（"sequence parallel not supported by torch LayerNorm"）——SP 配置走 Transformer Engine 的 TP-aware norm；RMSNorm 选项要求 torch ≥ 2.4（同文件断言）。
+**Norm 站在 SP 区段**。RMSNorm / LayerNorm 是逐 token 算子：归一化沿 hidden 维计算，参数是逐 hidden 维的增益向量。SP 区段的张量序列维分片、hidden 维全量，所以 norm 在本地分片上直接算，零通信。增益权重在 TP 组内复制持有：增益只有 $h$ 个元素，相对两侧线性层的 $h \times h_{ff}$ 级矩阵低两个量级，复制的参数量开销可忽略（2.2 §8 的参数计算同一设定）。其梯度因为「同一份复制权重收到组内多个分片的梯度」而需要组内归约——这部分折进 DP 的梯度归约里统一处理（实现见 6.2 的 DDP 讲解）。实现注记：Megatron 的 torch 原生 norm 路径（`ops/norm/torch_norm.py` 的 `WrappedTorchNorm`）对 `sequence_parallel` 配置直接 assert 拒绝（"sequence parallel not supported by torch LayerNorm"）——SP 配置走 Transformer Engine 的 TP-aware norm；RMSNorm 选项要求 torch ≥ 2.4（同文件断言）。
 
 **RoPE 站在 TP 区段，但不产生 TP 通信**。RoPE 是逐 (position, head) 的旋转：既不跨 head 归约，也不跨位置归约（公式见 models 2.5）。调用点（attention.py，行级事实）：`apply_rotary_pos_emb` 在 `linear_qkv`（列切投影）之后、`core_attention` 之前施加——每个 rank 只旋转自己持有的 head 分片；位置表按本地序列片的全局偏移索引，函数签名带 `cp_group` 参数处理 CP 下的位置偏移（5.2 的 CP 区段由此接入）。所以 §6 接线图里的 RoPE 节点标「本地」是准确的：它在分片数据上算，却一次集合通信都不发。
 
@@ -254,7 +254,7 @@ SP 把一个 Transformer 层切成两类区段：TP 区段（线性层包围的�
 | --- | --- |
 | TP 列切/行切的公式推导与通信位置 | 5.1 |
 | SP 区段划分与通信恒等改写 | 5.2 |
-| 进程组树、调度与 distributed optimizer 走读 | 6.2 |
+| 进程组树、调度与 distributed optimizer 讲解 | 6.2 |
 | 词表并行 CE 的数值稳定数学 | 3.1 |
 | autograd 自定义 Function 机制 | 1.1 |
 
@@ -284,7 +284,7 @@ SP 把一个 Transformer 层切成两类区段：TP 区段（线性层包围的�
 
 ## 参考
 
-- [Shoeybi et al., 2019](../references.md)：Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism，arXiv:1909.08053，[A]（key: megatron-lm）——f/g 算子与列切/行切的公式源头（论文 §3）；NVIDIA/Megatron-LM repo 走读对象：`megatron/core/tensor_parallel/mappings.py`（`_CopyToModelParallelRegion` / `_ReduceFromModelParallelRegion` / SP 与 all-to-all 变体）、`layers.py`（`ColumnParallelLinear` / `RowParallelLinear` / `VocabParallelEmbedding` / `_initialize_affine_weight_gpu` / `_initialize_affine_weight_cpu` / `LinearWithGradAccumulationAndAsyncCommunication`）、`random.py`（`model_parallel_cuda_manual_seed` 与式 (6)）、`transformer/mlp.py`、`transformer/attention.py`、`ops/norm/torch_norm.py`——路径与类名核实于 2026-11-17（main 分支）
+- [Shoeybi et al., 2019](../references.md)：Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism，arXiv:1909.08053，[A]（key: megatron-lm）——f/g 算子与列切/行切的公式源头（论文 §3）；NVIDIA/Megatron-LM repo 讲解对象：`megatron/core/tensor_parallel/mappings.py`（`_CopyToModelParallelRegion` / `_ReduceFromModelParallelRegion` / SP 与 all-to-all 变体）、`layers.py`（`ColumnParallelLinear` / `RowParallelLinear` / `VocabParallelEmbedding` / `_initialize_affine_weight_gpu` / `_initialize_affine_weight_cpu` / `LinearWithGradAccumulationAndAsyncCommunication`）、`random.py`（`model_parallel_cuda_manual_seed` 与式 (6)）、`transformer/mlp.py`、`transformer/attention.py`、`ops/norm/torch_norm.py`——路径与类名核实于 2026-11-17（main 分支）
 - [Korthikanti et al., 2022](../references.md)：Reducing Activation Recomputation in Large Transformer Models，arXiv:2205.05198，[A]（key: megatron-sp）——SP 区段划分与 g/ḡ 转换算子对（§4.2.2、Figure 5）；「reduce-scatter + all-gather 比单次 all-reduce 慢」的实测注记（§6.2）——通信量恒等但实现更慢，是 §2 变体表的工程注脚
-- [Narayanan et al., 2021](../references.md)：Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM，arXiv:2104.04473，[A]（key: megatron-cluster）——TP/PP 组合的规模分析先例（本章 §6 接线图对应的系统侧走读见 6.2）
+- [Narayanan et al., 2021](../references.md)：Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM，arXiv:2104.04473，[A]（key: megatron-cluster）——TP/PP 组合的规模分析先例（本章 §6 接线图对应的系统侧讲解见 6.2）
 - [PyTorch, pytorch/pytorch repo](../references.md)（key: pytorch-repo，教学参照）——`torch.autograd.Function` 机制（1.1）与 `torch.distributed` 集合通信（4.1）的官方实现

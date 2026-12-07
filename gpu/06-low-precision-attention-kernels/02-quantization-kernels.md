@@ -1,6 +1,6 @@
 # 6.2 量化 kernel（Quantization Kernels）
 
-> 字节计算给近 4 倍，可实测加速在 batch 稍大时就消失，Marlin 却把近理想加速推到 batch 16–32——本章讲清这中间的工程差距。本章回顾 inference 3.2/3.3 的量化算法与算子语义（GPTQ/AWQ/SmoothQuant 算法侧不重新推导），交付 GPU 侧 kernel 增量：W4A16 dequant 融合 GEMM mainloop 的指令级实现（Marlin fresh tarball 走读——lop3.b32 + magic-number 把 INT4 在寄存器里即时还原成 FP16，命题 3）、dequant 融合的带宽节省计算（命题 1）与 mixed-input tiling 强度（命题 2）、W8A8/FP8 的 fine-grained scaling 两级累加（DeepGEMM 走读）、INT4/FP4 unpack 指令族、grouped GEMM 的 variable-M 调度 | 前置：5.2（GEMM mainloop 与 DeepGEMM promotion 回顾）、1.3（mma.sync m16n8k16 几何）、4.4（cp.async）、5.1（shared 归约）、6.1（格式计算与 scale 消费路径）；回顾源：inference 3.2（量化算法）、inference 3.3（带宽计算与 grouped GEMM 算子语义）；下游 6.3（FA FP8）、5.4（融合） | 锚点：Marlin（[Frantar et al., 2024](../references.md)，arXiv:2408.11743，[A]，commit 1f25790bdd49）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，commit 5081f8513af5，教学参照 + 官方实现）、PTX ISA 9.5 lop3/prmt/bfe（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）——代码锚 2026-11-25 fresh tarball 一手核实
+> 字节计算给近 4 倍，可实测加速在 batch 稍大时就消失，Marlin 却把近理想加速推到 batch 16–32——本章讲清这中间的工程差距。本章回顾 inference 3.2/3.3 的量化算法与算子语义（GPTQ/AWQ/SmoothQuant 算法侧不重新推导），交付 GPU 侧 kernel 增量：W4A16 dequant 融合 GEMM mainloop 的指令级实现（Marlin fresh tarball 逐行讲解——lop3.b32 + magic-number 把 INT4 在寄存器里即时还原成 FP16，命题 3）、dequant 融合的带宽节省计算（命题 1）与 mixed-input tiling 强度（命题 2）、W8A8/FP8 的 fine-grained scaling 两级累加（DeepGEMM 逐行讲解）、INT4/FP4 unpack 指令族、grouped GEMM 的 variable-M 调度 | 前置：5.2（GEMM mainloop 与 DeepGEMM promotion 回顾）、1.3（mma.sync m16n8k16 几何）、4.4（cp.async）、5.1（shared 归约）、6.1（格式计算与 scale 消费路径）；回顾源：inference 3.2（量化算法）、inference 3.3（带宽计算与 grouped GEMM 算子语义）；下游 6.3（FA FP8）、5.4（融合） | 锚点：Marlin（[Frantar et al., 2024](../references.md)，arXiv:2408.11743，[A]，commit 1f25790bdd49）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，commit 5081f8513af5，教学参照 + 官方实现）、PTX ISA 9.5 lop3/prmt/bfe（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）——代码锚 2026-11-25 fresh tarball 一手核实
 
 ## 1. 字节节省怎么兑现成时间节省：本章基准与代码 scope
 
@@ -10,11 +10,11 @@ inference 3.3 把 W4A16 的带宽计算算到了近 4 倍理想加速，也列�
 2. dequant 融合省下的带宽怎么算、又付出多少指令开销（§2/§5）。
 3. fine-grained scale 与 variable-M 怎么进 mainloop 和调度器（§6/§7）。
 
-**回顾边界**（本书约定 §4.2，不重新推导）：量化**算法**侧——GPTQ 二阶误差补偿、AWQ 激活感知缩放、SmoothQuant outlier 迁移——归 inference 3.2 §3–5，本章只用结论与指针；W4A16 带宽计算（inference 3.3 式 (1) 理想加速、命题 1 临界 batch）与 grouped GEMM padding 计算（inference 3.3 命题 2）只用结论；GEMM 模块全量走读归 5.2，本章不重复。
+**回顾边界**（本书约定 §4.2，不重新推导）：量化**算法**侧——GPTQ 二阶误差补偿、AWQ 激活感知缩放、SmoothQuant outlier 迁移——归 inference 3.2 §3–5，本章只用结论与指针；W4A16 带宽计算（inference 3.3 式 (1) 理想加速、命题 1 临界 batch）与 grouped GEMM padding 计算（inference 3.3 命题 2）只用结论；GEMM 模块全量逐行讲解归 5.2，本章不重复。
 
-**代码 scope：片段级走读**（本书约定 §4.2 两层走读分工）。Marlin 取 dequant mainloop 片段（`marlin/marlin_cuda_kernel.cu` 的 lop3/dequant/scale/matmul lambda），DeepGEMM 取 scaling/JIT 片段（promotion 的 scale 读取与谓词选择、sm100 UE8M0 路径、DeepJIT 接口）；GEMM 五层实体与 collective mainloop 全量走读归 5.2，本章回顾其 mainloop 骨架作底座。
+**代码 scope：片段级逐行讲解**（本书约定 §4.2 两层讲解分工）。Marlin 取 dequant mainloop 片段（`marlin/marlin_cuda_kernel.cu` 的 lop3/dequant/scale/matmul lambda），DeepGEMM 取 scaling/JIT 片段（promotion 的 scale 读取与谓词选择、sm100 UE8M0 路径、DeepJIT 接口）；GEMM 五层实体与 collective mainloop 全量逐行讲解归 5.2，本章回顾其 mainloop 骨架作底座。
 
-**本章基准**：带宽计算的统一算例按 inference 3.3——**H100 SXM**（ $\mathrm{BW} = 3352$ GB/s、BF16 dense 989.4 TFLOPS、ridge $R \approx 295$），单个线性层权重 $[4096, 4096]$、 $B = 16$。**换基准声明**：Marlin 代码面向 **Ampere/Ada**（compute capability ≥ 8.0，README L65 逐字「Marlin is not yet optimized for Hopper」），故指令走读用 mma.sync m16n8k16（Ampere 路径）而非 wgmma；带宽计算与架构无关，换卡时把其 datasheet 参数代入，计算形式不变。DeepGEMM 走读分 SM90（Hopper）与 SM100（Blackwell）两路。
+**本章基准**：带宽计算的统一算例按 inference 3.3——**H100 SXM**（ $\mathrm{BW} = 3352$ GB/s、BF16 dense 989.4 TFLOPS、ridge $R \approx 295$），单个线性层权重 $[4096, 4096]$、 $B = 16$。**换基准声明**：Marlin 代码面向 **Ampere/Ada**（compute capability ≥ 8.0，README L65 逐字「Marlin is not yet optimized for Hopper」），故指令逐行讲解用 mma.sync m16n8k16（Ampere 路径）而非 wgmma；带宽计算与架构无关，换卡时把其 datasheet 参数代入，计算形式不变。DeepGEMM 逐行讲解分 SM90（Hopper）与 SM100（Blackwell）两路。
 
 **符号声明**（本书符号约定 §4.3）：**本章 $M, N, K$ = GEMM 问题维（行/列/归约维），非消息字节/参数量/序列长**； $M$ = batch 行数（decode 时 = batch 内序列数）； $T_M, T_N, T_K$ = threadblock tile 三维（tile 维一律写作 $T_M/T_N/T_K$，不与序列长 $T$ 混用）； $B$ = batch； $B_{\mathrm{crit}}$ = W4A16 临界 batch（inference 3.3 命题 1 $B_{\max}$ 的翻译，别于 occupancy 符号 $B_{\max}$ = max blocks/SM，本书符号约定 §4.3）； $g$ = 量化组大小、 $q$ = 权重位宽（按 inference 3.2）；bytes 不占字母，一律文字「字节」或 $\mathrm{bytes}$。指令几何一律字面数（mma.sync m16n8k16）。
 
@@ -43,9 +43,9 @@ inference 3.3 把 W4A16 的带宽计算算到了近 4 倍理想加速，也列�
 
 理想加速成立有条件：inference 3.3 命题 1 给出临界 batch $`B_{\mathrm{crit}} = R \cdot \mathrm{bytes}_{\mathrm{weight}}/2 \approx 76`$（已给出，不重新推导；inference 原记号 $B_{\max}$ 译 $B_{\mathrm{crit}}$，避与 occupancy 符号 $B_{\max}$ = max blocks/SM 撞，本书符号约定 §4.3），超过则 INT4 侧翻转为 compute-bound、字节节省兑现不出来。Marlin README 实测近理想 4× 只保持到 batch 16–32（L7-8 逐字「close to ideal (4x) speedups up to batchsizes of 16-32 tokens」），远低于理论上界 76——差距在工程：dequant 指令与 Tensor Core 指令竞争发射槽，任一流水线不饱和加速就塌（§5）。README 另给「optimal 3.87x」并自注 group scale 的 0.125 bit 存储开销（L41-43），与 $16/4.125 = 3.88$ 是同一计算（3.87 为截断值）。
 
-## 3. Marlin mixed-input tiling 走读
+## 3. Marlin mixed-input tiling 逐行讲解
 
-Marlin 的 tile 按 batch 分档切：小 batch 优先切分均匀喂满 SM，大 batch 优先算力利用。走读 host 侧配置（`marlin_cuda_kernel.cu`）：`THREADS = 256`（8 warp，L705）、`STAGES = 4`（4 级 async 流水，L706）、`SHARED_MEM = 96 * 1024`（CC 8.6 最大 shared，L707）。tile 选择按 batch 分档（L755-761）： $M \le 16$ 时 `thread_k = 128`、`thread_n = 128`（即 $T_K = 128$、 $T_N = 128$、 $T_M = 16$）； $M > 16$ 时 `thread_k = 64`、`thread_n = 256`。注释逐字（L756）：「For small batchizes, better partioning is slightly more important than better compute utilization」——小 batch 优先切分均匀（喂满 SM），大 batch 优先算力利用。kernel 配置经 `CALL_IF` 宏编译期枚举（L801 起 `CALL_IF(1, 8, 8, -1)` 等），只实例化测试中有用的组合（L798-799 注释「For compilation speed, we only define the kernel configurations that have seemed useful」）——这是编译期特化，与 DeepGEMM 的运行时 JIT 对照（§6）。
+Marlin 的 tile 按 batch 分档切：小 batch 优先切分均匀喂满 SM，大 batch 优先算力利用。逐行讲解 host 侧配置（`marlin_cuda_kernel.cu`）：`THREADS = 256`（8 warp，L705）、`STAGES = 4`（4 级 async 流水，L706）、`SHARED_MEM = 96 * 1024`（CC 8.6 最大 shared，L707）。tile 选择按 batch 分档（L755-761）： $M \le 16$ 时 `thread_k = 128`、`thread_n = 128`（即 $T_K = 128$、 $T_N = 128$、 $T_M = 16$）； $M > 16$ 时 `thread_k = 64`、`thread_n = 256`。注释逐字（L756）：「For small batchizes, better partioning is slightly more important than better compute utilization」——小 batch 优先切分均匀（喂满 SM），大 batch 优先算力利用。kernel 配置经 `CALL_IF` 宏编译期枚举（L801 起 `CALL_IF(1, 8, 8, -1)` 等），只实例化测试中有用的组合（L798-799 注释「For compilation speed, we only define the kernel configurations that have seemed useful」）——这是编译期特化，与 DeepGEMM 的运行时 JIT 对照（§6）。
 
 **mixed-input tiling 强度**（本章增量）。mixed-input GEMM 两个输入精度不同（A FP16、B INT4），tile 强度计算与同精度 GEMM 不同。推导路线：数一个 tile 的 FLOPs 与 HBM 字节 → 分「A 走 HBM」与「A 常驻 L2」两种设定 → 与 bf16 同 tile 比。关键一步是**小 $T_M$ 下激活 A 的流量占比不可忽略**，A 是否常驻 L2 直接决定强度比。
 
@@ -71,9 +71,9 @@ scale  ─cp.async(新组时,L405)─► sh_s ─► frag_s ─hmul2(L157)─┘
 
 几条位操作就能把 INT4 还原成 FP16，还不需要整数转浮点指令——靠的是 FP16 的一段精确整数区。先给指令族（PTX ISA [C]）：`lop3.b32` 是三输入查找表位运算（一条指令完成任意三输入布尔组合），`prmt.b32` 是字节置换，`bfe` 是位域提取。**Marlin 在 unpack 指令族（lop3/prmt/bfe）里选 lop3 而非 bfe**——第二 nibble 用 `>>8` 移位（L447）。
 
-lop3 走读（L116-126）：注释逐字（L116-117）「Lookup-table based 3-input logical operation; explicitly used for dequantization as the compiler does not seem to automatically recognize it in all cases」——显式写 lop3 是因为编译器不总能自动识别。`template<int lut>`（L118）把 8-bit 真值表作模板参数，`lop3.b32 %0, %1, %2, %3, %4`（L122）。dequant 用的 LUT 是 `(0xf0 & 0xcc) | 0xaa`（L136-137），算得 `0xea`——正是 `(a & b) | c` 的真值表（逐位核对：输入 $(a,b,c)$ 的 8 个组合，`0xea` 的第 `(a<<2)|(b<<1)|c` 位等于 `(a&b)|c`）。所以 `lop3<0xea>(q, LO, EX)` 等于 `(q & LO) | EX`，一条指令完成「掩码取 nibble + OR 上 magic number」。
+lop3 逐行讲解（L116-126）：注释逐字（L116-117）「Lookup-table based 3-input logical operation; explicitly used for dequantization as the compiler does not seem to automatically recognize it in all cases」——显式写 lop3 是因为编译器不总能自动识别。`template<int lut>`（L118）把 8-bit 真值表作模板参数，`lop3.b32 %0, %1, %2, %3, %4`（L122）。dequant 用的 LUT 是 `(0xf0 & 0xcc) | 0xaa`（L136-137），算得 `0xea`——正是 `(a & b) | c` 的真值表（逐位核对：输入 $(a,b,c)$ 的 8 个组合，`0xea` 的第 `(a<<2)|(b<<1)|c` 位等于 `(a&b)|c`）。所以 `lop3<0xea>(q, LO, EX)` 等于 `(q & LO) | EX`，一条指令完成「掩码取 nibble + OR 上 magic number」。
 
-**magic-number 的核心**（命题 3）。FP16 在 $[1024, 2048)$ 区间 ULP = 1（ $1024 = 2^{10}$，尾数 10 位， $2^{10-10} = 1$），故整数 $0..15$ 落进 1024 的尾数低位是**精确**的——把 nibble OR 进 `0x6400`（= FP16 1024.0）的尾数，直接得到 FP16 的 $1024 + n$，无需 I2F 转换指令。再用 FP16 减法去掉偏置。dequant 走读（L131-152）：
+**magic-number 的核心**（命题 3）。FP16 在 $[1024, 2048)$ 区间 ULP = 1（ $1024 = 2^{10}$，尾数 10 位， $2^{10-10} = 1$），故整数 $0..15$ 落进 1024 的尾数低位是**精确**的——把 nibble OR 进 `0x6400`（= FP16 1024.0）的尾数，直接得到 FP16 的 $1024 + n$，无需 I2F 转换指令。再用 FP16 减法去掉偏置。dequant 逐行讲解（L131-152）：
 
 ```
 q (int32, 8 个 INT4 nibble): [n7][n6][n5][n4][n3][n2][n1][n0]
@@ -129,9 +129,9 @@ dequant 便宜了，还要精心排指令顺序，因为 dequant 与 MMA 走不�
 
 > **坑**：Marlin 权重必须离线 reshuffle（`marlin.Layer.pack`），直接喂原始 GPTQ 张量不工作；且 tiling 与 K-split 按 token 数自适应选择，故 Marlin 非 batch-invariant（vLLM batch-invariant 模式绕开它改走固定顺序 matmul，inference 3.3 §2 坑注已介绍，不重展开）。
 
-## 6. W8A8/FP8：DeepGEMM fine-grained scaling 走读
+## 6. W8A8/FP8：DeepGEMM fine-grained scaling 逐行讲解
 
-W4A16 的加速上限卡在 batch 几十，大 batch 想同时省带宽和省算力，就把激活也量化（W8A8），Tensor Core 直接按 FP8 算。5.2 §10 已走读 DeepGEMM 两级累加的概念与 promotion 段（L329-345），本节回顾其骨架、增量是 **scale 读取路径与谓词选择**、**SM100 硬件 block-scaling 路径**、**DeepJIT 编译路径**。
+W4A16 的加速上限卡在 batch 几十，大 batch 想同时省带宽和省算力，就把激活也量化（W8A8），Tensor Core 直接按 FP8 算。5.2 §10 已逐行讲解 DeepGEMM 两级累加的概念与 promotion 段（L329-345），本节回顾其骨架、增量是 **scale 读取路径与谓词选择**、**SM100 硬件 block-scaling 路径**、**DeepJIT 编译路径**。
 
 两级累加回顾（5.2 §10，不重新推导）：fine-grained scale 在 K 方向每 128 元素一变（A 侧 1×128、B 侧 128×128），无法折进事后全局 scale，必须分段累加——每段在 Tensor Core 无 scale 累加，段末乘 $`\mathrm{scale}_a \times \mathrm{scale}_b`$ 提升到 CUDA Core 的 FP32 主累加器，TC 累加器清零重起。代码骨架（`sm90_fp8_gemm_1d2d.cuh`）：注释「Accumulation for WGMMA or CUDA promotion」（L251），两级累加器 `float accum[WGMMA::kNumAccum], final_accum[...]`（L254），`BLOCK_K == 128` 硬断言（L56 逐字「Only support per-128-channel FP8 scaling」），FP8 wgmma m64nNk32（1.3 已介绍）每 128 K 深 4 条。
 
@@ -166,7 +166,7 @@ masked layout（decode + CUDA Graph，CPU 不知 $M_j$）：预分配静态容�
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| GEMM 五层实体与 collective mainloop 全量走读 | 5.2 |
+| GEMM 五层实体与 collective mainloop 全量逐行讲解 | 5.2 |
 | FA FP8 mainloop | 6.3 |
 | 量化算法（GPTQ/AWQ/SmoothQuant） | inference 3.2 |
 | grouped GEMM padding 计算与算子语义 | inference 3.3 |
@@ -182,7 +182,7 @@ masked layout（decode + CUDA Graph，CPU 不知 $M_j$）：预分配静态容�
 | 融合对物化流量节省：物化 $`\mathrm{bytes}_{\mathrm{weight}}+4`$ 对融合 $`\mathrm{bytes}_{\mathrm{weight}}`$，比 8.76；物化比 bf16 慢 2.26× | 命题 1 | §2、练习 2 |
 | 融合对 bf16 加速 3.88（inference 3.3 式 (1) 已给出）；临界 batch ≈76，实测近理想只到 16–32 | §2（inference 3.3 命题 1 已介绍） | §2、练习 3 |
 | mixed-input tile 强度：A 常驻 L2 设定 $`2T_M/\mathrm{bytes}_{\mathrm{weight}}`$ = 62.06，A 走 HBM 41.8；比 bf16 3.88 对 2.94 | 命题 2 | §3、练习 2 |
-| Marlin tile：THREADS 256/STAGES 4/96KB；batch≤16 用 16×128×128；B evict_first、A/C 常驻 L2 | §3 走读（L705-707/L755-761/L75-76） | §3 |
+| Marlin tile：THREADS 256/STAGES 4/96KB；batch≤16 用 16×128×128；B evict_first、A/C 常驻 L2 | §3 逐行讲解（L705-707/L755-761/L75-76） | §3 |
 | lop3 LUT 0xea = (a&b)|c；magic-number EX=1024/SUB=1032/MUL=1/16/ADD=−72；LO/HI 两路径均给 n−8 | 命题 3 | §4、练习 1 |
 | Marlin 用 lop3 非 bfe，第二 nibble 用 >>8；zero-point −8 融进 SUB/ADD；无 I2F 指令 | §4（L136-137/L447/L138） | §4、练习 1 |
 | dequant 指令计算：每 8 权重 13 CUDA-core + 2 mma；每权重 1.625 + 0.25；B=16 落 25–50 MAC 预算内 | §5 计数 | §5、练习 3 |
@@ -197,7 +197,7 @@ masked layout（decode + CUDA Graph，CPU 不知 $M_j$）：预分配静态容�
 
 1.（计算 · [10]）magic-number 核对（命题 3）：(a) 用 FP16 位模式解码 `0x6400`/`0x6408`/`0x2c00`/`0xd480`；(b) 取 $n = 5$ 算 LO 路径 $(1024+n)-1032$ 与 HI 路径 $(1024+16n)/16-72$；(c) 核对 lop3 LUT `(0xf0&0xcc)|0xaa` 的值与真值表。校验：(a) 1024 / 1032 / 0.0625 / −72（§4）；(b) 两路径均 −3；(c) `0xea = (a&b)|c`（8 组合逐位）。
 2.（推导 · [20]）补全命题 1 与命题 2：(a) 证命题 1（物化三遍对融合一遍流量），代入 $g=128$ 算比值与对 bf16 倍数；(b) 证命题 2（mixed-input tile 强度两设定），代入 $T_M=16/T_N=128$ 算 A-L2 与 A-HBM 强度及对 bf16 比；(c) 说明为什么小 $T_M$ 下 A 常驻 L2 是带宽计算成立的条件。校验：(a) 4.515625/0.515625 = 8.76、2.26×（§2）；(b) 62.06/41.8、3.88/2.94（§3）；(c) A 字节占 tile 流量 33%（§3）。
-3.（计算 · [30]）dequant 指令计算与 MAC 预算：(a) 逐指令计数每 8 权重的 CUDA-core 与 mma 条数（§4 走读），摊每权重；(b) 算 $B=16$ 时每权重 MAC 数，对照 README 25–50 预算判断 dequant 能否藏住；(c) 代入 inference 3.3 命题 1 算 $B_{\mathrm{crit}}$，再算 $B=128$ 时 INT4 侧 compute-bound 翻转后的加速（bf16 带宽时间 10.0 μs 对 INT4 计算时间）。校验：(a) 13 + 2、1.625 + 0.25（§5）；(b) 16 MAC 落预算内（§5）；(c) $B_{\mathrm{crit}}\approx76$、 $B=128$ 加速 ≈2.31（inference 3.3 §2 实例）。
+3.（计算 · [30]）dequant 指令计算与 MAC 预算：(a) 逐指令计数每 8 权重的 CUDA-core 与 mma 条数（§4 逐行讲解），摊每权重；(b) 算 $B=16$ 时每权重 MAC 数，对照 README 25–50 预算判断 dequant 能否藏住；(c) 代入 inference 3.3 命题 1 算 $B_{\mathrm{crit}}$，再算 $B=128$ 时 INT4 侧 compute-bound 翻转后的加速（bf16 带宽时间 10.0 μs 对 INT4 计算时间）。校验：(a) 13 + 2、1.625 + 0.25（§5）；(b) 16 MAC 落预算内（§5）；(c) $B_{\mathrm{crit}}\approx76$、 $B=128$ 加速 ≈2.31（inference 3.3 §2 实例）。
 4.（代码 · [30]）教学用 Python dequant 参照实现（非优化实现）：(a) 先预测 magic-number 路径与整数直解路径（nibble − 8 再乘 scale）是否逐位精确相等，再写代码验证；(b) 实现 §4 的 `dequant_i4`（lop3 掩码 + OR magic number + FP16 减/乘加），对全部 16 nibble × 若干 int32 打包与整数路径对照；(c) 加 $g=128$ per-group scale，说明为什么无需 I2F 指令。校验：fp16 小整数运算两路径精确相等（容差 0，命题 3 保证 $1024+n$ 与 $1024+16n$ 落 FP16 精确整数区）；与 §4 命题 3 的 $n-8$ 一致。
 
 ## 参考

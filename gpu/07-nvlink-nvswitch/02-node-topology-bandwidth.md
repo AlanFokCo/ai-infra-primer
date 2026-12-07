@@ -18,7 +18,7 @@ nvbandwidth 跑出一张 8×8 的 P2P 带宽矩阵，NVLink 域内非对角格�
 
 **实测声明**（同 2.4，本书验证约定 §6.2）：测量项给出的是方法 + 官方披露值，不是新跑 benchmark；凡未引官方披露/已发表基准的数值一律标**教学假设**。
 
-**边界声明**：P2P API（cudaDeviceEnablePeerAccess / cudaMemcpyPeer）与 PCIe ACS/IOMMU 限制归 7.3；ring 带宽最优性下界证明归 8.2；NCCL 环构建与 cost model 代码走读归 8.4；GDR 与 NIC→HBM 瓶颈计算归 9.2；机间 fabric 归 10.x。training 4.1 §2.2 留下的问题——节点内 NVLink 与跨节点 IB 的有效带宽差一个量级——硬件侧计算归本章（机间归 9.x/10.x），§3 给出有效带宽的硬件侧计算。
+**边界声明**：P2P API（cudaDeviceEnablePeerAccess / cudaMemcpyPeer）与 PCIe ACS/IOMMU 限制归 7.3；ring 带宽最优性下界证明归 8.2；NCCL 环构建与 cost model 代码逐行讲解归 8.4；GDR 与 NIC→HBM 瓶颈计算归 9.2；机间 fabric 归 10.x。training 4.1 §2.2 留下的问题——节点内 NVLink 与跨节点 IB 的有效带宽差一个量级——硬件侧计算归本章（机间归 9.x/10.x），§3 给出有效带宽的硬件侧计算。
 
 ## 2. HGX 8-GPU 拓扑：18 links 去哪了
 
@@ -75,7 +75,7 @@ $$
 \mathrm{BW}_{\mathrm{eff}} = n_{\mathrm{link}} \cdot \mathrm{BW}_{\mathrm{link,model}} = 18 \times 20.6 = 370.8 \ \mathrm{GB/s}\ (\text{单向}), \qquad \eta = \frac{20.6}{25} = 82.4\text{％} \qquad (2)
 $$
 
-**符号**： $`\mathrm{BW}_{\mathrm{link,model}}`$ = NCCL 带宽模型的 per-link 单向值（含协议/编码折扣）； $\eta$ = 模型效率。两个数分开用：硬件 raw 25 GB/s（7.1 规格值）vs NCCL 模型 20.6 GB/s（库内有效值，8.4 走读 cost model）——不是矛盾，是两层计算；本章时间计算代入用模型值，规格核对用 raw 值。B200 模型值：18 × 40.1 = 721.8 GB/s 单向（对比行）。
+**符号**： $`\mathrm{BW}_{\mathrm{link,model}}`$ = NCCL 带宽模型的 per-link 单向值（含协议/编码折扣）； $\eta$ = 模型效率。两个数分开用：硬件 raw 25 GB/s（7.1 规格值）vs NCCL 模型 20.6 GB/s（库内有效值，8.4 逐行讲解 cost model）——不是矛盾，是两层计算；本章时间计算代入用模型值，规格核对用 raw 值。B200 模型值：18 × 40.1 = 721.8 GB/s 单向（对比行）。
 
 延迟计算：NVLink P2P 延迟官方未披露精确值，测量方法 = nvbandwidth `device_to_device_latency_sm`（pointer chasing，§6）。量级对照（**教学假设**，供 α-β 代入）：取 $\alpha = 2$ μs（μs 量级假设）；对比 HBM load-to-use 478.8 cycles @1.83 GHz ≈ 0.26 μs（2.4 §4 实测 [B]）——P2P 访问比本地 HBM 高约一个量级，因为多了互连往返与协议处理。PCIe 路径经 root complex/switch、协议开销更大，延迟更高（定性；精确值测量归 §6）。
 
@@ -93,9 +93,9 @@ ring all-reduce 的 8 个 rank，每一跳走的是哪条物理路径？逻辑�
 
 all-to-all 的流量模式不同：每 rank 向 $n-1$ 个 peer 各发一份（每 peer $M/n$、每 rank 总发送 $(n-1)/n \cdot M$，消息量计算归 8.1），通信图是完全图而非环。NVSwitch 非阻塞对任意排列线速——all-to-all 的每 GPU 总注入仍是 900 GB/s 双向；直连全互连下每对只有 128 GB/s，但 7 对并发合计仍 ≈ 900（命题 1 代入）。所以 switch 对 all-to-all 的增益不在稳态总带宽，而在**单对突发与调度灵活性**：任何一对可以在任何时刻占满 900，不必按 peer 预切链路。
 
-NVLS（NVSwitch 网内归约，7.1 §6）进一步把归约搬进交换芯片：每 rank 发送从 $2(n-1)/n \cdot M$ 降到 $M$， $n = 8$ 时带宽项从 4.72 ms 降到 2.70 ms（7.1 §6 教学推导）；NVLS 算法与 kernel 走读归 8.4。
+NVLS（NVSwitch 网内归约，7.1 §6）进一步把归约搬进交换芯片：每 rank 发送从 $2(n-1)/n \cdot M$ 降到 $M$， $n = 8$ 时带宽项从 4.72 ms 降到 2.70 ms（7.1 §6 教学推导）；NVLS 算法与 kernel 逐行讲解归 8.4。
 
-拓扑路径类型（NCCL 拓扑检测的读法，代码走读归 8.4）：
+拓扑路径类型（NCCL 拓扑检测的读法，代码逐行讲解归 8.4）：
 
 - **PATH_NVL**（NVLink 直连路径）：带宽最高。
 - **PATH_PHB**（经 CPU root complex 的 PCIe 路径）：root complex 是 PCIe 树的主机侧根节点，衔接 CPU/内存控制器与 PCIe 设备；带宽受 PCIe 与 NUMA 约束（§5）。
@@ -164,7 +164,7 @@ P2P 矩阵方法：对每对 GPU (i, j) 跑 `device_to_device_memcpy_read_sm` / 
 | --- | --- |
 | GPUDirect P2P API 与 ACS/IOMMU 限制 | 7.3 |
 | ring 带宽最优性下界证明 | 8.2 |
-| NCCL 环构建与 cost model 走读 | 8.4 |
+| NCCL 环构建与 cost model 逐行讲解 | 8.4 |
 | all-to-all 消息量计算 | 8.1 |
 | GDR 与 NIC→HBM 瓶颈 | 9.2 |
 | 分层 ring 与机间 fabric | 10.2 |
@@ -204,5 +204,5 @@ P2P 矩阵方法：对每对 GPU (i, j) 跑 `device_to_device_memcpy_read_sm` / 
 - [NVIDIA, datasheet](../references.md)：NVIDIA H100 / H200 / HGX H100-H200 / Blackwell 官方 datasheet（key: nvidia-datasheet），[C] 官方规格披露·一手权威，2026-11-25——H100 SXM NVLink 900 GB/s + PCIe Gen5 128 GB/s、H100 PCIe 版 NVLink 600 GB/s（bridge）勿混 SXM、Blackwell NVLink 1.8 TB/s（§2/§5/§7）
 - [NVIDIA, nvbandwidth](../references.md)：NVIDIA/nvbandwidth repo（key: nvbandwidth），教学参照 + 官方实现，README 2026-11-25 经 GitHub API 一手核实——CE/SM 两类拷贝逐字、测试名族（device_to_device_memcpy_read_sm / write_ce / bidirectional / latency_sm、host_to_device_memcpy_ce）、spin kernel + CUDA events、3 采样中位数、512 threads/block 截断、pointer chasing、双向报值「per-direction … not an aggregated sum」逐字（§3/§5/§6）
 - [PCI-SIG, PCIe](../references.md)：PCI-SIG PCIe 规范（key: pcie-spec），[C] 官方规格披露·一手权威，2026-11-25——Gen5 x16 = 64 GB/s 单向 / 128 GB/s 双向；URL 403 bot 拦截，数值经 Hopper wp p.49 逐字 + datasheet 互证闭合（§5）
-- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e，master 2026-11-24）源码 tarball 核实——topo.h SM90_NVLINK_BW 20.6 / SM100_NVLINK_BW 40.1（per-link 单向有效模型值，vs raw 25/50 勿混）、paths.cc PATH_NVL / PATH_PHB / PATH_PXN 路径类型、rings.cc ncclBuildRings（§3/§4，代码全量走读归 8.4）
+- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e，master 2026-11-24）源码 tarball 核实——topo.h SM90_NVLINK_BW 20.6 / SM100_NVLINK_BW 40.1（per-link 单向有效模型值，vs raw 25/50 勿混）、paths.cc PATH_NVL / PATH_PHB / PATH_PXN 路径类型、rings.cc ncclBuildRings（§3/§4，代码全量逐行讲解归 8.4）
 - [NVIDIA, Blackwell brief](../references.md)：NVIDIA Blackwell Architecture Technical Brief（key: blackwell-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——NVLink5 18×50 = 900 单向 = 1.8 TB/s 双向（p.10 逐字）、HGX B200 聚合 14.4 TB/s（§3/§7 对比行）

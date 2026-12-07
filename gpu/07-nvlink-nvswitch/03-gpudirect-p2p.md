@@ -16,7 +16,7 @@
 
 符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，取一 GPU 一 rank）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s），下标 uni / serial / pipe 标单向 / 串行端到端 / 流水稳态； $T_{\mathrm{serial}}$ = 串行两跳端到端总时间（§4 证明）。 $N$ 专归参数量、 $B$ 专归 batch，本章均不占用。
 
-**边界声明**：GPUDirect RDMA（NIC 直访 HBM、nvidia-peermem、BAR1 注册机制）归 9.2；NCCL p2p transport 模块走读归 8.4；ring 带宽最优性归 8.2；NVLink 硬件几何与有效带宽模型归 7.1/7.2，本章只引其结论。**测量约定**同 7.2：测量项给出方法 + 官方披露值，不是新跑 benchmark，非一手来源数值一律标**教学假设**。
+**边界声明**：GPUDirect RDMA（NIC 直访 HBM、nvidia-peermem、BAR1 注册机制）归 9.2；NCCL p2p transport 模块逐行讲解归 8.4；ring 带宽最优性归 8.2；NVLink 硬件几何与有效带宽模型归 7.1/7.2，本章只引其结论。**测量约定**同 7.2：测量项给出方法 + 官方披露值，不是新跑 benchmark，非一手来源数值一律标**教学假设**。
 
 ## 2. GPUDirect 家族：P2P 是哪个成员
 
@@ -81,7 +81,7 @@ NULL stream 上的跨设备拷贝有强排序语义：PG 逐字，隐式 NULL st
 
 **一致性范围**（PG §3.4.2.3）：跨设备并发线程的同步必须用 `thread_scope_system`（系统级范围）——跨卡同步落在 system 域（3.2 fence 的范围层级同此：block / device / system）；peer 内存上的 atomic 读改写仅在**单个 GPU 访问该对象**时保证原子性，多卡并发 atomic 的原子性要求见 CUDA memory model（3.2）。跨卡写后读要可见，同步原语不可省。
 
-NCCL 的域内 transport 正建立在这套映射上：p2p transport 的 `p2pMap` 做 peer 内存映射（`src/transport/p2p.cc` L358），跨进程经 `cudaIpcOpenMemHandle`（L331，cudaIpcMemLazyEnablePeerAccess 标志）；read/write 语义选择（`useRead`，L410）对应 7.2 §3 的方向计算。模块全量走读归 8.4，本章只列出接口位置。另介绍一条新路径：PG §3.4.2.6 的 **compute fabric transport** 为大型 NVLink fabric 提供「逻辑 endpoint id + offset」命名替代映射地址，面向通信库与高级应用（MNNVL 场景，见 10.2）。
+NCCL 的域内 transport 正建立在这套映射上：p2p transport 的 `p2pMap` 做 peer 内存映射（`src/transport/p2p.cc` L358），跨进程经 `cudaIpcOpenMemHandle`（L331，cudaIpcMemLazyEnablePeerAccess 标志）；read/write 语义选择（`useRead`，L410）对应 7.2 §3 的方向计算。模块全量逐行讲解归 8.4，本章只列出接口位置。另介绍一条新路径：PG §3.4.2.6 的 **compute fabric transport** 为大型 NVLink fabric 提供「逻辑 endpoint id + offset」命名替代映射地址，面向通信库与高级应用（MNNVL 场景，见 10.2）。
 
 ## 4. P2P vs bounce buffer：省两跳的带宽计算
 
@@ -195,7 +195,7 @@ $$
 
 ## 7. P2P 是集合通信的地基
 
-8-GPU all-reduce 和 P2P 有什么关系？ring 的每一跳，就是一次 P2P 传输。回顾 7.2 §4：ring 每跳 = 「源 GPU → NVSwitch crossbar → 目标 GPU」路径；这一跳的数据搬运正是 §3 的 peer access write/read（NCCL p2p transport，useRead 决定 read/write 语义，p2p.cc L410）。所以**域内集合通信 = 结构化的 P2P 传输序列**：原语语义与每 rank 消息量计算归 8.1，ring 构建与协议走读归 8.4。
+8-GPU all-reduce 和 P2P 有什么关系？ring 的每一跳，就是一次 P2P 传输。回顾 7.2 §4：ring 每跳 = 「源 GPU → NVSwitch crossbar → 目标 GPU」路径；这一跳的数据搬运正是 §3 的 peer access write/read（NCCL p2p transport，useRead 决定 read/write 语义，p2p.cc L410）。所以**域内集合通信 = 结构化的 P2P 传输序列**：原语语义与每 rank 消息量计算归 8.1，ring 构建与协议逐行讲解归 8.4。
 
 另有两条 bypass 路径：NVLS 把归约搬进 NVSwitch、不再逐 peer P2P（7.1 §6，每 rank 发送从 $2(n-1)/n \cdot M$ 降到 $M$）；跨节点段走 NIC/RDMA（9.2），P2P 只管域内段。compute fabric transport（§3.4.2.6）为大型 NVLink fabric 提供 endpoint id + offset 命名，是 MNNVL 域集合通信的寻址替代（10.2）。本章的 peer 映射、bounce 计算与 PCIe 三道门，是 8.1 域内 p2p transport 的机制基础。
 
@@ -204,7 +204,7 @@ $$
 | 想深入的方向 | 章节 |
 | --- | --- |
 | GPUDirect RDMA 与 BAR1 注册 | 9.2 |
-| NCCL p2p transport 模块走读 | 8.4 |
+| NCCL p2p transport 模块逐行讲解 | 8.4 |
 | 集合原语语义与每 rank 消息量 | 8.1 |
 | ring 带宽最优性 | 8.2 |
 | compute fabric transport 与 MNNVL | 10.2 |
@@ -241,6 +241,6 @@ $$
 - [NVIDIA, GPUDirect docs](../references.md)：GPUDirect 家族页 + GPUDirect RDMA docs（key: gpudirect-rdma-docs），[C] 官方规格披露·一手权威，2026-11-25——家族页「family of technologies, part of Magnum IO」+ 四成员 + P2P 定义逐字（GPU-to-GPU copies/loads/stores over PCIe/NVLink、CUDA Driver 原生）+ GDS 直路逐字 + Video 仅 Windows 逐字；GDR docs 同 upstream root complex 逐字 + IOMMU 非 1:1 不兼容 + BAR1 16GB+ large BAR（§2/§5/§6）
 - [NVIDIA, GDS docs](../references.md)：GPUDirect Storage docs + cuFile API Reference v1.20（key: gds-docs），[C] 官方规格披露·一手权威，2026-11-25——cuFileDriverOpen / cuFileHandleRegister（§3.2.1，必需 + memoized 检查）/ cuFileBufRegister / cuFileRead / cuFileWrite 逐字；null stream 无排序语义逐字；O_DIRECT compat 模式 Note（GDS 1.7.x / CUDA 12.2）（§6）
 - [NVIDIA, cuda-samples](../references.md)：NVIDIA/cuda-samples repo（key: cuda-samples），教学参照 + 官方实现，2026-11-25——cpp/0_Introduction/simpleP2P/simpleP2P.cu：cudaDeviceCanAccessPeer L99 / cudaDeviceEnablePeerAccess L130/L132（双向各一次）/ UVA ping-pong cudaMemcpyDefault L158-168 / 带宽打印 L173；版本漂移注：p2pBandwidthLatencyTest 已从 master 移除，带宽矩阵实测改锚 nvbandwidth（§3）
-- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e）源码 tarball 核实——src/transport/p2p.cc：p2pMap L358（peer 内存映射）/ cudaIpcOpenMemHandle L331（跨进程 IPC）/ useRead L410（read/write 语义选择）；模块全量走读归 8.4（§3/§7）
+- [NVIDIA, NCCL](../references.md)：NVIDIA/nccl repo（key: nccl），教学参照 + 官方实现，版本锚 2.32.7-1（commit 351f33fd087e）源码 tarball 核实——src/transport/p2p.cc：p2pMap L358（peer 内存映射）/ cudaIpcOpenMemHandle L331（跨进程 IPC）/ useRead L410（read/write 语义选择）；模块全量逐行讲解归 8.4（§3/§7）
 - [NVIDIA, Hopper whitepaper](../references.md)：NVIDIA H100 Tensor Core GPU Architecture Whitepaper V1.04（key: hopper-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——PCIe Gen5 节 p.49 逐字「128 GB/sec total bandwidth (64 GB/sec in each direction)」（§4/§5 带宽数值，见 7.2 §5）
 - [NVIDIA, nvbandwidth](../references.md)：NVIDIA/nvbandwidth repo（key: nvbandwidth），教学参照 + 官方实现，README 2026-11-25 一手核实——P2P 带宽/延迟矩阵测量方法（§4/§5 坑注的路径核对手段，方法见 7.2 §6）

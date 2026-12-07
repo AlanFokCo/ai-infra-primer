@@ -161,7 +161,7 @@ $$
 
 这个分解的工程语义值得单独一句：RM 分集中在末端一个 token 上，KL 惩罚摊在每一步。advantage 经 GAE 回溯后，「哪个 token 为最终得分负责」的 credit assignment 问题原样浮现（8.2 §5 已分析这个退化结构）；逐 token 的 KL 项恰好给每个位置一个「别跑远」的即时信号，部分代偿了末端奖励的稀疏。
 
-工程实现（8.5 §8 已走读）：veRL 在 `verl/trainer/ppo/trainer_utils.py` 的 `apply_kl_penalty` 里做 `token_level_rewards = token_level_scores − β · kld`，β 来自 `kl_ctrl`；另有 loss 侧注入点：actor config 的 `use_kl_loss` 开关（`verl/workers/config/actor.py`，默认 False，`kl_loss_coef` 默认 0.001、`kl_loss_type` 默认 `"low_var_kl"`，2026-11-18 核实）。GRPO 一脉把 KL 整个搬进 loss（DeepSeekMath 的做法），PPO 一脉留在 reward——两路的梯度语义差异见 8.4 §3，本章只用结论。
+工程实现（8.5 §8 已讲解）：veRL 在 `verl/trainer/ppo/trainer_utils.py` 的 `apply_kl_penalty` 里做 `token_level_rewards = token_level_scores − β · kld`，β 来自 `kl_ctrl`；另有 loss 侧注入点：actor config 的 `use_kl_loss` 开关（`verl/workers/config/actor.py`，默认 False，`kl_loss_coef` 默认 0.001、`kl_loss_type` 默认 `"low_var_kl"`，2026-11-18 核实）。GRPO 一脉把 KL 整个搬进 loss（DeepSeekMath 的做法），PPO 一脉留在 reward——两路的梯度语义差异见 8.4 §3，本章只用结论。
 
 ### 5.3 β 自适应：两套方案
 
@@ -189,7 +189,7 @@ loop 每一轮迭代:
     ④ 更新：batch 512 拆 8 个 minibatch（64）、单 inner epoch
              actor：PPO clip（ε = 0.2）+ γ·预训练项（γ = 27.8）
              critic：价值回归；权重 EMA 0.992（原文未指明挂载侧）；常数 lr、前 10 轮 warmup
-    ⑤ 权重同步：训练引擎 → rollout 引擎（账归 8.5 §4）
+    ⑤ 权重同步：训练引擎 → rollout 引擎（开销归 8.5 §4）
 ```
 
 四模型同驻的显存构成见 8.5 式 (1)：actor 训练态 $16 N_a$ + critic 训练态 $16 N_c$ + ref 推理态 $2 N_a$ + RM 推理态 $2 N_r$ + rollout 副本 $2 N_a$ + KV cache。InstructGPT 的实例是「actor 1.3B-175B 变、RM 与 critic 固定 6B」：式中 $N_c$ 、 $N_r$ 固定、 $N_a$ 缩放。GRPO 去 critic 的省法与现代放置策略同样见 8.5，此处不重复。

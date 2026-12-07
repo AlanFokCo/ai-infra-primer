@@ -154,7 +154,7 @@ function vjpOrder() {
   body.push(cap(252, 128, 'n×n Jacobian', { mono: true, size: 9.5 }));
   body.push(cap(52, 162, '一层、一个 step、一份 Jacobian', { size: 9.5 }));
   body.push(cap(52, 184, '128 GiB / 层', { mono: true, size: 11, weight: '650', color: 'var(--seal-deep)' }));
-  body.push(cap(170, 184, '2.2×10¹² FLOPs / token', { mono: true, size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(170, 184, '4.4×10¹² FLOPs / token', { mono: true, size: 10, color: 'var(--seal-deep)' }));
 
   // 右：从左往右（向量×Jacobian = vjp）
   body.push(gradCard(UID, 'ok', 380, 56, 304, 150, '#a9bfa9'));

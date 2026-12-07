@@ -79,7 +79,7 @@ function repoMap() {
   body.push(gradCard(UID, 'group', 36, 284, 648, 56, '#b6b6c4'));
   body.push(cap(52, 308, 'parallel_state.py', { mono: true, size: 13, weight: 650 }));
   body.push(cap(52, 328, 'rank 怎么分组', { size: 9.5, color: 'var(--ink-faint)' }));
-  body.push(cap(256, 316, '进程组树：initialize_model_parallel（5.5 的 group 树，代码走读见 6.2）', { size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(256, 316, '进程组树：initialize_model_parallel（5.5 的 group 树，代码讲解见 6.2）', { size: 9.5, color: 'var(--ink-faint)' }));
 
   const side = [['pipeline_parallel/', '1F1B 调度 · 6.2'], ['optimizer/', 'dist-opt · 6.2'], ['dist_checkpointing/', '并行度无关 ckpt'], ['models/', '模型定义'], ['datasets/', '数据管线']];
   side.forEach(([t, s], i) => {
@@ -90,7 +90,7 @@ function repoMap() {
   });
 
   body.push(`<rect x="36" y="416" width="648" height="26" rx="6" fill="var(--seal-wash)" stroke="var(--seal)" stroke-opacity="0.35"/>`);
-  body.push(cap(48, 433, '读法：5.1 的公式落在切分层，本章的接线在连接层；进程组树与调度的代码走读见 6.2', { size: 10, color: 'var(--seal-deep)' }));
+  body.push(cap(48, 433, '读法：5.1 的公式落在切分层，本章的接线在连接层；进程组树与调度的代码讲解见 6.2', { size: 10, color: 'var(--seal-deep)' }));
 
   return scene(720, 456, body, { label: 'megatron/core 三层代码地图：transformer 连接层、tensor_parallel 切分层、parallel_state 分组层，及其余模块' }).svg();
 }
@@ -146,7 +146,7 @@ function fgMirror() {
 }
 
 /* ============================================================
- * 6.1 §3（afterHeading）— 列切小数字走读
+ * 6.1 §3（afterHeading）— 列切小数字讲解
  * ============================================================ */
 function colSplit() {
   const UID = 'tr61c';
@@ -263,7 +263,7 @@ function rowSplit() {
 }
 
 /* ============================================================
- * 6.1 §6（block 1）— TransformerLayer 的 TP 接线走读
+ * 6.1 §6（block 1）— TransformerLayer 的 TP 接线讲解
  * ============================================================ */
 function megatronLayer() {
   const UID = 'tr61a';
@@ -737,7 +737,7 @@ export const FIGURES = [
   { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', afterHeading: /^## 2\. /, title: 'f/g 互为镜像：前向直通反向求和', svg: fgMirror },
   { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', afterHeading: /^## 3\. /, title: '列切小数字：权重按输出列切，前向零通信', svg: colSplit },
   { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', afterHeading: /^## 4\. /, title: '行切小数字：部分积求和，bias 只加一次', svg: rowSplit },
-  { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', replacesBlock: 1, title: 'TransformerLayer 的 TP 接线走读', svg: megatronLayer },
+  { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', replacesBlock: 1, title: 'TransformerLayer 的 TP 接线讲解', svg: megatronLayer },
   { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', afterHeading: /^## 5\. /, title: '词表并行 embedding：求和精确等于查表', svg: vocabEmb },
   { dim: 'training', slug: '06-megatron-and-stacks/01-megatron-architecture', afterHeading: /^## 7\. /, title: '三条 RNG 流：DP 同值 / TP 互异 / 默认流不污染', svg: rngStreams },
   { dim: 'training', slug: '06-megatron-and-stacks/02-megatron-runtime', replacesBlock: 0, title: '16 rank 排布：三族组的 stride', svg: rankGrid },

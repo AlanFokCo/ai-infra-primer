@@ -215,7 +215,7 @@ function amat() {
 }
 
 /* ============================================================
- * 2.2 §3（block 1）— line/sector 粒度与 coalesced/散乱流量账
+ * 2.2 §3（block 1）— line/sector 粒度与 coalesced/散乱流量核算
  * ============================================================ */
 function lineSector() {
   const UID = 'g2d';
@@ -337,7 +337,7 @@ function regOperand() {
 }
 
 /* ============================================================
- * 2.3 §6（afterHeading）— register spill 带宽-延迟双代价账
+ * 2.3 §6（afterHeading）— register spill 带宽-延迟双代价核算
  * ============================================================ */
 function spillCost() {
   const UID = 'g2f';
@@ -527,7 +527,7 @@ function l2Partitions() {
   const gpc1 = node({ id: 'gpc1', x: 469, y: 52, w: 140, h: 40, role: 'proj', title: 'GPC 1 · SM 组', sub: '直连分区 1', titleSize: 11, subSize: 8.5 });
   nodes.push(gpc0, gpc1); body.push(gpc0.svg, gpc1.svg);
 
-  // 两分区面板：左名/容量、右服务口径 双栏扫读
+  // 两分区面板：左名/容量、右服务规则 双栏扫读
   [[36, 'p0', 'L2 分区 0', '25 MB', '只服务离它近的 SM', '连线短、访问快'],
    [394, 'p1', 'L2 分区 1', '25 MB', '只服务离它近的 SM', '连线短、访问快']].forEach(([x, g, name, capc, r1, r2]) => {
     body.push(gradCard(UID, g, x, 106, 290, 92, '#aebcd2'));
@@ -659,7 +659,7 @@ function coherenceLayers() {
 
   body.push(cap(36, 28, '一致性四层：L1 各自私有 → L2 全芯片统一 → 跨 GPU 不保证 → Blackwell 封装内例外', { size: 12, color: 'var(--ink-soft)' }));
 
-  // 四层卡：左层名/口径、右一致性判定 双栏
+  // 四层卡：左层名/行为、右一致性判定 双栏
   const layers = [
     ['l1', 52, '#cf9d92', 'L1 · 每 SM 私有', '132 份，互相之间没有硬件同步协议', '非一致', true, '别的 SM 写了新值，这边的旧值不会自动作废'],
     ['l2', 124, '#aebcd2', 'L2 · 全芯片一致点', '所有 SM 的 global 访问都到这里（两分区合成一个地址空间）', '一致', false, 'SM 之间要看新值，到这一层才作数'],

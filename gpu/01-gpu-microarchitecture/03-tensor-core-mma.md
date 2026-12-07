@@ -1,6 +1,6 @@
 # 1.3 Tensor Core 与 MMA 微架构（Tensor Core and MMA Microarchitecture）
 
-> 一条指令做到 4096 个 FLOP，Tensor Core 的 16 倍吞吐并不需要 16 倍的寄存器端口。本章交付 MMA 指令几何（mma.sync m16n8k16 / wgmma m64nNk16 / tcgen05）、操作数来源与 FP32 累加器、三代数据流、格式支持矩阵，以及 MMA 吞吐推导（指令几何 FLOPs ÷ 每周期吞吐 = 稳态发射间隔）与操作数复用带宽计算 | 前置：1.1（式 (1)(2) 峰值反推、 $c_{\mathrm{BF16}} = 4096$、逐精度 clock）、1.2（命题 1 单发射、§3 寄存器带宽计算 512 B/warp FMA、式 (3) occupancy 上界、RF 256 KB）；下游 6.1（格式位布局计算回指本章指令几何）、5.2（GEMM 走读 MMA atom）、4.2（ldmatrix/swizzle）、4.4（TMA/cp.async）、1.4（wgmma 延迟实测与异步流水） | 锚点：PTX ISA MMA/wgmma/tcgen05 节（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、CUTLASS MMA atom（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
+> 一条指令做到 4096 个 FLOP，Tensor Core 的 16 倍吞吐并不需要 16 倍的寄存器端口。本章交付 MMA 指令几何（mma.sync m16n8k16 / wgmma m64nNk16 / tcgen05）、操作数来源与 FP32 累加器、三代数据流、格式支持矩阵，以及 MMA 吞吐推导（指令几何 FLOPs ÷ 每周期吞吐 = 稳态发射间隔）与操作数复用带宽计算 | 前置：1.1（式 (1)(2) 峰值反推、 $c_{\mathrm{BF16}} = 4096$、逐精度 clock）、1.2（命题 1 单发射、§3 寄存器带宽计算 512 B/warp FMA、式 (3) occupancy 上界、RF 256 KB）；下游 6.1（格式位布局计算回指本章指令几何）、5.2（GEMM 逐行讲解 MMA atom）、4.2（ldmatrix/swizzle）、4.4（TMA/cp.async）、1.4（wgmma 延迟实测与异步流水） | 锚点：PTX ISA MMA/wgmma/tcgen05 节（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、CUTLASS MMA atom（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
 
 ## 1. 一条指令 4096 个 FLOP：本章基准与两层纪律
 
@@ -16,7 +16,7 @@ Tensor Core 每周期 1024 个 FLOP 由官方峰值反推而来，CUDA Core 一�
 
 **两层纪律**（1.3 ↔ 6.1 分工，本书约定 §4.2）：本章只交付**指令几何层**——指令形状、操作数来源、累加器位置、吞吐推导、格式「支持与否」。格式的**位布局计算**（sign/exponent/mantissa 表、动态范围、量化误差、逐格式吞吐倍数、MX 族与 NVFP4 的 scale 粒度）归 6.1，届时回指本章几何为起点。
 
-所以本章格式矩阵只标「哪代支持哪个格式」，不拆位布局；FP32 累加只标「指令语义如此」，不推「为什么必须 FP32」的精度计算（归 6.1）。代码 scope = 机制片段级（PTX 指令例证），CUTLASS MMA atom 的模块全量走读归 5.2。
+所以本章格式矩阵只标「哪代支持哪个格式」，不拆位布局；FP32 累加只标「指令语义如此」，不推「为什么必须 FP32」的精度计算（归 6.1）。代码 scope = 机制片段级（PTX 指令例证），CUTLASS MMA atom 的模块全量逐行讲解归 5.2。
 
 Tensor Core 代际与指令族（代际映射经一手核实；指令族 ↔ 架构按 PTX target ISA 注，V100/A100 列标反推）：
 
@@ -150,7 +150,7 @@ mma.sync 是同步的——warp 发射后 stall 等结果（1.4 的 execution de
 - `wgmma.commit_group` 把已发射的 wgmma 打包成一个 group；`wgmma.wait_group N` 等到至多 N 个 group 未完成——这是异步完成的同步点，替代了同步指令的寄存器 scoreboard（1.4）。
 - 读 shared 操作数前须保证写入对 async proxy 可见（`fence.proxy.async`；TMA 写入本身走 async proxy，机制归 4.4）。
 
-异步的收益是**跨管线重叠**：Tensor Core 算 MMA 的同时，CUDA Core 算 softmax、TMA 搬下一块数据——三条管线并行。这是 FlashAttention-3 warp specialization / pingpong 的硬件基础（指令级走读归 6.3，本章只立机制）。同步 mma.sync 做不到这点：warp 被 MMA 占住，CUDA Core 工作只能串行排在后面。
+异步的收益是**跨管线重叠**：Tensor Core 算 MMA 的同时，CUDA Core 算 softmax、TMA 搬下一块数据——三条管线并行。这是 FlashAttention-3 warp specialization / pingpong 的硬件基础（指令级逐行讲解归 6.3，本章只立机制）。同步 mma.sync 做不到这点：warp 被 MMA 占住，CUDA Core 工作只能串行排在后面。
 
 累加器寄存器压力（连接 1.2 occupancy）。wgmma m64nNk16 的 FP32 累加器 D 共 $64 \times N$ 个元素，摊到 128 线程：
 
@@ -261,4 +261,4 @@ cta_group::1/::2 的存在与 TMEM 几何已经 PTX 逐字核实；更细的 ope
 - [NVIDIA, Blackwell brief](../references.md)：NVIDIA Blackwell Architecture Technical Brief（key: blackwell-whitepaper），[C] 官方规格披露·一手权威，2026-11-25——第 5 代 Tensor Core FP4/FP6 + OCP MX、Table 1 数据类型（FP64/FP32/TF32/FP16/BF16/FP8/INT8/FP6/FP4）
 - [NVIDIA, datasheet](../references.md)：NVIDIA H100/Blackwell 官方 datasheet（key: nvidia-datasheet），[C] 官方规格披露·一手权威，2026-11-25——dense = sparse 表值之半（逐字折半脚注仅 Blackwell datasheet；H100 脚注为「*With sparsity」，1.1 §6）、HGX B200 BF16 2250 / FP8 4500 / FP4 9000 dense（SKU 基准按 1.1 §4）
 - [Luo et al., 2024](../references.md)：Benchmarking and Dissecting the Nvidia Hopper GPU Architecture（key: hopper-microbench），arXiv:2402.13499，[B] 有 paper 无官方代码，2026-11-25——H800 微基准 Table IV：wgmma m64n128k16 dense 128 cycles / sparse SS 144 cycles（实测值，§3 延迟核对）
-- [NVIDIA, CUTLASS](../references.md)：NVIDIA/cutlass repo（key: cutlass），教学参照 + 官方实现，2026-11-24——MMA atom include/cute/arch/mma*.hpp（CuTe MMA_Atom 封装 PTX 指令；版本锚 4.9.0 / commit 5c179edeb3e2 经 5.2 fresh tarball 核实，模块全量走读归 5.2，本章只作机制片段级指针）
+- [NVIDIA, CUTLASS](../references.md)：NVIDIA/cutlass repo（key: cutlass），教学参照 + 官方实现，2026-11-24——MMA atom include/cute/arch/mma*.hpp（CuTe MMA_Atom 封装 PTX 指令；版本锚 4.9.0 / commit 5c179edeb3e2 经 5.2 fresh tarball 核实，模块全量逐行讲解归 5.2，本章只作机制片段级指针）

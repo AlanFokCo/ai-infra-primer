@@ -106,7 +106,7 @@ for x, y in loader:
      ▼                                            │    │ unscale: ÷S + inf/NaN 检查
  fp16 副本 w ──► 前向（GEMM fp16×fp32 累加）──► L │ ×S  ▼
      │                                   backward┘   fp32 梯度 g
-     └── fp16 激活存给反向（1.4 的账）              └──► optimizer.step(θ)
+     └── fp16 激活存给反向（1.4 的开销）            └──► optimizer.step(θ)
 ```
 
 > **坑**：梯度裁剪若在 unscale 之前做，阈值就作用在放大后的梯度上，等效裁剪点随 scale 漂移——表现为 loss 曲线间歇性抖动。规避：先 unscale_ 再裁剪，顺序见上文代码骨架。

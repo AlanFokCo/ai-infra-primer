@@ -1,6 +1,6 @@
 # 9.1 SFT：指令微调的流程与数据形态（SFT: Pipeline and Data Forms of Instruction Tuning）
 
-> SFT 是后训练的第一段，目标函数却没有新东西：还是预训练那个逐 token 交叉熵，唯一的变化是 loss 只计 response token。本章讲「同一个 CE」之下的工程语义——chat template 怎么把消息列表写成 token 序列（Llama-3 与 Qwen2.5 实例对照）、多轮对话的 masking 策略各自意味着什么梯度、LIMA 的质量实证、SFT 配方（LR、epoch、packing）、catastrophic forgetting 的 replay 对策，最后走读 TRL `SFTTrainer` 的实现 | 前置：3.1（CE 训练侧数值纪律）、3.2（后训练目标接口表）、7.1 §6（packing 效率计算）、models 8.3 式 (1)（loss masking 定义，纯文字指引） | 锚点：TRL `trl/trainer/sft_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Llama-3 herd post-training 节（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、LIMA（[Zhou et al., 2023](../references.md)，arXiv:2305.11206，[B]）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]）
+> SFT 是后训练的第一段，目标函数却没有新东西：还是预训练那个逐 token 交叉熵，唯一的变化是 loss 只计 response token。本章讲「同一个 CE」之下的工程语义——chat template 怎么把消息列表写成 token 序列（Llama-3 与 Qwen2.5 实例对照）、多轮对话的 masking 策略各自意味着什么梯度、LIMA 的质量实证、SFT 配方（LR、epoch、packing）、catastrophic forgetting 的 replay 对策，最后逐行讲解 TRL `SFTTrainer` 的实现 | 前置：3.1（CE 训练侧数值纪律）、3.2（后训练目标接口表）、7.1 §6（packing 效率计算）、models 8.3 式 (1)（loss masking 定义，纯文字指引） | 锚点：TRL `trl/trainer/sft_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Llama-3 herd post-training 节（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、LIMA（[Zhou et al., 2023](../references.md)，arXiv:2305.11206，[B]）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]）
 
 ## 1. SFT 目标：同一个 CE，换的是掩码
 
@@ -12,7 +12,7 @@ $$
 
 **符号**： $m_s = 1$ 当且仅当位置 $s$ 属于 response（assistant 回答段）； $\sum_s m_s$ 为归一化的 response token 数。「当且仅当」配一个边界反例：若把 assistant 轮末的终止 token 划到掩码外，这条定义就被破坏——模型学不到「说完就停」，这正是下一节 EOS 纪律的出处。
 
-这个公式的完整定义、两类被屏蔽位置（prompt 与视觉 token）的机制理由、shift-by-one 对齐、「被 mask 位置不省 forward」的反向语义，都已在 models 8.3 §1（式 (1) 及同节代码走读）给出，本书不重复推导；CE 的数值纪律（logsumexp 稳定、fused 实现）见 3.1。
+这个公式的完整定义、两类被屏蔽位置（prompt 与视觉 token）的机制理由、shift-by-one 对齐、「被 mask 位置不省 forward」的反向语义，都已在 models 8.3 §1（式 (1) 及同节代码讲解）给出，本书不重复推导；CE 的数值纪律（logsumexp 稳定、fused 实现）见 3.1。
 
 本章回答工程一侧的三个问题： $m_s$ 由谁生成（chat template 与 collator，§2 与 §6）；多轮对话里 $m_s$ 的两种取法各自意味着什么梯度（§3）；监督密度 $\eta = \sum_s m_s / S$ 如何进入配方选择（§4）。
 
@@ -146,9 +146,9 @@ $$
 
 工程侧还有一招来自 Llama-3：对 RM / SFT / DPO 各阶段用不同数据版本或超参训出的多个模型做权重平均（model averaging，其 §4.1.5）。它不是 replay，但对「单一配方的漂移」起同一方向的缓冲作用。
 
-## 6. TRL SFTTrainer 走读
+## 6. TRL SFTTrainer 逐行讲解
 
-上面这些机制在 TRL 里落在具体的代码上。TRL 的 `SFTTrainer`（huggingface/trl repo，`trl/trainer/sft_trainer.py` 与 `sft_config.py`，教学参照 + 官方实现；行级事实 2026-11-18 于 main 核实）对纯文本与多模态数据走两条不同的掩码生产线，先把这条分工说清楚再分头走读。
+上面这些机制在 TRL 里落在具体的代码上。TRL 的 `SFTTrainer`（huggingface/trl repo，`trl/trainer/sft_trainer.py` 与 `sft_config.py`，教学参照 + 官方实现；行级事实 2026-11-18 于 main 核实）对纯文本与多模态数据走两条不同的掩码生产线，先把这条分工说清楚再分头讲解。
 
 **文本数据的掩码在数据准备期一次性生成**。`_prepare_dataset` 里的 `tokenize_fn`（同文件 L1290 / L1376 附近）按字段三分流：`text` 字段是纯语言建模（不 mask，退化为继续预训练形态）；`prompt` / `completion` 分栏样本分别 tokenize prompt 与 prompt+completion，以 `common_prefix_length` 定分界、生成 `completion_mask`（prompt 段 0、completion 段 1）；`messages` 对话样本调 `apply_chat_template(..., return_assistant_tokens_mask=...)` 取 `assistant_masks`。
 
@@ -183,7 +183,7 @@ def build_sft_labels(input_ids, attention_mask, response_mask, ignore_index=-100
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| loss masking 的完整定义与代码走读 | models 8.3 |
+| loss masking 的完整定义与代码讲解 | models 8.3 |
 | CE 的数值纪律（logsumexp、fused 实现） | 3.1 |
 | packing 效率计算与 FA varlen 边界 | 7.1 §6 |
 | RL 侧的 replay（PPO-ptx 的 γ 项） | 9.2 §5 |

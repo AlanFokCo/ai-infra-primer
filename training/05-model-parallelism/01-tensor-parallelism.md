@@ -215,7 +215,7 @@ $$
 
 代入真实标尺算一遍。Llama-3 405B 的几何： $L = 126$、 $h = 16384$、 $a = 128$（herd 论文 Table 3）；训练配置 TP8 × CP1 × PP16 × DP64（herd 论文 Table 4，[Grattafiori et al., 2024](../references.md)，[A]）。取单卡视角的一个 micro-batch（ $b = 1$、 $s = 8192$ ）： $M_{\mathrm{msg}} = 2 \times 8192 \times 16384 \approx 268$ MB。PP16 下每卡约 8 层，式 (10) 给出每 micro-batch 每卡 TP 通信 $\approx 1.88$ GB/层 $\times 8 \approx 15$ GB。
 
-再看时间轴。该 micro-batch 的计算量是 $6 \times (405 \times 10^{9} / 128) \times 8192 \approx 1.56 \times 10^{14}$ FLOPs，按 herd Table 4 的 430 TFLOPS/GPU 折算约 360 ms。通信的带宽下界：节点内 NVLink 单向 450 GB/s（H100 公开规格 900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2），算出约 33 ms——占计算约一成，仍落在可藏区间。
+再看时间轴。该 micro-batch 的计算量是 $6 \times (405 \times 10^{9} / 128) \times 8192 \approx 1.56 \times 10^{14}$ FLOPs，按 herd Table 4 的 430 TFLOPS/GPU 折算约 360 ms。通信的带宽下界：节点内 NVLink 单向 450 GB/s（H100 公开规格 900 GB/s 为双向总和；发送字节按单向计，方向设定见 gpu 7.2），算出约 33 ms——占计算约一成，仍落在可藏区间。
 
 同一份字节搬到跨节点 IB（每卡 50 GB/s，4.4 §4 的 OLMo 2 集群设定）要约 300 ms，与计算同量级，再也藏不住。**TP ≤ 8、留在节点内 NVLink 域内**，就是这个除法的结果，不是经验习惯。
 

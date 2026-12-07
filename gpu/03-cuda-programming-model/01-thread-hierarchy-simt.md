@@ -240,7 +240,7 @@ warp 原语预告：warp 内寄存器级交换（`__shfl_down_sync` 等 shuffle 
 
 ## 7. 本章的边界与深入方向
 
-本章讲层级语义、索引、SIMT/divergence 语义与代价计算、调度机制、cooperative groups 语义；代码只到机制片段级（§2 elementwise、§6 cooperative groups），不做模块走读。§5 的驻留容量是 1.2 式 (3) 理想设定下的实例化，精确计算归 3.4。以下方向各有专章：
+本章讲层级语义、索引、SIMT/divergence 语义与代价计算、调度机制、cooperative groups 语义；代码只到机制片段级（§2 elementwise、§6 cooperative groups），不做模块逐行讲解。§5 的驻留容量是 1.2 式 (3) 理想设定下的实例化，精确计算归 3.4。以下方向各有专章：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

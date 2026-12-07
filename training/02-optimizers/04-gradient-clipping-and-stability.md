@@ -12,7 +12,7 @@ $$
 \lVert g \rVert_2 = \sqrt{\sum_{p \in \mathcal{P}} \lVert g_p \rVert_F^{2}}, \qquad c = \min\left(1, \hspace{5mu} \frac{\tau}{\lVert g \rVert_2 + \varepsilon}\right), \qquad g_p \leftarrow c \thinspace g_p \qquad (1)
 $$
 
-**符号**： $\mathcal{P}$：参与裁剪的参数集合（生产上通常是全部可训练参数）； $\lVert g_p \rVert_F$：第 $p$ 个梯度张量的 Frobenius 范数（全部元素平方和开根号，与张量形状无关）； $\tau > 0$：裁剪阈值（PyTorch 接口里的 `max_norm`）； $c$：缩放系数； $\varepsilon = 10^{-6}$：防除零的小量（实现约定，见下文代码走读）。
+**符号**： $\mathcal{P}$：参与裁剪的参数集合（生产上通常是全部可训练参数）； $\lVert g_p \rVert_F$：第 $p$ 个梯度张量的 Frobenius 范数（全部元素平方和开根号，与张量形状无关）； $\tau > 0$：裁剪阈值（PyTorch 接口里的 `max_norm`）； $c$：缩放系数； $\varepsilon = 10^{-6}$：防除零的小量（实现约定，见下文代码讲解）。
 
 代一组整数看一眼：三个梯度张量的范数分别是 3、4、12，拼接后的总范数是 13（勾股数）；阈值取 1 时系数为 1/13，全体梯度同除以 13，相对结构原样保留。
 
@@ -38,7 +38,7 @@ def global_norm_clip_(params, tau, eps=1e-6):
         g.mul_(c)
     return total                                # 与官方一致：返回裁剪前范数供监控
 
-# 等价性断言（CPU / fp32 口径）
+# 等价性断言（CPU / fp32 设定）
 import torch.nn as nn
 m1, m2 = nn.Linear(64, 64), nn.Linear(64, 64)
 m2.load_state_dict(m1.state_dict())
@@ -152,10 +152,10 @@ warmup、z-loss、QK-norm、grad clip、MuonClip——本书的稳定原语各�
              (models 2.7)                                  EGS 式 (3)     weight decay
                                              │                              (→2.2 / 2.5)
                                              └── LR 端：warmup 与 schedule 改 LR 标量序列、不改数据流，贯穿全程
-监控总线：grad norm（本章 §3，clip 返回值白送）· update ratio · logit max · attention entropy（指标体系归 7.3）
+监控总线：grad norm（本章 §3，clip 返回值顺带得到）· update ratio · logit max · attention entropy（指标体系归 7.3）
 ```
 
-读法：每一列是数据流的一个截面，列内的原语只作用于该截面。QK-norm / soft-capping 改的是模型前向的数学形式（模型侧公式走读归 models 2.7）。z-loss 改的是 loss 对 logit 的惩罚项（归 3.1；router 侧出处链 models 4.5 式 (12)、输出侧链 models 8.5 式 (7)，出处 [Zoph et al., 2022](../references.md)，arXiv:2202.08906，[B]）。grad clip 与 EGS 改的是进入 optimizer 之前的梯度。MuonClip 的 QK-clip 改的是 optimizer 更新之后的权重（2.5 §7）。warmup 与 schedule 改的是 LR 这个标量序列（2.3）。
+读法：每一列是数据流的一个截面，列内的原语只作用于该截面。QK-norm / soft-capping 改的是模型前向的数学形式（模型侧公式讲解归 models 2.7）。z-loss 改的是 loss 对 logit 的惩罚项（归 3.1；router 侧出处链 models 4.5 式 (12)、输出侧链 models 8.5 式 (7)，出处 [Zoph et al., 2022](../references.md)，arXiv:2202.08906，[B]）。grad clip 与 EGS 改的是进入 optimizer 之前的梯度。MuonClip 的 QK-clip 改的是 optimizer 更新之后的权重（2.5 §7）。warmup 与 schedule 改的是 LR 这个标量序列（2.3）。
 
 设计原则写在图上：每个问题在它的原生截面处理，串扰最少。跨截面的「代偿」（如用 clip 去压 logit 爆炸）能工作，但代价是 §4 分析的统计扭曲。这张图还可以反着用：遇到一类新的不稳定现象，先定位它发生在哪个截面，再检查该截面有没有对应的原语；没有，就说明需要新机制。7.3 的干预手册正是按这个索引组织的。
 
@@ -199,7 +199,7 @@ warmup、z-loss、QK-norm、grad clip、MuonClip——本书的稳定原语各�
 
 ## 参考
 
-- [PyTorch, pytorch repo](../references.md)：教学参照（key: pytorch-repo）——`torch/nn/utils/clip_grad.py` 中 `clip_grad_norm_` / `_get_total_norm` / `_clip_grads_with_norm_` 为 §1 走读对象
+- [PyTorch, pytorch repo](../references.md)：教学参照（key: pytorch-repo）——`torch/nn/utils/clip_grad.py` 中 `clip_grad_norm_` / `_get_total_norm` / `_clip_grads_with_norm_` 为 §1 讲解对象
 - [Brown et al., 2020](../references.md)：Language Models are Few-Shot Learners（GPT-3），arXiv:2005.14165，[B]（key: gpt3）——global norm 1.0 惯例的可查证出处
 - [Zeng et al., 2022](../references.md)：GLM-130B: An Open Bilingual Pre-trained Model，arXiv:2210.02414，[A]（key: glm-130b）——§2.2 裁剪值 1.0；§3 spike 记录、grad norm 先行指标与 EGS
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——梯度裁剪范数 1.0

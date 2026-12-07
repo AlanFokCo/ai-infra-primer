@@ -42,7 +42,7 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 - 4.1 DP → DDP：数据并行的数学与实现、ring all-reduce 通信账、bucket 化与 overlap（`01-dp-and-ddp.md`）
 - 4.2 ZeRO：优化器状态、梯度、参数的逐阶切分：各阶通信量推导、ZeRO-3 取回时序、DeepSpeed 走读（`02-zero.md`）【重】
 - 4.3 FSDP / FSDP2：PyTorch 原生的全分片：分片语义、峰值显存公式、FSDP2 DTensor（`03-fsdp.md`）
-- 4.4 显存与通信的统一账：单卡显存总账、真实数字表、MFU 口径、DP/ZeRO/FSDP 家族决策树（`04-memory-and-comms-accounting.md`）
+- 4.4 显存与通信的统一核算：单卡显存总开销、真实数字表、MFU 计算、DP/ZeRO/FSDP 家族决策树（`04-memory-and-comms-accounting.md`）
 
 ### Part 5 · 模型并行全家桶（`05-model-parallelism/`，5 章，W3）
 
@@ -148,7 +148,7 @@ models 侧交叉链接到这里的章节（training 上线后这些指针生效�
 | 4.1 DP → DDP：数据并行的数学与实现 | 01-dp-and-ddp.md | 已关闭 |
 | 4.2 ZeRO：优化器状态、梯度、参数的逐阶切分 | 02-zero.md | 已关闭 |
 | 4.3 FSDP / FSDP2：PyTorch 原生的全分片 | 03-fsdp.md | 已关闭 |
-| 4.4 显存与通信的统一账 | 04-memory-and-comms-accounting.md | 已关闭 |
+| 4.4 显存与通信的统一核算 | 04-memory-and-comms-accounting.md | 已关闭 |
 
 ### Part 5 · 模型并行全家桶（W3）
 
