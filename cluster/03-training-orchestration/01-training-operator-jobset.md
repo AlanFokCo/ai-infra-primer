@@ -407,6 +407,8 @@ $$
 
 ## 总结
 
+本章的心智模型：训练编排是一条声明式编译链——TrainJob 经 Runtime 模板编译成 JobSet、Job、Pod，容器内 torchrun 读 PET_* 环境变量拉起 16 个 rank，控制器靠 level-triggered 的调谐循环反复比对期望与实际状态，而不是监听事件。失败语义是这条链上最值钱的决策：ExitCode 档把退出码 1-127 判为永久错误不再重试，算例里期望失败尝试数从 OnFailure 的 0.9375 降到 0.7577、白烧从 9000 降到 7273.8 GPU·s，代价是成功率同降，适合有自动重提交的平台。JobSet 把重建范围与预算分开管：RestartJobSet 对 RestartJob 的重建放大是子 Job 数 J（16 Pod 对 8 Pod），而 DisruptionTarget 维护驱逐经 podFailurePolicy 联动走不计预算动作，同一事件流下作业存活 9 个事件对 4 个——把计划内中断摘出预算，等于把额度全留给意外故障。gang 注入不改训练代码，但 minMember 数的是 Pod 不是 rank：每节点 1 Pod 形态填 2、每 rank 1 Pod 形态填 16，资源不变式落在 minResources 上，两种粒度都是 16 GPU。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | Trainer 双轨并存：v2.4.0 TrainJob 编译成 JobSet+LWS；v1.9.4 PyTorchJob 直接建 Pod，仍维护；training-operator 301→trainer | §1、§2 |

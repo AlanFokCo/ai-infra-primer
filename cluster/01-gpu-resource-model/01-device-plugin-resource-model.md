@@ -244,6 +244,8 @@ CDI 路径的三条前提（v0.20.2 docs/cdi.md 逐字）：containerd ≥1.7 / 
 
 ## 总结
 
+本章的心智模型：K8S 把 GPU 当作 opaque 的整数计数，资源模型分三层——计数层（scheduler 读 allocatable）、框架层（kubelet 与 device plugin 经 gRPC 注册、通告、分配）、注入层（Allocate 把设备送进容器）。整数语义是硬约束：0.5 卡请求在 API 校验层即被拒，requests = limits 不可 overcommit；allocatable = 健康通告设备数，8 卡坏 2 卡时 capacity 仍是 8、allocatable 变 6，且 unhealthy 只挡新 Pod、不驱逐已分配 Pod。容器拿到什么由 deviceListStrategy 四策略决定，CDI 路用 vendor JSON 描述对 OCI spec 的编辑，不依赖一次性 env 注入。计数不携带设备身份，「2 张同 NUMA 的 GPU」这类请求因此表达不了——这不是实现缺陷而是计数模型的表达力上界，DRA 的结构化分配正是为此而补。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | extended resources 三条规则：整数量（0.5/1500m 非法、3000m=3 合法）、requests=limits 不可 overcommit、设备不跨容器共享 | §3 规则清单 | §3、练习 1 |

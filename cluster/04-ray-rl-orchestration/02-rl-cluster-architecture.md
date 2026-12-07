@@ -203,6 +203,8 @@ spec:
 
 ## 总结
 
+本章的心智模型：RL 集群是四组件加一条每轮必走的权重同步边——rollout pool、train pool、reward service、replay buffer 各作为 Ray actor 组或服务存在，buffer 载体一律 CPU 侧；框架自身只到 Ray 层，K8S 承载靠 KubeRay 建 Pod、Kueue 管准入，与 Ray PG 放置叠成两层调度。verl 用 RayResourcePool 加每节点一个 STRICT_PACK PG 硬保节点内 locality，bundle 的 GPU:1 是逻辑资源、CPU 数才是每卡共驻进程上限，WorkerDict 把多角色合并进一个 actor 省 CUDA context；OpenRLHF 默认 PACK 软约束允许跨节点散开。共卡还是分卡的判据要分情形：2r < s 只管平衡同步，异步重叠让训练卡不再等 rollout，官方基准 sync 22.79 h 降到 separate_async 14.10 h（−38.1%），且与 colocate_async 14.72 h 接近——收益主要来自重叠而非分卡本身。experience 数据流不是带宽问题：算例每轮 151 MB、约 1.8 MB/s，比最慢链路还低约 4 个数量级，真正的瓶颈是 driver 聚合内存与 dispatch/collect 往返延迟，这正是控制面/数据面分离的动机。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 见 |
 | --- | --- | --- |
 | 训练侧/引擎侧计算回顾不重推（38N/20N、 $t_{\mathrm{sync}} \ge 2N_a/\mathrm{BW}$、3D-HybridEngine、hybrid 控制模型、sleep/wake、 $2r \lt s$）；本章讲集群拓扑/放置/联动 | §1 回顾表 | §1、training 8.5 / inference 9.3 |

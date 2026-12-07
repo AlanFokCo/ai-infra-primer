@@ -229,6 +229,8 @@ XID 码语义归 gpu 11.3；「taint 从不 NoExecute」意味着 DRA 健康路�
 
 ## 总结
 
+本章的心智模型：GPU Operator 把 14 个组件一切容器化（含 driver），运维问题因此变成可计算的结构——启动时间是串行依赖链各段之和、升级顺序是组件依赖图的拓扑序、指标基数是设备数乘 field 数；ClusterPolicy 与 GPUCluster 双轨互斥，因为两轨管理的是同一套节点软件栈的两种分配后端。热节点启动 21.05 s 里镜像拉取占 95.0%，注入只是毫秒级 OCI spec 编辑，冷节点再串接 driver 与 advertise 两段到 83.05 s——启动杠杆在镜像不在注入。升级顺序不是运维偏好而是依赖图的结构性质：device-plugin 先于 driver 重启则 NVML 初始化失败、allocatable 归零、全节点 GPU Pod pending；内核模块重载要求无进程引用，又推出驱动升级须先 cordon/drain。观测侧 field-ID 是稳定主键、4.x 指标名漂移，硬编码旧名的告警会静默缺指标；800 GPU × 30 field = 24000 序列、15 s 抓取 1600 samples/s，扩 fleet 或加密采样前先按这个乘积核对 Prometheus 容量。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 运行时栈两代注入：legacy OCI prestart hook（NVIDIA_VISIBLE_DEVICES → libnvidia-container）vs CDI（vendor JSON edits 施加 OCI spec）；deviceListStrategy 四策略；DRA 强制 CDI | §2 栈图 + 策略表 | §2、1.1、1.3 |

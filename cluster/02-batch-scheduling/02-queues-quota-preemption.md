@@ -148,6 +148,8 @@ Kueue 的抢占三算法（[Kueue, docs](../references.md)，[C]，preemption �
 
 ## 总结
 
+本章的心智模型：多租户配额是分层准入——ResourceQuota 管创建、ClusterQueue 管调度准入，而 cohort 借用只是零和转移：Σa_i ≤ Σq_quota,i 恒成立，借来的卡不是新容量。两端上限各卡一头：borrowingLimit 限借入、lendingLimit 限借出，算例里 A 队 lendingLimit=2 让 B 队最多准入 8 + 2 = 10 卡而非 12，换来的是 A 事后 6 卡作业免 reclaim 直接准入。抢占必须整组：逐 Pod 从 k=8 的 gang 作业抢 1 个 Pod，剩下 7 张卡搁浅 87.5%，重建等 60 s 就是 420 GPU·s 的空转；整组驱逐维持 a_i ∈ {0, k_i} 不变式，k 张卡一次性释放。机制上这是因为集合通信的 all-or-nothing 让部分持有等于零产出，所以「抢占粒度是不是整组」是选型硬指标，而抢占本身是吞吐/公平工具、不是延迟工具。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 回指 |
 | --- | --- |
 | 配额分层：ResourceQuota 管创建、ClusterQueue 管准入；前者不懂借用 | §1 |

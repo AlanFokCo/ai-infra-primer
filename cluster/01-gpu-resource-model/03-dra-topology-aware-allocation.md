@@ -324,6 +324,8 @@ RBAC（Role-Based Access Control）按角色划分（docs 为准）：DeviceClas
 
 ## 总结
 
+本章的心智模型：拓扑对齐是三层机制各管一段——Topology Manager 在 kubelet 准入管容器资源落哪个 NUMA，DRA 属性约束在 scheduler 分配管设备之间什么关系，ComputeDomain 在 driver CR 编排管跨节点 fabric 可达。整数计数的满足性对设备置换不变，「2 张同 NUMA 的 GPU」写不进请求语言；DRA 用 CEL 加 matchAttribute 把约束搬进 claim，分配结果写在 claim.status.allocation 上而非 kubelet 本地响应。错配的代价可以定量：跨 socket H2D 带宽 min(64, 40) = 40 GB/s，总时间比 R_slow = 1 + 0.6f，H2D 占比 0.25 的作业慢 15%——single-numa-node 把这个概率事件压成要么对齐、要么拒绝的 0-1 准入决策，代价是 admission failure 不触发重调度。跨节点一层，NVL72 的 72-GPU NVLink 域靠 ComputeDomain 五步链编排 IMEX channel，128-GPU 作业需 2 个域、槽位利用率 88.9%，且默认 numNodes=0 不等齐域成员——成员完整性归 gang/rendezvous 层。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | DRA v1.34 GA、v1.35 gate 常开；resource.k8s.io/v1 四 kinds（DeviceClass/ResourceSlice/ResourceClaim/ResourceClaimTemplate）；分配结果写 claim.status.allocation（scheduler），CDI 注入（kubelet ⇄ driver NodePrepareResources） | §2 流程六步 + gate 表 | §2、1.1、1.4 |

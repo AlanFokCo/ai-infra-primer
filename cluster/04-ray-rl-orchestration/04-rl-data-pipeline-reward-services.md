@@ -175,6 +175,8 @@ $$
 
 ## 总结
 
+本章的心智模型：RL 数据管线是 rollout、reward、buffer、trainer 四组件一条路，稳态吞吐由最小速率级定、背压向上游传播——buffer 涨则在途 Q 涨、staleness 涨，触发准入/驱逐/限速，编排重点是放置、容量与背压而非链路带宽。experience 的元数据小、要全局可见，载荷大、要就近读，TransferQueue 把 tag 交给 meta server、value 交给分布式 CPU storage，字段就绪才可消费；文本 RL 算下来写速率仅 2.4 MB/s（25 GB/s 链路的 0.0096%）、buffer 约 1.0 GB，对照 weight sync 每步 14 GB 可知数据面不是瓶颈，容量的读法是分布放、别集中——Dressage 的 master 峰值内存 −91% 说的是分布形态而非总容量。reward 侧的容量闸由负载形态决定：RM scoring 对整条轨迹一次前向取标量、无 decode，走 prefill 算力闸，算例需 11 张 GPU，而 RLVR 规则验证器把这 11 张整个省掉、换成 CPU 核与验证时间。代码 reward 的沙箱同样可算：lite 隔离是 overlayfs/chroot/cgroup 等原语组合（<100 ms，仍共享 host kernel），稳态并发 C = λ_code·t_exec = 6.1 远低于 256 闸，吞吐上界 = 闸/执行时间 = 512 req/s，启动占比 16.7% 靠 warm pool 摊掉。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 计算 / 证据 | 见 |
 | --- | --- | --- |
 | experience 控制面 / 数据面分离：tag→meta server（全局元数据）/ value→分布式 CPU storage units（就近载荷） | TransferQueue = AsyncFlow；key 三段 uid/session_id/index；字段就绪才可消费 | §2、练习 1 |

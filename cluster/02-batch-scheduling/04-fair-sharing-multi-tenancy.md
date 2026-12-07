@@ -215,6 +215,8 @@ ResourceQuota 的 `requests.nvidia.com/gpu` 把 extended resource（1.1）纳入
 
 ## 总结
 
+本章的心智模型：多资源公平不能平分总量，要平分主导份额——每个用户取自己最大的那项资源份额 s_i = max_r a_ir/c_r，DRF 对主导份额做 max-min。9 CPU + 18 GB 的算例里 A 得 3 任务、B 得 2 任务，A 看内存、B 看 CPU，两条主导份额拉平到 2/3，CPU 饱和 9/9；progressive filling 每步只给最穷的用户加一个任务，所有活跃用户的主导份额同速率增长，这正是 sharing incentive、envy-free、Pareto、strategy-proof 四性质共用一个证明工具的原因。边界要记牢：均衡需 strictly positive demands，零需求用户可在他人冻结后继续涨份额；DRF 不满足 resource monotonicity——内存从 18 翻到 36 GB，B 反而从 2 任务降到 1.5，这是 sharing incentive 加 Pareto 的必然代价而非 bug。落到平台，Volcano drf 管瞬时、fairshare 管历史衰减，Kueue 按 DRS 排序抢占可证无互相抢占环；而公平只解决分多少，租户隔离还要 NetworkPolicy、节点亲和与沙箱另管一段。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 主导份额 $s_i = \max_r a_{ir}/c_r$；DRF = 对主导份额 max-min；单资源退化 max-min | 式 (1) | §2、练习 1 |

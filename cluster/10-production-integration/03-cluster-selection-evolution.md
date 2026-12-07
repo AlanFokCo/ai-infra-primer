@@ -138,6 +138,8 @@ $$
 
 ## 总结
 
+本章的心智模型：K8S、Ray、Slurm 不在同一层——Ray 是分布式运行时、K8S 与 Slurm 是资源载体，两层正交可组合，「K8S vs Ray」其实是两个独立决策，先定载体再定运行时；跨平台比较要带机制限定，Ray 的逻辑资源只是准入计数、不限制物理用量（隔离靠载体），Slurm 的 gang 是 timeslice 超卖而非 K8S 的 all-or-nothing，fairshare 是承诺减已用而非 DRF 主导份额。联邦也不是把资源池变大：MultiKueue 整作业派发 first-admit-wins，gang 不能跨集群切分，可用容量 U(k) 只计空闲够 k 的集群，算例 k=32 时 80 卡空闲只用得上 48 卡、损失 40%——这与统计复用是相反的两种力，净收益须按作业 gang 尺寸分布估。选型是两步决策：workload 硬需求先做 0-1 筛（agent sandbox 的不可信隔离一条就把裸 Ray 与 Slurm 筛出局），幸存者再按生态/弹性/隔离/调度延迟四轴加权，RL 载体算例 K8S+KubeRay 4.30 领先 Slurm 3.25，权重 ±0.1 扰动不翻排名；规模轴的理由是故障率随卡数线性升，故障编排从可选变刚需。演进押注要分清 API GA 与特性 GA：DRA GA 1.34 但抢占缺失、MultiKueue 与原生 gang 仍 beta、InferencePoolImport alpha，四条演进线各给「现在押什么、等什么」。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 结论 | 回指 |
 | --- | --- | --- |
 | K8S/Ray/Slurm 不同层：Ray 是运行时，K8S/Slurm 是载体，两层正交可组合 | §1 层边界 | §1 |

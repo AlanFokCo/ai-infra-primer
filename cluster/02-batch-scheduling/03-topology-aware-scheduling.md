@@ -150,6 +150,8 @@ $$
 
 ## 总结
 
+本章的心智模型：gang 只管凑齐、不管凑在哪，拓扑感知调度把放置变成通信代价的决策变量——每条环边落在 NVLink 域内还是跨机 NIC 上，每字节时间差 7.4 倍（有效带宽 370.8 vs 50 GB/s）。同一份 8 rank、1 GB 的 ring all-reduce，全域内 4.72 ms，4+4 拆到两节点 35 ms：没多要一张卡，只换了位置。结论有明确边界：作业不大于域且存在足够空闲域时，域内放置跨机流量为 0（命题 1）；作业大于域时 contiguous packing 把跨域边数压到触及域数 k 的下界（命题 2），而 AABBAABB 这类放置穷举单对 swap 无一改进——求解要靠整块搬移而非成对交换。平台侧 Kueue TAS 用 Topology CRD 加 required/preferred 注解、Volcano 用 HyperNode tier 树、LWS 用 exclusive-topology 做副本与域 1:1 映射；拓扑约束收紧可行域，可能加剧碎片空闲，本质是用排队换通信代价。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 收敛比 $r_{\mathrm{sub}} = k_{\mathrm{down}}/k_{\mathrm{up}}$，1:1 全二分、3:1 割容量 1/3；rail 对齐同号跨机 1 跳、节点出口 400 GB/s（取结论，不重推） | gpu 10.1 §3/§4 | §2 |

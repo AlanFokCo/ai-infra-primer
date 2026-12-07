@@ -223,6 +223,8 @@ Ray PG 已经是 gang（§5），为什么还要 Kueue？因为两层 gang 管�
 
 ## 总结
 
+本章的心智模型：Ray on K8S 是三层各管一段——承载层把每个 Ray 节点跑成一个 Pod、经 head Service 解耦网络，放置层用 placement group 在逻辑资源上做原子预留，韧性层由 autoscaler 与 GCS FT 分别处理「资源不够」和「head 故障」两类事件。两层资源各算各的：K8S extended resource 是整数计数、管 Pod 拿到几张卡，Ray 逻辑资源是 float、支持 num_gpus=0.5 的共卡准入，但只做调度准入不做物理隔离。放置与伸缩都有可算的判据：STRICT_PACK 可建当且仅当某节点空闲 GPU 数 ≥ b·g（8 bundle×1 卡恰占满一节点，16 bundle 在 8 卡节点建不出、须改 PACK），autoscaler 读逻辑需求而非物理利用率，D=16 卡需求折成 2 个 8 卡 worker Pod、D=100 被 maxReplicas=10 截断后余 20 卡排队。GCS 默认内存态、head 死整集群 fate-sharing，开 Redis FT 后恢复时间教学分解为 42 s，前提是 worker 重连超时 600 s 长于 head 恢复；Kueue 再在整集群粒度做配额准入，与 Ray PG 的 bundle 粒度互补成两层 gang。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 公式 / 数值 | 见 |
 | --- | --- | --- |
 | KubeRay 每 Ray 节点 = 一个 Pod；四 CRD RayCluster/RayJob/RayService/RayCronJob（prose「3」列表四项，以列表为准） | §3 表 | §3 |

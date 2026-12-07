@@ -225,6 +225,8 @@ step switching（V1 separate_async，experimental）把 trainer 步末等样本�
 
 ## 总结
 
+本章的心智模型：权重同步在集群上是一条要编排的边——Ray 放置层钉住 actor、rendezvous 层交换 rank 映射、NCCL bootstrap 层建组，而单发送方拓扑让每个字节都从 rank0 的出口出去，训练侧扩卡不加速广播（235B 实测 trainer 16→32 GPU 同步时间持平）。破局有两条路，各破一个因子：delta 稀疏化把 payload 压到 1–3%（RL 每步 >99% 权重字节不变），sharded_nixl 多发送方把单点出口换成全 rank 并行 WRITE（同配置下 6.35 s 对 nccl 21.7 s）。失败语义由传输层下界主导：NCCL_IB_TIMEOUT=20 的重试窗口 4.295 s × 7 ≈ 30.1 s，恢复四环里检测占约 70%，所以弹性 rollout 的第一优化是应用层快速探测；后端弹性列决定的是重建环能不能省——nccl Low 须重建组、nixl High 动态调 ring。异步侧的版本管理有守恒律：以版本为时钟的 Little 定律给出在途量 Q = 平均 staleness × 生产速率 b，准入/驱逐/限速/队列深度四机制只改变损失形态（空闲还是浪费），有效产出占比 G = min(1, c/b) 与机制无关——b=1.25、c=1 时 G=0.8，要提 G 得动生产消费速率而非换机制。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 计算 / 证据 | 见 |
 | --- | --- | --- |
 | 跨 Ray actor NCCL group 三层构建：Ray 放置 → rendezvous → NCCL bootstrap；OpenRLHF rank0 单发送方，world = 1 + engines × TP | §2.1；ppo_actor.py L143 docstring（3 engines × TP4 = 13） | §2、练习 1 |

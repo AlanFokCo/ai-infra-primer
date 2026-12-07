@@ -256,6 +256,8 @@ $$
 
 ## 总结
 
+本章的心智模型：GIE 不发明新代理，而是把「选哪个 endpoint」做成 Gateway API 上的标准扩展点——InferencePool 声明一组不同质的模型实例，EPP 经 ext_proc 逐请求决策，因为前缀 KV 是实例本地状态、队列深度是实例实时状态，Service 的轮转对两者都看不见。决策值不值可以算：break-even 命中长度 T_be = t_epp·C_P，2 ms 决策开销只需约 66 token 命中就回本，本章 3072 token 命中是它的 46.6 倍，避开 8192 token 积压再省约 248 ms。网关级 prefix-aware 把潜在命中变成实际命中：k=1、n_inst=8 时落点概率从 1/8 提到约 1，期望 TTFT 节省增量 85.87 ms；但 k=n_inst（共享存储或广播预热）时增量为零——路由价值来自局部性不对称。亲和是软偏好不是硬 stickiness：教学权重下 cache-hot 重载实例 0.505 胜 cache-cold 轻载 0.410，负载升到 u_KV=0.95、队列 16 就反转成 0.390 落败；同样要纠正的两处误解是 lwepp 只是 round-robin 参考实现（生产 scoring 在 llm-d-router）、InferenceModel 已移除（模型级优先级由 llm-d InferenceObjective 承接）。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 证据 / 计算 | 回指 |
 | --- | --- | --- |
 | InferencePool v1 GA（since v1.0.0 = 2025-09-09），替代 Service 作 Gateway backend；selector 同 namespace、targetPorts 1–8 每端口独立 endpoint | docs 逐字 + CRD@v1.6.2 | §2 |

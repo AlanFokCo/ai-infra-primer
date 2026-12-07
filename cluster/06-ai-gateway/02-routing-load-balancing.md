@@ -232,6 +232,8 @@ K8S 层一句机制（不展开基础）：readinessProbe 失败 → pod 从 End
 
 ## 总结
 
+本章的心智模型：网关路由与引擎内调度是两层各管一段信息——网关每请求一次选实例、看的是有 staleness 的跨实例 metrics 快照，引擎每 iteration 组 batch、看本实例完整状态；策略名随平台漂移，信号才是不变的分类锚，而随机化（top-k/power-of-two/weighted-random）是 stale 信号下 herd 的标准解药。亲和与负载的权衡有闭式分界：临界热份额 f* = ρ_gate·μ_inst/λ，教学设定下为 0.175，f=0.8 的纯亲和把热实例推到 ρ_hot=3.2 必然过载；load gate 封顶负载却把 78.1% 热流量 spill 到冷实例，KV 去重收益随之归零——gate 买的是负载安全、不是容量去重。session affinity 买的是历史不重算：8 轮会话 sticky 总 prefill 2048 token、均匀放置期望 20864 token，差 10.2 倍且对轮数 K 二次增长；多网关副本下会话表必须共享（Redis 或一致性哈希），否则同一会话被不同副本路由到不同实例、亲和失效。失效路径各有代价：FailOpen 保可用但丢 98.14 ms 命中节省，retry 到冷实例每次再加约 98 ms 且只在首 token 前安全，总超时须覆盖 decode 跨度（算例约 10.37 s）而非 TTFT SLO；跨集群落点等于冷 miss（143.1 对 34.9 ms），所以本地优先、溢出才跨集群。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 证据 / 计算 | 回指 |
 | --- | --- | --- |
 | 两层调度：网关选实例（每请求一次，跨实例 metrics 有 staleness），引擎选 iteration（continuous batching，本地完整状态）；互补不重复 | §1 图、inference 4.1/4.2/4.3 | §1 |

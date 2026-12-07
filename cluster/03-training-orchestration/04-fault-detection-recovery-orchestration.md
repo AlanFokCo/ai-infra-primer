@@ -235,6 +235,8 @@ goodput vs MFU 辨析（MegaScale [B] §6.3 effective training time 定义；MFU
 
 ## 总结
 
+本章的心智模型：故障治理是把诊断信号翻译成编排动作的自动流水线——信号（NPD/DCGM）→ 决策（CEL 规则）→ 执行（cordon/drain/reset）→ 回服务，NPD 只报不治，NVSentinel 把 GPU 专用整链打包，fatal 判据就是 DCGM 错误码的 recommended action 不为 None。流水线上有安全阀与粒度选择：5 分钟窗口内被 cordon 节点达总数 50% 即熔断，防监控侧相关性误报把健康 fleet 一次性隔离；remediation 优先单卡 GPUReset（秒级、节点其余卡继续服务），节点级故障才升级 reboot（分钟级）。恢复总时间 R 拆成检测/定位/隔离/替换/重载/重建六环，教学代入 295 s，其中 R/MTBF = 2.95% 远大于丢失工作项 0.39%——编排优化的主攻方向是压 R 而不是压存档间隔；备机池同理可算，期望占用 E = Λ·T_repair，但 SLO 要的是 Poisson 分位数，Λ=1 节点/h、修复 4 h 时备 6 台仍有 11.1% 概率不够用。自动化的价值有一手对照：MegaScale 检测加诊断 <10 min、从最近存档追平 <15 min，Unicron 人工路径 68 min，Llama3 466 次中断仅 3 次显著人工干预。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 结论 | 回指 |
 | --- | --- | --- |
 | 信号→动作分层 | NPD 只报 Event/NodeCondition 不治；治理靠 Descheduler/mediK8S NHC+Poison-Pill/Cluster API MHC | §3；npd-repo |

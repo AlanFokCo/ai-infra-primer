@@ -221,6 +221,8 @@ watch lag 不是零：agent-sandbox 的 watch-lag 公式（9.2 已讲）effectiv
 
 ## 总结
 
+本章的心智模型：生产集群不是把组件堆在一起而是把它们接对线——控制面组件一律经 apiserver/etcd 间接联动、不点对点直连，数据面只接收指令不参与决策，五段接口（Allocate gRPC、CRD watch+bind、ext_proc、PromQL、node condition+CEL）接成「资源分配→作业编排→服务路由→监控告警→故障恢复」闭环，故障/弹性/RL 三条联动各走这些接口的不同组合。闭环的速率由最慢组件定：控制面串联吞吐取各级处理率的 min，JobSet 创建侧 290 pods/s 快不过 kube-scheduler 绑定侧约 70 pods/s，重调度 2048 Pod 的下界是 29.3 s 而非 7 s——创建快不等于绑定快。控制面与数据面解耦是有代价的解耦：etcd/scheduler 故障不杀已运行的 Pod（kubelet 本地缓存 PodSpec 独立维持容器），却阻断恢复闭环，正在跑的负载一旦再故障就无法自愈。组件间没有强一致事务，状态靠 watch + reconcile 最终一致收敛，跨组件传播附加时延按每 hop 半周期等待求和（教学三 hop 期望 11 s、上界 14 s），它与数据面恢复时间 R 部分重叠、不可简单相加；Pending→ContainerCreating→Running 的中间态是合法相位不是 bug。下表汇总本章论断与数值，供查阅。
+
 | 论断 | 计算 / 证据 | 回指 |
 | --- | --- | --- |
 | 控制面经 apiserver/etcd 间接联动，不点对点直连；数据面只执行不决策 | wiring 全景图；声明式接线 | §2 |
