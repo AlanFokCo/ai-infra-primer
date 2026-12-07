@@ -210,6 +210,8 @@ CUTLASS 侧同概念 API（`gemm/collective/fp8_accumulation.hpp` L40-43 注释�
 
 ## 总结
 
+本章的心智模型：GEMM kernel 是从 device 到 wgmma 指令的五层实体，而它的 bound 判定不能只看 per-block 强度——L2 跨 block 复用把 kernel 从 roofline 斜线区推进平台区。4096³ bf16 GEMM 的 per-block 强度 64 低于 ridge 295，带宽折算 640.7 μs 对算力地板 138.9 μs；方阵波前给复用因子 √132 ≈ 11.49，有效强度 735 越过 ridge，4.61 倍的缺口就此补上——raster/swizzle 正是波前形状的旋钮。代码侧兑现这个判定：warp specialization 把 256 线程分成 load 与 MMA 两种角色，TMA + wgmma 异步流水补并发，occupancy 仅 0.125（1 block/SM，shared 绑定）也可接受；缓冲释放必须滞后 `warpgroup_wait<1>`，因为异步指令发射返回不代表操作数读完。MMA 利用率分解成形状填充、波次量化、mainloop 忙碌占比与 epilogue 占比四因子乘积，代入约 0.808，与 DeepGEMM 公开的 1550/1979 ≈ 78.3% 同量级；L2 复用一项就值 4.6 倍利用率，这就是调 raster/swizzle 不是百分之几打磨的原因。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 沿用 4.3： $I_{\mathrm{blk}} = 2T_M T_N/((T_M+T_N)\mathrm{bytes}) = 64$、流量 $MNK(1/T_M+1/T_N)\mathrm{bytes} = 2.147$ GB（无 L2 设定），不重推 | 4.3 式 (2)(3) | §2、练习 1 |

@@ -231,6 +231,8 @@ cta_group::1/::2 的存在与 TMEM 几何已经 PTX 逐字核实；更细的 ope
 
 ## 总结
 
+本章的心智模型：Tensor Core 把矩阵乘加收敛成一条指令——一条 mma.sync m16n8k16 就是 2mnk = 4096 个 FLOP，操作数按 fragment 摊到 warp 的 32 个线程，A 的每个元素被 n 列复用、B 的每个元素被 m 行复用。稳态发射间隔 = 指令 FLOPs ÷ 单元每周期吞吐：mma.sync 折 4 cycles（每 TC 1024），wgmma m64n128k16 折 64 cycles（全 SM 4096），与芯片级峰值闭环；实测单条延迟 128 cycles 是另一个基准，混用会把峰值低估一半。16 倍吞吐不需要 16 倍寄存器端口：MMA 每 FLOP 寄存器字节 0.4375，只有标量 FMA 8 B/FLOP 的约 1/18，MMA 流的 operand 需求 448 B/cycle/block 反而低于满 FMA 流的 512。指令族沿同一方向演进：wgmma 把 B 操作数改走 shared 描述符、用异步语义让 Tensor Core 与 CUDA Core、TMA 跨管线重叠，但每线程 N/2 个累加器寄存器仍逼低 occupancy；tcgen05 把累加器搬进与寄存器堆等大的 TMEM（256 KB/CTA），寄存器压力由此解除。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | MMA 指令 FLOPs = 2mnk；m16n8k16 = 4096、m64n128k16 = 262144、m64n256k16 = 524288 | 式 (1) | §3、练习 1 |

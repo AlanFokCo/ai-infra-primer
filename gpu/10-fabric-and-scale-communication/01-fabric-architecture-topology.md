@@ -207,6 +207,8 @@ rail 对齐在软件侧有三个落点：GPU-NIC 的 PCIe 亲和、NCCL 的 rail
 
 ## 总结
 
+本章的心智模型：fabric 拓扑是端口计数与割容量的问题——收敛比定每 NIC 平均跨割带宽，端口数定规模上界，rail 对齐把 NIC 数变成集合带宽。两级 1:1 fat-tree 的规模上界是 k²/2，144 口 XDR 交换机恰接 10368 张 NIC，与官方手册逐数吻合；全二分带宽成立当且仅当上行口不少于下行口，且 1:1 是可重排无阻塞而非严格无阻塞；3:1 超售多接 50% 的 NIC 但二分带宽降到 1/3——集合通信是全局流量，AI factory 推荐 1:1。rail-optimized 把每张 GPU 的 NIC 接上不同的 leaf，各 rail 是独立平面，8 张 NIC 聚合出 400 GB/s 节点出口，all-reduce 带宽项恰 ÷8（37.5 → 4.6875 ms）；跨 rail 流量先经 NVSwitch 在域内搬运（PXN），把 3 跳变 1 跳——域内对机间 9× 的带宽差让这一跳搬运不亏。管理模型分两路：IB 靠 SM 集中算 LID 转发表，RoCE 走 IP/ECMP 哈希与自适应路由；torus 的每节点二分带宽随规模收缩（2/k），不适合全局集合；NVL72 超节点把 fabric 边界外推到 72 GPU，跨域字节从 M/8 降到 M/72，但域外仍是 fabric 的地界。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | IB fabric = SM 集中控制面（发现/LID/转发表/QoS）+ 硬件数据面；RoCE 无 SM、LID=0、GID/IP 寻址；故障恢复 SM 重算 + APM（RoCE 无） | IBTA + OFED 逐字 | §2 |

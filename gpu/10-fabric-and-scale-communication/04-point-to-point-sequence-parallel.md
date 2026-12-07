@@ -247,6 +247,8 @@ causal 保守设定（§4 推论 zigzag 充分条件）把跨机阈值翻倍到 
 
 ## 总结
 
+本章的心智模型：「通信与计算完全重叠」是条件不是定理——每步 overlap 条件 t_comm ≤ t_compute 与 roofline 同构，只是把 HBM 带宽换成互连带宽、峰值算力换成有效算力，块越大算术强度越高，长序列恰是 overlap 最友好的区间。代入数字看边界：块长 8192 token、跨机 50 GB/s 时通信/计算比 0.977，勉强藏住（阈值 8000 token）；换到 NVLink 域内 370.8 GB/s，阈值降到 1079、比值降到 0.066——阈值差 7.4 倍恰是带宽差，这就是「CP 尽量留域内」的定量读法；环的步拍由最慢边决定，rail 对齐让机间边落在同 rail。transport 底座是 send/recv 点对点而非集合：send/recv 须配对并融进 group 并发推进（否则死锁），双缓冲的 recv 覆写须等上一步 compute 读完（WAR）；完全隐藏时 ring 总时间 = n × 计算时间，算例把串行 168.49 ms 压到 87.96 ms，省 47.8%。CP 三模式的差别不在流量而在驻留与时序：all-gather KV 与 ring pass 发送量严格相等（(n−1)/n × M_KV），但前者要全量 KV 驻留（4 GiB）且是 attention 前的阻塞集合，后者只要分片 + 双缓冲（768 MiB）、逐块可重叠；Ulysses 用换维把量压到随 1/n 下降（n=16 时为 ring 的 1/8），代价是度数不超 head 数、单对消息随 1/n² 缩小的延迟地板。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 环轮转 = 邻居 P2P 流水；send/recv 配对（count/datatype）、并发推进须 group；API 返回 = 入队；transport 域内 p2p / 跨机 net | nccl.h.in L739/L758/L873/L883；transport.cc L15-20 | §3、8.1/8.4 |

@@ -313,6 +313,8 @@ occupancy 与算力利用率是两个量，勿混。 $\mathcal{O} = 0.5$ 只说�
 
 ## 总结
 
+本章的心智模型：SM 是一个资源库存固定的容器，block 驻留期间独占 block slot、warp slot、register、shared 四样资源，occupancy 的物理上界就是四约束取 min。Hopper 每 SM 4 个 processing block 各配 1 个单发射 warp scheduler，每周期合计发射 4 条 warp 指令、产出 128 个 FP32 result；库存为 64 warp slots、32 block slots、65536 个 register（256 KB）与 228 KB shared，228 / 227 / 256 三个数分别对应 carveout 最大档、每 block 用户上限（1 KB 预留）与 L1+shared 统一物理，混用即高估。上界式把四项统一成 blocks/SM 量纲再取 min、向下取整；register 项为 0 时（255 registers/thread × 1024 线程 = 261120，超过 65536）一个 block 都装不下，kernel 不可 launch。取 min 而非相加，是因为四种资源被同一个 block 同时消耗、最紧的一种封顶，恰如木桶容量由最短的板决定；实际分配粒度只会让 resident blocks 更少，而 occupancy 高也不等于延迟藏住——那座桥梁是 1.4 的 Little's law。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | Hopper warp scheduler 单发射：4 scheduler × 1 dispatch × 32 lane = 128 FP32 results/cycle/SM（双发射为 Kepler 术语，不成立） | 命题 1，Fig 7 + BP Table 5 互证 | §2、练习 1 |

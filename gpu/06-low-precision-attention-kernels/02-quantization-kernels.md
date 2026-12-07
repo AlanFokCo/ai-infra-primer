@@ -175,6 +175,8 @@ masked layout（decode + CUDA Graph，CPU 不知 $M_j$）：预分配静态容�
 
 ## 总结
 
+本章的心智模型：量化的字节节省要兑现成时间节省，dequant 必须便宜到不成为第二条瓶颈——正确做法是把 dequant 融进 GEMM mainloop，INT4 在寄存器里即时还原成 FP16，中间矩阵不落 HBM。物化 FP16 中间矩阵每权重付 4.515625 B，是融合路径 0.515625 B 的 8.76 倍，甚至比 bf16 基线还慢 2.26 倍；融合对 bf16 的加速 3.88，理论临界 batch 约 76，可 Marlin 实测近理想 4× 只保持到 batch 16–32——差距不在带宽而在指令。Marlin 的答案是 lop3 + magic-number：利用 FP16 在 [1024, 2048) 区间 ULP = 1 的精确整数区，把 nibble OR 进 1024.0 的尾数再减 1032 即得 n−8，全程无整数转浮点指令，zero-point −8 融进常数；摊每权重 1.625 条 CUDA-core 指令，B=16 时每权重参与 16 次 MAC、落在 25–50 的 MAC 预算内，m 内循环再把 dequant 排进 mma 的执行阴影，两条管线交错饱和。大 batch 路线换原生低精度 MMA：DeepGEMM 在 K 方向每 128 元素把部分积提升到 FP32 主累加器、用谓词选择 scale，SM100 更把 scale 交给硬件 block-scaling 消费——两条路径的选型落在格式 × 硬件 × batch。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 融合对物化流量节省：物化 $`\mathrm{bytes}_{\mathrm{weight}}+4`$ 对融合 $`\mathrm{bytes}_{\mathrm{weight}}`$，比 8.76；物化比 bf16 慢 2.26× | 命题 1 | §2、练习 2 |

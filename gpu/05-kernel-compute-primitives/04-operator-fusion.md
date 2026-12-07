@@ -122,6 +122,8 @@ $$
 
 ## 总结
 
+本章的心智模型：融合与 tiling 是同一枚硬币的两面——tiling 把数据搬进快层换复用，fusion 把中间值留在快层免往返，省的是 (k−1) 个中间 tensor 的写+读，付的是 register/shared 容量。k 个单输入单输出逐元素算子省 2(k−1) n_el bytes：k=4 的链作用在 prefill 的 33.55 MB 激活上，把流量从 268.44 MB 压到 67.11 MB，省 60.06 μs；decode 的小 tensor 上同一条链只省 0.94 μs 的 IO，大的是少 3 次 launch 的约 15 μs——融合值不值，先问 tensor 多大、链多长。但融合不是无条件免费：中间值压进 register，R_th ≈ R_0 + w，例中基线 32 regs/thread 的 8 blocks 掉到融合后 96 的 2 blocks；强压到 spill 则中间值落 local memory、带宽掉约 160 倍，省的流量被 spill 流量反噬。净收益判据按 bound 分：memory-bound kernel（norm/softmax）融合净赚，compute-bound 要权衡 occupancy 与延迟隐藏——GEMM epilogue 融合之所以稳，是因为它不占 mainloop 的 Tensor Core 时间；FlashAttention 是这项计算的最大先例，S 与 P 从生到死都在 SRAM。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | $k$ 个单输入单输出逐元素算子融合省 $2(k-1) n_{\mathrm{el}} \cdot \mathrm{bytes}$（ $(k-1)$ 个中间 tensor 各免一写一读）；沿用 inference 3.4 命题 1（ $n \to k$） | 命题 1 | §2、练习 1/3 |

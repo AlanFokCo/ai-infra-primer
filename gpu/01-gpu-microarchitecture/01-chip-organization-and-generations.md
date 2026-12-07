@@ -253,6 +253,8 @@ Programming Guide 在 CUDA 13.x 拆子页，compute capability 表移到 05-appe
 
 ## 总结
 
+本章的心智模型：峰值算力是乘出来的——SM 数、每 SM 每周期该精度类 FLOPs、该精度类 boost 频率三个物理因子相乘，datasheet 只是把乘积印出来。H100 SXM5 的 BF16 dense 989.5 TFLOPS 由 132 SM、每 SM 每周期 4096 FLOPs、TC-boost 1830 MHz 乘出；每 SM 吞吐是反推值，FP32 反推的 256 恰与 128 lane × 2 FLOPs/FMA 的单元计数互证，而频率逐精度类而异，混用 1980 MHz 会高估 8.2%。世代升级各动不同因子：H200 三因子不动、只把带宽从 3.35 抬到 4.8 TB/s，Blackwell 把每 SM BF16 吞吐翻倍到 8192 并新增 FP4，B200 的双 reticle-limit die 靠 NV-HBI 10 TB/s 拼成单一致芯片——因为光刻 reticle 给单 die 面积设了物理上限。读规格表须先分清 sparse/dense、clock 精度类、SKU 列、raw/usable 四件事，版本漂移取 final 值。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 峰值算力 = SM 数 × 每 SM 每周期 FLOPs × 该精度类 boost clock（结构恒等式，量纲核对证明） | 式 (1)，命题 1 | §3、练习 1 |

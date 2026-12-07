@@ -204,6 +204,8 @@ $e=8$ 全 NVLink（~160 GB/s）， $e=64$ 近 88% 流量下 RDMA（~50 GB/s）�
 
 ## 总结
 
+本章的心智模型：MoE 的 dispatch/combine 是两次 all-to-all——a2a 没有归约语义，SHARP 网内聚合用不上，字节必须自己搬，搬法按消息大小分两个 regime。大消息走 normal 两阶段：先按目的节点去重、RDMA 发一份到远端同序号 GPU，再经 NVLink 域内分发——RDMA 副本从卡级 7.6 份去重到节点级 3.6 份（省 2.11 倍），EP64 实测 51/50 GB/s 趋近 CX7 线速；小消息走 low-latency 纯 RDMA 单跳 + hook：decode 逐 peer 只有 30.72 KB，两阶段多付的 NVLink 跳几乎全是一跳固定延迟（ΔT 约 2.19 μs），带宽优势体现不出，IBGDA 让 GPU 直构 WQE、免 CPU proxy 往返。版本边界须钉住：V2.5 把两族统一成 EPBuffer（hybrid/direct）、后端换 NCCL Gin GDAKI、NVSHMEM 全移除，「IBGDA」仅存注释；且 V2.5 的 EP 占 SM，V1 的零 SM 仅指 LL 接收侧，两者勿混。拥塞与规模上限都能写成不等式：热 expert 偏斜使热卡入口达 σC，σ>1 且持续即拥塞（σ=2 时 1.28 ms 填满 64 MB 缓冲）——拥塞全来自偏斜，不是 a2a 语义固有；EP 扩过 32 收益递减的 transport 增量，是跨机占比 1−8/e 随 e 涨（e=64 已 87.5%）把流量从高带宽域搬到低带宽域，叠加逐 peer 消息缩小、QP/SM 占用与偏斜粒度变粗。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | a2a 无归约语义 → SHARP 不适用（library 无 a2a）；每 rank (n-1)/n·M、每 peer M/n（n=64 → 0.984/0.015625 GB） | 8.1 命题 1 已介绍、§3 | §3、练习 1 |

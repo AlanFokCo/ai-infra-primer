@@ -184,6 +184,8 @@ models 4.5 的 all-to-all 带宽与拓扑在本维度落地：a2a 带宽计算�
 
 ## 总结
 
+本章的心智模型：fabric 工程只动两个自由度——环怎么摆到物理链路、归约在哪做，带宽项由前者落在哪条链路决定，延迟项由后者的结构步数决定。按节点连续排的单通道环每节点只喂一张 NIC：64 rank、1 GB 消息的每 NIC 流量 1.969 GB、带宽项 39.375 ms；分层 ring（节点内 RS + 机间 AR + 节点内 AG）把跨机流量摊到 8 条 rail，每 NIC 流量降到 218.75 MB（9.0 倍），总时间 9.32 ms、加速 4.2 倍——NCCL 实际用多 channel 平环 + rail 映射逼近同一效果。SHARP 把归约搬进 IB 交换机，每 rank 只上传自有 M，出口流量从 ring 的约 2M 降到 M（n=64 出口时间 20 对 39.375 ms）；NVLS 是同一机制在 NVLink 域内的版本，两者可组合。万卡规模下延迟项成为主矛盾：ring 延迟项随 rank 数线性涨到 286.7 ms，tree 族只对数步数、只要 392 μs，理论比 731 倍（Summit 24576 GPU 实测 180 倍是系统级数，两者勿混）——小消息必须 tree/SHARP，大消息 ring 仍带宽最优；nccl-tests 的 busbw（algbw × 2(n−1)/n）对的是硬件瓶颈段，跨机大消息应趋 per-rail NIC 线速 50 GB/s。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 拓扑检测 ncclTopoGetSystem L1994；NCCL_TOPO_FILE L2006 默认 /var/run/nvidia-topologyd/virtualTopology.xml；DUMP L2170；节点类型 GPU0/PCI1/NVS2/CPU3/NIC4 | topo.cc / topo.h L47-51 | §3、练习 4 |

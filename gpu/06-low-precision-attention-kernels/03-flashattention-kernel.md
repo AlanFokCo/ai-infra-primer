@@ -220,6 +220,8 @@ FA4 的两条对策（论文摘要值）：(1) 全异步 MMA + 更大 tile——
 
 ## 总结
 
+本章的心智模型：IO 定理给阶，预算给可达 tile，两者合起来才给实际流量——定理假设 tile 只受 SRAM 限制，GPU 上累加器却必须驻寄存器，T_M = 128 先被 255 regs/thread 上限卡住，只有定理假设 908 的 1/7.1，14.2 倍的常数差由此而来。FA2 把 online softmax 映射到指令：Q 外循环让 seq 维成为并行维，逆序 KV 把 masking 集中在循环开头，P 从寄存器直喂第二个 GEMM，exp2 对齐 SFU 原生指令，跨线程 sum 归约延后到 epilogue、终除变倒数乘——一条恒等式拆给两条管线执行，数学精确等价。FA3 的调度由 SFU/TC 比值决定：exp 占 TC 时间的 50%，串行利用率天花板 66.7%，低于报告的 74.8%，所以 warp specialization + pingpong named barrier 环把 softmax 相位藏进另一个 WG 的 TC 相位——重叠是必需，不是打磨。精确流量计数显示 GQA 共享一项就把 bound 从 memory 翻到 compute（344.46 对 1174.93 MB），对 naive 物化 S/P 省 6.62 倍且 FLOPs 一分未省；Blackwell 上 TC 吞吐翻倍而 SFU 慢涨，比值升到 113.7%，FA3 的交错无空档可填，FA4 用 TMEM 解除寄存器约束、把 exp 搬进 FP32 管线用多项式算。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | online softmax 正确性与 IO 定理回顾 models 4.1（不重证）；翻译 $d \to d_{\mathrm{head}}$、 $M \to M_{\mathrm{SRAM}} = S_{\mathrm{sh}}/\mathrm{bytes}$ = 116224 元素 | 式 (1)(2)(3) | §2 |

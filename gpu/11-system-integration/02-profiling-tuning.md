@@ -337,6 +337,8 @@ r3 把 §8 的两个基准工具内嵌为 plugin——作业前健康检查与�
 
 ## 总结
 
+本章的心智模型：profiling 的顺序是先 kernel 外、后 kernel 内，先判区、后选手段——墙钟里 33% 的时间不属于任何 kernel，Nsight Compute 看不见它，必须先用 Nsight Systems 把端到端时间拆成 kernel、间隙、CPU 三段并归因。教学例中 330 个 kernel 忙碌 3.96 ms、墙钟 5.93 ms，CPU 提交间隔 18 μs 大于单 kernel 12 μs，CPU-bound 确诊，CUDA Graph 修复加速 1.50 倍而 kernel 一个没变快；端到端有效带宽分解成 BW × u_B × η × duty 四因子，哪个因子离 1 最远先修哪个——修间隙有 1.50 倍，把 u_B 从 0.85 拉满只有 1.18 倍。kernel 内部五面板交叉读：SOL 给方向、roofline 给距离、stall 给并发证据、memory chart 给浪费定位、occupancy 给库存约束——u_B = 100% 不等于优化到顶，strideCopy 带宽打满却浪费 7/8 的 sector，coalescing 修复后流量从 1024 降到 128 MiB、加速 8 倍恰为流量比，u_B 前后都是 100%。测量本身改变被测量：NCU 默认锁频、flush cache、串行化 kernel，测的不是生产态，跨工具比时长先统一设定；decode 类负载 MFU 天然低（例中 0.368%），优化目标是 u_B 与 duty 而非 MFU；机群侧用 DCGM 常驻筛查，其 active 周期占比不是 u_B，发现异常再下钻 nsys → NCU。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | nsys 系统级单 pass（不 replay / 不 flush / 不锁频）；间隙归因三类：CPU-bound / sync / GPU 依赖；NVTX range 投影 GPU timeline（逐字） | §2 三行 timeline + 归因 | §2、练习 1 |

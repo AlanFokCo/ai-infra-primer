@@ -316,6 +316,8 @@ straggler 是另一类「没坏但变慢」的故障：thermal throttle 持续�
 
 ## 总结
 
+本章的心智模型：故障处置必须先分类再动作——XID 不等于硬件故障，31/43 多数是 app bug（43 官方逐字 GPU 健康），48 才是 HW only 的码，63/64 是 remap 记录不是新故障，74 可能是远端的同情错误且不适用 Blackwell（NVLink5 错误报 149）。ECC 侧分两种信号：CE 可纠正、是趋势信号，UE 检得出纠不了、是事件信号；Ampere+ 的 containment 把 UE 限制在单 app（XID 94），多数 UE 无需 reset；row remapping 用硬件 spare row 替换劣化行，上限 512 是 legacy 64 的 8 倍，GPU reset 生效、持久且不留软件空洞，而 RMA 触发是三条件析取——「8 UE rows/bank」是充分路径而非必要条件。故障的定量代价可由 roofline 与链路几何算出：HW Thermal Slowdown 把核心频率减半，compute-bound 吞吐上界减半（FP32 66.9 → 33.45 TFLOPS），memory-bound 上界由 HBM 带宽决定、不受影响——降频伤算力不伤带宽；NVLink 18 条 link 断 1 条只损失 5.6% 带宽（425/450 GB/s），但集合通信取 max，降级 rank 拖住整个集合。链路错误看趋势不看单点：replay 以约 p 的带宽代价消化单 flit 误码（p 百万分之一时损失可忽略），真正的威胁是 CRC/replay 计数持续上涨与 recovery 事件；预防性维护盯 ECC aggregate、throttle 时间占比、链路错误率三个趋势，在故障前换卡，健康检查用 DCGM diag r1–r4 分层，但 RMA 判定归 Field Diagnostic。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 系统层容错：checkpoint MTBF 约 2.8 h / 冗余 quota 可吸收故障下界 0.2 / rerouting ms 缺口；GPU 侧 = 检出-定位-处置 | §2 结论链 | §2、§8.1 |

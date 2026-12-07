@@ -204,6 +204,8 @@ Warp Scheduler States 三态：eligible（依赖清、可发射）、issued（�
 
 ## 总结
 
+本章的心智模型：延迟隐藏是用并发换等待——硬件缩短不了 HBM 约 479 周期的物理延迟，但可以让足够多的请求在飞，使瓶颈资源每个周期都有活干。Little's law 把这句话写成守恒式：在飞并发 = 服务率 × 延迟，服务率取每 SM 的 HBM 带宽份额折成的 sector 完成率（0.434 sectors/cycle），算出每 SM 需约 208 个 sector（6.6 KB）在飞，折 52 条 warp load；ILP 1 时就是 52 个 active warp、occupancy 0.81。隐藏条件只约束乘积 W_active × ILP：ILP 翻倍、所需 occupancy 减半，1.2 案例 C1 的 32 warp 配 ILP 2 即可藏住——但两者竞争同一个寄存器堆，替代不是免费的。服务率必须与延迟指同一个排队系统，误用 warp 发射率会把所需并发高估约 9.2 倍；实测端读 Nsight stall reason，long_scoreboard 主导而 not_selected 接近零，就是并发不足、延迟没藏住的签名。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 延迟 ≠ 吞吐：FMA 延迟 ~4 cycles [C] 但吞吐 128 results/cycle/SM（流水线解耦） | §2 时序图 + 表 | §2、练习 1 |

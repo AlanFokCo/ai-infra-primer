@@ -190,6 +190,8 @@ $$
 
 ## 总结
 
+本章的心智模型：变体 kernel 不是「换个模板参数」——几何决定 bound，几何 × 硬件决定预算，预算把调度逼到另一条路上。MLA 吸收后 K/V 同源，KV 读一遍服务两个 GEMM，但两代几何勿混：V3 的 576 = 512 latent + 64 rope，V4.1 的 512 = 448 + 64；64×512 fp32 输出占 32768 个寄存器、恰为寄存器堆的一半，FA3 的双输出 pingpong 放不下，FlashMLA 只能把输出竖切成 O_L/O_R，两个 WG 以 seesaw 交错更新。几何也决定优化杠杆：GQA-4 的 decode 强度只有 4 FLOP/byte，memory-bound，杠杆在带宽——PackGQA 把 g 个头打包进一个 CTA，KV 流量恰降到 1/g；MLA V3 强度 241.8 贴着 ridge，compute 边缘，杠杆在 TC 利用率；V4.1 的 bound 还随 KV 格式与头数设定变，FP8 KV + H_q=64 是 memory-bound，FP4 或更多头数才翻 compute。gather 与归约侧各有接缝：paged 页内连续、页间跳转，DSA 稀疏化把带宽瓶颈从主 KV 搬到 indexer；split-KV 的 MergeState 用 base-2 LSE 合并 partial 状态，切几段由 scheduler 按 occupancy 实测的 grid 上限二分搜出，不是名义 SM 数。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | MLA 吸收形等价回顾 models 4.1（不重推）；K/V 同源，KV 读一遍服务两个 GEMM | 式 (1) | §2 |

@@ -248,6 +248,8 @@ scan 的前缀地址语义撑起了三类结构。
 
 ## 总结
 
+本章的心智模型：reduction 与 scan 都是搬运问题而不是加法问题——算术强度只有约 0.25 FLOP/byte，远低于 fp32 的 ridge 约 20，优化目标是省搬运而不是省加法。求和的下界是每元素至少从 HBM 读一次：2^24 个 fp32 元素即 67.11 MB，按 3352 GB/s 折算 20.02 μs；grid-stride 装载 + 层级 tree 每元素恰读一次达界，平衡 tree 的 work 仍是 n_el−1 次加法，depth 却从串行链的 1677 万压到 24。warp 内用 shuffle 在寄存器间直接交换、完全不碰 shared：block 级 shared 流量 64 B 对朴素 tree 的 4084 B（63.8 倍），bank conflict 随之归零；grid 级 atomic 非确定，要比特复现须走 two-pass 等固定顺序方案——tree 结构同时给出更小的舍入误差界，误差系数随规模对数增长而非线性增长。scan 要输出 n_el 个前缀，Blelloch 用 up-sweep 存子块和、down-sweep 分发块边界前缀，付 2 倍 work 换 depth 48；HBM 读一遍写一遍共 40.04 μs，恰为 reduction 的 2 倍。下表汇总本章论断与公式数值，供查阅。
+
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 任何求和算法 HBM 读流量 $\ge n_{\mathrm{el}} \cdot \mathrm{bytes}$（ $\Omega(n_{\mathrm{el}})$）；grid-stride + tree 每元素恰读一次达界 | 命题 1 | §2、练习 1/2 |
