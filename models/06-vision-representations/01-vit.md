@@ -208,7 +208,7 @@ packing 还带来三个性质（按论文摘要，[A]）：
 - 推理期获得一个平滑的分辨率-成本权衡旋钮：同一权重下降低输入分辨率，token 数线性降、attention 成本平方降，可以在部署侧按预算选点。
 - 训练期还可以逐图随机丢 patch（token dropping）进一步压成本。
 
-落地注记：分块对角变长 mask 与 flash 系 kernel 的 varlen 接口结构相同（4.1），packing 把 batch 维摊平进序列维后吞吐反而更稳。这条路线后来被 SigLIP 2 的 NaFlex 变体收编进塔本身（§8）。
+落地注记：分块对角变长 mask 与 flash 系 kernel 的 varlen 接口结构相同（4.1），packing 把 batch 维摊平进序列维后吞吐反而更稳。这条路线后来被 SigLIP 2 的 NaFlex 变体纳入塔本身（§8）。
 
 ## 7. SigLIP：sigmoid pairwise loss 的推导
 
@@ -259,7 +259,7 @@ SigLIP 2（[Tschannen et al., 2025](../references.md)，arXiv:2502.14786，[A]�
 - **LocCa captioning**：给视觉塔接一个文本 decoder，加 captioning 目标（含带定位约束的描述任务）——把「整图对齐一句话」细化到「区域对齐描述」；
 - **self-distillation**：教师-学生自蒸馏目标，同时覆盖全局读出与逐 patch 的 dense 特征。
 
-外加两个工程变化：全家系 multilingual；提供 NaViT 式的 native-aspect-ratio 变体（NaFlex，即 §6 的 packing 路线收编进塔本身，不再是训练侧的临时技巧）。
+外加两个工程变化：全家系 multilingual；提供 NaViT 式的 native-aspect-ratio 变体（NaFlex，即 §6 的 packing 路线纳入塔本身，不再是训练侧的临时技巧）。
 
 机制读法：对比目标（式 (14)）只约束「整图-整句」的全局几何，逐 patch 特征与区域级语义不受直接监督。captioning 给 token 级的语言接地，自蒸馏把 dense 特征对齐到教师。三个目标的分工，恰好对应论文标题里的 semantic understanding、localization、dense features 三项（[Tschannen et al., 2025](../references.md)，[A]）。
 

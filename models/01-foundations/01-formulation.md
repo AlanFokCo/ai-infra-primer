@@ -10,7 +10,7 @@ Qwen3-8B 的 config.json 写着 vocab_size = 151936（[Qwen3-8B config](../refer
 
 **分词器（tokenizer）** 把原始字符串切成 token 序列：数学上它是一个确定映射 $`\mathrm{tok}: \Sigma^{*} \to V^{T}`$ ，其中 $\Sigma$ 是字节或字符集，$`\Sigma^{*}`$ 是其上全部有限字符串，输出长度 $T$ 随输入文本变化。「确定」的意思是同一个字符串永远切成同一个序列——后面一切概率定义都建立在这个确定性上。
 
-Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从字节出发，反复合并最高频的相邻对来构造词表。它的 vocab.json 含 151643 个 merge 后的基础 token，added_tokens_decoder 再加 26 个特殊 token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>`），config 中的 151936 = 151643 + 26 再向上 padding 对齐（[Qwen3-8B config](../references.md)，[A]）。tokenizer 的算法细节（BPE / Unigram / WordPiece）在 2.2 展开，本章只需要 $\mathrm{tok}$ 存在且确定。
+Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从字节出发，反复合并最高频的相邻对来构造词表。它的 vocab.json 含 151643 个 merge 后的基础 token，added_tokens_decoder 再加 26 个特殊 token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>`），151643 + 26 = 151669，再向上 padding 到 config 中的 151936（128 的倍数；[Qwen3-8B config](../references.md)，[A]）。这一步 padding 是整除友好的选择：词表大小取 128 的倍数，显存对齐与沿词表维的 kernel tiling 都更规整（硬件侧的整除约束见 gpu 维度）。tokenizer 的算法细节（BPE / Unigram / WordPiece）在 2.2 展开，本章只需要 $\mathrm{tok}$ 存在且确定。
 
 三个真实词表大小，本章反复用作算例：
 
@@ -52,7 +52,7 @@ $$
 h = \mathrm{backbone}_\theta(x_{\lt t}) \in \mathbb{R}^{d}, \qquad z = W h + b \in \mathbb{R}^{V}, \qquad q_\theta(\cdot | x_{\lt t}) = \mathrm{softmax}(z), \qquad q_i = \frac{\exp(z_i)}{\sum_{j=1}^{V} \exp(z_j)} \qquad (2)
 $$
 
-**符号**： $h$ ：上下文末尾位置的隐状态（hidden state），批量后 shape 为 $[B, T, d]$ ； $d$ ：隐藏维（config 的 hidden_size）； $z$ ：logits，未归一化的打分，shape $[B, T, V]$ ； $W \in \mathbb{R}^{V \times d}$ 、 $b \in \mathbb{R}^{V}$ ：输出头权重与偏置； $q_\theta(\cdot | x_{\lt t})$ ：给定上下文时下一 token 的条件分布。
+**符号**： $h$ ：上下文末尾位置的隐状态（hidden state），批量后 shape 为 $[B, T, d]$ ； $d$ ：隐藏维（config 的 hidden_size），即 head 切分前的 model width（切 head 后的记法见 2.1 §3）； $z$ ：logits，未归一化的打分，shape $[B, T, V]$ ； $W \in \mathbb{R}^{V \times d}$ 、 $b \in \mathbb{R}^{V}$ ：输出头权重与偏置； $q_\theta(\cdot | x_{\lt t})$ ：给定上下文时下一 token 的条件分布。
 
 锚点数值：Llama-3.1-8B 与 Qwen3-8B 都是 $d$ = 4096，且 tie_word_embeddings = false，即 $W$ 与输入 embedding 矩阵是相互独立的两份参数（[Llama-3.1-8B config](../references.md)、[Qwen3-8B config](../references.md)，均 [A]）。
 
@@ -152,7 +152,7 @@ $$
 
 求和里只有 $v = x_t$ 一项非零，对 $t$ 取平均即式 (4)，命题成立。所以「训 NLL」「训 cross-entropy」「训 MLE」在 LM 语境下是同一句话。
 
-代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，式 (4) 对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」，逐位置的分类误差信号直接落在 logits 上。
+代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，逐位置 CE（式 (4) 的求和项）对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」，逐位置的分类误差信号直接落在 logits 上；式 (4) 的整体平均目标再乘 $1/T$ 。
 
 计算层面靠 **教师强制（teacher forcing）**：训练时喂给模型的条件 $x_{\lt t}$ 一律是数据里的真实 token，不是模型自己采样的结果。这样 $T$ 个位置的条件分布可以在一次前向里并行算出，loss 再求平均：
 
@@ -177,7 +177,7 @@ teacher forcing 的另一面是数据效率：一条长 $T$ 的序列经右移�
 import torch
 
 def nll_per_token(logits, targets):
-    """教学用，非优化实现。logits: [B, T, V]；targets: [B, T]，即输入右移一位后的真实 token。"""
+    """教学用，非优化实现。logits: [B, T, V]；targets: [B, T] 为原序列；输入 = targets 右移一位（前置 bos）。"""
     logits = logits - logits.max(dim=-1, keepdim=True).values  # 先减 max 防 exp 溢出（§2 坑）；与朴素版数学等价
     log_q = logits - torch.log(torch.exp(logits).sum(dim=-1, keepdim=True))  # log-softmax，[B, T, V]
     nll = -log_q.gather(dim=-1, index=targets.unsqueeze(-1)).squeeze(-1)     # 取真实 token 的 log q，[B, T]
@@ -308,7 +308,7 @@ $$
 
 **命题**（rank 上界）：无论 softmax 怎么训练，模型能表达的对数概率矩阵 rank 以 $d$ 加 2 为上界，与 $V$ 无关——证明即上文的矩阵分解加两行 rank 估计（乘积 rank 封顶、两次 rank-1 修正）。
 
-真实语言的条件分布矩阵没有理由落在这个低秩子空间里。同一上下文后面接哪些 token，由语义、语法、语用多组近似独立的因素决定；互斥但各自合理的续写集合很大，对应的 $\log P$ 矩阵行与行之间的线性关系接近满秩。只要真实矩阵的 rank 超过 $d + 2$ ，就存在模型永远拟合不了的残差。增加数据、加深主干都无效，因为瓶颈在输出头的线性结构上——这就是 **softmax 瓶颈（softmax bottleneck）**（[Yang et al., 2018](../references.md)，arXiv:1711.03953，[A]）。
+真实语言的条件分布矩阵没有理由落在这个低秩子空间里。同一上下文后面接哪些 token，由语义、语法、语用多组近似独立的因素决定；互斥但各自合理的续写集合很大，对应的 $\log P$ 矩阵的行近乎线性无关（接近满秩）。只要真实矩阵的 rank 超过 $d + 2$ ，就存在模型永远拟合不了的残差。增加数据、加深主干都无效，因为瓶颈在输出头的线性结构上——这就是 **softmax 瓶颈（softmax bottleneck）**（[Yang et al., 2018](../references.md)，arXiv:1711.03953，[A]）。
 
 代入锚点： $d$ = 4096、 $V$ = 151936（Qwen3-8B），rank 上限 4098 对满秩 151936，不到词表大小的 3%。原论文的解法是 Mixture of Softmaxes（MoS）：用多个低秩头的凸组合把 rank 抬上去，公式拆解连同它与 weight tying 的关系放在 2.2。
 

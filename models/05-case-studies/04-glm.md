@@ -153,7 +153,7 @@ GLM-4.6（92 层，d = 5120，untied 词表）
 ┌─ 层 1–3 : dense ── GQA(96Q/8KV × 128，RoPE θ=10^6 旋 64 维，QK-Norm + QKV bias) + SwiGLU FFN(d_ff = 12288)
 ├─ 层 4–92: MoE ──── GQA(同上) + router(160 选 8，top-k 内归一 × 2.5) + 160 routed + 1 shared（d_ff = 1536）
 ├─ 训练期外挂: MTP × 1 ── 整件 MoE 层（161 expert + attention；推理可弃，4.5 §6）
-└─ 词表   : 151552 × 5120 × 2 ≈ 1.55B（embedding + 输出头；官方 355B/32B 口径不含此项）
+└─ 词表   : 151552 × 5120 × 2 ≈ 1.55B（embedding + 输出头；官方 355B/32B 统计不含此项）
 ```
 
 **参数复算：全字段确认后的闭合。** 355B 是 report 摘要数字——report Table 1 注明统计范围「含 MTP 层参数、不含 word embeddings 与输出层」（[A]）；config 侧所需字段已全部实测（2026-11-12 复核 hf-mirror config），复算因此可以闭合而非止步：

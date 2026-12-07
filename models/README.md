@@ -17,7 +17,7 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 ### Part 1 · Foundations（`01-foundations/`，3 章，W1）
 
 - 1.1 [语言建模的数学形式化](01-foundations/01-formulation.md)：样本空间 = token 序列、AR 分解推导、cross-entropy ↔ KL、perplexity 的陷阱
-- 1.2 [参数、计算、内存的账](01-foundations/02-compute-accounting.md)：matmul FLOPs、C≈6ND 完整推导、参数 / 激活 / KV cache / 优化器态四笔内存账
+- 1.2 [参数、计算、内存的核算](01-foundations/02-compute-accounting.md)：matmul FLOPs、C≈6ND 完整推导、参数 / 激活 / KV cache / 优化器态四笔内存账
 - 1.3 [Scaling Laws（作为理论）](01-foundations/03-scaling-laws.md)：Kaplan 与 Chinchilla 幂律、compute-optimal 分配的 Lagrangian 推导、emergence 的测量学解释
 
 ### Part 2 · Transformer Anatomy（`02-transformer-anatomy/`，8 章，W1）
@@ -121,7 +121,7 @@ graph LR
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 1.1 语言建模的数学形式化 | [01-formulation.md](01-foundations/01-formulation.md) | 已关闭 |
-| 1.2 参数、计算、内存的账 | [02-compute-accounting.md](01-foundations/02-compute-accounting.md) | 已关闭 |
+| 1.2 参数、计算、内存的核算 | [02-compute-accounting.md](01-foundations/02-compute-accounting.md) | 已关闭 |
 | 1.3 Scaling Laws（作为理论） | [03-scaling-laws.md](01-foundations/03-scaling-laws.md) | 已关闭 |
 
 ### Part 2 · Transformer Anatomy（W1）

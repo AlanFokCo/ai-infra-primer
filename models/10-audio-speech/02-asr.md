@@ -1,6 +1,6 @@
 # 10.2 语音识别（Automatic Speech Recognition）
 
-> 本章回答一件事：输入是 100 fps 的声学帧序列，输出是约 10 fps 量级的文本标签，两者之间的对齐事先未知——这时 $P(y \mid x)$ 怎么定义、怎么训练、怎么解码？三条结构路线各给一个完整答案：CTC 把对齐枚举为路径集合并精确边缘化（本章给 forward-backward 全推导与可复算数例）；RNN-T 把输出依赖塞进同一格点；AED 用 cross-attention 隐式对齐，换最强的输出先验。随后是四个走读对象：Whisper 的 AED 形态与多任务前缀、流式 chunk attention 的 lookahead 延迟、2024–2026 开放系统（SenseVoice / FireRedASR / Qwen3-ASR）、LLM-based ASR 与 8.1 connector 的同构 | 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
+> 本章回答一件事：输入是 100 fps 的声学帧序列，输出是约 10 fps 量级的文本标签，两者之间的对齐事先未知——这时 $P(y \mid x)$ 怎么定义、怎么训练、怎么解码？三条结构路线各给一个完整答案：CTC 把对齐枚举为路径集合并精确边缘化（本章给 forward-backward 全推导与可复算数例）；RNN-T 把输出依赖塞进同一格点；AED 用 cross-attention 隐式对齐，换最强的输出先验。随后是四个逐行讲解对象：Whisper 的 AED 形态与多任务前缀、流式 chunk attention 的 lookahead 延迟、2024–2026 开放系统（SenseVoice / FireRedASR / Qwen3-ASR）、LLM-based ASR 与 8.1 connector 的同构 | 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
 
 ## 1. 形式化：长度不匹配是 ASR 的第一约束
 
@@ -12,7 +12,7 @@ $$
 
 **符号**： $x_t \in \mathbb{R}^{80}$：第 $t$ 帧 log-mel 向量（80 通道取 Whisper 档，§6.1）； $y_u \in \mathcal{V}$：第 $u$ 个标签， $\mathcal{V}$ 为标签词表； $T$、 $U$：两条序列的长度，训练数据只给 $(x, y)$ 对、不给帧与标签的对应关系。
 
-本章统一设定：声学侧沿用前一章的 Whisper 特征档（100 fps log-mel）；CTC 的数例统一用同一张三帧概率表；Whisper 走读取其 large-v3 config。后文的开放系统三例只引各自论文数字，不进本章的统一设定。
+本章统一设定：声学侧沿用前一章的 Whisper 特征档（100 fps log-mel）；CTC 的数例统一用同一张三帧概率表；Whisper 逐行讲解取其 large-v3 config。后文的开放系统三例只引各自论文数字，不进本章的统一设定。
 
 困难不在「条件」而在「对齐」。1 秒语音约 100 帧，对应约 10 个标签；帧到标签的映射是未知的多对一单调映射。监督信号里缺失的这个中间变量——对齐（alignment）——决定了一个 ASR 模型的结构长什么样。本章的三条路线，正是处理缺失对齐的三种方式：
 
@@ -305,7 +305,7 @@ $$
 
 一句话读表：CTC 用「无输出依赖」换可训练性与流式；RNN-T 用「 $O(TU)$ joint」换回输出依赖并保住流式；AED 用「非单调隐式对齐 + 自回归解码」换最强语言先验。§3 的 hybrid 与 §9 的 LLM-based ASR，是这三个端点之间的两次折中。
 
-## 6. Whisper 走读：AED 路线的弱监督极限
+## 6. Whisper 逐行讲解：AED 路线的弱监督极限
 
 Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]，whisper/model.py 文件级实测）是 AED 路线「结构不变、数据换鲁棒」的标本。骨架是未改动的 encoder-decoder Transformer——3.2 §7 的式 (11)–(13) 原样成立，3.2 已用它做 enc-dec 形态的活例。全部新意在三处：前端约定、多任务前缀、数据规模。
 

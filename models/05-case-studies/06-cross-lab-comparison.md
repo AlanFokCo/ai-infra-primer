@@ -53,12 +53,12 @@ $$
 **符号**： $L$：层数； $H_{kv}$：KV 头数； $d_{\mathrm{head}}$：头维； $T$：窗长。MLA 行把斜率因子换成 $(d_c + d_R)$ = 576 元素（4.1）；hybrid 行只有 full 层付斜率，linear 层付定长状态（4.4 §7）。把五家斜率代入 $T$ = 1,048,576（1M）：
 
 ```
-per-token cache 斜率（bf16，全量驻留口径）与 1M 窗整窗账
+per-token cache 斜率（bf16，全量驻留设定）与 1M 窗整窗开销
 GLM-4.6     368 KiB/token |########################|  @1M → 368 GiB/序列（其声明窗 202752 → 71.1 GiB）
-Llama-4 S   192 KiB/token |#############         |  @1M → 192 GiB；@10M 全量口径 ≈ 1.9 TiB/序列
+Llama-4 S   192 KiB/token |#############         |  @1M → 192 GiB；@10M 全量驻留 ≈ 1.9 TiB/序列
 V3.2         68.6 KiB/token |#####               |  @1M → 68.6 GiB（声明窗 163840 → 10.7 GiB；工作窗 131072 → 8.6 GiB ≈ 9.2 GB）
 Qwen3-Next   24 KiB/token |##                    |  @1M → 24 GiB + 36 MiB 定长
-Kimi Linear  7.9 KiB/token |#                     |  @1M → 7.9 GiB + 20 MiB 定长（4.4 §7 原账）
+Kimi Linear  7.9 KiB/token |#                     |  @1M → 7.9 GiB + 20 MiB 定长（4.4 §7 原计算）
 ```
 
 纯 GQA 在 1M 窗下每序列 cache 192–368 GiB——单序列就顶满多张显卡的显存，batch 维彻底没有空间。这还只是内存。算力侧，full attention 每 token 打分约 $4 H_q d_{\mathrm{head}} T$（4.4 §7 的计算）；Scout 形态（40 头 × 128 维 × 48 层）在 $T$ = 1M 处，仅 attention 打分一项就约 $4 \times 40 \times 128 \times 2^{20} \times 48 \approx 10^{12}$ FLOPs/token。每解一个 token 付一万亿次乘加，且随 $T$ 线性继续涨。内存斜率与算力斜率双双顶墙，subquadratic 就是必答题而不是探索题。

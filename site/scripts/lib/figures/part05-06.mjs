@@ -32,7 +32,7 @@ const CJK_S = "font-family='Noto Sans SC, PingFang SC, sans-serif' font-size='11
 const svgOpen = (w, h, label) =>
   `<svg class="fig-svg sig" viewBox="0 0 ${w} ${h}" role="img" aria-label="${label}" xmlns="http://www.w3.org/2000/svg">`;
 
-/* ============ 5.1 §1 — Llama 谱系 config 演进账本 ============ */
+/* ============ 5.1 §1 — Llama 谱系 config 演进记录 ============ */
 /* 旗舰行逐代字段 diff：热格 = 相对上一代变化的字段（章内总表数字） */
 function llamaLedger() {
   const w = 720, h = 330;

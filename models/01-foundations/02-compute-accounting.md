@@ -1,4 +1,4 @@
-# 1.2 参数、计算、内存的账（Accounting for Parameters, Compute, and Memory）
+# 1.2 参数、计算、内存的核算（Accounting for Parameters, Compute, and Memory）
 
 > 本章教你把 config.json 里的几个整数变成两组计算：训练与推理各要多少 FLOPs、多少字节。骨干是三个公式——每 token 前向 ≈ 2N、训练总量 C ≈ 6ND、参数 bf16 = 2N bytes；外加激活与 KV cache 两项随序列长度增长的预算 | 前置：1.1（ $f_\theta$ 、 $d$ 、 $V$ 、 $T$ 记号） | 锚点：Llama-3.1-8B config [A]、DeepSeek-V3 config [A]、Kaplan et al. [B]、DeepSeek-V3 技术报告 [A]
 

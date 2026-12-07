@@ -134,7 +134,7 @@ $$
 数据流（V3 维度，逐层逐 token；cache 用 ═ 标出）：
 
 ```
-u_t [d = 7168]（RMSNorm 后的 stream，2.4 式 (6) 口径）
+u_t [d = 7168]（RMSNorm 后的 stream，按 2.4 式 (6)）
  │        query 支路（每步现算，不缓存——2.4 §4.3）
  ├─ W^DQ ──► c_t^Q [1536] ──┬── W_h^UQ ──► q^C_{t,h} [128] ─┐
  │                          └── W_h^QR ──► R_t ──► q^R_{t,h} [64] ┐

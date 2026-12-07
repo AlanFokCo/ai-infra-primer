@@ -20,7 +20,7 @@ $$
 
 计算与内存侧的体量同样由 $d_{\mathrm{ff}}$ 决定：per-token FFN FLOPs $= 4\thinspace d\thinspace d_{\mathrm{ff}}$（标准形下 $16d^{2}$；SwiGLU 三矩阵为 $6\thinspace d\thinspace d_{\mathrm{ff}}$，见 1.2 §7）；激活开销上 SwiGLU 每层每 token 要存门路、值路、乘积三份 $d_{\mathrm{ff}}$ 维向量（ $3\thinspace d_{\mathrm{ff}}$ 个元素，Llama-3.1-8B 即 43008 个，见 1.2 §8）。FFN 中间量是反向传播前显存里的大头之一，也是激活检查点（training 维度）要权衡的开销。
 
-shape 走读（标准形）：
+shape 逐行讲解（标准形）：
 
 ```
 x   [B, T, d]                        ← RMSNorm₂ 的输出（2.1 式 (1)）
@@ -113,7 +113,7 @@ $$
 \mathrm{SwiGLU}(x) = \big(\mathrm{Swish}_{1}(xW) \odot xV\big)\thinspace W_2 \qquad (6)
 $$
 
-**符号**： $`\mathrm{Swish}_1(u) = u\thinspace\sigma(u)`$，即式 (4) 的 SiLU。Llama-3.1 与 OLMo 2 的官方实现均为此形（三个 bias-free 线性层 + SiLU 门，§3.4 走读）。
+**符号**： $`\mathrm{Swish}_1(u) = u\thinspace\sigma(u)`$，即式 (4) 的 SiLU。Llama-3.1 与 OLMo 2 的官方实现均为此形（三个 bias-free 线性层 + SiLU 门，§3.4 逐行讲解）。
 
 门控（gating）的数学作用分三条。
 

@@ -115,7 +115,7 @@ $$
 v = W_{\text{proj}}\thinspace \mathrm{QFormer}\left( q_{1:B},\hspace{5mu} z_{\text{img}} \right) \in \mathbb{R}^{B \times d_{\text{llm}}}, \qquad M = B = 32 \qquad (7)
 $$
 
-**符号**： $q_{1:B}$：可学 query，BLIP-2 取 $B = 32$； $W_{\text{proj}}$：到 LLM 宽度的线性投影。「混合」的准确含义：Q-Former 内部的 cross-attention（query 读冻结 ViT 输出）就是 (b) 的读取机制，只不过它被收编进 connector、作用于 LLM 体外；最终接入仍按 (a) 拼进输入序列。(c) = (b) 的读取 × (a) 的落点。与纯 (a) 相比， $M$ 与图像分辨率解耦——256 个 patch 也好、2880 个 tile token 也好，进 LLM 的恒为 32 个。代价有两层。第一，「压什么、丢什么」的决定被集中压给 Q-Former 的训练目标（ITC/ITM/ITG 三目标与两阶段训练，8.2 详拆）。第二，它不是免费的（这里「免费」指训练数据与算力成本，与推理成本无关）：LLaVA-1.5 的讨论指出，Q-Former 类 resampler 方案的训练语料在数亿级，而其 1.2M 数据规模下两层 MLP 已够（论文讨论区的说法，非消融表行；机制论证与 linear/MLP 对照见 8.2）。
+**符号**： $q_{1:B}$：可学 query，BLIP-2 取 $B = 32$； $W_{\text{proj}}$：到 LLM 宽度的线性投影。「混合」的准确含义：Q-Former 内部的 cross-attention（query 读冻结 ViT 输出）就是 (b) 的读取机制，只不过它被纳入 connector、作用于 LLM 体外；最终接入仍按 (a) 拼进输入序列。(c) = (b) 的读取 × (a) 的落点。与纯 (a) 相比， $M$ 与图像分辨率解耦——256 个 patch 也好、2880 个 tile token 也好，进 LLM 的恒为 32 个。代价有两层。第一，「压什么、丢什么」的决定被集中压给 Q-Former 的训练目标（ITC/ITM/ITG 三目标与两阶段训练，8.2 详拆）。第二，它不是免费的（这里「免费」指训练数据与算力成本，与推理成本无关）：LLaVA-1.5 的讨论指出，Q-Former 类 resampler 方案的训练语料在数亿级，而其 1.2M 数据规模下两层 MLP 已够（论文讨论区的说法，非消融表行；机制论证与 linear/MLP 对照见 8.2）。
 
 ### 3.4 三接入点对照
 
@@ -226,7 +226,7 @@ $$
 - [Li et al., 2024](../references.md)：LLaVA-OneVision: Easy Visual Task Transfer，arXiv:2408.03326，[A]（key: llava-onevision）——AnyRes 4 切 token 数（SigLIP-384、每块 729 token， $5 \times 729 = 3645$）
 - [Radford et al., 2021](../references.md)：Learning Transferable Visual Models From Natural Language Supervision，arXiv:2103.00020，[A]（key: clip）——视觉塔与 336/p14 网格、4 亿级图文对
 - [Dosovitskiy et al., 2020](../references.md)：An Image is Worth 16x16 Words，arXiv:2010.11929，[A]（key: vit）—— $N = HW/p^{2}$ 出处（6.1 式 (3)）
-- [haotian-liu/LLaVA](../references.md)：[A]（key: llava-repo）——input-level 拼接走读锚点（llava/model 目录）
-- [mlfoundations/open_flamingo](../references.md)：[A]（key: open-flamingo-repo）——gated xattn 开放复现走读锚点（open_flamingo/src/flamingo.py）
+- [haotian-liu/LLaVA](../references.md)：[A]（key: llava-repo）——input-level 拼接逐行讲解锚点（llava/model 目录）
+- [mlfoundations/open_flamingo](../references.md)：[A]（key: open-flamingo-repo）——gated xattn 开放复现逐行讲解锚点（open_flamingo/src/flamingo.py）
 - [QwenLM/Qwen3-VL](../references.md)：[A]（key: qwen-vl-repo）——Qwen-VL 系列 repo（Qwen2.5-VL 已 301 归并至此）
 - [Qwen/Qwen2.5-VL-7B-Instruct config.json](../references.md)：[A]（key: qwen25vl-config）——LLM 28L/3584/4KV/ctx 128000、vision 32L/hidden 1280/spatial_merge 2 实测

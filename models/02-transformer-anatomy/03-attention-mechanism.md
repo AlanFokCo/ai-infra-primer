@@ -22,7 +22,7 @@ $$
 
 **符号**： $\tau > 0$：温度（temperature）； $p = (p_1, \ldots, p_T) \in \Delta^{T-1}$：注意力权重（attention weights）， $\Delta^{T-1}$ 为概率单纯形（1.1 式 (1)）。
 
-两个极限把式 (1)(2) 焊在一起。 $\tau \to 0^{+}$ 时， $p$ 收敛到 argmax 上的 one-hot（并列则均分），式 (2) 退回式 (1)。 $\tau \to \infty$ 时， $p$ 趋于均匀分布，输出退化为全部 value 的平均，检索消失。中间温度的行为用三个 score 走一遍： $\langle q, k_s \rangle = (2.0, 0.5, -1.0)$、 $\tau = 1$ 时 $p = (0.786, 0.175, 0.039)$。第一名拿走约 79%，另两名仍分到非零权重， $\partial o / \partial q$ 因此处处存在且非零。softmax 就是可导的 argmax。剩下唯一的问题是 $\tau$ 取多少。第 3 节的方差推导给出答案 $\tau = \sqrt{d_k}$ ——这个答案不是调参调出来的，是算出来的。
+两个极限把式 (1)(2) 焊在一起。 $\tau \to 0^{+}$ 时， $p$ 收敛到 argmax 上的 one-hot（并列则均分），式 (2) 退回式 (1)。 $\tau \to \infty$ 时， $p$ 趋于均匀分布，输出退化为全部 value 的平均，检索消失。中间温度的行为用三个 score 走一遍： $\langle q, k_s \rangle = (2.0, 0.5, -1.0)$、 $\tau = 1$ 时 $p = (0.786, 0.175, 0.039)$。第一名拿走约 79%，另两名仍分到非零权重， $\partial o / \partial q$ 因此处处存在且一般非零。softmax 就是可导的 argmax。剩下唯一的问题是 $\tau$ 取多少。第 3 节的方差推导给出答案 $\tau = \sqrt{d_k}$ ——这个答案不是调参调出来的，是算出来的。
 
 本章设定：数值算例统一取 8B 锚点的 MHA 标准形——head 数 32、head 维 128、stream 宽 4096；OLMo-2-7B 同值作对照。DeepSeek-V3 只在第 5 节出现一次，作为 head 维与 stream 维解耦的反例。
 
@@ -134,7 +134,7 @@ $$
 
 **为什么幂次恰好是 $1/2$**。设缩放 $z / d_k^{\alpha}$： $\mathrm{Var} = d_k^{1 - 2\alpha}$。 $\alpha = 0$ 即不缩放，方差随 $d_k$ 涨、饱和。 $\alpha = 1$ 时方差为 $1/d_k \to 0$，score 全部挤在 0 附近，softmax 恒均匀，检索信号消失——另一个死端。 $\alpha = 1/2$ 是唯一让方差与 $d_k$ 无关的幂次，前置常数取 1 是自然单位。两个死端之间只有一条线，这就是 $\sqrt{d_k}$ 的全部理由。
 
-**假设（A1）何时失效**。三条：(a) 训练后 $q, k$ 是同一条 stream 的投影，分量彼此相关，且匹配对的 $\langle q_t, k_s \rangle$ 偏大正是 attention 要学出的结构——相关性是目的而非噪声（相关情形的方差推广留作练习 1）；(b) RoPE 按位置旋转 $q, k$（2.5），分量不再同分布；(c) 训练中 logit 幅度持续增长，超出初始化设定。所以本节推导管的是「训练能否启动」：不缩放则初始即饱和、梯度消失、结构无从学起；缩放把初始化固定在 $\mathrm{Var} = 1$ 的可训练区，之后饱不饱和由训练自由选择。对训练中 logit 失控增长的现代补救（OLMo 2 在 q/k 投影后各加一次 RMSNorm，见第 8 节代码走读）归 2.7 的 QK-Norm 一族。
+**假设（A1）何时失效**。三条：(a) 训练后 $q, k$ 是同一条 stream 的投影，分量彼此相关，且匹配对的 $\langle q_t, k_s \rangle$ 偏大正是 attention 要学出的结构——相关性是目的而非噪声（相关情形的方差推广留作练习 1）；(b) RoPE 按位置旋转 $q, k$（2.5），分量不再同分布；(c) 训练中 logit 幅度持续增长，超出初始化设定。所以本节推导管的是「训练能否启动」：不缩放则初始即饱和、梯度消失、结构无从学起；缩放把初始化固定在 $\mathrm{Var} = 1$ 的可训练区，之后饱不饱和由训练自由选择。对训练中 logit 失控增长的现代补救（OLMo 2 在 q/k 投影后各加一次 RMSNorm，见第 8 节代码逐行讲解）归 2.7 的 QK-Norm 一族。
 
 ## 4. softmax 的数值稳定：max 减法
 
@@ -158,7 +158,7 @@ $$
 
 **符号**： $W_h^{Q}, W_h^{K}, W_h^{V} \in \mathbb{R}^{d \times d_k}$：第 $h$ 个头的三投影； $\mathrm{concat}(\cdot) \in \mathbb{R}^{T \times H d_k}$； $W^{O} \in \mathbb{R}^{H d_k \times d}$：输出投影。MHA 标准形取 $d_k = d / H$。原文取 $d$ = 512、 $H$ = 8、 $d_k$ = 64。
 
-shape 走读（Llama-3.1-8B 数值： $d$ = 4096、 $H$ = 32、 $d_k$ = 128；其 K/V 头数 $H_{kv}$ = 8 的 GQA 形态归 4.1，本章按 $H_{kv} = H$ 的 MHA 标准形讲机制，无 GQA 的真实锚点是 OLMo-2-7B 的 32/32）：
+shape 逐行讲解（Llama-3.1-8B 数值： $d$ = 4096、 $H$ = 32、 $d_k$ = 128；其 K/V 头数 $H_{kv}$ = 8 的 GQA 形态归 4.1，本章按 $H_{kv} = H$ 的 MHA 标准形讲机制，无 GQA 的真实锚点是 OLMo-2-7B 的 32/32）：
 
 ```
 X [B, T, 4096]
@@ -283,7 +283,7 @@ k = mha.W_k(x).view(2, 1024, 32, 128).transpose(1, 2)
 v = mha.W_v(x).view(2, 1024, 32, 128).transpose(1, 2)
 o_ref = F.scaled_dot_product_attention(q, k, v, is_causal=True)  # 默认 scale = D**-0.5
 o_ref = mha.W_o(o_ref.transpose(1, 2).reshape(2, 1024, 4096))
-assert torch.allclose(mha(x), o_ref, atol=1e-5, rtol=1e-5)  # 容差口径：CPU / fp32；GPU 融合 kernel 累加序不同，需放宽
+assert torch.allclose(mha(x), o_ref, atol=1e-5, rtol=1e-5)  # 容差设定：CPU / fp32；GPU 融合 kernel 累加序不同，需放宽
 ```
 
 逐维对照：
@@ -296,9 +296,9 @@ assert torch.allclose(mha(x), o_ref, atol=1e-5, rtol=1e-5)  # 容差口径：CPU
 | 数值稳定 | `torch.softmax` 内部 max 减法（式 (10)） | kernel 内同法，且以 fp32 累加 |
 | 其他 | 无 dropout、无 GQA | `dropout_p`、`enable_gqa`（GQA 归 4.1） |
 
-真实模型代码把同一张公式图写成生产形态。OLMo 2 官方实现走读（huggingface/transformers repo，`src/transformers/models/olmo2/modeling_olmo2.py`，类 `Olmo2Attention` 与函数 `eager_attention_forward`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]；论文 [Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]；config 同见 [OLMo-2-7B config](../references.md)，[A]）。投影是四个 `nn.Linear`（`q_proj / k_proj / v_proj / o_proj`，bias 由 config.attention_bias 控制、7B 为 false）。`self.scaling = self.head_dim**-0.5` ——式 (4) 的 $1/\sqrt{d_k}$ 原样。eager 路径与式 (4) 逐行对应：`torch.matmul(query, key_states.transpose(2, 3)) * scaling` → 加 mask → `nn.functional.softmax(..., dim=-1, dtype=torch.float32)`（升 fp32 再 softmax，§4 数值议题的生产写法）→ `torch.matmul(attn_weights, value_states)`。与教学版有两处实质差异。其一，`Olmo2Attention` 在 q/k 投影后各过一次 RMSNorm（`q_norm` / `k_norm`）——这是 §3.4 末「训练中 logit 增长」问题的工程回答，归 2.7 的 QK-Norm 一族。其二，默认不跑 eager 路径，而经 `ALL_ATTENTION_FUNCTIONS` 派发到 SDPA / FlashAttention——算子融合归 4.1，数学内容与本章式 (4) 恒等。
+真实模型代码把同一张公式图写成生产形态。OLMo 2 官方实现逐行讲解（huggingface/transformers repo，`src/transformers/models/olmo2/modeling_olmo2.py`，类 `Olmo2Attention` 与函数 `eager_attention_forward`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]；论文 [Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]；config 同见 [OLMo-2-7B config](../references.md)，[A]）。投影是四个 `nn.Linear`（`q_proj / k_proj / v_proj / o_proj`，bias 由 config.attention_bias 控制、7B 为 false）。`self.scaling = self.head_dim**-0.5` ——式 (4) 的 $1/\sqrt{d_k}$ 原样。eager 路径与式 (4) 逐行对应：`torch.matmul(query, key_states.transpose(2, 3)) * scaling` → 加 mask → `nn.functional.softmax(..., dim=-1, dtype=torch.float32)`（升 fp32 再 softmax，§4 数值议题的生产写法）→ `torch.matmul(attn_weights, value_states)`。与教学版有两处实质差异。其一，`Olmo2Attention` 在 q/k 投影后各过一次 RMSNorm（`q_norm` / `k_norm`）——这是 §3.4 末「训练中 logit 增长」问题的工程回答，归 2.7 的 QK-Norm 一族。其二，默认不跑 eager 路径，而经 `ALL_ATTENTION_FUNCTIONS` 派发到 SDPA / FlashAttention——算子融合归 4.1，数学内容与本章式 (4) 恒等。
 
-Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/modeling_llama.py`，[HuggingFace, modeling_llama.py](../references.md)，[A]）结构相同，另含 GQA 的 K/V 复用，逐行走读归 2.8。
+Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/modeling_llama.py`，[HuggingFace, modeling_llama.py](../references.md)，[A]）结构相同，另含 GQA 的 K/V 复用，逐行讲解归 2.8。
 
 本章的公式与机制在后续各章直接展开，想深入的读者按下表跳转：
 
@@ -308,7 +308,7 @@ Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/mod
 | 位置编码：置换等变留下的缺口怎么补 | 2.5 |
 | QK-Norm：训练中 logit 增长的封顶 | 2.7 |
 | FlashAttention 与 GQA 机制 | 4.1 |
-| 整机组装与官方代码逐行走读 | 2.8 |
+| 整机组装与官方代码逐行讲解 | 2.8 |
 
 ## 总结
 
@@ -329,7 +329,7 @@ Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/mod
 
 1.（推导 · [20]）(A1) 的相关推广：设 $(q_i, k_i)$ 跨 $i$ 独立、同分布为零均值联合高斯， $\mathbb{E}[q_i^{2}] = \mathbb{E}[k_i^{2}] = 1$， $\mathbb{E}[q_i k_i] = \rho$。用 Isserlis 公式（二元高斯四阶矩 $\mathbb{E}[q^{2} k^{2}] = 1 + 2\rho^{2}$）证明 $\mathbb{E}[q \cdot k] = d_k \rho$、 $\mathrm{Var}(q \cdot k) = d_k (1 + \rho^{2})$。据此说明：(a) 方差量级仍是 $\Theta(d_k)$， $\sqrt{d_k}$ 的幂次结论不变；(b) 均值 $d_k \rho$ 随 $(t, s)$ 对而异、不是行内公共平移——这正是训练要塑造的结构。
 
-2.（推导 · [30]）(a) 补全第 6 节第二步的引理：对任意 $S \in \mathbb{R}^{T \times T}$ 与置换矩阵 $P_\pi$， $\mathrm{softmax}(P_\pi S P_\pi^{\top}) = P_\pi \thinspace \mathrm{softmax}(S) \thinspace P_\pi^{\top}$（逐元素验证分母与列序无关）。(b) 证明 multi-head（式 (11) 的 concat + $W^{O}$）保持置换等变。(c) 举反例说明加 causal mask 后命题对逆序置换失效。
+2.（推导 · [30]）(a) 独立复现第 6 节第二步的引理：对任意 $S \in \mathbb{R}^{T \times T}$ 与置换矩阵 $P_\pi$， $\mathrm{softmax}(P_\pi S P_\pi^{\top}) = P_\pi \thinspace \mathrm{softmax}(S) \thinspace P_\pi^{\top}$（逐元素验证分母与列序无关）。(b) 证明 multi-head（式 (11) 的 concat + $W^{O}$）保持置换等变。(c) 举反例说明加 causal mask 后命题对逆序置换失效。
 
 3.（计算 · [30]）Llama-3.1-8B 数值（ $H$ = 32、 $d_k$ = 128、 $d$ = 4096、bf16、MHA 标准形）：(a) $T$ = 32768 时单层 scores+probs 的字节数；(b) 求 causal 情形下 attention 本体 FLOPs 超过投影 FLOPs 的最小 $T$；(c) $H$ 加倍、 $d_k$ 减半（ $d$ 不变），投影 FLOPs、本体 FLOPs、scores 内存各如何变化？由此说明「head 数」这个旋钮调的到底是哪一项开销。校验：(a) 的结果与第 7 节内存表的 32768 行一致；(b) 的答案就是正文给出的交叉点。
 
@@ -342,5 +342,5 @@ Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/mod
 - [Meta, Llama-3.1-8B config.json](../references.md)：[A]（key: llama-3.1-8b-config）—— $H$ = 32、 $d_k$ = 128、 $T_{\max}$ = 131072 算例
 - [AllenAI, OLMo-2-7B config.json](../references.md)：[A]（key: olmo-2-7b-config）——32/32 纯 MHA 对照锚点
 - [DeepSeek-AI, DeepSeek-V3 config.json](../references.md)：[A]（key: deepseek-v3-config）——head 维 192 ≠ hidden/heads 的反例（2.8 展开）
-- [HuggingFace, transformers repo OLMo 2 modeling 代码](../references.md)：[A]（key: olmo2-modeling）——`Olmo2Attention` 与 `eager_attention_forward` 走读对象
-- [HuggingFace, transformers repo Llama modeling 代码](../references.md)：[A]（key: llama-modeling）——`LlamaAttention`，逐行走读归 2.8
+- [HuggingFace, transformers repo OLMo 2 modeling 代码](../references.md)：[A]（key: olmo2-modeling）——`Olmo2Attention` 与 `eager_attention_forward` 逐行讲解对象
+- [HuggingFace, transformers repo Llama modeling 代码](../references.md)：[A]（key: llama-modeling）——`LlamaAttention`，逐行讲解归 2.8

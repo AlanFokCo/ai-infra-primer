@@ -198,7 +198,7 @@ T5（[Raffel et al., 2019](../references.md)，arXiv:1910.10683，[A]）是这�
 - 摘要：文档固定，输出短、decode 步少，编码质量主导质量上限——双向栈的信息密度直接兑现。
 - 语音识别（ASR）：输入是声学特征帧序列、输出是文本——「读」与「写」连模态都不同，分工无法合并进一个栈。
 
-Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]）是活例：encoder 双向吃 mel 频谱帧（定长 30 秒窗），decoder 因果地吐文本 token 与任务控制 token（语言标记、转写/翻译、时间戳）。cross-attention 在这里承担显式的模态桥接：每个文本位置的 query 向全部声学帧的 $K^{\mathrm{enc}}, V^{\mathrm{enc}}$ 取证。式 (12)(13) 一字不改，只是 $H^{\mathrm{enc}}$ 的每一行来自声学帧而非文本 token。前端、多任务格式与 CTC 路线的对照走读在 10.2，本章只取结构例证。ASR 把「输入固定、输出变化」推到极致：输入连续、输出离散、长度对齐事先未知。enc-dec 仍是标准答案——这是该形态没有随 decoder-only 浪潮消失的机制原因。
+Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]）是活例：encoder 双向吃 mel 频谱帧（定长 30 秒窗），decoder 因果地吐文本 token 与任务控制 token（语言标记、转写/翻译、时间戳）。cross-attention 在这里承担显式的模态桥接：每个文本位置的 query 向全部声学帧的 $K^{\mathrm{enc}}, V^{\mathrm{enc}}$ 取证。式 (12)(13) 一字不改，只是 $H^{\mathrm{enc}}$ 的每一行来自声学帧而非文本 token。前端、多任务格式与 CTC 路线的对照逐行讲解在 10.2，本章只取结构例证。ASR 把「输入固定、输出变化」推到极致：输入连续、输出离散、长度对齐事先未知。enc-dec 仍是标准答案——这是该形态没有随 decoder-only 浪潮消失的机制原因。
 
 ## 10. ModernBERT：encoder 的现代化形态
 

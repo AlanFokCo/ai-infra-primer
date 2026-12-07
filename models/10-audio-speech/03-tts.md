@@ -219,11 +219,11 @@ codec decoder ──► 波形 x̂[n]
 
 **3 秒 prompt 的 in-context cloning**（原文：「only a 3-second enrolled recording of an unseen speaker as an acoustic prompt」）：机制是前缀条件化——与 10.2 式 (21) 的 Whisper 前缀同一原理、方向相反（那里前缀指定任务，这里前缀指定音色）。训练样本里，prompt 与目标是同一说话人同一录音的片段，LM 学到的是「延续 prompt 的音色与声学环境」。推理时把前缀换成 3 秒未见说话人的录音，条件分布的音色轴随前缀移动。无 speaker embedding、无微调。LM 路线对级联路线 d-vector 模块的结构性替代就在这一步：音色控制从「一个外挂模块的输出」变成「序列条件本身的属性」。
 
-**VALL-E 2**（[Chen et al., 2024](../references.md)，arXiv:2406.05370，[B]）的两个补丁都打在式 (16)(17) 的已知病上。其一，**Repetition Aware Sampling**：原文「refines the original nucleus sampling process by accounting for token repetition in the decoding history……stabilizes the decoding……circumvents the infinite loop issue」。AR 长序列在 codec 码上的重复坍缩（同一码段无限循环）是该路线的典型失败；补丁在采样器层：按解码历史中的重复情况，在 random 与 nucleus 采样间自适应切换。其二，**Grouped Code Modeling**：「organizes codec codes into groups to effectively shorten the sequence length」——把一帧的多个码编组建模，机制上等价于把式 (16) 的步长按组放大、压缩 AR 段长度。标题级主张 human parity，证据等级维持 [B]。
+**VALL-E 2**（[Chen et al., 2024 (VALL-E 2)](../references.md)，arXiv:2406.05370，[B]）的两个补丁都打在式 (16)(17) 的已知病上。其一，**Repetition Aware Sampling**：原文「refines the original nucleus sampling process by accounting for token repetition in the decoding history……stabilizes the decoding……circumvents the infinite loop issue」。AR 长序列在 codec 码上的重复坍缩（同一码段无限循环）是该路线的典型失败；补丁在采样器层：按解码历史中的重复情况，在 random 与 nucleus 采样间自适应切换。其二，**Grouped Code Modeling**：「organizes codec codes into groups to effectively shorten the sequence length」——把一帧的多个码编组建模，机制上等价于把式 (16) 的步长按组放大、压缩 AR 段长度。标题级主张 human parity，证据等级维持 [B]。
 
 ## 7. CosyVoice 系：监督语义 token + LM + FM decoder
 
-VALL-E 的 token 是声学重建导向的（10.1 §6.2 对照表：纯声学码本不保证音素可分性）。CosyVoice（[Du et al., 2024](../references.md)，arXiv:2407.05407，[A]；repo QwenAudio/CosyVoice，FunAudioLLM/CosyVoice 301 重定向链，cosyvoice/{tokenizer, flow, llm, hifigan} 目录实测）的回答是换 token 来源：**supervised semantic tokens**，「derived from a multilingual speech recognition model by inserting vector quantization into the encoder」——在一个多语 ASR encoder 内部插入 VQ 瓶颈层，量化下标即 token。先把名字说清：三篇论文正文均无「S3Tokenizer」一词（grep=0）；该名见于官方生态（s3tokenizer pip 包与 speech_tokenizer_v*.onnx 模型文件命名，二手渠道一致佐证）。本书的表述：官方生态称 S3Tokenizer（Supervised Semantic Speech Tokenizer），论文正文只写 supervised semantic tokens。
+VALL-E 的 token 是声学重建导向的（10.1 §6.2 对照表：纯声学码本不保证音素可分性）。CosyVoice（[Du et al., 2024 (CosyVoice)](../references.md)，arXiv:2407.05407，[A]；repo QwenAudio/CosyVoice，FunAudioLLM/CosyVoice 301 重定向链，cosyvoice/{tokenizer, flow, llm, hifigan} 目录实测）的回答是换 token 来源：**supervised semantic tokens**，「derived from a multilingual speech recognition model by inserting vector quantization into the encoder」——在一个多语 ASR encoder 内部插入 VQ 瓶颈层，量化下标即 token。先把名字说清：三篇论文正文均无「S3Tokenizer」一词（grep=0）；该名见于官方生态（s3tokenizer pip 包与 speech_tokenizer_v*.onnx 模型文件命名，二手渠道一致佐证）。本书的表述：官方生态称 S3Tokenizer（Supervised Semantic Speech Tokenizer），论文正文只写 supervised semantic tokens。
 
 机制：ASR 的转写监督把 encoder 状态压向「识别所需信息 = 语音学内容」。音色、信道、韵律波动对转写是 nuisance，梯度天然抑制它们；VQ 瓶颈再把这个方向压成离散。与 10.1 §3 的 HuBERT 对照：一个靠 masked prediction 自举内容标签，一个靠转写监督直取。两者殊途同归到「内容纯化」，但监督版的 token 直接进入 LM 词表时分布更干净（与文本 token 的统计距离更小）。
 
@@ -241,7 +241,7 @@ VALL-E 的 token 是声学重建导向的（10.1 §6.2 对照表：纯声学码�
 
 token-to-speech 段是 conditional flow matching（见 7.5 式 (9)）：以 semantic token 序列（加说话人条件）为条件、在 mel 空间回归条件速度场，再经 §3 的 HiFi-GAN 部件回波形。结构注记：这条链是「LM 路线」与「级联路线」的混血。文本→token 用 LM，拿 in-context 与语言先验的好处；token→mel→波形回到连续域级联，拿 FM 与 vocoder 的音质好处。codec 的 RVQ 层级结构（VALL-E 的 8 层结构）被整个绕开——semantic token 单流逐帧，没有式 (17) 的层间分解问题。
 
-**CosyVoice 2**（[Du et al., 2024](../references.md)，arXiv:2412.10117，[A]）有四个改动，各值一读。
+**CosyVoice 2**（[Du et al., 2024 (CosyVoice 2)](../references.md)，arXiv:2412.10117，[A]）有四个改动，各值一读。
 
 **第一，chunk-aware causal FM**：「enabling both streaming and non-streaming synthesis within a single model」。FM decoder 按 chunk 因果化——第 $k$ 块 mel 只可见第 $\le k$ 块的 token 条件与已生成 mel。同一权重，整句输入即非流式，逐块输入即流式：流式与非流式从两套系统并成一套（mask 语义与 10.2 §7 的 chunk attention 同族）。把这个可见性约束按 2.4 的加性 mask 形式写出（ $M_{t,s} = 0$ 为可见、 $-\infty$ 为屏蔽，加在 attention logit 上；同 10.2 式 (22)）：
 
@@ -269,13 +269,13 @@ $$
 
 **CosyVoice 3**（[Du et al., 2025](../references.md)，arXiv:2505.17589，[A]）：FSQ 模块改插 **MinMo** voice encoder（CV2 为 SenseVoice-Large ASR encoder——两代差异原文直述），主线转向 scale-up + post-training，定位 in-the-wild 语音生成。
 
-## 8. FM 路线：VoiceBox → E2-TTS → F5-TTS（infilling 走读）
+## 8. FM 路线：VoiceBox → E2-TTS → F5-TTS（infilling 逐行讲解）
 
 这条路线从一个更激进的问题出发：级联要 duration model、LM 要 codec——两个都不要行不行？**VoiceBox**（[Le et al., 2023](../references.md)，arXiv:2306.15687，[B]——Meta 未开源）把 TTS 改写成填空：「text-guided speech infilling task, where the goal is to generate masked speech given its surrounding audio and text transcript」——任意位置挖掉一段语音，条件为上下文音频 + 文本转写，用 flow matching（optimal transport path——7.5 §6 的直线路径族）学回填。任意 mask 位置意味着编辑、去噪等多任务共用同一模型。更关键的是对齐成本被重新安置：构造自带「挖空段内容必与其文本段对应」的锚定关系（边界处的文本-音频配对），帧级对齐并不在输入中，由模型内学。duration 问题因此从显式建模降为隐式学习。
 
 **E2-TTS**（[Eskimez et al., 2024](../references.md)，arXiv:2406.18009，[B]——微软未开源）把这个任务推到极简：「text input is converted into a character sequence with filler tokens……flow-matching-based mel spectrogram generator……trained based on the audio infilling task……does not require additional components (e.g., duration model, grapheme-to-phoneme)」——逐字符 + filler 的输入形态在此成型，G2P 一并省掉。
 
-**F5-TTS**（[Chen et al., 2024](../references.md)，arXiv:2410.06885，[A]；repo SWivid/F5-TTS，src/f5_tts 目录实测）是这条路线的完整开放配方：infilling + CFM + DiT + Sway Sampling + ConvNeXt V2 文本精炼，全 NAR。逐件走读。
+**F5-TTS**（[Chen et al., 2024 (F5-TTS)](../references.md)，arXiv:2410.06885，[A]；repo SWivid/F5-TTS，src/f5_tts 目录实测）是这条路线的完整开放配方：infilling + CFM + DiT + Sway Sampling + ConvNeXt V2 文本精炼，全 NAR。逐件讲解。
 
 **Filler 对齐**（全路线的关键构造）：文本逐字符用 filler token 补齐到与语音等长（原文：「the text input is simply padded with filler tokens to the same length as input speech」）：
 
@@ -424,4 +424,4 @@ $$
 - [Zhou et al., 2025](../references.md)：IndexTTS2: A Breakthrough in Emotionally Expressive and Duration-Controlled Auto-Regressive Zero-Shot Text-To-Speech，arXiv:2506.21619，[A]（key: indextts2）——情感表达 + 时长可控 AR
 - [Jiang et al., 2025](../references.md)：MegaTTS 3: Sparse Alignment Enhanced Latent Diffusion Transformer for Zero-Shot Speech Synthesis，arXiv:2502.18924，[A]（key: megatts3）——稀疏对齐 + latent diffusion
 - [Wang et al., 2025](../references.md)：Spark-TTS: An Efficient LLM-Based Text-to-Speech Model with Single-Stream Decoupled Speech Tokens，arXiv:2503.01710，[A]（key: spark-tts）——BiCodec 单流：低码率语义 token + 定长全局 speaker token
-- [jik876/hifi-gan](../references.md)：[A]（key: hifigan-repo）——models.py 文件级实测（MPD/MRF 走读锚点）；[jaywalnut310/vits](../references.md)：[A]（key: vits-repo，models.py）；[QwenAudio/CosyVoice](../references.md)：[A]（key: cosyvoice-repo，FunAudioLLM 301 重定向链，cosyvoice/{tokenizer, flow, llm, hifigan} 目录实测）；[SWivid/F5-TTS](../references.md)：[A]（key: f5-tts-repo，src/f5_tts 目录实测）；[open-mmlab/Amphion](../references.md)：[A]（key: amphion-repo，MaskGCT 官方实现所在）
+- [jik876/hifi-gan](../references.md)：[A]（key: hifigan-repo）——models.py 文件级实测（MPD/MRF 逐行讲解锚点）；[jaywalnut310/vits](../references.md)：[A]（key: vits-repo，models.py）；[QwenAudio/CosyVoice](../references.md)：[A]（key: cosyvoice-repo，FunAudioLLM 301 重定向链，cosyvoice/{tokenizer, flow, llm, hifigan} 目录实测）；[SWivid/F5-TTS](../references.md)：[A]（key: f5-tts-repo，src/f5_tts 目录实测）；[open-mmlab/Amphion](../references.md)：[A]（key: amphion-repo，MaskGCT 官方实现所在）

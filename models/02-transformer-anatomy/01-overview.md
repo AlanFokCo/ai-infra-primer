@@ -1,19 +1,19 @@
 # 2.1 架构总览与设计约束（Architecture Overview and Design Constraints）
 
-> 本章回答一个问题：现代 decoder-only Transformer 长什么样，为什么用 attention 而不用 recurrence。先固定三件全书复用的东西——residual stream 递推式「 $x$ ← $x + f(\mathrm{LN}(x))$」、一次 forward 的完整 shape 走读（ $[B, T, H, D]$ 记法）、参数量 $12Ld^{2}$ 标尺；再用 Transformer 原文 Table 1 的三指标（每层计算量 / 串行操作数 / 最大路径长度）给出回答 | 前置：1.1（ $f_\theta$、 $x_{\lt t}$、 $V$、 $d$），1.2（ $2mnk$ 计算量、 $C = 6ND$ 的 $N$ 取法） | 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config [A]；Vaswani et al. [A]、Llama 3 herd [A]、OLMo 2 [A]
+> 本章回答一个问题：现代 decoder-only Transformer 长什么样，为什么用 attention 而不用 recurrence。先固定三件全书复用的东西——residual stream 递推式「 $x$ ← $x + f(\mathrm{LN}(x))$」、一次 forward 的完整 shape 逐行讲解（ $[B, T, H, D]$ 记法）、参数量 $12Ld^{2}$ 标尺；再用 Transformer 原文 Table 1 的三指标（每层计算量 / 串行操作数 / 最大路径长度）给出回答 | 前置：1.1（ $f_\theta$、 $x_{\lt t}$、 $V$、 $d$），1.2（ $2mnk$ 计算量、 $C = 6ND$ 的 $N$ 取法） | 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config [A]；Vaswani et al. [A]、Llama 3 herd [A]、OLMo 2 [A]
 
 ## 1. 一张 config.json 确定一台机器
 
 先看一个具体的东西：Llama-3.1-8B 的 config.json。它的有效字段约十个： $L=32$、 $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $d_{\mathrm{ff}}=14336$、 $V=128256$ 等（[Llama-3.1-8B config](../references.md)，[A]）。这十个整数唯一决定了 $8.03 \times 10^{9}$ 个参数的组织方式，也唯一决定了一次 forward 的全部张量形状。本章结束时，每个字段在结构图里的位置都是确定的（第 8 节逐字段映射）。
 
-本章设定：结构图、shape 走读与参数量计算一律取这台 8B 机器的 config 数值，OLMo-2-7B 只作对照锚点。例外有一处：第 6 节的信息瓶颈算例取 GPT-2 词表，只为取一个中等词表量级。
+本章设定：结构图、shape 逐行讲解与参数量计算一律取这台 8B 机器的 config 数值，OLMo-2-7B 只作对照锚点。例外有一处：第 6 节的信息瓶颈算例取 GPT-2 词表，只为取一个中等词表量级。
 
 先把全景画出来。decoder-only 架构是一次 forward 中依次执行的 tensor 变换组合：
 
 ```
 token ids  x_1..x_T             [B, T]         ← 整数下标（1.1 第 1 节）
     │
-    ▼  查表（gather，无乘加，1.2 式 (2) 的口径）
+    ▼  查表（gather，无乘加，1.2 式 (2) 的约定）
 输入 embedding  E ∈ R^{V×d}
     │
     ▼
@@ -37,7 +37,7 @@ q_θ(· | x_{<t}) ∈ Δ^{V-1}     ← 1.1 式 (1) 的值域
 
 参数只住在三处： $E$ 、每层两个子层内部的投影矩阵、 $W_U$ 。RMSNorm 每层只带两个 $d$ 维增益向量，是 $O(Ld)$ 的低阶项；残差加没有参数。换句话说，所有带箭头的变换里只有 matmul 携带参数。
 
-这一点直接接上 1.2 第 3 节「每参数每 token 一次 FMA」的结论：前向 FLOPs 由参数矩阵的形状完全决定。所以第 3 节的 shape 走读与第 4 节的参数量计算，是同一张图的两个读法。
+这一点直接接上 1.2 第 3 节「每参数每 token 一次 FMA」的结论：前向 FLOPs 由参数矩阵的形状完全决定。所以第 3 节的 shape 逐行讲解与第 4 节的参数量计算，是同一张图的两个读法。
 
 ## 2. Residual stream：一条只加不覆盖的总线
 
@@ -74,9 +74,9 @@ $$
 
 式 (2) 的反面同样信息量大。把 LN 挪到加法之后就是 Post-LN： $x$ ← $\mathrm{LN}(x + f(x))$ 。这时加和每经过一次 LN 就被重新归一化，纯加法展开不再成立， $x^{(0)}$ 到输出的恒等通路被逐层重标定打断。这就是 Post-LN 深堆叠时训练行为变差、需要 warmup 的结构根源。梯度尺度的严格结果（Xiong et al. 定理）在 2.7 展开；本章只固定一个结论：可加结构的存亡与 LN 的位置一一对应。
 
-## 3. 一次 forward 的完整 shape 走读
+## 3. 一次 forward 的完整 shape 逐行讲解
 
-一次 forward 里每个张量的形状可以逐行走读。先固定记法：全书 shape 统一 $[B, T, H, D]$ ， $B$ = batch 中的序列数， $T$ = 序列长度， $H$ = head 数， $D$ = 每 head 维（即 1.2 的 $d_{\mathrm{head}}$ ）。MHA / GQA 标准形下 $d = H_q D$ 。逐行走读（Llama-3.1-8B 数值： $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $D=128$、 $d_{\mathrm{ff}}=14336$、 $V=128256$）：
+一次 forward 里每个张量的形状可以逐行讲解。先固定记法：全书 shape 统一 $[B, T, H, D]$ ， $B$ = batch 中的序列数， $T$ = 序列长度， $H$ = head 数， $D$ = 每 head 维（即 1.2 的 $d_{\mathrm{head}}$ ）。MHA / GQA 标准形下 $d = H_q D$ 。逐行讲解（Llama-3.1-8B 数值： $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $D=128$、 $d_{\mathrm{ff}}=14336$、 $V=128256$）：
 
 | 步 | 运算 | 输入 shape | 输出 shape | 数值实例 |
 | --- | --- | --- | --- | --- |
@@ -210,7 +210,7 @@ BERT 家族                 T5 / Transformer 原文（翻译）        GPT、Lla
 
 这是数据效率论证，与 1.1 第 4 节 teacher forcing 的「一条序列 = $T$ 个分类问题」直接同源。objective 侧（loss mask、腐蚀方案）已在 1.1 第 7 节统一为 $(x', M, \ell)$ 三元组；结构差异与互相不可替代性的证明在 3.2 展开。其余各章（2.2–2.8）全部在 decoder-only 形态内：逐个组件拆公式，2.8 装回整机。
 
-## 8. 锚点走读：Llama-3.1-8B config.json ↔ 结构图
+## 8. 锚点逐行讲解：Llama-3.1-8B config.json ↔ 结构图
 
 config.json 的每个字段对应结构图的哪一处？逐字段映射（[Llama-3.1-8B config](../references.md)，[A]）：
 

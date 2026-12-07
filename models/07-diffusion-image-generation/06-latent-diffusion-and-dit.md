@@ -1,6 +1,6 @@
 # 7.6 Latent Diffusion、DiT 与 MMDiT（Latent Diffusion and Diffusion Transformers）
 
-> 本章回答一个问题：扩散模型的主干网络长在什么空间、长什么样。先算 latent 空间的成本：f8 把位点数削减 64 倍，由此看清两阶段分工——VAE 管感知压缩、diffusion 管语义生成；再推 scaling factor 0.18215 的单位方差化数学：错误的 latent 尺度等于把 log-SNR 轴整体平移。然后是条件与主干两条线。条件线：cross-attention / concat / in-context 三机制对比，text encoder 从 CLIP 到 T5 的选择依据（Imagen/SD3/PixArt 消融）。主干线：先走读 LDM 世代的 U-Net block（ResBlock 的 time embedding 注入、spatial transformer），再换成 transformer——DiT 的 patchify 成本（p=2/4/8）、adaLN-Zero 推导（gate 零初始化让每个 block 以 identity 起步）、Gflops 与 FID 对数线性的 scaling 分析；MMDiT（SD3）双流各自 QKV 加联合 attention 矩阵的公式走读、QK-norm 的 logit 上界推导、FLUX double→single 变体 [C]、multi-aspect bucketing。效率线收尾：PixArt-α 三阶段训练与 adaLN-single，以及 SANA = Linear DiT + DC-AE f32——linear attention 进扩散，呼应 4.3 | 前置：6.3（VAE/DC-AE、scaling factor 式 (24)）、7.2（DDPM 前向闭式与 $L_{simple}$）、7.5（rectified flow 目标式 (22)、logit-normal 式 (27)）、4.3（linear attention 结合律分析式 (4)）、6.2（CLIP 训练机制）| 锚点：LDM [A]、DiT [A]、SD3 [A]、PixArt-α [A]、PixArt-Σ [A]、SANA [A]；CompVis/latent-diffusion [A]、facebookresearch/DiT [A]、Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、black-forest-labs/flux [C]、NVlabs/Sana [A]、PixArt-alpha/PixArt-alpha [A]
+> 本章回答一个问题：扩散模型的主干网络长在什么空间、长什么样。先算 latent 空间的成本：f8 把位点数削减 64 倍，由此看清两阶段分工——VAE 管感知压缩、diffusion 管语义生成；再推 scaling factor 0.18215 的单位方差化数学：错误的 latent 尺度等于把 log-SNR 轴整体平移。然后是条件与主干两条线。条件线：cross-attention / concat / in-context 三机制对比，text encoder 从 CLIP 到 T5 的选择依据（Imagen/SD3/PixArt 消融）。主干线：先逐行讲解 LDM 世代的 U-Net block（ResBlock 的 time embedding 注入、spatial transformer），再换成 transformer——DiT 的 patchify 成本（p=2/4/8）、adaLN-Zero 推导（gate 零初始化让每个 block 以 identity 起步）、Gflops 与 FID 对数线性的 scaling 分析；MMDiT（SD3）双流各自 QKV 加联合 attention 矩阵的公式逐行讲解、QK-norm 的 logit 上界推导、FLUX double→single 变体 [C]、multi-aspect bucketing。效率线收尾：PixArt-α 三阶段训练与 adaLN-single，以及 SANA = Linear DiT + DC-AE f32——linear attention 进扩散，呼应 4.3 | 前置：6.3（VAE/DC-AE、scaling factor 式 (24)）、7.2（DDPM 前向闭式与 $L_{simple}$）、7.5（rectified flow 目标式 (22)、logit-normal 式 (27)）、4.3（linear attention 结合律分析式 (4)）、6.2（CLIP 训练机制）| 锚点：LDM [A]、DiT [A]、SD3 [A]、PixArt-α [A]、PixArt-Σ [A]、SANA [A]；CompVis/latent-diffusion [A]、facebookresearch/DiT [A]、Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、black-forest-labs/flux [C]、NVlabs/Sana [A]、PixArt-alpha/PixArt-alpha [A]
 
 ## 1. 为什么不在像素空间扩散：latent 的成本与两阶段分工
 
@@ -119,7 +119,7 @@ DiT 论文对 (a)(c)(d) 与朴素 adaLN 做了同主干四路消融（按论文�
 
 消融证据（全部按论文）。Imagen（[Saharia et al., 2022](../references.md)，arXiv:2205.11487，[B]）的核心结论是：放大冻结 text encoder（T5-L → XL → XXL）的收益大于放大 U-Net 本身——text encoder 是那个阶段的瓶颈变量。SD3 论文在 8B 档做了去 T5-XXL 对照：移除 T5 后人类偏好评测胜率降至 50%/46%/38%（随评测项不同，按论文原表），损失集中在复杂组合 prompt 与文字渲染上。PixArt-α 的三阶段（§8）则把「换 T5 + 重写高质量 caption」作为文图对齐阶段的核心变量。成本侧也要算一算：T5-XXL 级 encoder 的推理显存与延迟不可忽略，工程折中是训练/推理侧预计算文本 embedding 缓存（文本分布远窄于图像，cache 命中率高）。
 
-## 5. LDM 世代的主干：U-Net block 走读
+## 5. LDM 世代的主干：U-Net block 逐行讲解
 
 LDM/SD 1.x 的去噪网络是多尺度 U-Net：下采样路径逐级减半分辨率，上采样路径镜像，同级 skip connection 拼接；每个分辨率级堆若干 ResBlock，低分辨率级（ $32^2$、 $16^2$ 等）再插 spatial transformer。逐块公式如下。
 
@@ -165,7 +165,7 @@ $$
 
 **符号**：MLP 隐藏维 $4d$。论文表的 Gflops 按乘加计 1，约为本书计法的一半，两种计法下结论一致。 $p$ 减半则 $N$ 乘 4：投影/MLP 项乘 4，attention 项乘 16—— $p$ 是「用算力换粒度」的旋钮，且 patchify 的线性投影只丢 $p^2 c$ 维内部的混合自由度（由投影矩阵学回），与 6.1 对 ViT 的同一项计算。
 
-位置编码沿 6.1 的三族选择：DiT 原版用固定正弦 2D 编码（无参数、对网格形状外推友好——换分辨率时对位置网格做插值即可），这也是 §7.3 multi-aspect 变长训练在 DiT 系主干上成立的前提之一。末端层把每个 token 线性投回 $p^2 c$（学习方差时为 $2 p^2 c$）再 unpatchify——去噪预测在 latent 网格上完成，图像空间只经 decoder 出现一次。
+位置编码沿用 6.1 的三族选择：DiT 原版用固定正弦 2D 编码（无参数、对网格形状外推友好——换分辨率时对位置网格做插值即可），这也是 §7.3 multi-aspect 变长训练在 DiT 系主干上成立的前提之一。末端层把每个 token 线性投回 $p^2 c$（学习方差时为 $2 p^2 c$）再 unpatchify——去噪预测在 latent 网格上完成，图像空间只经 decoder 出现一次。
 
 ### 6.2 adaLN-Zero：每个 block 从 identity 起步
 

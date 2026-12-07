@@ -41,7 +41,7 @@ LLaVA-1.5 论文给了两点此后成为默认共识的陈述（[Liu et al., 202
 
 ## 3. Q-Former（BLIP-2）： $B$ 个可学 query 的瓶颈与三目标
 
-Q-Former 是定长瓶颈族的标准件（[Li et al., 2023](../references.md)，arXiv:2301.12597，[A]）：无论输入网格多少 token，输出恒为 $B$ 个（论文主档 $B$ = 32，各 768 维）。32 ≪ 576 意味着它不是映射而是**取舍**：取舍函数从哪来、靠什么目标训出来，是本节的推导主线。代码走读锚点：salesforce/LAVIS 的 `lavis/models/blip2_models/blip2_qformer.py`（[LAVIS repo](../references.md)，[A]）。
+Q-Former 是定长瓶颈族的标准件（[Li et al., 2023](../references.md)，arXiv:2301.12597，[A]）：无论输入网格多少 token，输出恒为 $B$ 个（论文主档 $B$ = 32，各 768 维）。32 ≪ 576 意味着它不是映射而是**取舍**：取舍函数从哪来、靠什么目标训出来，是本节的推导主线。代码逐行讲解锚点：salesforce/LAVIS 的 `lavis/models/blip2_models/blip2_qformer.py`（[LAVIS repo](../references.md)，[A]）。
 
 ### 3.1 结构：共享 self-attention 的双子模块
 
@@ -51,7 +51,7 @@ $$
 Q' \hspace{5mu}=\hspace{5mu} Q + \mathrm{SelfAttn}\big( [Q;\thinspace U] \big), \qquad Q'' \hspace{5mu}=\hspace{5mu} Q' + \mathrm{XAttn}\big( \mathrm{LN}(Q'),\hspace{5mu} z_{img} \big), \qquad Q^{out} \hspace{5mu}=\hspace{5mu} Q'' + \mathrm{FFN}\big( \mathrm{LN}(Q'') \big) \qquad (3)
 $$
 
-**符号**： $U \in \mathbb{R}^{T \times d_q}$：文本 token 的嵌入（共享 self-attn 内与 queries 同序列计算，可见性由 §3.2 的 mask 控制）； $\mathrm{XAttn}(A, B)$：以 $A$ 为 query、 $B$ 为 key/value 的 cross-attention；cross-attn 层隔层插入（每隔一个 self-attn 层插一个，按论文）； $z_{img}$ 来自**冻结**的 ViT，全程不回传梯度。式 (3) 的 LN 位置按 2.7 的 Pre-LN 惯例写成教学化简；Q-Former 由 BERT-base 初始化，实际是 Post-LN——LN 施加在残差相加之后（2.7 的两种位置对照），不改变本节的维度与数据流结论。 $B$ = 32 个 query 在 $L$ 层内反复做「self-attn 整合已读信息 + cross-attn 从 576 个 patch 里再取一轮」，最终输出 $B$ 行定长表征。形状走读：
+**符号**： $U \in \mathbb{R}^{T \times d_q}$：文本 token 的嵌入（共享 self-attn 内与 queries 同序列计算，可见性由 §3.2 的 mask 控制）； $\mathrm{XAttn}(A, B)$：以 $A$ 为 query、 $B$ 为 key/value 的 cross-attention；cross-attn 层隔层插入（每隔一个 self-attn 层插一个，按论文）； $z_{img}$ 来自**冻结**的 ViT，全程不回传梯度。式 (3) 的 LN 位置按 2.7 的 Pre-LN 惯例写成教学化简；Q-Former 由 BERT-base 初始化，实际是 Post-LN——LN 施加在残差相加之后（2.7 的两种位置对照），不改变本节的维度与数据流结论。 $B$ = 32 个 query 在 $L$ 层内反复做「self-attn 整合已读信息 + cross-attn 从 576 个 patch 里再取一轮」，最终输出 $B$ 行定长表征。形状逐行讲解：
 
 ```
 z_img [N × d_v]（冻结 ViT，N = 576）        U [T × 768]（文本 token）
@@ -156,7 +156,7 @@ $$
 
 token 数乘 $r^{2}$（ $r = 1/2$ 即 ÷4），通道数同步乘 $1/r^{2}$（×4）——两步互抵，总维度守恒。
 
-形状走读（CLIP-336/14 ⇒ InternVL 风格 connector）：
+形状逐行讲解（CLIP-336/14 ⇒ InternVL 风格 connector）：
 
 ```
 z_img: 24×24 × d_v  （N = 576）
@@ -281,7 +281,7 @@ head 维 128 = 64 个 2D 旋转块（角度 = 轴坐标 × θ_j）
 │  角度 t·θ_j（最高频）     │  角度 h·θ_j                         │  角度 w·θ_j（最低频）               │
 │  λ：2π → ≈1.6×10²        │  λ：≈2.0×10² → ≈2.8×10⁴             │  λ：≈3.5×10⁴ → ≈5.1×10⁶             │
 └─────────────────────────┴────────────────────────────────────┴────────────────────────────────────┘
-λ_j = 2π·base^{2j/d_h} = 2π·10^{3j/32}（由 config base = 10⁶、d_h = 128 现推，2.5 §4.5 口径）
+λ_j = 2π·base^{2j/d_h} = 2π·10^{3j/32}（由 config base = 10⁶、d_h = 128 现推，2.5 §4.5 设定）
 ```
 
 波长分布的设计读法：空间两轴拿到低频（长波长）通道——图像网格坐标范围大（ $H_g, W_g$ 可达上百），长波长通道充当全局坐标（2.5 §4.5：不满圈的通道行为接近单调坐标）； $t$ 轴拿最高频的 16 个通道，编码局部时间次序。每轴谱密度相对 1D RoPE 降至 1/4 到 3/8——这是三轴瓜分同一预算的固有代价，与 2.5 §4.7 partial RoPE 的「谱覆盖窄一线」是同一项成本。
@@ -304,7 +304,7 @@ score 的「位置部分」只含三轴相对位移 $(\Delta t, \Delta h, \Delta
 
 **推论 3（图文/跨段对）**。文本 token $m$（三值 $m$）与图像 patch（ $(t_0,\hspace{5mu} t_0 + i,\hspace{5mu} t_0 + j)$）：三段相位差为 $(t_0 - m,\hspace{5mu} t_0 + i - m,\hspace{5mu} t_0 + j - m)$——patch 相对文本的「距离」自动混入其网格坐标 $(i, j)$：同一文本右侧的两张图按 $t_0$ 排先后，图内右下角的 patch 在 $h/w$ 段读出更大的相对相位。多图、图文交错的序列因此不需要任何额外分隔符来标识 2D 归属。
 
-### 9.4 `get_rope_index` 走读（教学伪码）
+### 9.4 `get_rope_index` 逐行讲解（教学伪码）
 
 三元组构造的实现核心是一个运行上界 $pos$：文本段三值同值推进，视觉段按网格展开、占据 $[pos,\hspace{5mu} pos + \max(T, H_g, W_g))$ 区间。教学伪码（非优化实现；对照 `modeling_qwen2_5_vl.py` 的 `get_rope_index`，[transformers Qwen2.5-VL modeling](../references.md)，[A]）：
 
@@ -412,9 +412,9 @@ $$
 - [Yao et al., 2024](../references.md)：MiniCPM-V: A GPT-4V Level MLLM on Your Phone，arXiv:2408.01800，[A]（key: minicpm-v）——§10 端侧高分辨率对照
 - [Lu et al., 2024](../references.md)：Ovis: Structural Embedding Alignment for Multimodal Large Language Model，arXiv:2405.20797，[A]（key: ovis）——§2 软查表变体
 - [Su et al., 2021](../references.md)：RoFormer: Enhanced Transformer with Rotary Position Embedding，arXiv:2104.09864，[A]（key: rope）——§9 RoPE 主命题与频率 schedule 的一维原型（见 2.5）
-- [HuggingFace, transformers Qwen2.5-VL modeling](../references.md)：[A]（key: qwen25vl-modeling）——`get_rope_index` 与 `mrope_section` 走读锚点
+- [HuggingFace, transformers Qwen2.5-VL modeling](../references.md)：[A]（key: qwen25vl-modeling）——`get_rope_index` 与 `mrope_section` 逐行讲解锚点
 - [Qwen, Qwen2.5-VL-7B-Instruct config.json](../references.md)：[A]（key: qwen25vl-config）——mrope_section [16,24,24]、spatial_merge 2、rope_theta 10⁶、ctx 128000、window 112 + 全局层 [7,15,23,31]
-- [Salesforce, LAVIS repo](../references.md)：[A]（key: lavis-repo）——`lavis/models/blip2_models/blip2_qformer.py` 走读锚点
+- [Salesforce, LAVIS repo](../references.md)：[A]（key: lavis-repo）——`lavis/models/blip2_models/blip2_qformer.py` 逐行讲解锚点
 - [OpenGVLab, InternVL repo](../references.md)：[A]（key: internvl-repo）——`pixel_shuffle(scale_factor=0.5)`、`num_image_token=(H/p)²·r²` 实测
 - [mlfoundations, open_flamingo repo](../references.md)：[A]（key: open-flamingo-repo）——Flamingo 开放复现对照（resampler 结构）
 - [LLaVA team, LLaVA-NeXT repo](../references.md)：[A]（key: llava-next-repo）——AnyRes 实现细节（newline 分隔、网格选择）

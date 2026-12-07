@@ -596,7 +596,7 @@ function f5Infilling() {
   // 底部
   body.push(gradCard(UID, 'panel', 36, 246, 648, 44, '#cbb98d'));
   body.push(cap(52, 264, '训练 = 随机挖一段学回填；zero-shot 推理 = 目标整句挖掉（条件：参考音频 + 参考/目标文本）', { size: 10.5 }));
-  body.push(cap(52, 282, 'x_t = (1−t)·x₀ + t·ε，u_t = ε − x₀（式 20）；L = ‖(v_θ(x_t, t, c) − u_t) ⊙ m‖²（式 21）', { mono: true, size: 9.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 282, 'x_t = (1−t)·x₀ + t·ε，u_t = ε − x₀（式 20）；L = ‖(v_θ(x_t^(m), t, c) − u_t) ⊙ m‖²（式 21）', { mono: true, size: 9.5, color: 'var(--ink-faint)' }));
 
   return scene(720, 302, body, { label: 'F5-TTS infilling：上下文段给干净 x0 作条件，挖空段从噪声回归数据，损失只计挖空段' }).svg();
 }
@@ -1173,6 +1173,7 @@ function snakeAlias() {
   // 左：snake 曲线（α=1，x∈[-4,4]，36 px/unit，y 中心 150、18 px/unit）
   body.push(gradCard(UID, 'panel', 36, 44, 320, 200, '#cbb98d'));
   body.push(cap(52, 64, 'f_α(x) = x + sin²(αx)/α（式 9，α=1）', { mono: true, size: 9, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 80, '形状示意，非数据图', { size: 8.5, color: 'var(--ink-faint)' }));
   body.push(`<line x1="52" y1="150" x2="340" y2="150" stroke="var(--rule)" stroke-width="0.8"/>`);
   let idn = '';
   for (let i = 0; i <= 80; i++) {

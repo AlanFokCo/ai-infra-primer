@@ -50,7 +50,7 @@ $$S_{\text{mel}}[m, :] = \log\left(M \cdot |X[m, :]|^2\right) \qquad (5)$$
 
 **符号**： $S_{\text{mel}}[m, :] \in \mathbb{R}^{K}$：第 $m$ 帧的 log-mel 特征向量。两步各有分工。mel 重排把表征密度移到感知敏感的低频段；log 压缩把声强的乘法关系变成加法关系（Weber-Fechner 式的感知对数律），同时压缩动态范围，让数值尺度更适合优化。
 
-一个实例把参数定下来：Whisper 前端就是这条链的标准取值——16 kHz 重采样、25 ms 窗 / 10 ms hop、80 通道 log-mel，帧率 100 fps（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]）。10.2 的 Whisper 走读直接沿用这套参数。
+一个实例把参数定下来：Whisper 前端就是这条链的标准取值——16 kHz 重采样、25 ms 窗 / 10 ms hop、80 通道 log-mel，帧率 100 fps（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]）。10.2 的 Whisper 逐行讲解直接沿用这套参数。
 
 ### 2.4 特征序列长度：100 fps 带来的问题
 
@@ -147,7 +147,7 @@ $$9 \times 10 \times 86 = 7740 \text{ bps} \approx 8 \text{ kbps} \qquad (10)$$
 
 ### 5.1 Mimi：split-RVQ 与语义蒸馏（Moshi 的 codec）
 
-Mimi（Moshi 论文 §3.3，[Défossez et al., 2024](../references.md)，arXiv:2410.00037，[A]；HF config 实测 codebook_size 2048 / frame_rate 12.5 / hidden_size 512，[mimi-config](../references.md)，[A]；实现走读锚点 [moshi-repo](../references.md) 的 `MimiModel`）把帧率砍到 12.5 Hz：24 kHz 输入，总下采样比 $24000 / 12.5 = 1920$。这是 §4 三家的约六分之一。
+Mimi（Moshi 论文 §3.3，[Défossez et al., 2024](../references.md)，arXiv:2410.00037，[A]；HF config 实测 codebook_size 2048 / frame_rate 12.5 / hidden_size 512，[mimi-config](../references.md)，[A]；实现逐行讲解锚点 [moshi-repo](../references.md) 的 `MimiModel`）把帧率砍到 12.5 Hz：24 kHz 输入，总下采样比 $24000 / 12.5 = 1920$。这是 §4 三家的约六分之一。
 
 结构上，它不是一条 8 层 RVQ 串行链，而是 split-RVQ：一个普通 VQ 专管语义，一个 7 层 RVQ 专管声学，两路并联、输出求和（原文：「Rather than a single RVQ with 8 levels, we distill semantic information into a plain VQ and apply an RVQ with 7 levels in parallel. We sum their outputs」）：
 

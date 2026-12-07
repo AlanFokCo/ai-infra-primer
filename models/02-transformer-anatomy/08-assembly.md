@@ -1,6 +1,6 @@
 # 2.8 组装完整 Decoder Block（Assembling the Full Decoder Block）
 
-> 本章把 2.1–2.7 拆开的组件装回整机。先给现代标准配方的完整 block 公式（全下标，GQA + RoPE + SwiGLU），再给 Llama-3.1-8B config.json 的逐字段 ↔ 公式映射表。代码两侧都走一遍：约 150 行的 minimal decoder-only PyTorch 教学实现，以及 transformers `modeling_llama.py` 官方实现走读。计算也算到底：单层单 token FLOPs 全算、参数量精确到个位的逐项核对。最后讲并行块（parallel block，PaLM / GPT-J / Falcon）的公式与梯度/吞吐含义，以及四条常见误解 | 前置：2.1–2.7 全部（公式编号沿用各章），1.1（ $q_\theta(\cdot \mid x_{\lt t})$），1.2（ $2N$ 公式与 $N$ 的两种取法约定）| 锚点：Llama-3.1-8B config [A]（主）、OLMo-2-7B config [A]（对照）、nanoGPT（教学参照）；Vaswani et al. [A]、Grattafiori et al. [A]、Team OLMo et al. [A]
+> 本章把 2.1–2.7 拆开的组件装回整机。先给现代标准配方的完整 block 公式（全下标，GQA + RoPE + SwiGLU），再给 Llama-3.1-8B config.json 的逐字段 ↔ 公式映射表。代码两侧都走一遍：约 150 行的 minimal decoder-only PyTorch 教学实现，以及 transformers `modeling_llama.py` 官方实现逐行讲解。计算也算到底：单层单 token FLOPs 全算、参数量精确到个位的逐项核对。最后讲并行块（parallel block，PaLM / GPT-J / Falcon）的公式与梯度/吞吐含义，以及四条常见误解 | 前置：2.1–2.7 全部（公式编号沿用各章），1.1（ $q_\theta(\cdot \mid x_{\lt t})$），1.2（ $2N$ 公式与 $N$ 的两种取法约定）| 锚点：Llama-3.1-8B config [A]（主）、OLMo-2-7B config [A]（对照）、nanoGPT（教学参照）；Vaswani et al. [A]、Grattafiori et al. [A]、Team OLMo et al. [A]
 
 ## 1. 整机公式：全下标的标准配方
 
@@ -63,7 +63,7 @@ x̃⁽ˡ⁾ ──┬───────────────────�
 
 式 (1)–(4) 就是「现代标准配方」的全部结构内容：2.1 的可加展开、2.4 的可缓存性、2.7 的恒等梯度通路全部由式 (1) 的「归一化读、加法写」形态决定，组件内部（式 (2)(3)）换掉任何一件——RoPE 换 ALiBi、SwiGLU 换 GELU、GQA 换 MHA——stream 层面的结论逐项保留。这正是 2.1–2.7 各拆一个组件的根据：骨架是式 (1)，组件是可替换的实现。
 
-整机栈（式 (4)）的形状走读，参数住处在右侧标出：
+整机栈（式 (4)）的形状逐行讲解，参数住处在右侧标出：
 
 ```
 ids [B, T]
@@ -83,7 +83,7 @@ logits z [B, T, V]  ──softmax──►  q_θ(· | x_{<t})
 
 **变体注记（对照锚点，归属严格按 2.7 §9）**。OLMo-2-7B 不是 Pre-LN：norm 在子层输出侧（reordered）， $x \leftarrow x + \mathrm{RMSNorm}(f(x))$（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]）；其 attention 另在 q/k 投影后各过一次 RMSNorm（QK-norm 全维变体，`modeling_olmo2.py` 的 `q_norm` / `k_norm`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]）。logit 稳定器各家不同：Llama-3.1 无（仅 $1/\sqrt{D}$ 缩放）；Gemma 2 用 soft-capping（attn 50.0 / final 30.0，无 QK-norm）；Gemma 3 以 QK-norm 取代 soft-capping，且每个子层前后各一次 RMSNorm。这些替换都只动式 (1)(2) 的局部，动不了整机骨架。
 
-数值设定：本章全部计算、走读与代码默认取主锚点（Llama 8B 档）的 config 数值；OLMo-2-7B 只作对照锚点，出现处自带字段值。
+数值设定：本章全部计算、逐行讲解与代码默认取主锚点（Llama 8B 档）的 config 数值；OLMo-2-7B 只作对照锚点，出现处自带字段值。
 
 ## 2. config.json ↔ 公式映射表（逐字段）
 
@@ -230,7 +230,7 @@ class MiniDecoder(nn.Module):                   # 式 (4)：embed -> L blocks ->
         return self.lm_head(self.norm_f(x))     # logits [B, T, V]
 
 
-# 冒烟测试（缩小 config，跑通 shape 与参数账）
+# 冒烟测试（缩小 config，跑通 shape 与参数核对）
 model = MiniDecoder(V=1024, d=256, L=4, H_q=8, H_kv=2, d_ff=704)
 logits = model(torch.randint(0, 1024, (2, 16)))
 assert logits.shape == (2, 16, 1024)
@@ -269,9 +269,9 @@ assert n == expect
 
 读这张表的方式：左列到右列的每一行都对应前面某一章的一次推导（LayerNorm→RMSNorm 是 2.7 §3，learned abs→RoPE 是 2.5，bias 与 tying 是 §8 误解二三，GELU→SwiGLU 是 2.6，MHA→GQA 是 4.1 的预告）。骨架未动，动的是组件——这就是「现代标准配方」的精确含义：式 (1) 的接线 + 右列的组件选择。
 
-## 4. 官方实现走读：modeling_llama.py
+## 4. 官方实现逐行讲解：modeling_llama.py
 
-走读对象：huggingface/transformers repo 的 `src/transformers/models/llama/modeling_llama.py`（[HuggingFace, modeling_llama.py](../references.md)，[A]）。下面按类给出关键行摘录与式 (1)–(4) 的对照。
+逐行讲解对象：huggingface/transformers repo 的 `src/transformers/models/llama/modeling_llama.py`（[HuggingFace, modeling_llama.py](../references.md)，[A]）。下面按类给出关键行摘录与式 (1)–(4) 的对照。
 
 **`LlamaRMSNorm.forward`**（式 (1) 的两个 norm 与式 (4) 的 final norm 共用此类）：
 
@@ -362,7 +362,7 @@ mask 的组装同样在模型级完成一次：`LlamaModel.forward` 依据 atten
 | attention 后端 | 手写物化 scores | `ALL_ATTENTION_FUNCTIONS` 派发到 sdpa / flash / flex |
 | 生产钩子 | 无 | 初始化方案、张量并行切分、梯度检查点、量化 |
 
-走读的读法：官方代码里凡是不出现在式 (1)–(4) 的部分，都可以归入上表后四行——数值精度、内存管理、算子派发、分布式。公式与实现之间隔着的就是这四层工程，不多不少。
+逐行讲解的读法：官方代码里凡是不出现在式 (1)–(4) 的部分，都可以归入上表后四行——数值精度、内存管理、算子派发、分布式。公式与实现之间隔着的就是这四层工程，不多不少。
 
 > **提点**：表中「张量并行」（tensor parallelism）指把单层权重矩阵按行/列切分到多张卡、行并行 GEMM 的尾部需要一次 all-reduce 合并部分和的分布式方案；其系统展开训练侧归 training 5.1、serving 侧归 inference 8.1，硬件互联归 gpu（NVLink → 7.1 / 7.2，机间 → 9.1 / 10.1），本书只用到「每层 all-reduce 次数」这一个数（§7）。
 
@@ -489,7 +489,7 @@ $$
 | 整机公式 | 式 (1)–(4)：Pre-LN 两子层 + GQA/RoPE/SwiGLU 全下标 | 接口是「归一化读、加法写」；组件可替换、骨架不动 |
 | config ↔ 公式 | §2 逐字段表 | 五个整数（ $L, d, H_q, H_{kv}, d_{\mathrm{ff}}$）+ $V$ 锁定全部计算；5.6 checklist 底稿 |
 | minimal 实现 | §3 约 150 行 | 教学用，非优化实现；参数断言 = 式 (6) 可执行形式 |
-| 官方走读 | modeling_llama.py：`LlamaRMSNorm` / `LlamaAttention` / `LlamaMLP` / `LlamaDecoderLayer` | cos/sin 逐前向由 inv_freq × position_ids 现算、各层共享；fp32 归约；算子派发；动手对照见练习 3 |
+| 官方逐行讲解 | modeling_llama.py：`LlamaRMSNorm` / `LlamaAttention` / `LlamaMLP` / `LlamaDecoderLayer` | cos/sin 逐前向由 inv_freq × position_ids 现算、各层共享；fp32 归约；算子派发；动手对照见练习 3 |
 | FLOPs 全算 | 式 (5)；matmul 行 $4.36 \times 10^{8}$/层/ token | 低阶项占 0.09%（ $\sim d$ 因子）；整机 $2N + 2Vd \approx 1.50 \times 10^{10}$ |
 | 参数核对 | 式 (6)(7)： $8030261248$ | norm 增益 $(2L+1)d = 266240$ 计入才到个位；速算与精算分工 |
 | 并行块 | 式 (8)： $x \leftarrow x + \mathrm{Attn}(\mathrm{Norm}(x)) + \mathrm{FFN}(\mathrm{Norm}(x))$ | 恒等通路保留（2.7 式 (8) 逐字成立）；省 GEMM 发射与 all-reduce，不省 FLOPs |
@@ -516,7 +516,7 @@ $$
 - [DeepSeek-AI, DeepSeek-V3 config.json](../references.md)：[A]（key: deepseek-v3-config）——head_dim = 192 ≠ hidden/heads 反例（§8 误解一）
 - [Radford et al., 2019](../references.md)：[W]（key: gpt2）——bias=True / tied / learned absolute / GELU 的组件层老配方对照（norm 摆放为 Pre-LN，报告 §2.2）
 - [Karpathy, nanoGPT](../references.md)：教学参照（key: nanogpt）——GPT-2 配方的教学实现对照
-- [HuggingFace, transformers repo Llama modeling 代码](../references.md)：[A]（key: llama-modeling）——§4 走读对象（`LlamaRMSNorm` / `LlamaAttention` / `LlamaMLP` / `LlamaDecoderLayer` / `LlamaRotaryEmbedding`）
+- [HuggingFace, transformers repo Llama modeling 代码](../references.md)：[A]（key: llama-modeling）——§4 逐行讲解对象（`LlamaRMSNorm` / `LlamaAttention` / `LlamaMLP` / `LlamaDecoderLayer` / `LlamaRotaryEmbedding`）
 - [HuggingFace, transformers repo OLMo 2 modeling 代码](../references.md)：[A]（key: olmo2-modeling）——`q_norm` / `k_norm` 对照
 
 

@@ -307,7 +307,7 @@ patch   [b1 b2 b3] [b4 b5] [b6 b7 b8] ...    ← 长度随可预测性变化
 
 代价侧同样明确：byte 序列长度约为 token 序列的 4 倍量级，byte 侧只能用轻量模块，主算力集中在 patch 级 transformer；同时 $2Vd$ 的词表矩阵整个消失（§7 第二项），换来 byte encoder / decoder 的小额固定开销（指参数量与每 token FLOPs，不随序列长度增长）。BLT 目前是研究对照而非主流配方，但它标出了 tokenizer 范式的边界：码本的静态性是工程选择，不是数学必需。
 
-## 12. 真实 tokenizer 走读：Qwen3-8B 与 Llama-3.1
+## 12. 真实 tokenizer 逐行讲解：Qwen3-8B 与 Llama-3.1
 
 真实 tokenizer 的文件，拆两个 repo 看。**Qwen3-8B**（repo 文件实测，[Qwen3-8B config](../references.md)，[A]）：tokenizer_class = Qwen2Tokenizer，即 byte-level BPE，与 Qwen2 / 2.5 同一 tokenizer 家族。repo 内三件：vocab.json（token → id，151643 条）、merges.txt（merge 按 rank 排列）、tokenizer.json（HF tokenizers 的编译产物，加载走这条）。added_tokens_decoder 含 26 个特殊 token，占 id 151643–151668（`<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>` 、`<think>` 、`</think>` 等）；config vocab_size 151936 = 151643 + 26 再向上对齐。bos_token_id = 151643，eos_token_id = 151645（聊天模板以 `<|im_end|>` 收尾）。两个长度字段不要混：config 的 max_position_embeddings = 40960 是模型原生窗口；tokenizer_config 的 model_max_length = 131072 是 tokenizer 侧上限（1.1 §1 已核对）。
 

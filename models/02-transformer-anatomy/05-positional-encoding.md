@@ -310,7 +310,7 @@ def rope_half_split(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 ```
 
-等价性：存在维度排列 $\sigma$（把相邻对映到首尾对）使两实现逐通道相同——half-split 的第 $j$ 对通道 $(x_j, x_{j+d/2})$ 上，`x * cos + rotate_half(x) * sin` 的第 $j$ 元为 $x_j \cos - x_{j+d/2} \sin$、第 $j + d/2$ 元为 $x_j \sin + x_{j+d/2} \cos$，正是式 (9)。数值断言留作练习 4。官方实现走读：transformers repo `src/transformers/models/llama/modeling_llama.py` 的 `rotate_half` 与 `apply_rotary_pos_emb` 即 half-split 形，cos/sin 由 `LlamaRotaryEmbedding` 内的 inv_freq 与 position_ids 逐前向外积现算（[HuggingFace, modeling_llama.py](../references.md)，[A]）。partial RoPE 的落地只差一步：对 x 的 rope 维切片过 `apply_rotary_pos_emb`、nope 维原样拼接。
+等价性：存在维度排列 $\sigma$（把相邻对映到首尾对）使两实现逐通道相同——half-split 的第 $j$ 对通道 $(x_j, x_{j+d/2})$ 上，`x * cos + rotate_half(x) * sin` 的第 $j$ 元为 $x_j \cos - x_{j+d/2} \sin$、第 $j + d/2$ 元为 $x_j \sin + x_{j+d/2} \cos$，正是式 (9)。数值断言留作练习 4。官方实现逐行讲解：transformers repo `src/transformers/models/llama/modeling_llama.py` 的 `rotate_half` 与 `apply_rotary_pos_emb` 即 half-split 形，cos/sin 由 `LlamaRotaryEmbedding` 内的 inv_freq 与 position_ids 逐前向外积现算（[HuggingFace, modeling_llama.py](../references.md)，[A]）。partial RoPE 的落地只差一步：对 x 的 rope 维切片过 `apply_rotary_pos_emb`、nope 维原样拼接。
 
 ## 5. NoPE：causal mask 自带的隐式位置信号
 

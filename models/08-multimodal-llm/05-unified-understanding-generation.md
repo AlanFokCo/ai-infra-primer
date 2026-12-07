@@ -1,6 +1,6 @@
 # 8.5 统一理解与生成（Unified Understanding and Generation）
 
-> 本章给多模态理解篇收尾：同一个模型同时做理解（image → text）与生成（text → image）。三条技术路线按「图像以什么形态进主干」分开。路线 1 离散 token 全 AR：Emu3 的「图像 = 语言」公式、Chameleon 的 early-fusion 与混合模态稳定性全套（QK-norm / norm 重排 / z-loss / dropout）、Janus 的解耦双 encoder 与表征冲突的公式化、Show-o 的 AR + 离散扩散混合目标。路线 2 连续 latent：Transfusion 完整公式—— $L = L_{LM} + \lambda L_{DDPM}$、同样本内 text causal + image 块内双向的 mask 矩阵、BOI/EOI、不使用独立 U-Net 骨干（patch 接口为线性层或 U-Net 式 up/down 块可选）、Llama 式 1D RoPE（原文无 2D RoPE）。路线 3 diffusion head：LLM hidden state 驱动小型扩散头。外加 GPT-4o 生图 [C] 的已披露信息分析；最后落在三路线对照总表（保真 / 编辑 / 训练稳定 / 推理成本 / 与 LLM scaling 兼容）| 前置：1.1（AR 分解与 NLL）、2.4（KV cache 成本）、2.7（Pre-LN 梯度成本、QK-Norm 式 (15a)(16)、reordered 摆放）、4.8（吸收态离散扩散式 (1)-(3)、无 KV cache 成本）、6.3（VQ-VAE 式 (11)(14)、LFQ、离散 vs 连续选择表）、7.2（ $L_{simple}$ 与 $\varepsilon$-参数化）、7.5（FM 目标）、7.7（Emu3 三项成本、MaskGIT 轮数成本）、8.1（组件链、形态轴、token 预算）、8.3（loss masking）| 锚点：Emu3 [A]（baaivision/Emu3）、Chameleon [B]（权重撤回；结构走读 transformers modeling_chameleon.py）、Janus / Janus-Pro [A]（deepseek-ai/Janus）、Show-o / Show-o2 [A]（showlab/Show-o，show-o2/ 子目录）、Bagel [A]（ByteDance-Seed/Bagel）、Transfusion [B]（Meta 未开源，facebookresearch/Transfusion 404 实测）
+> 本章给多模态理解篇收尾：同一个模型同时做理解（image → text）与生成（text → image）。三条技术路线按「图像以什么形态进主干」分开。路线 1 离散 token 全 AR：Emu3 的「图像 = 语言」公式、Chameleon 的 early-fusion 与混合模态稳定性全套（QK-norm / norm 重排 / z-loss / dropout）、Janus 的解耦双 encoder 与表征冲突的公式化、Show-o 的 AR + 离散扩散混合目标。路线 2 连续 latent：Transfusion 完整公式—— $L = L_{LM} + \lambda L_{DDPM}$、同样本内 text causal + image 块内双向的 mask 矩阵、BOI/EOI、不使用独立 U-Net 骨干（patch 接口为线性层或 U-Net 式 up/down 块可选）、Llama 式 1D RoPE（原文无 2D RoPE）。路线 3 diffusion head：LLM hidden state 驱动小型扩散头。外加 GPT-4o 生图 [C] 的已披露信息分析；最后落在三路线对照总表（保真 / 编辑 / 训练稳定 / 推理成本 / 与 LLM scaling 兼容）| 前置：1.1（AR 分解与 NLL）、2.4（KV cache 成本）、2.7（Pre-LN 梯度成本、QK-Norm 式 (15a)(16)、reordered 摆放）、4.8（吸收态离散扩散式 (1)-(3)、无 KV cache 成本）、6.3（VQ-VAE 式 (11)(14)、LFQ、离散 vs 连续选择表）、7.2（ $L_{simple}$ 与 $\varepsilon$-参数化）、7.5（FM 目标）、7.7（Emu3 三项成本、MaskGIT 轮数成本）、8.1（组件链、形态轴、token 预算）、8.3（loss masking）| 锚点：Emu3 [A]（baaivision/Emu3）、Chameleon [B]（权重撤回；结构逐行讲解 transformers modeling_chameleon.py）、Janus / Janus-Pro [A]（deepseek-ai/Janus）、Show-o / Show-o2 [A]（showlab/Show-o，show-o2/ 子目录）、Bagel [A]（ByteDance-Seed/Bagel）、Transfusion [B]（Meta 未开源，facebookresearch/Transfusion 404 实测）
 
 ## 1. 问题定义：一个参数集，两个方向的条件分布
 
@@ -123,7 +123,7 @@ ablation 证据的结构（按论文，[B]）比单项数字更重要——**配
 
 ### 4.1 结构：双 encoder + 共享主干
 
-Janus（[Wu et al., 2024](../references.md)，arXiv:2410.13848，[A]；走读锚点 [deepseek-ai/Janus](../references.md)，janus/models 目录，两代同 repo）保留式 (3) 的全 AR 主干与离散图像 token，但把视觉编码从「一个 tokenizer 服务两个方向」拆开：
+Janus（[Wu et al., 2024](../references.md)，arXiv:2410.13848，[A]；逐行讲解锚点 [deepseek-ai/Janus](../references.md)，janus/models 目录，两代同 repo）保留式 (3) 的全 AR 主干与离散图像 token，但把视觉编码从「一个 tokenizer 服务两个方向」拆开：
 
 ```
 理解方向:  x ──► SigLIP 塔（连续特征）──► MLP ──► v ──┐
@@ -160,7 +160,7 @@ $$
 
 ### 5.1 混合目标：文本 CE + 图像去掩码
 
-Show-o（[Xie et al., 2024](../references.md)，arXiv:2408.12528，[A]；走读锚点 [showlab/Show-o](../references.md)）保留离散 token 形态，但给图像段换生成目标：文本照旧 AR（论文称 NTP，next-token prediction），图像 token 走离散扩散（论文称 MTP，mask token prediction）。图像段的腐蚀过程是吸收-均匀混合（Absorbing-Uniform）离散扩散（论文 Eq 4-5）：每步转移矩阵 $Q_t = Q_t^{a} Q_t^{u}$，吸收分量以概率 $\alpha_t$ 把 token 换成 [MASK]，均匀分量以概率 $\beta_t$ 把非 [MASK] token 均匀扩散到词表的其余 code（逐 code 概率 $\nu_t = \beta_t / (K+1)$， $K$ 为视觉码本大小）——4.8 式 (1)-(3) 的纯吸收态就是 $\beta_t = 0$ 的特例。
+Show-o（[Xie et al., 2024](../references.md)，arXiv:2408.12528，[A]；逐行讲解锚点 [showlab/Show-o](../references.md)）保留离散 token 形态，但给图像段换生成目标：文本照旧 AR（论文称 NTP，next-token prediction），图像 token 走离散扩散（论文称 MTP，mask token prediction）。图像段的腐蚀过程是吸收-均匀混合（Absorbing-Uniform）离散扩散（论文 Eq 4-5）：每步转移矩阵 $Q_t = Q_t^{a} Q_t^{u}$，吸收分量以概率 $\alpha_t$ 把 token 换成 [MASK]，均匀分量以概率 $\beta_t$ 把非 [MASK] token 均匀扩散到词表的其余 code（逐 code 概率 $\nu_t = \beta_t / (K+1)$， $K$ 为视觉码本大小）——4.8 式 (1)-(3) 的纯吸收态就是 $\beta_t = 0$ 的特例。
 
 > **坑**：跨论文对照时 $\alpha_t$ 的含义相反——本章记号是**掩码概率**，4.8 式 (1) 的 $\alpha_t$ 是保留率（ $\alpha_0 = 1$ 为干净端）。先对齐记号再比较公式，各按所在论文的原文定义。
 
@@ -270,7 +270,7 @@ $$
 2. 追加 n 个 patch 位置，初始化为纯噪声（连续记号的 t = 1 端，7.2 约定）
 3. T 步去噪循环：每步全 patch 并行过主干（块内双向，式 (15)）
    → 噪声头出 ε_θ → 按 7.2 §4.4 的反向更新改写 patch 输入
-4. 去噪过程结束后，由解码算法机械追加 EOI（论文口径："we append an EOI
+4. 去噪过程结束后，由解码算法机械追加 EOI（论文原文："we append an EOI
    token to the predicted image, and switch back to LM mode"——EOI 不是模型
    采样产出），切回 LM 模式
 5. patch 序列 → VAE decoder → 像素；EOI 之后文本继续 AR decode
@@ -361,15 +361,15 @@ GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构
 ## 参考
 
 - [Wang et al., 2024](../references.md)：Emu3: Next-Token Prediction is All You Need，arXiv:2409.18869，[A]（key: emu3）——式 (2)(3)(4) 的统一 AR 路线与 tokenizer 实例数字（ $K$ = 32768、 $512^{2}$ = 4096 token）
-- [BAAI, baaivision/Emu3](../references.md)：[A]（key: emu3-repo）——路线 1 走读锚点
+- [BAAI, baaivision/Emu3](../references.md)：[A]（key: emu3-repo）——路线 1 逐行讲解锚点
 - [Chameleon Team, 2024](../references.md)：Chameleon: Mixed-Modal Early-Fusion Foundation Models，arXiv:2405.09818，[B]（key: chameleon）——early-fusion 与稳定性全套（QK-Norm / norm 重排 / z-loss / dropout）出处；权重撤回
-- [HuggingFace, transformers modeling_chameleon.py](../references.md)：[B]（key: chameleon-modeling）——Chameleon 结构走读锚点（看结构、不对权重）
+- [HuggingFace, transformers modeling_chameleon.py](../references.md)：[B]（key: chameleon-modeling）——Chameleon 结构逐行讲解锚点（看结构、不对权重）
 - [Wu et al., 2024](../references.md)：Janus: Decoupling Visual Encoding for Unified Multimodal Understanding and Generation，arXiv:2410.13848，[A]（key: janus）——解耦双 encoder 与表征冲突论证
 - [Chen et al., 2025](../references.md)：Janus-Pro: Unified Multimodal Understanding and Generation with Data and Model Scaling，arXiv:2501.17811，[A]（key: janus-pro）——数据与规模扩展（Janus-1.3B / Janus-Pro-7B）
-- [DeepSeek-AI, deepseek-ai/Janus](../references.md)：[A]（key: janus-repo）——Janus / Janus-Pro 走读锚点（janus/models 目录）
+- [DeepSeek-AI, deepseek-ai/Janus](../references.md)：[A]（key: janus-repo）——Janus / Janus-Pro 逐行讲解锚点（janus/models 目录）
 - [Xie et al., 2024](../references.md)：Show-o: One Single Transformer to Unify Multimodal Understanding and Generation，arXiv:2408.12528，[A]（key: show-o）——AR + 离散扩散混合目标式 (10)(11) 与 omni-attention
 - [Xie et al., 2025](../references.md)：Show-o2: Improved Native Unified Multimodal Models，arXiv:2506.15564，[A]（key: show-o2）——同骨架改进扩展（含视频模态）
-- [Show Lab, showlab/Show-o](../references.md)：[A]（key: showo-repo）——Show-o / Show-o2 走读锚点（show-o2/ 子目录）
+- [Show Lab, showlab/Show-o](../references.md)：[A]（key: showo-repo）——Show-o / Show-o2 逐行讲解锚点（show-o2/ 子目录）
 - [Zhou et al., 2024](../references.md)：Transfusion: Predict the Next Token and Diffuse Images with One Multi-Modal Model，arXiv:2408.11039，[B]（key: transfusion）——式 (12)-(17)：BOI/EOI、 $L = L_{LM} + \lambda L_{DDPM}$、块内双向 mask、1D RoPE；Meta 未开源
 - [Deng et al., 2025](../references.md)：Emerging Properties in Unified Multimodal Pretraining（BAGEL），arXiv:2505.14683，[A]（key: bagel）——双 encoder + MoT 双专家 + 连续 latent 扩散的组合
 - [ByteDance Seed, ByteDance-Seed/Bagel](../references.md)：[A]（key: bagel-repo）——7B active / 14B total 规模（按 README）

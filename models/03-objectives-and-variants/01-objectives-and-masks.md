@@ -1,6 +1,6 @@
 # 3.1 Objective 与 Mask 的统一形式化（A Unified Formalization of Objectives and Masks）
 
-> 本章把 1.1 留下的 $(x', M, \ell)$ 接口补全为完整的 objective 设计空间：一个 objective 由腐蚀方案、attention mask、loss mask 三个对象完全确定。五种目标（CLM、MLM、prefix-LM 与 GLM blank infilling、T5 span corruption、UL2）逐个落成公式与 mask 实例。然后回答两个问题：什么样的 objective 支持自回归生成——给一条可判定条件；perplexity 能不能跨 objective 比较——论证为无意义。BERT、GLM、T5 三个官方 masking 实现对照走读 | 前置：1.1（ $(x', M, \ell)$ 三元组、CE 与 PPL）、2.4（mask 加性形式、可生成判定式） | 锚点：google-research/bert（`create_pretraining_data.py`）[A]、THUDM/GLM [A]、T5 官方 repo google-research/text-to-text-transfer-transformer [A]、ModernBERT [A]；UL2（无官方开源实现，公式按论文拆）[B]
+> 本章把 1.1 留下的 $(x', M, \ell)$ 接口补全为完整的 objective 设计空间：一个 objective 由腐蚀方案、attention mask、loss mask 三个对象完全确定。五种目标（CLM、MLM、prefix-LM 与 GLM blank infilling、T5 span corruption、UL2）逐个落成公式与 mask 实例。然后回答两个问题：什么样的 objective 支持自回归生成——给一条可判定条件；perplexity 能不能跨 objective 比较——论证为无意义。BERT、GLM、T5 三个官方 masking 实现对照逐行讲解 | 前置：1.1（ $(x', M, \ell)$ 三元组、CE 与 PPL）、2.4（mask 加性形式、可生成判定式） | 锚点：google-research/bert（`create_pretraining_data.py`）[A]、THUDM/GLM [A]、T5 官方 repo google-research/text-to-text-transfer-transformer [A]、ModernBERT [A]；UL2（无官方开源实现，公式按论文拆）[B]
 
 ## 1. 统一框架：腐蚀 × mask × loss mask
 
@@ -117,7 +117,7 @@ $$
 
 $\mathbb{E}|S| / T = 0.15$：同一条序列一次前向，MLM 只在 15% 的位置上产出监督，CLM 是 100%——监督密度差约 6.7 倍。ELECTRA 的 RTD 目标正是从监督密度这一项出发：判别器逐位置二分类，每个位置都有信号。公式与样本效率论证在 3.2 展开。
 
-### 3.5 官方实现走读：create_pretraining_data.py
+### 3.5 官方实现逐行讲解：create_pretraining_data.py
 
 google-research/bert 的预训练数据脚本 `create_pretraining_data.py`（[Google, BERT 官方 repo](../references.md)，[A]）中，函数 `create_masked_lm_predictions` 的执行序：
 
@@ -220,7 +220,7 @@ p2     :   0   0   0   0    0   |   0   1   2   0   1
 
 **命题**（prefix-LM 是 GLM 的特例）：取 $m$ = 1、span = 后缀 $(p{+}1 .. T)$ 、 $\pi$ 为恒等，则 Part A = 前缀（双向），Part B = 后缀（因果， $p^{(2)}$ 从 1 起递增即后缀内相对位置），式 (8) 逐符号退化为式 (7)。逐符号验证留作练习 2。也就是说 GLM = prefix-LM × 多空白 × 乱序期望，2D 位置编码是这个一般化引入的配件。这是「从 objective 反向决定架构件」的实例；GLM 谱系的后续形态在 5.4 展开。
 
-### 4.5 官方实现走读：THUDM/GLM
+### 4.5 官方实现逐行讲解：THUDM/GLM
 
 GLM 的官方实现在 THUDM/GLM（[THUDM, GLM 官方 repo](../references.md)，[A]；zai-org/GLM 不是 2021 论文代码，引用一律以 THUDM 为准）。数据管线按 §4.2 采 span、构造 Part A / Part B 与二维位置 id；attention mask 按 §4.2 的分块规则从 Part 归属与 span 归属派生。教学用复刻（非优化实现）：
 
@@ -291,7 +291,7 @@ $$
 
 代入 $T$ = 512 算一遍： $m$ = 77、 $n_s$ = 26；enc 输入长 = $512 - 77 + 26$ = 461，target 长 = $77 + 26 + 1$ = 104。两个读数。第一，target 只有原序列的约 20%，decoder 侧计算量同比例压缩——这是原文选择 span 方案的理由之一。第二，loss 支撑 104 个位置，对照 CLM 同序列的 512——这是 §8 分母差异的实例。
 
-### 5.3 代码走读
+### 5.3 代码逐行讲解
 
 教学用复刻（非优化实现；与官方的差异：官方以位图构造噪声段、sentinel 从词表尾部倒序分配 id，并对超长序列做长度预算；切分与替换语义相同）：
 
@@ -367,7 +367,7 @@ $$
 | T5 span corruption | sentinel 序列 | enc 全 0 + dec 因果 | target | 104 | 能（对 $y \mid x'$ ） | T5 |
 | UL2 | 随 denoiser 模式 | 随模式 | 随模式 | 随模式 | 随模式 | UL2 |
 
-表内「代表」列还列着现代延续：MLM 行里 ModernBERT（[Warner et al., 2024](../references.md)，arXiv:2412.13663，[A]）把同一目标带进现代配方（RoPE、长上下文、local/global attention 交替），其架构走读在 3.2；GLM 行的谱系延续在 5.4。这张表是后续章节的接口：3.2 展开 MLM 行的 encoder 形态与不可生成证明，3.3 展开 CLM 行的 in-context 性质，4.x 的效率讨论全部在这个 $(C, M, \ell)$ 空间内定位。
+表内「代表」列还列着现代延续：MLM 行里 ModernBERT（[Warner et al., 2024](../references.md)，arXiv:2412.13663，[A]）把同一目标带进现代配方（RoPE、长上下文、local/global attention 交替），其架构逐行讲解在 3.2；GLM 行的谱系延续在 5.4。这张表是后续章节的接口：3.2 展开 MLM 行的 encoder 形态与不可生成证明，3.3 展开 CLM 行的 in-context 性质，4.x 的效率讨论全部在这个 $(C, M, \ell)$ 空间内定位。
 
 ## 8. Perplexity 跨 objective 不可比
 

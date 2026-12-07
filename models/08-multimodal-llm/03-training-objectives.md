@@ -1,6 +1,6 @@
 # 8.3 VLM 训练目标与数据形式（Training Objectives and Data Formats）
 
-> VLM 的训练信号长什么样？本章回答这个问题。第一块是损失掩码（loss masking）：next-token loss 只在 response token 上计，prompt 与视觉 token 全部屏蔽（公式 + 代码走读）。第二块是多阶段配方：stage 1 对齐只训 connector、stage 2 指令微调解冻 LLM、stage 3 偏好对齐与幻觉专项数据构造。第三块是交错图文的数据形式：`<image>` 占位符展开机制与多图位置编码排布。第四块是幻觉的形式化与机制假设：language prior 压过视觉证据的 KL 分析，以及数据侧与解码侧的缓解（VCD 对比解码公式）。最后是评测方法论：benchmark 类型学、多选题局限、claimed vs 真实能力 | 前置：1.1（LM 目标与 NLL）、2.4（causal mask 与 KV cache）、8.1（组件链、input-level 拼接式 (3)、冻结策略 §5）、8.2（M-RoPE 三元组式 (14)、Q-Former 两阶段 §3.4） | 锚点：LLaVA-OneVision（训练配方全开放）[A]（LLaVA-VL/LLaVA-NeXT）、Qwen2.5-VL [A]、Molmo（数据全开放）[A]（allenai/Molmo）、haotian-liu/LLaVA（loss masking 走读）[A]、VCD [A]
+> VLM 的训练信号长什么样？本章回答这个问题。第一块是损失掩码（loss masking）：next-token loss 只在 response token 上计，prompt 与视觉 token 全部屏蔽（公式 + 代码逐行讲解）。第二块是多阶段配方：stage 1 对齐只训 connector、stage 2 指令微调解冻 LLM、stage 3 偏好对齐与幻觉专项数据构造。第三块是交错图文的数据形式：`<image>` 占位符展开机制与多图位置编码排布。第四块是幻觉的形式化与机制假设：language prior 压过视觉证据的 KL 分析，以及数据侧与解码侧的缓解（VCD 对比解码公式）。最后是评测方法论：benchmark 类型学、多选题局限、claimed vs 真实能力 | 前置：1.1（LM 目标与 NLL）、2.4（causal mask 与 KV cache）、8.1（组件链、input-level 拼接式 (3)、冻结策略 §5）、8.2（M-RoPE 三元组式 (14)、Q-Former 两阶段 §3.4） | 锚点：LLaVA-OneVision（训练配方全开放）[A]（LLaVA-VL/LLaVA-NeXT）、Qwen2.5-VL [A]、Molmo（数据全开放）[A]（allenai/Molmo）、haotian-liu/LLaVA（loss masking 逐行讲解）[A]、VCD [A]
 
 ## 1. loss masking：loss 只落在 response 上
 
@@ -25,7 +25,7 @@ $$
    └──────── 条件段：建 KV、供 attend，不计 loss ────────┘  └ response ┘
 ```
 
-### 1.2 代码走读
+### 1.2 代码逐行讲解
 
 实现只有一句话：把 labels 的非 response 位置填成 PyTorch CrossEntropyLoss 的 ignore_index（约定 $-100$，该位置不参与 loss 与梯度）。教学版（非优化实现；对照 LLaVA 官方 repo 训练侧的 labels 构造，[llava-repo](../references.md)，[A]）：
 
@@ -222,6 +222,6 @@ tech report 的分数是「在作者的评测协议下」的数字：prompt 模�
 - [Liu et al., 2023](../references.md)：Visual Instruction Tuning，arXiv:2304.08485，[A]（key: llava）——§2 两段配方（caption 对齐 + 指令微调）出处
 - [Liu et al., 2023](../references.md)：Improved Baselines with Visual Instruction Tuning，arXiv:2310.03744，[A]（key: llava-1.5）——§2.1/§2.2 的 558K/665K 数据数字
 - [Alayrac et al., 2022](../references.md)：Flamingo: a Visual Language Model for Few-Shot Learning，arXiv:2204.14198，[B]（key: flamingo）——§3.3 交错图文预训练数据与 few-shot 形态
-- [haotian-liu/LLaVA](../references.md)：[A]（key: llava-repo）——§1.2 labels 构造走读锚点
+- [haotian-liu/LLaVA](../references.md)：[A]（key: llava-repo）——§1.2 labels 构造逐行讲解锚点
 - [LLaVA-VL/LLaVA-NeXT](../references.md)：[A]（key: llava-next-repo）——LLaVA-OneVision 配方代码锚点
 - [allenai/Molmo](../references.md)：[A]（key: molmo-repo）——PixMo 数据开放锚点

@@ -1,6 +1,6 @@
 # 2.7 Normalization 与 Residual（Normalization and the Residual Stream）
 
-> 本章回答一组相互咬合的问题：LayerNorm 的公式与两个不变性；为什么 BatchNorm 在序列建模里数学上就不成立（三条原因）；RMSNorm 去掉 re-centering 丢了什么。推导主线是 Pre-LN vs Post-LN 的梯度分析，分三步走：先证 LN Jacobian 谱范数引理（ $\lVert J_{\mathrm{LN}}(x) \rVert = O(\sqrt{d}/\lVert x \rVert)$），再给出 Xiong et al. Theorem 1 的精确表述（初始化时最后一层 FFN 参数梯度：Post-LN $O(d\sqrt{\ln d})$ 与深度 $L$ 无关、Pre-LN $O(d\sqrt{\ln d / L})$ 随深度衰减），最后落到 warmup 的数学必然性。残差侧给出梯度流恒等式 $\partial L / \partial x_l = (\partial L / \partial x_L)(I + \partial \sum f_i / \partial x_l)$ 的 identity 项推导。组件侧收尾于 QK-Norm（attention logits 的结构性封顶）、DeepNorm 缩放系数、logit soft-capping（仅 Gemma 2：attn 50.0 / final 30.0，Gemma 3 已弃用）与 zero-centered 增益 | 前置：2.1（residual stream 式 (1)(2)）、2.3（ $\sqrt{d_k}$ 链与 softmax 饱和 §3.4）、2.6（FFN 结构） | 锚点：Gemma 2 [A]（soft-capping 出处）、Gemma 3 [A]（QK-norm、pre+post RMSNorm）、Llama-3.1-8B config [A]（RMSNorm + Pre-LN 标准配方）、OLMo-2-7B [A]（q/k norm 代码走读）；Ba et al. [B]、Zhang & Sennrich [B]、Xiong et al. [B]、Wang et al. [A]、Henry et al. [B]
+> 本章回答一组相互咬合的问题：LayerNorm 的公式与两个不变性；为什么 BatchNorm 在序列建模里数学上就不成立（三条原因）；RMSNorm 去掉 re-centering 丢了什么。推导主线是 Pre-LN vs Post-LN 的梯度分析，分三步走：先证 LN Jacobian 谱范数引理（ $\lVert J_{\mathrm{LN}}(x) \rVert = O(\sqrt{d}/\lVert x \rVert)$），再给出 Xiong et al. Theorem 1 的精确表述（初始化时最后一层 FFN 参数梯度：Post-LN $O(d\sqrt{\ln d})$ 与深度 $L$ 无关、Pre-LN $O(d\sqrt{\ln d / L})$ 随深度衰减），最后落到 warmup 的数学必然性。残差侧给出梯度流恒等式 $\partial L / \partial x_l = (\partial L / \partial x_L)(I + \partial \sum f_i / \partial x_l)$ 的 identity 项推导。组件侧收尾于 QK-Norm（attention logits 的结构性封顶）、DeepNorm 缩放系数、logit soft-capping（仅 Gemma 2：attn 50.0 / final 30.0，Gemma 3 已弃用）与 zero-centered 增益 | 前置：2.1（residual stream 式 (1)(2)）、2.3（ $\sqrt{d_k}$ 链与 softmax 饱和 §3.4）、2.6（FFN 结构） | 锚点：Gemma 2 [A]（soft-capping 出处）、Gemma 3 [A]（QK-norm、pre+post RMSNorm）、Llama-3.1-8B config [A]（RMSNorm + Pre-LN 标准配方）、OLMo-2-7B [A]（q/k norm 代码逐行讲解）；Ba et al. [B]、Zhang & Sennrich [B]、Xiong et al. [B]、Wang et al. [A]、Henry et al. [B]
 
 ## 1. LayerNorm：公式与两个不变性
 
@@ -244,13 +244,13 @@ $$
 
 **符号**： $g$：可学标量增益，初始化值依赖训练语料的序列长度（取词数的 97.5 分位数，原文 eq (3)，Table 5 消融该分位数选择）。原文形式下 logit 的硬上界就是 $|g|$ 本身（余弦有界， $|\langle \hat{q}, \hat{k} \rangle| \le 1$）——原文消融中掉分最多的一项正是去掉 $g$：没有它 logits 被压在 $[-1, 1]$，softmax 分不开谁该被注意。
 
-现代变体（Gemma 3、OLMo 2）把「 $\ell_2$ 归一化 + $g$」换成 RMSNorm，并**保留** $1/\sqrt{d_k}$ 缩放（OLMo 2 的 `q_norm` / `k_norm`，2.3 §8 代码走读，[A]）：
+现代变体（Gemma 3、OLMo 2）把「 $\ell_2$ 归一化 + $g$」换成 RMSNorm，并**保留** $1/\sqrt{d_k}$ 缩放（OLMo 2 的 `q_norm` / `k_norm`，2.3 §8 代码逐行讲解，[A]）：
 
 $$
 s_{ts} = \frac{\left\langle \mathrm{RMSNorm}(q_t), \mathrm{RMSNorm}(k_s) \right\rangle}{\sqrt{d_k}} \qquad (15\text{a})
 $$
 
-归一化粒度有两种：Gemma 3 与 Henry et al. 原文同为**逐 head**（在每 head 的 $d_k$ 维上做——§1 的特征维在这里换成 head 维）；OLMo 2 的 `q_norm` / `k_norm` 实测为**全投影维**变体——RMSNorm 作用于 `q_proj` 输出的 $H d_k = 4096$ 维、在 head 拆分之前（2.3 §8 走读）。摆放位置注记：RoPE 是块对角旋转、正交变换（2.5），保持范数——归一化放在 RoPE 之前还是之后，下面的封顶结论不变；OLMo 2 的实现把它放在投影之后、RoPE 之前。
+归一化粒度有两种：Gemma 3 与 Henry et al. 原文同为**逐 head**（在每 head 的 $d_k$ 维上做——§1 的特征维在这里换成 head 维）；OLMo 2 的 `q_norm` / `k_norm` 实测为**全投影维**变体——RMSNorm 作用于 `q_proj` 输出的 $H d_k = 4096$ 维、在 head 拆分之前（2.3 §8 逐行讲解）。摆放位置注记：RoPE 是块对角旋转、正交变换（2.5），保持范数——归一化放在 RoPE 之前还是之后，下面的封顶结论不变；OLMo 2 的实现把它放在投影之后、RoPE 之前。
 
 现代变体的封顶效果是一行 Cauchy-Schwarz：RMSNorm（无增益）后 $\lVert q_h \rVert = \lVert k_h \rVert = \sqrt{d_k}$，故
 
@@ -304,7 +304,7 @@ def rmsnorm(x, weight, eps=1e-6):             # x: [B, T, d]；教学用，非�
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| QK-Norm 代码走读（q_norm / k_norm） | 2.3 §8 |
+| QK-Norm 代码逐行讲解（q_norm / k_norm） | 2.3 §8 |
 | residual stream 可加展开 | 2.1 |
 | hybrid 架构的 norm 摆放 | 4.4 |
 | Qwen3-Next 的 zero-centered norm 与 hybrid 结构 | 4.4 / 5.3 |
@@ -353,4 +353,4 @@ def rmsnorm(x, weight, eps=1e-6):             # x: [B, T, d]；教学用，非�
 - [Qwen, Qwen3-8B config.json](../references.md)：[A]（key: qwen3-8b-config）——rms_norm_eps = $10^{-6}$
 - [Radford et al., 2019](../references.md)：[W]（key: gpt2）——Pre-LN + final LN + LayerNorm 老配方对照（§2.2 原文表述）
 - [HuggingFace, transformers repo Llama modeling 代码](../references.md)：[A]（key: llama-modeling）——`LlamaRMSNorm` 实现对照
-- [HuggingFace, transformers repo OLMo 2 modeling 代码](../references.md)：[A]（key: olmo2-modeling）——`q_norm` / `k_norm` 走读
+- [HuggingFace, transformers repo OLMo 2 modeling 代码](../references.md)：[A]（key: olmo2-modeling）——`q_norm` / `k_norm` 逐行讲解

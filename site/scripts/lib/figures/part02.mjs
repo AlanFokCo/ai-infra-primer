@@ -607,7 +607,7 @@ function kvDecodeStep() {
   const nodes = [];
   body.push(gradDefs(UID, [['data', '#f3f1ea', '#e8e4d8'], ['proj', '#ecf0f6', '#dfe6ef'], ['cache', '#f5efe2', '#ece0c8'], ['attn', '#f9eeea', '#f1d8cf']]));
 
-  body.push(cap(28, 24, 'decode 步 t（单层）：q 只用一次、K/V 追加进 cache、score 只有单行（§4.4 shape 走读）', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(28, 24, 'decode 步 t（单层）：q 只用一次、K/V 追加进 cache、score 只有单行（§4.4 shape 逐行讲解）', { size: 12, color: 'var(--ink-soft)' }));
 
   const xt = node({ id: 'xt', x: 24, y: 150, w: 110, h: 50, role: 'data', title: 'x_t', sub: '[B, 1, 4096]', mono: true, titleSize: 12, subSize: 9.5 });
   const qkv = node({ id: 'qkv', x: 178, y: 144, w: 120, h: 56, role: 'proj', title: 'QKV 投影', sub: '只算当前 token', mono: true, titleSize: 11.5, subSize: 9.5 });

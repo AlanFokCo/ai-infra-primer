@@ -20,7 +20,7 @@ patchify 投影本身的计算量很小，但值得算一次。每个 patch 是 
 
 ```
 z [t × h × w × c]   9.1 实例：Wan-VAE，81 帧 720p → 21 × 90 × 160 × 16
-   │  3D patchify（p_t × p × p；约定页等效口径 p_t = p = 1）
+   │  3D patchify（p_t × p × p；约定页等效设定 p_t = p = 1）
    ▼
 X [N × d]           N = t·h·w = 302,400；CogVideoX 实测 p = 2 → N ÷ 4
    │  + 时空位置编码（§8：不进 token 内容，只旋转 attention 的 q/k）
@@ -333,6 +333,8 @@ Qwen2.5-VL:   [0‥15]  t 轴 16 | [16‥39] h 轴 24 | [40‥63] w 轴 24   折
 | FlashAttention 的 IO 分析 | 4.1 |
 
 ## 总结
+
+本章的心智模型：视频 DiT 的主干问题是时空 token 数 N = t·h·w 进 full attention 后的二次项——Wan 81 帧 720p 几何下 N = 302,400，self-attn 二次项占单层成本 91%，模型几乎是一台 score 矩阵机器。factorized 能把二次项省 13–31 倍，却砍掉 95.2% 的 token 对直接边，跨帧跨位的对角耦合只能靠两跳中继；前沿开放系统一边倒按质量投 full 3D，FlashAttention 让 score 不落盘是这个投票成立的工程前提。条件化三机制各占一格——CogVideoX 的 expert adaLN 只分调制参数、HunyuanVideo 的 dual→single stream 把文本修正集中在前段、Wan 的 cross-attn 把文本冻结成只读源——成本增量都不到 2%，文本侧设计可以纯按条件质量投票。3D RoPE 按 t/h/w 三轴切频段，与 8.2 M-RoPE 严格同构，t 恒定自动退化 2D，图视频混训在位置编码侧零改造；Wan2.2 再把 MoE 搬上扩散时间轴，SNR 单调性给出确定性阈值切换，27B 总参 / 14B 激活，买的是按噪声段专精而非容量-计算解耦。下表汇总各系统的拓扑、条件化与位置编码选择，供查阅。
 
 | 系统（证据） | 参数 | attention 拓扑 | 文本条件 | 文本编码器 | 时空位置编码 |
 | --- | --- | --- | --- | --- | --- |

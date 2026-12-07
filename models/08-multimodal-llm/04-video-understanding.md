@@ -102,7 +102,7 @@ $$
 2. **分辨率摆对了位置**：8.2 式 (15) 的频段切分把最高频的 16 个通道分给 $t$ 轴（mrope_section [16,24,24]，[Qwen2.5-VL-7B config](../references.md)，[A]）——高频通道对小的 $\Delta t$ 最敏感，局部时间次序的分辨率最高，恰好是「事件 A 在事件 B 前半秒」这类判断需要的粒度。
 3. **节奏可读**：在 merge 后的帧组粒度下，相邻帧组的 id 差 $= \nu \cdot \tau_p / fps$（ $\tau_p$ 为 §4.1 的时间 patch 长，Qwen2.5-VL 取 2—— $t$-id 挂在 merge 后的帧组上），帧率本身成了可推断量。快放、慢放、变速片段会在位置编码里留下与物理节奏一致的痕迹，而不是被均匀化成无差别的「相邻帧」。
 
-实现落点：三元组构造在 `get_rope_index` 的视频分支（8.2 §9.4 伪码的 `tau(f)` 即式 (4)；走读锚点 [transformers Qwen2.5-VL modeling](../references.md)，[A]），采样器输出的帧时刻 $t_f$ 直接进位置 id——采样与编码由「秒」这个公共单位咬合。
+实现落点：三元组构造在 `get_rope_index` 的视频分支（8.2 §9.4 伪码的 `tau(f)` 即式 (4)；逐行讲解锚点 [transformers Qwen2.5-VL modeling](../references.md)，[A]），采样器输出的帧时刻 $t_f$ 直接进位置 id——采样与编码由「秒」这个公共单位咬合。
 
 ## 4. 时间压缩：token 省在三个位置
 
@@ -258,5 +258,5 @@ $$
 - [Alayrac et al., 2022](../references.md)：Flamingo: a Visual Language Model for Few-Shot Learning，arXiv:2204.14198，[B]（key: flamingo）——§4.3 视频 resampler（ $F$ 帧 + 时间位置编码作 K/V）
 - [Qwen, Qwen2.5-VL-7B-Instruct config.json](../references.md)：[A]（key: qwen25vl-config）——ctx 128000、28L/4KV/$`d_{head}`$ 128、mrope_section [16,24,24]、spatial_merge 2
 - [Qwen, QwenLM/Qwen3-VL repo](../references.md)：[A]（key: qwen-vl-repo）——dynamic FPS 官方实现（原 Qwen2.5-VL repo 已 301 归并）
-- [HuggingFace, transformers Qwen2.5-VL modeling](../references.md)：[A]（key: qwen25vl-modeling）——`get_rope_index` 视频分支走读锚点
+- [HuggingFace, transformers Qwen2.5-VL modeling](../references.md)：[A]（key: qwen25vl-modeling）——`get_rope_index` 视频分支逐行讲解锚点
 - [LLaVA team, LLaVA-NeXT repo](../references.md)：[A]（key: llava-next-repo）——LLaVA-OneVision 视频管线实现细节
