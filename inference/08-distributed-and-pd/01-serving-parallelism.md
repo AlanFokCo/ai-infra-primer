@@ -22,7 +22,7 @@ training 5.1–5.5 五个维度的结论与 serving 侧的变化对照如下（�
 
 本维度的 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度，与其他维度同名字母的含义区分开。models 4.5 / training 5.4 的 $d$ （hidden 维）译作 $d_{\mathrm{model}}$ （本维度 $d$ 留给 DP 度，与 $d_{\mathrm{model}}$ 严格区分）；training 5.1 的 $a_{kv}$ （KV head 数）译作 $H_{kv}$ 。字节一律写文字「字节」或 $\mathrm{bytes}$ ； $b$ 留给 block size，见 2.1。
 
-**本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 900 GB/s（H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
+**本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2；H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s 双向总和、单向 900 GB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
 
 TP 延迟计算取 $t$ = 8、 $B$ = 60；DP attention 与 PP 例题取 $B$ = 64（原因：DP 按请求均分需整除，60 不整除 8，padding 到 64，§5 声明）；长上下文演示取 $T$ = 131072（原因：展示 KV 主导区，§5 声明）。生产数字标「官方披露」+ doc 行号 + 核实日期 2026-11-23。
 
@@ -77,15 +77,15 @@ $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (2)
 $$
 
-**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；ring 设定下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，custom allreduce / multimem 可压跳数，5.3 §4；教学值 10–20 μs，本章取 15 μs——5.3 取 5 μs，两者都是量级示意非实测，实测依硬件与实现归 gpu 7.2 / 8.4 / 11.2）； $\mathrm{BW}$ = 链路带宽（NVLink 900 GB/s，datasheet 数值 [C]）； $t$ = TP 度。
+**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；ring 设定下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，custom allreduce / multimem 可压跳数，5.3 §4；教学值 10–20 μs，本章取 15 μs——5.3 取 5 μs，两者都是量级示意非实测，实测依硬件与实现归 gpu 7.2 / 8.4 / 11.2）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和 [C]，发送字节按单向计，方向口径见 gpu 7.2）； $t$ = TP 度。
 
-代入 $t$ = 8、 $L$ = 40、 $B$ = 60：ring 系数 $2 \times 7/8 = 1.75$ ，带宽项 $= 1.75 \times 614400 / (9 \times 10^{11}) = 1.19$ μs，每次归约 $15 + 1.19 = 16.19$ μs，每步 $\tau_{\mathrm{TP}} = 80 \times 16.19 = 1295.6$ μs ≈ 1.30 ms（纯延迟项 $80 \times 15 = 1.2$ ms）。带宽项只占 7.4%——**延迟项主导**。
+代入 $t$ = 8、 $L$ = 40、 $B$ = 60：ring 系数 $2 \times 7/8 = 1.75$ ，带宽项 $= 1.75 \times 614400 / (4.5 \times 10^{11}) = 2.39$ μs，每次归约 $15 + 2.39 = 17.39$ μs，每步 $\tau_{\mathrm{TP}} = 80 \times 17.39 = 1391.1$ μs ≈ 1.39 ms（纯延迟项 $80 \times 15 = 1.2$ ms）。带宽项只占 13.7%——**延迟项主导**。
 
-两个极限读数。其一， $B$ = 1：消息缩到 1/60，带宽项降到 0.02 μs，每步 $\tau_{\mathrm{TP}} = 1201.6$ μs——消息量缩 60 倍，通信时间只降 7.25%。延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它，这是 latency-bound（通信时间由固定延迟而非带宽决定）的定量含义。
+两个极限读数。其一， $B$ = 1：消息缩到 1/60，带宽项降到 0.04 μs，每步 $\tau_{\mathrm{TP}} = 1203.2$ μs——消息量缩 60 倍，通信时间只降 13.5%。延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它，这是 latency-bound（通信时间由固定延迟而非带宽决定）的定量含义。
 
-其二，prefill $T$ = 4096：带宽项 81.6 μs ≫ $\tau_{\mathrm{lat}}$ 15 μs，每步 7.72 ms，**带宽项主导，与 decode 相反**（5.3 §3 给过此对照）。同一个 TP 组，两个阶段的最优归约路径不同——decode 压延迟（custom kernel / symmetric memory），prefill 压带宽（ring 近最优）。
+其二，prefill $T$ = 4096：带宽项 163.1 μs ≫ $\tau_{\mathrm{lat}}$ 15 μs，每步 14.2 ms，**带宽项主导，与 decode 相反**（5.3 §3 给过此对照）。同一个 TP 组，两个阶段的最优归约路径不同——decode 压延迟（custom kernel / symmetric memory），prefill 压带宽（ring 近最优）。
 
-TPOT 占比与关键路径。1.30 ms 对生产 decode 操作点是什么份额？7.4 §2 的 wide_ep pareto 图（图读近似）约 100–200 tok/s/user，对应 TPOT 5–10 ms—— $\tau_{\mathrm{TP}}$ 占 13%–26%；对 1.1 教学设定 TPOT 30 ms 占 4.3%。
+TPOT 占比与关键路径。1.39 ms 对生产 decode 操作点是什么份额？7.4 §2 的 wide_ep pareto 图（图读近似）约 100–200 tok/s/user，对应 TPOT 5–10 ms—— $\tau_{\mathrm{TP}}$ 占 14%–28%；对 1.1 教学设定 TPOT 30 ms 占 4.6%。
 
 这段时间是**暴露的**：all-reduce 卡在两段 GEMM 之间的关键路径上，同一 batch 的下一段计算必须等归约完成（training 5.1 §6「难 overlap」），不像 EP dispatch/combine 有 kernel 级融合重叠（§4）。
 
@@ -99,7 +99,7 @@ DeepInfer 不用 TP 的官方理由（doc L69 逐字，官方披露，2026-11-23
 
 其一，TP 的训练侧动机是显存——把参数/激活切到 $t$ 卡装下大模型。V4.1 的参数大头在 expert（§5：routed expert 权重约 289 GB MXFP4），已被 EP 切走，MLA 又把 KV 压到每 token 每层 512 元素，非 expert 参数与 KV 在单卡预算内可安置——TP 的显存动机不存在。
 
-其二，TP 的通信成本（本节 1.30 ms/step）是纯损失：模型装得下、SLA 可达，就不付这个代价。这与 training 5.1 §8「V3 不用 TP」的论文理由结构相同（MLA 可切份额小 + 参数大头已被 EP 切走 + 通信随 $t$ 线性涨），serving 侧再叠加 decode 延迟项主导这一条。
+其二，TP 的通信成本（本节 1.39 ms/step）是纯损失：模型装得下、SLA 可达，就不付这个代价。这与 training 5.1 §8「V3 不用 TP」的论文理由结构相同（MLA 可切份额小 + 参数大头已被 EP 切走 + 通信随 $t$ 线性涨），serving 侧再叠加 decode 延迟项主导这一条。
 
 > **说明**：TP 买的是层内并行（同一步的计算切到 $t$ 卡，降单步延迟），代价是每层 2 次关键路径归约。当显存动机消失（EP 已切走大头、MLA 已压小 KV），这个代价就没有可换的对象——「不用 TP」不是保守，是算下来无收益。
 
@@ -129,7 +129,7 @@ $$
 
 > **说明**：式 (3) 是满流水（在飞 micro-batch 数 $m \ge p$ ）下每 token 的关键路径下界；严格满流水需 $m \cdot t_s$ 不小于关键路径长， $m$ 略大于 $p$ ，循环间隙气泡量级 $(p-1)\tau_{\mathrm{p2p}}/(p \cdot t_s)$ ——远小于训练 GPipe 气泡，因为 decode 的 $\tau_{\mathrm{p2p}}$ （μs 级）≪ $t_s$ （ms 级）。
 
-代入 $p$ = 2、 $B$ = 64、 $d_{\mathrm{model}}$ = 5120、bf16：消息 $2 \times 64 \times 5120 = 655{,}360$ 字节，带宽项 0.73 μs，取 $\tau_{\mathrm{p2p}} \approx 5$ μs（教学值），TPOT 开销 $= (2-1) \times 5 = 5$ μs。对照 §2 的 TP 1.30 ms/step：**PP 每步只在 $p-1$ 个层段边界送一次，TP 每步在层内归约 $2L$ = 80 次**——这是「层间通信」与「层内通信」的结构差，PP 的延迟开销比 TP 小两个量级。
+代入 $p$ = 2、 $B$ = 64、 $d_{\mathrm{model}}$ = 5120、bf16：消息 $2 \times 64 \times 5120 = 655{,}360$ 字节，带宽项 1.46 μs，取 $\tau_{\mathrm{p2p}} \approx 5$ μs（教学值），TPOT 开销 $= (2-1) \times 5 = 5$ μs。对照 §2 的 TP 1.39 ms/step：**PP 每步只在 $p-1$ 个层段边界送一次，TP 每步在层内归约 $2L$ = 80 次**——这是「层间通信」与「层内通信」的结构差，PP 的延迟开销比 TP 小两个量级。
 
 token 级流水的时序（ $p$ = 2，在飞 micro-batch mb1/mb2，每格 $t_s$ ，→ 为 stage 边界 P2P）：
 
@@ -178,17 +178,17 @@ MoE 的 expert 切到 $e$ 张卡后，token 按路由流动——serving 侧的 
 
 另一项是**逐 peer 消息尺寸**：均衡路由摊到 $e$ = 8 个 rank，逐 peer $245760/8 = 30{,}720$ 字节 = 30 KiB，单份 chunk 过链路 0.61 μs——3.3 §6 的 $B_{\mathrm{local}}$ = 64 / EP64 锚（每卡每层 1.97 MB、逐 peer 30.7 KB、0.61 μs）正是此逐 peer 读数。
 
-> **注意**（两种链路读数勿混）：0.61 μs 是逐 peer 单份 chunk 的链路时间（消息尺寸读数），4.30 μs 是每 rank 全部字节过共享出口的聚合带宽项（本节公式所用）——聚合 = 逐 peer × $(e-1)$ 份，但 fabric 上各 peer 并行，聚合时间不另乘 $e-1$ 进关键路径；§5 上界的 0.48 μs 同用共享出口模型（bf16 / NVLink）。
+> **注意**（两种链路读数勿混）：0.61 μs 是逐 peer 单份 chunk 的链路时间（消息尺寸读数），4.30 μs 是每 rank 全部字节过共享出口的聚合带宽项（本节公式所用）——聚合 = 逐 peer × $(e-1)$ 份，但 fabric 上各 peer 并行，聚合时间不另乘 $e-1$ 进关键路径；§5 上界的 0.96 μs 同用共享出口模型（bf16 / NVLink 单向）。
 
-V4.1 config 无 first_k_dense_replace 字段，本章按每层含 MoE 的上界 $L_{\mathrm{moe}} \le L$ = 40 计；每步暴露延迟上界 $2 \times 40 \times (15 + 0.48) \approx 1.24$ ms（bf16 激活、NVLink 900 GB/s，共享出口带宽项 $0.875 \times 491520 / (9 \times 10^{11}) = 0.48$ μs，与 §5 同模型）。
+V4.1 config 无 first_k_dense_replace 字段，本章按每层含 MoE 的上界 $L_{\mathrm{moe}} \le L$ = 40 计；每步暴露延迟上界 $2 \times 40 \times (15 + 0.96) \approx 1.28$ ms（bf16 激活、NVLink 单向 450 GB/s，共享出口带宽项 $0.875 \times 491520 / (4.5 \times 10^{11}) = 0.96$ μs，与 §5 同模型）。
 
-关键路径差异。TP 的 all-reduce 是层内依赖屏障（§2），EP 的 dispatch/combine 却有成熟的重叠手段：Mega MoE 单 mega-kernel 融合 dispatch + GEMM1/2 + SwiGLU + combine、NVLink 通信与 tensor core 计算重叠（3.3 §5），TBO/SBO 双批重叠把 dispatch 藏进另一批的计算（6.2）。所以 EP 的 1.24 ms 是**未重叠上界**，暴露部分可压到「通信时间减去可重叠计算时间」与 0 的较大者；TP 的 1.30 ms 则基本全暴露。这是 §5 DP attention 选 EP 而非 MoE TP 的理由之一。
+关键路径差异。TP 的 all-reduce 是层内依赖屏障（§2），EP 的 dispatch/combine 却有成熟的重叠手段：Mega MoE 单 mega-kernel 融合 dispatch + GEMM1/2 + SwiGLU + combine、NVLink 通信与 tensor core 计算重叠（3.3 §5），TBO/SBO 双批重叠把 dispatch 藏进另一批的计算（6.2）。所以 EP 的 1.28 ms 是**未重叠上界**，暴露部分可压到「通信时间减去可重叠计算时间」与 0 的较大者；TP 的 1.40 ms（§5 同设定）则基本全暴露。这是 §5 DP attention 选 EP 而非 MoE TP 的理由之一。
 
 木桶命题的 serving 读法。training 5.4 §4 的木桶命题（一层 MoE 墙上时间 $\propto \max_j R_j$ ，偏斜乘性进层时长）在 serving 侧直接落成 tail TPOT：热 expert 所在卡拖住整层，其余 $e-1$ 卡空等，每步 TPOT 被乘性抬高。训练侧靠路由控制（aux-loss-free 偏置控制器）兜底，推理侧靠容量复制——EPLB（expert parallelism load balancer，按运行时负载统计重分布 expert 副本以均衡各卡计算的机制）。
 
 复述 7.4 §3 的生产参数（不重推）：每 GPU 另持冗余 expert 承载热副本，收集 last N steps 负载、every M steps 重分配，权重经 NVLink symm_mem shuffle；prefill 冗余 4/卡、统计窗 100 步、重分配 1000 步，decode 冗余 1/卡（EP64 → 7 expert/GPU）、窗 1000 步、重分配 10000 步；实测 moe_lb（slowest rank / mean，EPLB 已生效后的残差偏斜）prefill 1.074（EP4DP4）/ 1.045（EP2DP2）、decode 1.090。serving 侧 EPLB 部署与算法归 7.4（本节复述），网络拓扑归 gpu 10.1、EPLB 通信影响归 gpu 10.3。
 
-拓扑约束。all-to-all 的域直径就是链路选择：EP 域收进 scale-up domain 内走 NVLink（900 GB/s / 1.8 TB/s）， $e$ 受域内卡数封顶；Wide-EP decode $e$ = 64–128 跨超节点（doc L49），整超节点作单 EP 组避免多 job 共享 NVLink 互相干扰（doc L297，7.4 §2）。跨域 dispatch/combine 上 RDMA，延迟项更高——low-latency kernel 纯 RDMA 点对点绕过两阶段转发正是为此（3.3 §6，V1 语义按 repo tag v1.2.1；当前 DeepEP main 为 V2.5 统一 EPBuffer，版本漂移注见 3.3）。
+拓扑约束。all-to-all 的域直径就是链路选择：EP 域收进 scale-up domain 内走 NVLink（900 GB/s / 1.8 TB/s，均双向总和；单向 450 / 900 GB/s）， $e$ 受域内卡数封顶；Wide-EP decode $e$ = 64–128 跨超节点（doc L49），整超节点作单 EP 组避免多 job 共享 NVLink 互相干扰（doc L297，7.4 §2）。跨域 dispatch/combine 上 RDMA，延迟项更高——low-latency kernel 纯 RDMA 点对点绕过两阶段转发正是为此（3.3 §6，V1 语义按 repo tag v1.2.1；当前 DeepEP main 为 V2.5 统一 EPBuffer，版本漂移注见 3.3）。
 
 ## 5. DP attention for MLA：消 KV 复制的通信计算
 
@@ -243,7 +243,7 @@ $$
 
 三形式字节比 91.8 : 45.9 : 39.3——DP attention 把 attention 部分归零，总字节减半（MoE TP 形）到减 57%（EP 形）；MoE 部分本身在 MoE TP 形与纯 TP 的 MoE 部分相同（各 45.9 MB），EP 形再减 14%（39.3 vs 45.9）。
 
-但 decode 的瓶颈是延迟不是字节（§2），诚实的暴露延迟读数须并列（本段 $B$ = 64、NVLink 900 GB/s、 $\tau_{\mathrm{lat}}$ = $\tau_{\mathrm{a2a}}$ = 15 μs）：纯 TP 每步 80 次归约 × 16.27 μs = 1.30 ms（全暴露）；DP + MoE TP 每步 40 次 all-reduce 等价 × 16.27 μs = 0.65 ms（attention 归约消失，减半）；DP + EP 每步 80 次 all-to-all × 15.48 μs = 1.24 ms（**未重叠上界**，次数与纯 TP 同——每 MoE 层 2 次）。
+但 decode 的瓶颈是延迟不是字节（§2），诚实的暴露延迟读数须并列（本段 $B$ = 64、NVLink 单向 450 GB/s、 $\tau_{\mathrm{lat}}$ = $\tau_{\mathrm{a2a}}$ = 15 μs）：纯 TP 每步 80 次归约 × 17.55 μs = 1.40 ms（全暴露）；DP + MoE TP 每步 40 次 all-reduce 等价 × 17.55 μs = 0.70 ms（attention 归约消失，减半）；DP + EP 每步 80 次 all-to-all × 15.96 μs = 1.28 ms（**未重叠上界**，次数与纯 TP 同——每 MoE 层 2 次）。
 
 EP 形式的次数不减，赢在三处：其一，字节更小且逐 peer 消息 KB 级（§4）；其二，dispatch/combine 可融合重叠（Mega MoE / TBO，§4），暴露部分可压向零，而 all-reduce 是层内屏障；其三，也是决定性的一条——KV 读与容量。
 
@@ -326,12 +326,12 @@ scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低�
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | serving 无 backward → TP 每层 2 次前向归约 × $L$ ，每步 $2L$ 次（非 $L$ 、非 4） | 命题 1； $L$ = 40 → 80 次 | §2、练习 1 |
-| decode TP 消息 $2B d_{\mathrm{model}}$ ，延迟项主导； $B$ = 60 每步 1.30 ms，带宽项仅 7.4% | 式 (1)(2)；614,400 B、1.19 μs | §2、练习 1 |
+| decode TP 消息 $2B d_{\mathrm{model}}$ ，延迟项主导； $B$ = 60 每步 1.39 ms，带宽项仅 13.7% | 式 (1)(2)；614,400 B、2.39 μs | §2、练习 1 |
 | TP 留 scale-up domain 内；跨节点带宽项 21.5 μs 超延迟项；DeepInfer 装得下 + SLA 可达不付 TP | 式 (2)；doc L69 | §2 |
 | prefill PP 气泡占比 $(p-1)/(m+p-1)$ 与训练结构相同；无 backward 激活驻留， $m$ 不受训练显存约束；气泡 vs tail TTFT 是同一枚硬币 | training 5.3 式 (5) 复述； $p$ = 4 $m$ = 8 → 27.3% | §3 |
-| decode PP TPOT 加 $(p-1)\tau_{\mathrm{p2p}}$ （层间 1 跳 vs TP 层内 $2L$ 次）；PP 买容量非单请求延迟 | 式 (3)； $p$ = 2 开销 5 μs vs TP 1.30 ms | §3、练习 4 |
+| decode PP TPOT 加 $(p-1)\tau_{\mathrm{p2p}}$ （层间 1 跳 vs TP 层内 $2L$ 次）；PP 买容量非单请求延迟 | 式 (3)； $p$ = 2 开销 5 μs vs TP 1.39 ms | §3、练习 4 |
 | PP 按层切 KV 读、DP 按请求切、TP（MLA $H_{kv} \lt t$ ）复制 KV 读与 $t$ 无关 | 命题 2；TP 每卡 10.74 GB vs DP 1.34 GB | §3、§5、练习 4 |
-| EP decode 逐 peer KB 级延迟主导；每步 $2L_{\mathrm{moe}}$ 次 a2a 未重叠上界 1.24 ms，可融合重叠 | 3.3 式 (6) 复述；30 KiB、0.61 μs | §4 |
+| EP decode 逐 peer KB 级延迟主导；每步 $2L_{\mathrm{moe}}$ 次 a2a 未重叠上界 1.28 ms，可融合重叠 | 3.3 式 (6) 复述；30 KiB、0.61 μs | §4 |
 | 木桶 $\max_j R_j$ 落成 tail TPOT；EPLB 冗余副本 + 统计窗 + 重分配兜底（moe_lb 残差偏斜） | training 5.4 复述；7.4 §3 | §4 |
 | DP attention： $d=e$ 边界对齐 → attention 0 次 + MoE 2 次 a2a；MoE TP 形式边界 AG+RS = 1 AR 等价 | 命题 3；式 (4)(5) | §5、练习 3 |
 | 三形式每 rank 每步字节 91.8 : 45.9 : 39.3 MB；EP 赢在 KV 读/容量 8× + 可重叠，非次数 | 式 (4)(5)；KV 3.21 → 0.40 ms | §5、练习 2 |
@@ -341,13 +341,13 @@ scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低�
 
 ## 练习
 
-1.（计算 · [10]）TP decode 消息与延迟项代入（本章参数 $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $t$ = 8、NVLink 900 GB/s、 $\tau_{\mathrm{lat}}$ = 15 μs）：(a) 按式 (1) 算 $B$ = 60 与 $B$ = 1 的单次归约消息字节；(b) 按式 (2) 算两档的带宽项与每步 $\tau_{\mathrm{TP}}$ ；(c) 先预测 $B$ 从 60 缩到 1 时 $\tau_{\mathrm{TP}}$ 降百分之几，再计算对照。校验：(a) 614,400 / 10,240 字节；(b) 带宽项 1.19 / 0.02 μs、每步 1.30 / 1.20 ms；(c) 降幅约 7%（延迟项与消息无关）——与 §2「消息缩 60 倍时间只降 7.25%」一致。
+1.（计算 · [10]）TP decode 消息与延迟项代入（本章参数 $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $t$ = 8、NVLink 单向 450 GB/s、 $\tau_{\mathrm{lat}}$ = 15 μs；900 GB/s 为双向总和，发送字节按单向计）：(a) 按式 (1) 算 $B$ = 60 与 $B$ = 1 的单次归约消息字节；(b) 按式 (2) 算两档的带宽项与每步 $\tau_{\mathrm{TP}}$ ；(c) 先预测 $B$ 从 60 缩到 1 时 $\tau_{\mathrm{TP}}$ 降百分之几，再计算对照。校验：(a) 614,400 / 10,240 字节；(b) 带宽项 2.39 / 0.04 μs、每步 1.39 / 1.20 ms；(c) 降幅约 13.5%（延迟项与消息无关）——与 §2「消息缩 60 倍时间只降 13.5%」一致。
 
 2.（计算 · [20]）DP attention 三形式计算（V4.1， $B$ = 64、 $d$ = $e$ = $t$ = 8、bf16 激活、 $L_{\mathrm{moe}}$ = 40 上界、 $\kappa$ = 1024 B/token/层、 $T$ = 4096）：(a) 按式 (4)(5) 与纯 TP 设定算三形式每 rank 每步 MoE 发送字节，验证比 91.8 : 45.9 : 39.3；(b) 算 TP 与 DP 的每 rank 每步 KV 读字节及 3.35 TB/s 下时间，验证 8×；(c) 把 $T$ 换 131072 重算 KV 总驻留，说明 TP 为何容量上不可行（先预测再算）。校验：(a) 91.75 / 45.88 / 39.32 MB；(b) 10.74 / 1.34 GB、3.21 / 0.40 ms；(c) 320 GiB，TP 每卡复制超 80 GB HBM、DP 每卡 40 GiB（全量上界，V4.1 混合注意力实际更小，7.2）。
 
 3.（推导 · [30]）命题 3 闭环（DP↔EP 边界）：(a) 补全 MoE TP 形式的字节恒等证明——all-gather 每 rank 接收 $\frac{d-1}{d} B d_{\mathrm{model}} \cdot \mathrm{bytes}$ 、reduce-scatter 每 rank 发送同量，合计等于 training 4.1 式 (2) 一次 all-reduce 的每 rank 流量，并指出延迟上为何等价（training 5.2 §2 的 AR = RS + AG 分解）；(b) 给边界反例： $a \gt 1$ 时为什么 attention 块内归约不可免， $d = e$ 消的是哪一段通信；(c) 若 $d \ne e$ （如 attention DP 8、MoE EP 4），追踪 token home rank 与 EP rank 的 layout mismatch，说明边界需要什么额外原语。校验：(a) 合计 $\frac{2(d-1)}{d} B d_{\mathrm{model}} \cdot \mathrm{bytes}$ ，与式 (5) 一致；(b) 对照 §5 证明第二步「home rank = dispatch 源 = combine 目的」；(c) 需 all-gather 或带复制的 a2a 重对齐（对照 6.3 §1 两套划分）。
 
-4.（推导 · [30]）decode PP 计算与组合决策：(a) 按式 (3) 算 $p$ = 2 / $p$ = 4 的 TPOT 开销（ $\tau_{\mathrm{p2p}}$ = 5 μs），与 §2 TP 每步 1.30 ms 对照，说明「层间 $p-1$ 次 vs 层内 $2L$ 次」的结构差；(b) 用命题 2 算 PP $p$ = 2、 $m$ = 2 每 stage 每 micro-batch KV 读，与 TP 每 rank 对照（ $B$ = 64、 $T$ = 4096）；(c) 给「MoE MLA、decode、长上下文、TPOT 紧、单超节点 64 卡」场景选 $t/p/e/d$ 并逐维说明依据，指出为什么 $c$ = 1（V4.1 类）而 $t$ = 1。校验：(a) 5 / 15 μs ≪ 1.30 ms；(b) 2.5 GiB vs 10 GiB（1/4）；(c) $t$ = 1（doc L69 + 命题 2 KV 复制）、 $p$ = 1（PD 分离替代）、 $e$ = $d$ = 64（doc L49 Wide-EP + #DP=#EP）、 $c$ = 1（doc L67），对照 §7 决策表。
+4.（推导 · [30]）decode PP 计算与组合决策：(a) 按式 (3) 算 $p$ = 2 / $p$ = 4 的 TPOT 开销（ $\tau_{\mathrm{p2p}}$ = 5 μs），与 §2 TP 每步 1.39 ms 对照，说明「层间 $p-1$ 次 vs 层内 $2L$ 次」的结构差；(b) 用命题 2 算 PP $p$ = 2、 $m$ = 2 每 stage 每 micro-batch KV 读，与 TP 每 rank 对照（ $B$ = 64、 $T$ = 4096）；(c) 给「MoE MLA、decode、长上下文、TPOT 紧、单超节点 64 卡」场景选 $t/p/e/d$ 并逐维说明依据，指出为什么 $c$ = 1（V4.1 类）而 $t$ = 1。校验：(a) 5 / 15 μs ≪ 1.39 ms；(b) 2.5 GiB vs 10 GiB（1/4）；(c) $t$ = 1（doc L69 + 命题 2 KV 复制）、 $p$ = 1（PD 分离替代）、 $e$ = $d$ = 64（doc L49 Wide-EP + #DP=#EP）、 $c$ = 1（doc L67），对照 §7 决策表。
 
 ## 参考
 
@@ -356,6 +356,6 @@ scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低�
 - [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——README L12「Parallelism: Attention DP / balanced CP, MoE EP + EPLB」（release 支持 balanced CP，与 doc L67 生产不用是两个说法）、parallel_utils/cp.py CPManager L9；main@a679bb86 tarball 2026-11-23
 - [SGLang Team, 2024](../references.md)：SGLang v0.4 blog，key: sglang-v04-blog，[C]（开放技术博客、非闭源，2026-11-23 全文核实）——DP attention for DeepSeek MLA（单 KV head TP8 重复 KV → attention DP，MoE 前 all-gather / 后 redistribute，8×H100 DeepSeek-Coder-V2-Instruct-FP8 1.9× decode 吞吐）；--enable-dp-attention 为历史 flag，当前由 attn_dp_size>1 派生
 - [DeepSeek-AI, V4.1-Flash config.json](../references.md)：key: v41-flash-config，[W]（hf-mirror 传输核实，2026-11-23）——L 40 / d_model 5120 / H_kv 1 / head_dim 512（含 rope 64，kv_lora_rank 448 引擎导出）/ E 384+1 / k 6 / moe_intermediate_size 2304；模型侧形式化归 models
-- [NVIDIA, H100/H200/B200 datasheet](../references.md)：key: nvidia-datasheet，[C]（官方规格披露，2026-11-23 PDF 一手核实）——NVLink 900 GB/s（H100/H200）/ 1.8 TB/s（B200）、HBM 3.35 TB/s（H100）；参数表出处见 1.3，本章只取带宽值
+- [NVIDIA, H100/H200/B200 datasheet](../references.md)：key: nvidia-datasheet，[C]（官方规格披露，2026-11-23 PDF 一手核实）——NVLink 900 GB/s（H100/H200）/ 1.8 TB/s（B200），均双向总和（单向 450 / 900 GB/s，发送字节按单向计）、HBM 3.35 TB/s（H100）；参数表出处见 1.3，本章只取带宽值
 - vLLM / SGLang repo（key: vllm-repo / sglang-repo，[A]，2026-11-23 tarball）：分布式执行结构与配置面展开见 5.3 / 6.3，本章复述 + 指引——vLLM parallel_state.py GroupCoordinator L427 / 三条归约路径 / DPEngineCoreProc / AsyncIntermediateTensors / CP 两字段；SGLang runtime_context.py derive_attn_tp_size L73 / 两套通信族 / scheduler_pp_mixin / attn_dp_size 派生
 - training 5.1 / 5.2 / 5.3 / 5.4 / 5.5（纯文字指引，不挂链接）：TP f/g 共轭与通信计算（5.1 §6 式 (9)-(11)、§8 GQA/MLA 复制）、SP 恒等 AR=RS+AG（5.2 §2）、PP 气泡（5.3 §2 式 (5)）、EP all-to-all 与木桶（5.4 §1-2/§4）、组合乘积约束与决策流程（5.5 §3/§6）——训练计算复述不重推

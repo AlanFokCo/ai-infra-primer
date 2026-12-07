@@ -147,7 +147,7 @@ $$
 \mathrm{bytes}_{\mathrm{dispatch}} = B k \thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}} \qquad (6)
 $$
 
-**符号**： $B$ = 全局 batch； $k$ = top-k； $`\mathrm{bytes}_{\mathrm{act}}`$ = 激活每元素字节（FP8 dispatch = 1，scale 另计）。代入 V3 参数（ $B$ = 1024、 $k$ = 8、 $d_{\mathrm{model}}$ = 7168、FP8）：每 MoE 层 58.7 MB，58 层 dispatch + combine 合计 6.81 GB/step（全局合计，全部 rank 合计）； $e$ = 64 摊到每卡 0.92 MB/层——NVLink 900 GB/s（[NVIDIA datasheet](../references.md)，[C]）下带宽时间仅 1.02 μs。再看逐 peer（通信对端 rank）消息：V4.1 参数（ $B_{\mathrm{local}}$ = 64，单 DP 组本地 batch，1.2 §5 记号； $k$ = 6、 $d_{\mathrm{model}}$ = 5120、FP8）每卡每层 1.97 MB，均衡路由摊到 64 个 rank 后逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级（μs 级；硬件测量归 gpu 9.1 / 11.2）。延迟主导，这就是 low-latency kernel 存在的定量依据。FP8 dispatch 把数据字节减半（README 支持），延迟项不动：量化省带宽不省延迟。
+**符号**： $B$ = 全局 batch； $k$ = top-k； $`\mathrm{bytes}_{\mathrm{act}}`$ = 激活每元素字节（FP8 dispatch = 1，scale 另计）。代入 V3 参数（ $B$ = 1024、 $k$ = 8、 $d_{\mathrm{model}}$ = 7168、FP8）：每 MoE 层 58.7 MB，58 层 dispatch + combine 合计 6.81 GB/step（全局合计，全部 rank 合计）； $e$ = 64 摊到每卡 0.92 MB/层——NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2；[NVIDIA datasheet](../references.md)，[C]）下带宽时间仅 2.04 μs。再看逐 peer（通信对端 rank）消息：V4.1 参数（ $B_{\mathrm{local}}$ = 64，单 DP 组本地 batch，1.2 §5 记号； $k$ = 6、 $d_{\mathrm{model}}$ = 5120、FP8）每卡每层 1.97 MB，均衡路由摊到 64 个 rank 后逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级（μs 级；硬件测量归 gpu 9.1 / 11.2）。延迟主导，这就是 low-latency kernel 存在的定量依据。FP8 dispatch 把数据字节减半（README 支持），延迟项不动：量化省带宽不省延迟。
 
 > **坑**：V1 两阶段语义勿写成当前 main API。触发条件：引用 DeepEP 时不核对版本；现象：当前 main（V2.5）已无 normal/low-latency 两族 API 与 NVSHMEM 后端，照旧文档写接口会全部对不上；规避：机制讲解锚 tag v1.2.1，接口代码锚当前 main（本章核实日期 2026-11-23），两处分开标注。
 
@@ -230,6 +230,6 @@ V4.1-Flash 的模型侧形式化在 models 维度展开，本章只引 config �
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：教学参照 + 官方披露（key: deepinfer-doc）——Mega MoE scale-up 域通用解（L285）、EP > 32 递减（L295）、NVLink 多 job 干扰（L297）、routed-expert per-32 ue8m0 MXFP4，2026-11-23 核实（§3 / §5）
 - [DeepSeek-AI, 2024](../references.md)：DeepSeek-V3 Technical Report，arXiv:2412.19437，[A]（key: deepseekv3）——EP 通信训练侧背景（normal kernel 两阶段、IB 50 / NVLink 160 GB/s 集群设置，见 training 5.4 §6）
 - [DeepSeek-AI, V4.1-Flash config.json](../references.md)：[W]（key: v41-flash-config）——weight_block_size [32,32] / scale_fmt ue8m0 / expert_dtype fp4、E=384+1 top-6、词表 129280、index_topk 512（hf-mirror 传输核实，2026-11-23）
-- [NVIDIA, H100/H200/B200 datasheet](../references.md)：[C] 官方规格披露（key: nvidia-datasheet）——H100 BF16 989.5 / FP8 1979 TFLOPS dense、3.35 TB/s、NVLink 900 GB/s；B200 FP4 9000 / BF16 2250 TFLOPS dense、7.7 TB/s；Hopper 无 FP4（§2–3 / §6）
+- [NVIDIA, H100/H200/B200 datasheet](../references.md)：[C] 官方规格披露（key: nvidia-datasheet）——H100 BF16 989.5 / FP8 1979 TFLOPS dense、3.35 TB/s、NVLink 900 GB/s（双向总和；单向 450，gpu 7.2）；B200 FP4 9000 / BF16 2250 TFLOPS dense、7.7 TB/s；Hopper 无 FP4（§2–3 / §6）
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——batch-invariant 模式绕开 Marlin（model_executor/determinism/batch_invariant.py docstring）、sampling v1/sample/（§2 / §7）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——sampling srt/layers/sampler.py（§7）

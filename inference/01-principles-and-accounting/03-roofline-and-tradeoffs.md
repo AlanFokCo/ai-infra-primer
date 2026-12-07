@@ -29,7 +29,7 @@ ridge point 到底是多少？答案不在论文里，在官方 datasheet 里。
 | FP32 | 67 TFLOPS | 67 TFLOPS | 75 TFLOPS |
 | 显存 | 80 GB HBM3 | 141 GB HBM3e | 180 GB HBM3E |
 | 显存带宽 $\beta$ | 3.35 TB/s | 4.8 TB/s | 7.7 TB/s |
-| NVLink | 900 GB/s（NVLink4） | 900 GB/s | 1.8 TB/s（NVLink5） |
+| NVLink | 900 GB/s（NVLink4，双向总和；单向 450） | 900 GB/s | 1.8 TB/s（NVLink5，双向总和；单向 900） |
 | TDP | ≤700 W | ≤700 W | ≤1000 W 可配 |
 
 **SKU 与代际区分**（弄混即张冠李戴）：B200 指 HGX B200（180 GB / 7.7 TB/s），与 GB200（Grace 配对、186 GB / 8 TB/s、频率更高、FP4 dense 10 PFLOPS）是**不同 SKU**，本章参数表只用 B200 列，GB200 仅作对照注、不入表混算；B300（Blackwell Ultra，288 GB）与 Rubin（SM107）是**后续代际**，勿与 B200 混；H200 NVL 变体（BF16 1671 / FP8 3341 TFLOPS sparse、141 GB、4.8 TB/s、TDP up to 600 W configurable，H200 官方 datasheet NVL 列）勿与 H200 SXM（700 W）混。Hopper（H100 / H200）无 FP4 硬件支持，FP4 行只对 Blackwell 起成立。带宽单位 TB/s 按 $10^{12}$ 字节/s、显存 GB 按 $10^{9}$ 字节（datasheet 十进制定义）；GiB 按 $2^{30}$ ，混用处逐一注明。
@@ -101,7 +101,7 @@ hiascend 官方产品页（950PR tab）另有一句「支持多种精度格式�
 
 **scale-up domain**（定义：一组经高带宽紧耦合互联、可近似视为单一超大加速器的 GPU/NPU 集合，与跨机 scale-out 网络相对）。域内任意两卡间走 NVLink / 灵衢这类高带宽低延迟互联，域外走 RDMA 网络（带宽通常低一个量级）。
 
-datasheet 给出的域参数：H100 / H200 NVLink4 900 GB/s（典型 8 卡 HGX 域）；B200 NVLink5 1.8 TB/s；GB200 NVL72 = 72 GPU 单 NVLink 域（datasheet Total NVLink Bandwidth 130 TB/s）；Atlas 950 SuperPoD = 8192 NPU（UnifiedBus / 灵衢，16 PB/s 互联）。
+datasheet 给出的域参数：H100 / H200 NVLink4 900 GB/s（典型 8 卡 HGX 域；双向总和，单向 450）；B200 NVLink5 1.8 TB/s（双向总和，单向 900）；方向口径见 gpu 7.2；GB200 NVL72 = 72 GPU 单 NVLink 域（datasheet Total NVLink Bandwidth 130 TB/s）；Atlas 950 SuperPoD = 8192 NPU（UnifiedBus / 灵衢，16 PB/s 互联）。
 
 这个概念给 Wide-EP 划出边界：MoE 的 all-to-all dispatch/combine 在域内走 NVLink、跨域走 RDMA，故 EP 度 $e$ 的经济上限受 scale-up domain 大小约束——域越大，Wide-EP 越能在高带宽域内摊开 expert（每卡权重流量计算见 1.2，系统展开归 7.4 / 8.1）。互联硬件与拓扑细节归 gpu（NVLink 域 → 7.1，机间 → 10.1；灵衢 / UnifiedBus 非 NVIDIA，按本章 [C] keynote 原文只引规格事实，不做微架构展开），本章只交代 serving 侧怎么用这些数。
 

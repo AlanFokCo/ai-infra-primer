@@ -64,7 +64,7 @@
 - **组合规则（training 5.5）**：world size 固定 t/c/p/e/d 五度；TP 压关键路径（通信强度高）进节点、PP/DP/EP 可跨节点；GPU 数乘积约束 + group 树。**serving 对照 = 模型规模 × 上下文 × SLO × 拓扑 → t/p/e/d 决策表**（5.3/6.3 分布式实现回链）。
 
 **serving 侧增量事实**：
-- **TP decode 延迟账（强制重推导 §6.3）**：每步通信 ≈ 2L × (延迟项 α + 带宽项 2(t-1)/t·m/BW_link)；decode 小消息延迟项主导。route-C M-3 数值锚（V4.1 L=40、d_model=5120、t=8、B=60、bf16、NVLink 900 GB/s）：m=614,400 B、带宽项 ≈1.19 μs ≪ 延迟项 ~10-20 μs → 每步 ≈2L×15 μs=1.2 ms，占 TPOT 预算可观份额 → 解释 DeepInfer 不用 TP。**NVLink 域内边界**（跨节点延迟项飙升）。
+- **TP decode 延迟账（强制重推导 §6.3）**：每步通信 ≈ 2L × (延迟项 α + 带宽项 2(t-1)/t·m/BW_link)；decode 小消息延迟项主导。route-C M-3 数值锚（V4.1 L=40、d_model=5120、t=8、B=60、bf16、NVLink 900 GB/s）：m=614,400 B、带宽项 ≈1.19 μs ≪ 延迟项 ~10-20 μs（pointer-only 注：F1 已统一单向 450 GB/s，带宽项 ≈2.39 μs，见 8.1 §2；本锚保留历史口径不改写） → 每步 ≈2L×15 μs=1.2 ms，占 TPOT 预算可观份额 → 解释 DeepInfer 不用 TP。**NVLink 域内边界**（跨节点延迟项飙升）。
 - **DeepInfer 不用 TP（doc L69 逐字）**：「Tensor parallelism (TP) has high communication overhead. We do not use it when the model fits in memory and the latency SLA can be met without it.」
 - **DP attention for MLA（doc L33）**：「attention uses data parallelism (#DP = #EP)」；SGLang v0.4 blog（W3 核）：单 KV head TP8 重复 KV → attention DP，MoE 前 all-gather / 后 redistribute，8×H100 DeepSeek-Coder-V2-FP8 1.9× decode 吞吐；SGLang 配置面 attn_dp_size>1 派生 enable_dp_attention（W3 漂移注）。**DP attention 通信账（强制重推导）**：attention 侧 DP 免 all-reduce（KV 不复制），MoE 侧 EP all-to-all + DP↔EP 边界 all-gather/reduce-scatter；#DP=#EP 使边界对齐。
 - **Wide-EP（recap 7.4 + 指引）**：doc L47-49 prefill EP2-8/DP2-8 最小 HBM 允许 / decode EP64-128/DP64-128 最大 GPU 允许；每卡权重流量 ∝ E/e、compute ∝ Bk/e → 每步 ∝ 1/e 直到通信/同步主导（EP>32 递减 doc L293-297）；EPLB recap 7.4（W4 S3-11 errata 已收窄 8.1 recap）。

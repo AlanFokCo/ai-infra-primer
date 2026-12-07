@@ -56,7 +56,7 @@ API server 进程 ──ZMQ+msgpack──► EngineCore 进程
 ──────────────────────────────────────────────────────────
 ```
 
-**本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 900 GB/s——1.3 datasheet 参数表，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、 $B$ = 1 权重-only 下界 4.81 ms、prefill $T$ = 4096 计算下界 66.5 ms——三者复用 1.2 / 3.4 的算例，不重推。TP 通信例取 $t$ = 8（NVLink 域内）。
+**本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2）——1.3 datasheet 参数表，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、 $B$ = 1 权重-only 下界 4.81 ms、prefill $T$ = 4096 计算下界 66.5 ms——三者复用 1.2 / 3.4 的算例，不重推。TP 通信例取 $t$ = 8（NVLink 域内）。
 
 符号区分： $t, p, e, d$ = TP / PP / EP / DP 度（本书符号约定 §4.3）； $B$ = batch 内序列数（decode 每序列 1 token）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（教学值 5 μs，含 launch 与组同步）；字节数写「字节」；字母 b 表示 block size（2.1），不作字节数用。§7 换 V4.1-Flash 设定（原因：HiSparse 只服务 DSA/QSA 系稀疏 attention 模型），§8 的 DBO 例复用 3.4 §7 的教学参数。
 
@@ -112,13 +112,13 @@ $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (3)
 $$
 
-**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1 的位点数，按 all-reduce 计；SP 变体换原语另计）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；教学值 5 μs，ring 算法下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，实测依硬件与实现）； $\mathrm{BW}$ = 链路带宽（NVLink 900 GB/s，datasheet 值）； $t$ = TP 度。代入 $t$ = 8、 $B$ = 64：带宽项 $= 1.75 \times 524288 / (9 \times 10^{11})$ = 1.02 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 1.02)$ = 385 μs。 $B$ = 1：带宽项 0.016 μs， $\tau_{\mathrm{TP}}$ = 321 μs。
+**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1 的位点数，按 all-reduce 计；SP 变体换原语另计）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；教学值 5 μs，ring 算法下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，实测依硬件与实现）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和，发送字节按单向计，方向口径见 gpu 7.2）； $t$ = TP 度。代入 $t$ = 8、 $B$ = 64：带宽项 $= 1.75 \times 524288 / (4.5 \times 10^{11})$ = 2.04 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 2.04)$ ≈ 450 μs。 $B$ = 1：带宽项 0.032 μs， $\tau_{\mathrm{TP}}$ = 322 μs。
 
-**消息量缩 64 倍，通信时间只降 16.7%**——延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它。
+**消息量缩 64 倍，通信时间只降 28.5%**——延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它。
 
-读数须带基准注：385 μs 对单卡步时 15.1 ms 是 2.55%、321 μs 对 $B$ = 1 的 4.81 ms 是 6.67%，但这两个分母是**单卡对照基线**——TP 后权重读与算力按 $t$ 分片，步时本身下降，通信占比随之上升。度数选择、TPOT 全量计算与 NVLink 域边界归 8.1（该章完整推导 TP decode 延迟），本章只给「次数减半 + 延迟项主导」这两条结构结论与对应代码。
+读数须带基准注：450 μs 对单卡步时 15.1 ms 是 2.98%、322 μs 对 $B$ = 1 的 4.81 ms 是 6.70%，但这两个分母是**单卡对照基线**——TP 后权重读与算力按 $t$ 分片，步时本身下降，通信占比随之上升。度数选择、TPOT 全量计算与 NVLink 域边界归 8.1（该章完整推导 TP decode 延迟），本章只给「次数减半 + 延迟项主导」这两条结构结论与对应代码。
 
-prefill 侧代入：带宽项 $= 1.75 \times 33.55 \times 10^{6} / (9 \times 10^{11})$ = 65.2 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 65.2)$ = 4.50 ms，对 66.5 ms 单卡 prefill 是 6.8%——**带宽项主导，与 decode 相反**。
+prefill 侧代入：带宽项 $= 1.75 \times 33.55 \times 10^{6} / (4.5 \times 10^{11})$ = 130.5 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 130.5)$ = 8.67 ms，对 66.5 ms 单卡 prefill 是 13.0%——**带宽项主导，与 decode 相反**。
 
 > **提点**：通信优化的方向由消息量决定，不由「通信很贵」这句笼统判断决定。decode 小消息压延迟项（§4 的自定义归约路径），prefill 大消息压带宽项（ring 已近带宽最优，能动的是拓扑与重叠）。同一个 TP 组，两个阶段的最优路径不同——这是引擎要准备多条归约路径的理由。
 
@@ -411,7 +411,7 @@ PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`di
 | vLLM 并行度是显式字段（config/parallel.py）；SGLang 是派生面（attn_dp_size > 1） | §2 表 + 坑注 | §2、6.3 |
 | 命题 1：serving 每层归约位点 2 处（training 4 次的一半），只有 g 触发；SP 换原语不换位点 | 命题 1 | §3、练习 2 |
 | decode 消息 $M_{\mathrm{msg}} = 2Bd_{\mathrm{model}}$ ：B=64 → 512 KiB、B=1 → 8 KiB | 式 (2) | §3、练习 1 |
-| $\tau_{\mathrm{TP}} = 2L(\tau_{\mathrm{lat}} + 2(t-1)/t \cdot M/\mathrm{BW})$ ：B=64 → 385 μs、B=1 → 321 μs；消息缩 64× 时间只降 16.7% | 式 (3) | §3、练习 2 |
+| $\tau_{\mathrm{TP}} = 2L(\tau_{\mathrm{lat}} + 2(t-1)/t \cdot M/\mathrm{BW})$ ：B=64 → 450 μs、B=1 → 322 μs；消息缩 64× 时间只降 28.5% | 式 (3) | §3、练习 2 |
 | 三条归约路径：NCCL / CustomAllreduce L120 / SymmMemCommunicator L29，门函数 should_custom_ar L511 / should_use_symm_mem L130 | §4 表 | §4 |
 | 自定义归约进图须 capture L476 / register_graph_buffers L489（指针固定前提） | §4 坑注 | §4、3.4 命题 2 |
 | EP all-to-all 八类 manager（DeepEPV2All2AllManager L1222 为当前统一接口实现）；all2all_backend "auto" L332 | §4 表 | §4、3.3 |
@@ -428,7 +428,7 @@ PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`di
 
 1.（计算 · [10]）进程与消息量代入：(a) 用式 (1) 算 $d$ = 1、 $p$ = 1、 $t$ = 8 与 $d$ = 4、 $p$ = 2、 $t$ = 2 的进程数（ $A = d$ ）；(b) 用式 (2) 算 $B$ = 64 与 $B$ = 1 的 $M_{\mathrm{msg}}$ （ $d_{\mathrm{model}}$ = 4096、bf16），并换算 KiB。校验：(a) 第一组与 §1 的 tp=4 例同构（ $t$ 翻倍则 worker 项翻倍）；(b) 512 KiB / 8 KiB，与 §3 一致。
 
-2.（推导 · [20]）命题 1 与延迟主导：(a) 从 f/g 共轭定义独立证明 serving 每层归约位点为 2，指出哪一步用到「推理无反向图」；(b) 说明 sequence parallelism 为何换原语不换位点；(c) 用式 (3) 算 $B$ = 1 与 $B$ = 64 的 $\tau_{\mathrm{TP}}$ （ $t$ = 8、 $\tau_{\mathrm{lat}}$ = 5 μs、NVLink 900 GB/s），解释消息量缩 64 倍而时间只降 16.7% 的机制。校验：(c) 321 μs / 385 μs，与 §3 一致；(a) 结论应蕴含「embedding 的额外一次归约不在层计数内」。
+2.（推导 · [20]）命题 1 与延迟主导：(a) 从 f/g 共轭定义独立证明 serving 每层归约位点为 2，指出哪一步用到「推理无反向图」；(b) 说明 sequence parallelism 为何换原语不换位点；(c) 用式 (3) 算 $B$ = 1 与 $B$ = 64 的 $\tau_{\mathrm{TP}}$ （ $t$ = 8、 $\tau_{\mathrm{lat}}$ = 5 μs、NVLink 单向 450 GB/s；900 GB/s 为双向总和），解释消息量缩 64 倍而时间只降 28.5% 的机制。校验：(c) 322 μs / 450 μs，与 §3 一致；(a) 结论应蕴含「embedding 的额外一次归约不在层计数内」。
 
 3.（推导 · [30]）命题 3 证明闭环 + HiSparse 计算：(a) 画两半 ping-pong 时序，独立推出单步 makespan $\max(C,M) + \min(C,M)/2$（步间不重叠前提）；(b) 证加速上界 4/3 且 $C = M$ 取等；(c) 给三条前提失效方向（通信占 SM、半批 kernel 效率、步间重叠）并说明各使上界往哪个方向偏；(d) 用式 (4) 算 V4.1 设定（ $K$ = 512、 $T$ = 131072、 $\kappa$ = 1024 字节、 $L$ = 40、 $B$ = 64）的驻留比与热区容量，并算全 miss 一步的换入时间（PCIe 64 GB/s，2.4 §1 值）。校验：(b) $C$ = 6、 $M$ = 4 → 8 ms / 1.25×；(d) 0.78% / 2.68 GB / 0.33 ms，与 §7 一致。
 
@@ -444,5 +444,5 @@ PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`di
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：教学参照 + 官方披露（key: deepinfer-doc）——对照基线：decode 不用 TP（3.1 §5 已引 FlashMLA deep-dive 说法）、async scheduling 承 SGLang / NanoFlow（L334，3.4 §7 已引逐字）、VE 分离与 Wide-EP（7.4 / 9.4 详展），2026-11-23 核实
 - [Qin et al., 2024](../references.md)：Mooncake，arXiv:2407.00079，[A]（key: mooncake）——MooncakeConnector L798 的传输引擎源头（transfer engine 计算归 2.4 / 8.3）
 - [NIXL repo](../references.md)：ai-dynamo/nixl，教学参照（key: nixl）——NixlPullConnector L374 / NixlPushConnector L415 与 NixlEPAll2AllManager L441 的传输抽象源头（agent / descriptor 语义归 8.3）
-- [NVIDIA, H100/H200/B200 datasheet](../references.md)：[C] 官方规格披露（key: nvidia-datasheet）——H100 SXM HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 900 GB/s（§3 带宽换算）
+- [NVIDIA, H100/H200/B200 datasheet](../references.md)：[C] 官方规格披露（key: nvidia-datasheet）——H100 SXM HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 900 GB/s（双向总和；单向 450 GB/s，§3 带宽换算按单向计）
 - 跨维度指引（纯文字）：training 5.1（f/g 共轭、每层 4 次归约、消息量 2bsh）、training 4.1（ring 计算式 (2)(3)，符号 α→τ_hop、β→1/BW 翻译）、training 5.4（EP all-to-all 训练计算）；models 4.1（MLA 低秩与吸收）、models 4.2（DSA indexer）；inference 1.2（步时计算）、2.1（块表与 block size 式 (6)(7)）、2.3（KV 量化）、2.4（三层计算与临界带宽、SGLang HiSparse）、3.1（算子算法级）、3.3（DeepEP / grouped GEMM）、3.4（融合 / launch 计算 / piecewise 命题 2）、4.3（chunked prefill）、4.5（verify 的 γ+1 token）、5.1（架构与数据流）、5.2（调度器 / KV 管理器 / AsyncScheduler / EncoderCacheManager）、5.4（LoRA / sleep / sampling / kv_offload）、6.2（TBO/SBO 与 FutureMap 区分）、6.3（SGLang 分布式与 PD）、7.1 / 7.3 / 7.4（DeepInfer）、8.1（TP decode 延迟计算与 DP attention 通信计算）、8.3 / 8.4（KV 传输与 PD 系统）、8.5（弹性与容错）、9.3（权重更新）、9.4（多模态）；silicon 与通信硬件层归 gpu 维度、平台编排归 cluster 维度
