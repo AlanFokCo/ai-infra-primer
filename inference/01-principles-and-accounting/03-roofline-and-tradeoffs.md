@@ -101,7 +101,7 @@ hiascend 官方产品页（950PR tab）另有一句「支持多种精度格式�
 
 **scale-up domain**（定义：一组经高带宽紧耦合互联、可近似视为单一超大加速器的 GPU/NPU 集合，与跨机 scale-out 网络相对）。域内任意两卡间走 NVLink / 灵衢这类高带宽低延迟互联，域外走 RDMA 网络（带宽通常低一个量级）。
 
-datasheet 给出的域参数：H100 / H200 NVLink4 900 GB/s（典型 8 卡 HGX 域；双向总和，单向 450）；B200 NVLink5 1.8 TB/s（双向总和，单向 900）；方向口径见 gpu 7.2；GB200 NVL72 = 72 GPU 单 NVLink 域（datasheet Total NVLink Bandwidth 130 TB/s）；Atlas 950 SuperPoD = 8192 NPU（UnifiedBus / 灵衢，16 PB/s 互联）。
+datasheet 给出的域参数：H100 / H200 NVLink4 900 GB/s（典型 8 卡 HGX 域；双向总和，单向 450）；B200 NVLink5 1.8 TB/s（双向总和，单向 900）；方向约定见 gpu 7.2；GB200 NVL72 = 72 GPU 单 NVLink 域（datasheet Total NVLink Bandwidth 130 TB/s）；Atlas 950 SuperPoD = 8192 NPU（UnifiedBus / 灵衢，16 PB/s 互联）。
 
 这个概念给 Wide-EP 划出边界：MoE 的 all-to-all dispatch/combine 在域内走 NVLink、跨域走 RDMA，故 EP 度 $e$ 的经济上限受 scale-up domain 大小约束——域越大，Wide-EP 越能在高带宽域内摊开 expert（每卡权重流量计算见 1.2，系统展开归 7.4 / 8.1）。互联硬件与拓扑细节归 gpu（NVLink 域 → 7.1，机间 → 10.1；灵衢 / UnifiedBus 非 NVIDIA，按本章 [C] keynote 原文只引规格事实，不做微架构展开），本章只交代 serving 侧怎么用这些数。
 

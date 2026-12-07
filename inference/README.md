@@ -50,7 +50,7 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 ### Part 5 · vLLM 走读（`05-vllm/`，4 章，W3）
 
 - 5.1 vLLM V1 架构总览（`01-vllm-architecture.md`）
-- 5.2 vLLM 调度器与 KV 管理器走读（`02-vllm-scheduler-kv.md`）
+- 5.2 vLLM 调度器与 KV 管理器逐行讲解（`02-vllm-scheduler-kv.md`）
 - 5.3 vLLM 分布式执行与编译（`03-vllm-distributed.md`）
 - 5.4 vLLM 高级特性（`04-vllm-features.md`）
 
@@ -62,7 +62,7 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 
 ### Part 7 · DeepInfer 与 DeepSeek 栈（`07-deepinfer-and-deepseek/`，4 章，W4）
 
-- 7.1 DeepInfer 架构走读（`01-deepinfer-architecture.md`）
+- 7.1 DeepInfer 架构逐行讲解（`01-deepinfer-architecture.md`）
 - 7.2 DSpark 与 SWA Bounded Replay（`02-dspark-and-swa-replay.md`）【重】
 - 7.3 DeepSeek 推理 Kernel 栈（`03-deepseek-kernel-stack.md`）
 - 7.4 大规模 EP 部署与负载均衡（`04-deepseek-large-scale-ep.md`）
@@ -166,7 +166,7 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 5.1 vLLM V1 架构总览 | 01-vllm-architecture.md | 已关闭 |
-| 5.2 vLLM 调度器与 KV 管理器走读 | 02-vllm-scheduler-kv.md | 已关闭 |
+| 5.2 vLLM 调度器与 KV 管理器逐行讲解 | 02-vllm-scheduler-kv.md | 已关闭 |
 | 5.3 vLLM 分布式执行与编译 | 03-vllm-distributed.md | 已关闭 |
 | 5.4 vLLM 高级特性 | 04-vllm-features.md | 已关闭 |
 
@@ -182,7 +182,7 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 7.1 DeepInfer 架构走读 | 01-deepinfer-architecture.md | 已关闭 |
+| 7.1 DeepInfer 架构逐行讲解 | 01-deepinfer-architecture.md | 已关闭 |
 | 7.2 DSpark 与 SWA Bounded Replay | 02-dspark-and-swa-replay.md | 已关闭 |
 | 7.3 DeepSeek 推理 Kernel 栈 | 03-deepseek-kernel-stack.md | 已关闭 |
 | 7.4 大规模 EP 部署与负载均衡 | 04-deepseek-large-scale-ep.md | 已关闭 |

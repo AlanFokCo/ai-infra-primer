@@ -1,6 +1,6 @@
 # 7.2 DSpark 与 SWA Bounded Replay（DSpark and SWA Bounded Replay）
 
-> 固定 draft 5 个 token、平均只被接受 3.29 个——那 34.2% 打在低概率 token 上的 verify 算力，能不能按期望吞吐逐请求抢回来？SWA 窗口态一旦 miss，精确重建的 token 数随上下文与层数涨（20 层要 2,560 个）——能不能把它固定在常数 128？本章走读 DSpark（引擎实现名 DFlash）的 Confidence Head → cumprod → 全局 top-k → 期望吞吐 argmax 变长 verify 链与它的 ZOS GPU 重算，证明 SWA bounded replay 的恒定成本与 hit policy 正确性，并核对 StateBlock 落盘字节 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ / $E[K]$ 定义、batch 浪费计算）、4.5（EAGLE-2 confidence 剪枝前缀封闭）、6.2（overlap 与数据依赖分类）、2.2（前缀命中）、2.4 §8（StateBlock 字节与放置）、2.3 §4（MXFP8 格式计算）、7.1（release 边界与 config 概要） | 锚点：DeepInfer repo（教学参照 + 官方实现，main@a679bb86，`models/mtp/dflash.py` DFlash L82 / ConfidenceHead L46、`csrc/engine/mtp_varlen.hpp` MTPVarlen L133、`worker/cache_engine.py` StateBlock L221，2026-11-23 fresh tarball 核实）、DeepInfer doc（教学参照 + 官方披露，L217-245 / L303-324）、V4.1-Flash config [W]、YOCO [Sun et al., 2024] [A]（arXiv:2405.05254，模型侧源头指引）、TileLang [Wang et al., 2025] [A]（arXiv:2504.17577）
+> 固定 draft 5 个 token、平均只被接受 3.29 个——那 34.2% 打在低概率 token 上的 verify 算力，能不能按期望吞吐逐请求抢回来？SWA 窗口态一旦 miss，精确重建的 token 数随上下文与层数涨（20 层要 2,560 个）——能不能把它固定在常数 128？本章逐行讲解 DSpark（引擎实现名 DFlash）的 Confidence Head → cumprod → 全局 top-k → 期望吞吐 argmax 变长 verify 链与它的 ZOS GPU 重算，证明 SWA bounded replay 的恒定成本与 hit policy 正确性，并核对 StateBlock 落盘字节 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ / $E[K]$ 定义、batch 浪费计算）、4.5（EAGLE-2 confidence 剪枝前缀封闭）、6.2（overlap 与数据依赖分类）、2.2（前缀命中）、2.4 §8（StateBlock 字节与放置）、2.3 §4（MXFP8 格式计算）、7.1（release 边界与 config 概要） | 锚点：DeepInfer repo（教学参照 + 官方实现，main@a679bb86，`models/mtp/dflash.py` DFlash L82 / ConfidenceHead L46、`csrc/engine/mtp_varlen.hpp` MTPVarlen L133、`worker/cache_engine.py` StateBlock L221，2026-11-23 fresh tarball 核实）、DeepInfer doc（教学参照 + 官方披露，L217-245 / L303-324）、V4.1-Flash config [W]、YOCO [Sun et al., 2024] [A]（arXiv:2405.05254，模型侧源头指引）、TileLang [Wang et al., 2025] [A]（arXiv:2504.17577）
 
 ## 1. 两项浪费：verify 算力与窗口态重建
 
@@ -34,7 +34,7 @@ draft 是一个 128 expert top-3 的小 MoE（主模型 384 top-6 的约 1/3 宽
 - **块并行 draft**：`_embed_draft_init_tokens` L230 把 block 5 个位置全填 `noise_token_id` 128799、位置 0 放 golden token（上一步已确认的 token），一次 forward 并行算出 5 个位置的 hidden；采样仍逐 step 进行（Markov 修正消费上一步采出的 token）。这是引擎实现的「块并行 draft」——draft 层前向一次打 5 位置，而非串行 5 次前向。
 - **Confidence Head**：`ConfidenceHead` L46，docstring 逐字「Predict the acceptance probability of each draft token」。结构 = ReplicatedLinear( $d_{\mathrm{model}} + \mathrm{markov\_rank} \to 1$ )，前向是融合 TileLang op `confidence_head_fused`（`tilelang_ops/dflash.py` L10），语义逐字：`sigmoid(cat([hidden, markov_emb], -1) @ weight / temperature)`。temperature 逐 step 可配（env `DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE`，标量或 nextn 元组，environ.py L141-148）。输出 $r_{i,j} \in (0,1)$ 是**逐位置独立的接受概率估计**——尚未 cumprod（§3）。
 
-`sample_drafts` L279 逐 step 采样 + 调 confidence head，产出 `MTPPredictInfo(token_ids, confidence_rates)` 经 `mtp_info_pool.store` L339 交给调度器。draft 侧 CUDA Graph 捕获走 `worker/dflash_cuda_graph_runner.py`（`capture_dflash_model` L532）。模型侧 draft 结构（小 MoE 路由、Markov 修正的训练目标、noise token 的语义）归 models 维度，本章只走读引擎接口。
+`sample_drafts` L279 逐 step 采样 + 调 confidence head，产出 `MTPPredictInfo(token_ids, confidence_rates)` 经 `mtp_info_pool.store` L339 交给调度器。draft 侧 CUDA Graph 捕获走 `worker/dflash_cuda_graph_runner.py`（`capture_dflash_model` L532）。模型侧 draft 结构（小 MoE 路由、Markov 修正的训练目标、noise token 的语义）归 models 维度，本章只逐行讲解引擎接口。
 
 > **说明**：Confidence Head 与 EAGLE-2 的 confidence 是同一思路的两个实现面。EAGLE-2 用 draft 概率之积近似路径接受率、剪枝动态 tree（4.5 命题 1）；DSpark 用一个专门的 sigmoid 头预测逐位置接受率、排序选线性前缀子集。两者都在「把 verify 算力花在边际收益最高的 token 上」，差别只在 draft 是树还是链、confidence 是概率积还是学习头。
 
@@ -80,7 +80,7 @@ $$
 
 **证明**（路线：四步——线性期望、交换论证、可行性、穷举扫描）。第一步，由式 (2)，固定 $S$ 时期望产出 = $B + \sum_S a_{i,j}$，最大化产出等价于最大化 $\sum_S a_{i,j}$。第二步（交换论证），固定预算 $m$（ $|S| = m$ ）：若 $S$ 含某元素 $x$ 而不含更大的 $y$（ $a_y > a_x$ ），把 $x$ 换成 $y$ 使和严格增；故和最大的 $m$ 元集恰为 top-m。第三步（可行性），由命题 1，top-m 自动前缀封闭，是合法分配——无约束最优恰落在可行域内。第四步（比率扫描），成本只依赖 $Q = B + m$，故对每个 $m$ 算 $\mathrm{throughput}(m) = (B + \sum_{\text{top-}m} a) / \mathrm{cost}(B+m)$，取 argmax 即全局最优（穷举所有 $m = 0 \ldots B\gamma$ ）。证毕。说明：最优是**对估计概率 $a$**（N−2 轮，§4 下文）而言，非对真实接受率；成本曲线是 profiled + 在线拟合（式 (4)），非解析。
 
-**成本模型与代码走读**。`csrc/engine/mtp_varlen.hpp` `MTPVarlen::schedule` L150 实现命题 2 的扫描。成本三项（L242-243）：
+**成本模型与代码逐行讲解**。`csrc/engine/mtp_varlen.hpp` `MTPVarlen::schedule` L150 实现命题 2 的扫描。成本三项（L242-243）：
 
 $$
 \mathrm{cost}(Q) = \mathrm{baseline}(g(Q)) + \mathrm{slope} \times g(Q) + \mathrm{sampler} \qquad (4)
@@ -237,7 +237,7 @@ $$
 
 ## 9. StateBlock：slot 布局与落盘字节
 
-每序列的窗口态占多少字节、哪些落盘？2.4 §8 已算过字节（20 × 134 × 528 = 1,415,040 B ≈ 1.35 MiB），本节看代码级布局与 stored / dropped 分区。StateBlock（`worker/cache_engine.py` L221，release 内可走读）docstring 逐字同 doc L217：「分区原则：需要落盘的 state 全部放在前面的 stored region，不需要落盘但运行时仍需保留的 state 放在后面的 dropped region。PE→CE 传输两部分；to disk 只取 inference 布局的前 state_size_to_disk 字节，按长度截断即可排除整个 dropped region。」布局（低地址到高地址）：
+每序列的窗口态占多少字节、哪些落盘？2.4 §8 已算过字节（20 × 134 × 528 = 1,415,040 B ≈ 1.35 MiB），本节看代码级布局与 stored / dropped 分区。StateBlock（`worker/cache_engine.py` L221，release 内可逐行讲解）docstring 逐字同 doc L217：「分区原则：需要落盘的 state 全部放在前面的 stored region，不需要落盘但运行时仍需保留的 state 放在后面的 dropped region。PE→CE 传输两部分；to disk 只取 inference 布局的前 state_size_to_disk 字节，按长度截断即可排除整个 dropped region。」布局（低地址到高地址）：
 
 ```
 StateBlock slot（每序列一个固定 slot）：
@@ -277,7 +277,7 @@ $$
 
 **128 粒度落盘规则**（doc L219 官方披露）。SWA 只在 128 倍数位置落盘：prefill 末留 1 token 向下取整到 128 倍数，不足一个 128 单元本轮不落；chunked prefill 中途不落、只末 chunk 落。decode 跨 128 边界时把当前窗 copy 进 device 上的 replica region，finish 取最近完成 copy 向下取整到 128 边界；copy 位置至多越界 5 token，由 slot ring 窗口外 +6 吸收（§8 坑注的 ring 6）。kvstore ring 可大于 inference 窗：`get_kvstore_swa_block_size` L101 = inference 134 + 加项，加项 = (PREFILL_STORE_EXTRA_SIZE 128 + yoco extra) **当且仅当 `DEEPINFER_PREFILL_STORE_EXTRA_STATE` 开启**（environ.py L170 `EnvVar.bool()` 默认 False，L77 bool 默认），否则加项为 0；yoco extra = KEEP_TOKENS（截断开启时，`get_yoco_store_extra_tokens`）。docstring 逐字：「因为 kvstore 落盘只在 128（落盘粒度）的整倍数落，prefill 时可能不会触发落盘，多存一段才能保证多轮命中。」故 extra-state 开启且 compact 140 时 kvstore ring = 134 + 128 + 140 = 402 token/层；默认关闭时加项为 0、ring = inference 134。slot 数 `get_num_state_slots` L201 = int(max_num_seqs × 1.2) + 1（`NUM_STATE_SLOTS_RATIO` 1.2，max_num_seqs 64 → 77）。
 
-**放置与传输**（2.4 §1 / §8 已讲，doc 官方披露）。SWA KV 不进 persistent cache、留生产机内存（doc L223）；Entrypoint 内存目录（逻辑统一、物理按 key 分区）记录持有机，跨机 hit 走 400G VLAN pull-back（doc L231，L168 三层表 SWA 行：local host memory / single copy / nothing on 3FS / 400G VLAN）。SWA 与 block KV 共享 P-to-D 传输路径（doc L227）。release 边界（7.1 已讲）：StateBlock / cache_engine 引擎侧在 release 可走读；Entrypoint 目录与跨机 fetch 编排不在 repo，只讲 doc 披露架构、不推测代码。
+**放置与传输**（2.4 §1 / §8 已讲，doc 官方披露）。SWA KV 不进 persistent cache、留生产机内存（doc L223）；Entrypoint 内存目录（逻辑统一、物理按 key 分区）记录持有机，跨机 hit 走 400G VLAN pull-back（doc L231，L168 三层表 SWA 行：local host memory / single copy / nothing on 3FS / 400G VLAN）。SWA 与 block KV 共享 P-to-D 传输路径（doc L227）。release 边界（7.1 已讲）：StateBlock / cache_engine 引擎侧在 release 可逐行讲解；Entrypoint 目录与跨机 fetch 编排不在 repo，只讲 doc 披露架构、不推测代码。
 
 ## 总结
 

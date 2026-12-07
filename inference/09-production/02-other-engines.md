@@ -1,16 +1,16 @@
 # 9.2 其他推理引擎对照与选型（Other Inference Engines: Comparison and Selection）
 
-> vLLM / SGLang / DeepInfer 之外，TensorRT-LLM 与 LMDeploy 各自押注什么？给定模型、硬件、特性需求与团队栈，选型依据是什么？本章是短篇对照章：三主引擎只给一句定位与走读指针，PD 分离指向 8.4，正文核实两个引擎的当前形态并给出五引擎选型决策表 | 前置：5.1–5.4（vLLM 走读）、6.1–6.3（SGLang 走读）、7.1–7.4（DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自走读章锚点
+> vLLM / SGLang / DeepInfer 之外，TensorRT-LLM 与 LMDeploy 各自押注什么？给定模型、硬件、特性需求与团队栈，选型依据是什么？本章是短篇对照章：三主引擎只给一句定位与逐行讲解指针，PD 分离指向 8.4，正文核实两个引擎的当前形态并给出五引擎选型决策表 | 前置：5.1–5.4（vLLM 逐行讲解）、6.1–6.3（SGLang 逐行讲解）、7.1–7.4（DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自讲解章锚点
 
 ## 1. 对照框架：定位一层，选型一层
 
 五个引擎都能跑 LLM serving，为什么不能拿一张功能清单打勾就选型？因为功能清单抹掉了三类真实差异：硬件锁定（NVIDIA 专属还是双平台）、生态绑定（模型族 / 编排栈 / 社区插件）、开源完整度（引擎在不在 release、编排要不要自建）。本章把这三类差异对到具体证据上，再给决策表。
 
-**两层对照的安排**（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量走读在 5.1–5.4 / 6.1–6.3 / 7.1–7.4，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
+**两层对照的安排**（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量逐行讲解在 5.1–5.4 / 6.1–6.3 / 7.1–7.4，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
 
-三主引擎定位（各一句，走读指针随后）：
+三主引擎定位（各一句，逐行讲解指针随后）：
 
-| 引擎 | 一句话定位 | 走读指针 |
+| 引擎 | 一句话定位 | 逐行讲解指针 |
 | --- | --- | --- |
 | vLLM | 通用生态最广的开源引擎：PagedAttention 分页 KV + continuous batching + connector 插件化 PD | 5.1 架构 / 5.2 调度与 KV / 5.3 分布式 / 5.4 特性 |
 | SGLang | 结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置 | 6.1 架构与 radix / 6.2 overlap scheduler / 6.3 分布式与 PD |
@@ -98,7 +98,7 @@ $$
 
 ## 4. 选型决策表：模型 × 硬件 × 特性 × 团队
 
-五个引擎摆在面前，选哪个？选型不是「哪个引擎最强」，而是「哪条约束先卡住」——硬件锁定、模型族生态、特性需求、团队栈四类约束里，最硬的那条直接划掉多数候选。下表论断式给出五引擎的适用场景（每行回指证据节；三主引擎行的依据在走读章，本章只给定位）：
+五个引擎摆在面前，选哪个？选型不是「哪个引擎最强」，而是「哪条约束先卡住」——硬件锁定、模型族生态、特性需求、团队栈四类约束里，最硬的那条直接划掉多数候选。下表论断式给出五引擎的适用场景（每行回指证据节；三主引擎行的依据在讲解章，本章只给定位）：
 
 | 场景（模型 × 硬件 × 特性 × 团队） | 选 | 论断依据 | 回指 |
 | --- | --- | --- | --- |
@@ -115,8 +115,8 @@ $$
 
 | 想深入的方向 | 章节 |
 | --- | --- |
-| vLLM 架构 / 调度 / 特性走读 | 5.1–5.4 |
-| SGLang radix / overlap / 分布式走读 | 6.1–6.3 |
+| vLLM 架构 / 调度 / 特性逐行讲解 | 5.1–5.4 |
+| SGLang radix / overlap / 分布式逐行讲解 | 6.1–6.3 |
 | DeepInfer kernel 栈与大规模 EP | 7.1–7.4 |
 | PD 分离六系统对照与选型 | 8.4 |
 | continuous batching 机制 | 4.1 |
@@ -143,15 +143,15 @@ $$
 
 1.（论证 · [10]）设定判别四连：(a) 「TRT-LLM 当前走 TRT 全图编译路线」对不对；(b) 「persistent batch 是独立于 continuous batching 的新调度机制」对不对；(c) 「LMDeploy 论文 61% 延迟降低是相对 vLLM 通用部署」对不对；(d) 「IFB 与 4.1 的 iteration-level scheduling 是同族机制」对不对。逐条给判定 + 一句依据。校验：(a)(b)(c) 均错、(d) 对——与 §2 / §3 两处坑注及论文设定注逐字一致。
 
-2.（论证 · [20]）命题 1 证明闭环（执行模型趋同）：(a) 补全三项对位表——PyExecutor 循环 ↔ vLLM ↔ SGLang 各对到哪个文件级结构（走读章指针）；(b) 说明为什么「编译 vs 手写 kernel」不再是当前分界、分界移到了哪两轴；(c) 给边界反例：legacy 路线在什么意义上仍是另一种执行模型，为什么命题必须限定当前 main。校验：(a) 与 §2 对照表及 5.1 §3 / 6.1 §3 / 6.2 一致；(c) 与 workflow.md 逐字声明一致。
+2.（论证 · [20]）命题 1 证明闭环（执行模型趋同）：(a) 补全三项对位表——PyExecutor 循环 ↔ vLLM ↔ SGLang 各对到哪个文件级结构（讲解章指针）；(b) 说明为什么「编译 vs 手写 kernel」不再是当前分界、分界移到了哪两轴；(c) 给边界反例：legacy 路线在什么意义上仍是另一种执行模型，为什么命题必须限定当前 main。校验：(a) 与 §2 对照表及 5.1 §3 / 6.1 §3 / 6.2 一致；(c) 与 workflow.md 逐字声明一致。
 
-3.（代码 · [30]）repo 走读与设定核对（2026-11-24 contents API 通道）：(a) TRT-LLM supported-hardware.md 列出 Blackwell 五个 SKU，workflow.md 找到 legacy 移除声明逐字；(b) LMDeploy turbomind.md 找到 persistent batch 的 continuous batching 逐字对照句，w4a16.md 确认量化命令与硬件代际；(c) 先预测再核对：internlm2-20b「1.8× vLLM」是什么设定下的数字——普适结论还是 workload 条件披露？README 里找出处。校验：(a) supported-hardware.md Blackwell 节五 SKU 与 workflow.md「removed … cross-reference only」逐字；(b) `lmdeploy lite auto_awq` + V100(sm70)/Turing/Ampere/Ada；(c) §4 边界论断二（16+ RPS workload 披露值）。
+3.（代码 · [30]）repo 逐行讲解与设定核对（2026-11-24 contents API 通道）：(a) TRT-LLM supported-hardware.md 列出 Blackwell 五个 SKU，workflow.md 找到 legacy 移除声明逐字；(b) LMDeploy turbomind.md 找到 persistent batch 的 continuous batching 逐字对照句，w4a16.md 确认量化命令与硬件代际；(c) 先预测再核对：internlm2-20b「1.8× vLLM」是什么设定下的数字——普适结论还是 workload 条件披露？README 里找出处。校验：(a) supported-hardware.md Blackwell 节五 SKU 与 workflow.md「removed … cross-reference only」逐字；(b) `lmdeploy lite auto_awq` + V100(sm70)/Turing/Ampere/Ada；(c) §4 边界论断二（16+ RPS workload 披露值）。
 
 ## 参考
 
 - [NVIDIA, TensorRT-LLM](../references.md)：key: tensorrt-llm，教学参照 + 官方实现（main a41224a3，2026-11-24 contents API 深核）——README L290「Architected on PyTorch」；docs/source/developer-guide/overview.md PyExecutor(Worker) 每 rank 循环（Scheduler / KVCacheManager / ModelEngine / Sampler）+ Overlap Scheduler 默认开 + CUDA Graph padding 至多 22%（repo 另有 docs/source/overview.md 产品页与 torch/arch_overview.md，同名易混，内容锚定 developer-guide 版）；tensorrt_llm/_torch/models/ native PyTorch 模型；legacy/architecture/workflow.md legacy TensorRT backend removed 逐字；docs/source/features/paged-attention-ifb-scheduler.md IFB 定义；supported-hardware.md Blackwell B200/GB200/B300/GB300/DGX Spark + Hopper/Ada/Ampere；disagg Python transceiver V2 + NIXL（见 8.4 §5）
 - [Zhang et al., 2025](../references.md)：LMDeploy Accelerates Mixed-Precision LLM Inference with TurboMind，arXiv:2508.15601，[A]（key: lmdeploy，EuroSys 2027，v2 2026-05-15；发表状态一手 = README L25 [2026/08] news）——双 hardware-aware 混合精度管线 + 四技术 + 16 LLM × 4 GPU + 至多 61% 降延迟（均值 30%）/ 156% 提吞吐（均值 58%）vs 现有混合精度框架；repo main 517cb6d7：docs/en/inference/turbomind.md（FasterTransformer lineage + persistent batch = continuous batching 逐字 + KV manager LRU recompute + cutlass FMHA INT8 KV）、docs/en/quantization/w4a16.md（AWQ/GPTQ INT4、lmdeploy lite auto_awq、V100/Turing/Ampere/Ada）、InternLM 生态与 MXFP4 / PyTorchEngine / DLSlime+Mooncake 披露
-- [Kwon et al., 2023](../references.md)：vLLM，arXiv:2309.06180，[A]（key: vllm-repo）——三主引擎定位锚点，模块走读归 5.1–5.4，本章不重复展开
-- [Zheng et al., 2023](../references.md)：SGLang，arXiv:2312.07104，[A]（key: sglang-repo）——三主引擎定位锚点，模块走读归 6.1–6.3，本章不重复展开
-- [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——DeepSeek 专用 + SM100/Ascend 950 双平台定位；release 边界（编排层不在）见 7.1 命题 1 与 8.4 §6；走读归 7.1–7.4
+- [Kwon et al., 2023](../references.md)：vLLM，arXiv:2309.06180，[A]（key: vllm-repo）——三主引擎定位锚点，模块逐行讲解归 5.1–5.4，本章不重复展开
+- [Zheng et al., 2023](../references.md)：SGLang，arXiv:2312.07104，[A]（key: sglang-repo）——三主引擎定位锚点，模块逐行讲解归 6.1–6.3，本章不重复展开
+- [DeepSeek-AI, DeepInfer](../references.md)：key: deepinfer-repo，教学参照 + 官方实现——DeepSeek 专用 + SM100/Ascend 950 双平台定位；release 边界（编排层不在）见 7.1 命题 1 与 8.4 §6；逐行讲解归 7.1–7.4
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：key: deepinfer-doc，教学参照 + 官方披露——DeepInfer 生产形态（PD 配比 / 存储中转）归 8.4 §6 与 9.1，本章只定位引用

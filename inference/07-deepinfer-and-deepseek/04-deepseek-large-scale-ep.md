@@ -1,6 +1,6 @@
 # 7.4 大规模 EP 部署与负载均衡（Large-Scale EP Deployment and Load Balancing）
 
-> 同一个全局 batch，EP 从 8 扩到 64，每卡 MoE 权重流量降 7.4×——为什么 prefill 偏偏用最小 EP/DP、decode 用最大 EP/DP？四个负载均衡器（Prefill / Decode / VE / EPLB）各均衡什么量、各用什么信息？本章兑现 1.2 的 Wide-EP 伏笔，走读 release 内的 EPLB 算法，并把 doc 披露的三 DP LB 架构、Engram ENP 与 deepseek-recipe 对回生产数字 | 前置：1.2（MoE 每 expert batch 命题 2、每卡流量命题 3、Wide-EP $\propto 1/e$ 计算）、1.3（scale-up domain 与硬件参数表）、3.3（Mega MoE 与 EP 拐点命题 3、DeepEP 语义）、4.3（compute-quota 二次求解）、2.2 / 2.4（prefix caching 与专用存储集群）、1.1（离线 benchmark ≠ 在线 goodput）、7.1（release 边界）、7.3（kernel 栈与 DeepEP lb 原语）；training 5.4（EP 负载不均衡 $\max_j R_j$）与 models 4.5（MoE 路由）只引用不重推 | 锚点：DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露；release 内 `model_executor/eplb/` 走读）、EPLB（[DeepSeek-AI, EPLB](../references.md)，教学参照 + 官方实现）、DeepEP（[DeepSeek-AI, DeepEP](../references.md)，教学参照）、deepseek-recipe（[DeepSeek-AI, deepseek-recipe](../references.md)，教学参照）、DualPath（[Wu et al., 2026](../references.md)，arXiv:2602.21548，[B]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）
+> 同一个全局 batch，EP 从 8 扩到 64，每卡 MoE 权重流量降 7.4×——为什么 prefill 偏偏用最小 EP/DP、decode 用最大 EP/DP？四个负载均衡器（Prefill / Decode / VE / EPLB）各均衡什么量、各用什么信息？本章兑现 1.2 的 Wide-EP 伏笔，逐行讲解 release 内的 EPLB 算法，并把 doc 披露的三 DP LB 架构、Engram ENP 与 deepseek-recipe 对回生产数字 | 前置：1.2（MoE 每 expert batch 命题 2、每卡流量命题 3、Wide-EP $\propto 1/e$ 计算）、1.3（scale-up domain 与硬件参数表）、3.3（Mega MoE 与 EP 拐点命题 3、DeepEP 语义）、4.3（compute-quota 二次求解）、2.2 / 2.4（prefix caching 与专用存储集群）、1.1（离线 benchmark ≠ 在线 goodput）、7.1（release 边界）、7.3（kernel 栈与 DeepEP lb 原语）；training 5.4（EP 负载不均衡 $\max_j R_j$）与 models 4.5（MoE 路由）只引用不重推 | 锚点：DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露；release 内 `model_executor/eplb/` 逐行讲解）、EPLB（[DeepSeek-AI, EPLB](../references.md)，教学参照 + 官方实现）、DeepEP（[DeepSeek-AI, DeepEP](../references.md)，教学参照）、deepseek-recipe（[DeepSeek-AI, deepseek-recipe](../references.md)，教学参照）、DualPath（[Wu et al., 2026](../references.md)，arXiv:2602.21548，[B]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）
 
 ## 1. Wide-EP 生产取值与本章主线
 
@@ -8,7 +8,7 @@ prefill 用最小 EP/DP、decode 用最大 EP/DP——同一个模型，为什�
 
 prefill 取最小的 rationale（doc L57 逐字，官方披露）：「Unlike decode, prefill already has a sufficiently large batch size per expert. Smaller DP/EP groups improve both data-parallel and expert-parallel load balance and reduce NVLink traffic.」拆成三条：其一，prefill 每 expert batch 已够大（长 prompt 一次过， $B_{\mathrm{exp}} = Bk/E$ 天然高，1.2 命题 2），不需要靠扩 EP 凑强度；其二，小 DP/EP 组改善均衡（组内 rank 少、负载粒度粗的相对偏斜小，§3 命题 2）；其三，减 NVLink 流量（dispatch/combine 跨卡通信随组规模涨）。decode 取最大则相反：每步每序列只 1 token，每 expert batch 小，必须靠 Wide-EP 减每卡权重流量 + 耦合扩 DP 凑全局 batch 提强度（§2）。EP within (super)node 增 batch 与 GEMM 效率（doc L29）。
 
-下图是 doc 架构图（architecture_overview.png）的 ASCII redraw，把四个 LB 与 EPLB、存储的位置关系列出（出处 doc L137-161 + 架构图；**release 边界**：Entrypoint / 三 DP LB / kvcache-store 编排不在 repo，只讲 doc 披露架构、不推测代码；EPLB 内置 P/D 在 release 可走读，§4）：
+下图是 doc 架构图（architecture_overview.png）的 ASCII redraw，把四个 LB 与 EPLB、存储的位置关系列出（出处 doc L137-161 + 架构图；**release 边界**：Entrypoint / 三 DP LB / kvcache-store 编排不在 repo，只讲 doc 披露架构、不推测代码；EPLB 内置 P/D 在 release 可逐行讲解，§4）：
 
 ```
 Request → Recipe（多协议 → 统一对话，§9）→ Entrypoint（CHECK 角色 hash-chain 前缀匹配，release 外）
@@ -77,7 +77,7 @@ training 5.4 §4 负载不均衡已讲（不重推）：一层 MoE 墙上时间�
 
 EPLB 的通信原语层见 7.3 §6，网络拓扑与通信影响见 gpu 10.1 / 10.3；训练侧负载不均衡见 training 5.4 §4，模型侧路由见 models 4.5 §7。
 
-## 4. EPLB 两套算法走读：repo 计划算法 ≠ release 引擎算法
+## 4. EPLB 两套算法逐行讲解：repo 计划算法 ≠ release 引擎算法
 
 deepseek-ai/EPLB repo 的 `eplb.py` 与 DeepInfer release 内 `model_executor/eplb/` 是同一件事吗？不是——两套算法须区分。前者是 V3 时代的**计划算法**（只算复制 + 放置计划，统计窗/重分配周期/权重 shuffle 不在 repo），后者是 release 内的**引擎实现**（per-step 窗口向量 + 贪心 + symm_mem shuffle + moe_lb 统计）。SGLang `eplb_algorithms/deepseek.py` 镜像的是 EPLB repo 算法（6.3 已讲）。三列对照：
 
@@ -92,11 +92,11 @@ deepseek-ai/EPLB repo 的 `eplb.py` 与 DeepInfer release 内 `model_executor/ep
 
 > **坑**：把 EPLB repo 算法当 DeepInfer release 算法读。触发条件：见「EPLB」就引 eplb.py 的 hierarchical/global 当引擎实现；现象：release 内是 per-step 窗口向量贪心（policy.py L73），目标函数与 eplb.py 的 weight/logcnt 迭代复制不同，照 repo 算法对引擎代码会落空；规避：计划算法锚 EPLB repo、引擎实现锚 DeepInfer eplb/、SGLang 镜像锚 repo 算法，三处分开标注。
 
-release 内引擎走读（file:line，2026-11-23 fresh tarball 核实）。统计与重分配周期在 `eplb/__init__.py` **ExpertLoadBalancer L42**：统计窗 ring `_expert_count_window`（形状 [window_size, num_moe_layers, num_local_physical_experts]，L114 区）；首次 rearrange 提前到 1/4 周期（L121-123 注释逐字「首次 rearrange 提前到 1/4 周期后，尽早纠正冷启动的不均衡」，`initial_rearrangement_delay = max(1, interval//4)`）；moe_lb 统计 `_update_load_balance_stats` L167 每 `MOE_LB_STAT_INTERVAL` = 128 步（environ.py L125）经 `dist.all_gather_into_tensor` L188 收集各 rank 每步 token 数，算 max/mean（L190-193 存 mean_sum 与 max_sum）。窗与周期由 environ 配：`EXPERT_COUNT_WINDOW_SIZE` 默认 100（L122）、`EXPERT_REARRANGEMENT_STEP_INTERVAL`（L123）、`OVERRIDE_NUM_EXTRA_EXPERTS`（L121）——doc 的 prefill 100 步窗 / decode 1000 步窗即此族参数。
+release 内引擎逐行讲解（file:line，2026-11-23 fresh tarball 核实）。统计与重分配周期在 `eplb/__init__.py` **ExpertLoadBalancer L42**：统计窗 ring `_expert_count_window`（形状 [window_size, num_moe_layers, num_local_physical_experts]，L114 区）；首次 rearrange 提前到 1/4 周期（L121-123 注释逐字「首次 rearrange 提前到 1/4 周期后，尽早纠正冷启动的不均衡」，`initial_rearrangement_delay = max(1, interval//4)`）；moe_lb 统计 `_update_load_balance_stats` L167 每 `MOE_LB_STAT_INTERVAL` = 128 步（environ.py L125）经 `dist.all_gather_into_tensor` L188 收集各 rank 每步 token 数，算 max/mean（L190-193 存 mean_sum 与 max_sum）。窗与周期由 environ 配：`EXPERT_COUNT_WINDOW_SIZE` 默认 100（L122）、`EXPERT_REARRANGEMENT_STEP_INTERVAL`（L123）、`OVERRIDE_NUM_EXTRA_EXPERTS`（L121）——doc 的 prefill 100 步窗 / decode 1000 步窗即此族参数。
 
 冗余数 rounding（`resolve_num_extra_experts` L21）：`padding = -(num_routed_experts + min_num_extra_experts) % ep_size`，返回 min_extra + padding——取不小于下限、且使物理 expert 总数被 ep_size 整除的冗余数。代入 decode（384 routed、min_extra 64、ep 64）：padding = −(384+64) % 64 = 0，总 448、每卡 7 ✓；prefill EP8（min_extra 32）：−416 % 8 = 0，总 416、每卡 52 ✓（python 复核，§2 表）。
 
-权重 shuffle（`shuffle.py`）两路。intranode（`expert_model_parallel_shuffle_inplace_intranode` L150）：经 symm_mem 镜像直接读对端权重——`__init__.py` L206-220 建对称 buffer（`symm_mem.empty` + `symm_mem.rendezvous` + `handle.get_buffer` 取各 rank 镜像），shuffle 时逐层刷新复用（镜像只容一层权重）；卡内 origin→current 拷贝从自己镜像读避免覆盖，远端缺失 expert 从配对 sender 镜像拷（同一 expert 多槽只读一次），收尾同 expert 其余槽从已填首槽复制。NPU 无 symm_mem（`__init__.py` L199 TODO 逐字「NPU doesn't support symm_mem yet」，`_intranode_shuffle` 须 `is_within_nvl_domain` 且 `PLATFORM.is_gpu`）——Ascend 走 internode 路。internode（`expert_model_parallel_shuffle_inplace` L65）：NCCL batched P2P，按对端 rank 差 mod `REARRANGE_P2P_GROUPS`（environ L118 默认 1）分桶逐桶批量收发（L113-114）。通信原语层对应：DeepEP `EPBuffer.lb_prefetch_weights`（计算前经 NVLink 推原 expert 权重 + 量化 scale 到冗余槽）/ `lb_reduce_grads`（backward 冗余 expert FP32 梯度归约回原 expert）（7.3 §6 已走读接口，README L330-380）——引擎侧 shuffle 与 DeepEP 原语是同一冗余副本机制的两层（引擎管计划与本地拷贝，DeepEP 管跨域权重/梯度通信）。
+权重 shuffle（`shuffle.py`）两路。intranode（`expert_model_parallel_shuffle_inplace_intranode` L150）：经 symm_mem 镜像直接读对端权重——`__init__.py` L206-220 建对称 buffer（`symm_mem.empty` + `symm_mem.rendezvous` + `handle.get_buffer` 取各 rank 镜像），shuffle 时逐层刷新复用（镜像只容一层权重）；卡内 origin→current 拷贝从自己镜像读避免覆盖，远端缺失 expert 从配对 sender 镜像拷（同一 expert 多槽只读一次），收尾同 expert 其余槽从已填首槽复制。NPU 无 symm_mem（`__init__.py` L199 TODO 逐字「NPU doesn't support symm_mem yet」，`_intranode_shuffle` 须 `is_within_nvl_domain` 且 `PLATFORM.is_gpu`）——Ascend 走 internode 路。internode（`expert_model_parallel_shuffle_inplace` L65）：NCCL batched P2P，按对端 rank 差 mod `REARRANGE_P2P_GROUPS`（environ L118 默认 1）分桶逐桶批量收发（L113-114）。通信原语层对应：DeepEP `EPBuffer.lb_prefetch_weights`（计算前经 NVLink 推原 expert 权重 + 量化 scale 到冗余槽）/ `lb_reduce_grads`（backward 冗余 expert FP32 梯度归约回原 expert）（7.3 §6 已逐行讲解接口，README L330-380）——引擎侧 shuffle 与 DeepEP 原语是同一冗余副本机制的两层（引擎管计划与本地拷贝，DeepEP 管跨域权重/梯度通信）。
 
 ## 5. Prefill LB：四长度档与 compute-quota pull
 
@@ -136,7 +136,7 @@ config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num
 
 机制的三个为什么。其一，为什么 host memory + RDMA 而非全留 HBM：embedding 表条数亿级（384M），全留 HBM 挤占 KV cache 与权重；host memory 容量大、RDMA 注册后 NIC 直取，one-sided read 不占对端 CPU（发起方单方读，语义归 gpu 9.1）。其二，为什么 scales 留 GPU 经 NVLink：scales 小（相对 embedding 数据），留 GPU 避免每次取数都走 host→GPU，NVLink 域内传 scale 延迟低。其三，为什么 forward 开始即发 read：取数与计算重叠（NIC 后台搬），kernel 发起后不阻塞——与 2.4 GDR swap-in（RDMA NIC 直写 HBM 不占 SM）同思路，但 Engram 是 host→GPU 读、KV swap-in 是存储→GPU，方向与源不同。NPU 无 offload 的代码互证：environ.py L154 `DEEPINFER_ENGRAM_FORCE_GPU_STORAGE = EnvVar(lambda v: _bool(v) or envs.DEEPINFER_ACCELERATOR == "ascend")`——Ascend 强制全留 NPU memory，与 doc L87 一致。
 
-库层与引擎侧位置（映射级）。库层：DeepEP `EngramBuffer`（experimental，RDMA，GPU/CPU 多层存储 + 多层 fetch，`fetch(indices)` 每层返回 completion hook，7.3 §6 已走读接口，README L382+）——one-sided RDMA read 的库层对应。引擎侧：`model_executor/models/v4_modules/engram.py` CompressedTokenizer L35 / NgramEmbedding L69 / Engram L107 / EngramRuntime L164 + `tilelang_ops/gather_engram_tokens_zos.py`（ZOS 路径取 Engram token）——引擎管分片放置与取数调度，DeepEP 管 RDMA 通信。RDMA 硬件层归 gpu 9.1 / 9.2。
+库层与引擎侧位置（映射级）。库层：DeepEP `EngramBuffer`（experimental，RDMA，GPU/CPU 多层存储 + 多层 fetch，`fetch(indices)` 每层返回 completion hook，7.3 §6 已逐行讲解接口，README L382+）——one-sided RDMA read 的库层对应。引擎侧：`model_executor/models/v4_modules/engram.py` CompressedTokenizer L35 / NgramEmbedding L69 / Engram L107 / EngramRuntime L164 + `tilelang_ops/gather_engram_tokens_zos.py`（ZOS 路径取 Engram token）——引擎管分片放置与取数调度，DeepEP 管 RDMA 通信。RDMA 硬件层归 gpu 9.1 / 9.2。
 
 ## 9. deepseek-recipe：多协议统一与流式解析
 
@@ -176,9 +176,9 @@ config 字段（[W]，只列不推导）：engram_layer_ids [1, 14]、engram_num
 
 2.（计算 · [20]）Wide-EP 流量计算（V4.1 config [W]，B200 7.7 TB/s 用 1.3）：(a) 单 expert SwiGLU 三矩阵参数量与 MXFP4 字节（每元素 0.53125）；(b) EP8（52/卡）与 EP64（7/卡）每卡每 MoE 层权重流量与读时间下界，验证比 ≈ 7.43×；(c) #DP=#EP、 $B_{\mathrm{local}}$ = 256 时两配置的每 expert batch 与每卡分配对数，验证每卡计算不变；(d) 先预测 wide_ep 图 τ=3.25 与 4.4 式 (5)（ $\alpha$=0.75、 $\gamma$=3）是否相等再各算。校验：(a) 18.8 MB；(b) 977.6 / 131.6 MB、127.0 / 17.1 μs；(c) 256 vs 32、每卡 1536；(d) 3.25 ≠ 2.734（图设定 vs 前缀几何级数）。
 
-3.（推导 · [30]）命题 1 闭环（冗余副本贪心）：(a) 补全三步证明（逐副本负载单调 → argmax 情形 → 非 argmax 情形）；(b) 给边界反例： $\ell=[8,4]$、 $c=[1,1]$ 时复制非 argmax 为什么不降 max；(c) 说明 release policy.py L73 的目标（逐 step 最大每副本负载之和）与命题 1 单步骨架的差别。校验：(a) 与 §3 证明一致；(b) 复制 j=1 后 max 仍 8；(c) 对回 §4 走读（窗口向量 [num_steps, layers, experts]）。
+3.（推导 · [30]）命题 1 闭环（冗余副本贪心）：(a) 补全三步证明（逐副本负载单调 → argmax 情形 → 非 argmax 情形）；(b) 给边界反例： $\ell=[8,4]$、 $c=[1,1]$ 时复制非 argmax 为什么不降 max；(c) 说明 release policy.py L73 的目标（逐 step 最大每副本负载之和）与命题 1 单步骨架的差别。校验：(a) 与 §3 证明一致；(b) 复制 j=1 后 max 仍 8；(c) 对回 §4 逐行讲解（窗口向量 [num_steps, layers, experts]）。
 
-4.（代码 · [30]）ExpertLoadBalancer 走读（`eplb/__init__.py`，2026-11-23 tarball）：(a) 统计窗 ring 的形状与默认窗长（environ `EXPERT_COUNT_WINDOW_SIZE`）；(b) 首次 rearrange 为什么提前到 1/4 周期（L121-123 注释），求 interval=1000 时的首次 rearrange 步；(c) moe_lb 怎么经 all_gather 算（L167-193，`MOE_LB_STAT_INTERVAL`=128），指出 max/mean 各对应哪行；(d) intranode symm_mem shuffle 与 NPU 的关系（L199 TODO）。校验：file:line 锚对源码；(b) delay=interval//4=250、首次 rearrange 在第 250 步（计数器初值 interval−delay=750，每步 +1 至 interval=1000 触发，即 250 步后——「提前到 1/4 周期」）；(c) all_gather L188、mean/max L190-193；(d) NPU 无 symm_mem 走 internode P2P。
+4.（代码 · [30]）ExpertLoadBalancer 逐行讲解（`eplb/__init__.py`，2026-11-23 tarball）：(a) 统计窗 ring 的形状与默认窗长（environ `EXPERT_COUNT_WINDOW_SIZE`）；(b) 首次 rearrange 为什么提前到 1/4 周期（L121-123 注释），求 interval=1000 时的首次 rearrange 步；(c) moe_lb 怎么经 all_gather 算（L167-193，`MOE_LB_STAT_INTERVAL`=128），指出 max/mean 各对应哪行；(d) intranode symm_mem shuffle 与 NPU 的关系（L199 TODO）。校验：file:line 锚对源码；(b) delay=interval//4=250、首次 rearrange 在第 250 步（计数器初值 interval−delay=750，每步 +1 至 interval=1000 触发，即 250 步后——「提前到 1/4 周期」）；(c) all_gather L188、mean/max L190-193；(d) NPU 无 symm_mem 走 internode P2P。
 
 ## 参考
 

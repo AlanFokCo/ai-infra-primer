@@ -22,7 +22,7 @@ training 5.1–5.5 五个维度的结论与 serving 侧的变化对照如下（�
 
 本维度的 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度，与其他维度同名字母的含义区分开。models 4.5 / training 5.4 的 $d$ （hidden 维）译作 $d_{\mathrm{model}}$ （本维度 $d$ 留给 DP 度，与 $d_{\mathrm{model}}$ 严格区分）；training 5.1 的 $a_{kv}$ （KV head 数）译作 $H_{kv}$ 。字节一律写文字「字节」或 $\mathrm{bytes}$ ； $b$ 留给 block size，见 2.1。
 
-**本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2；H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s 双向总和、单向 900 GB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
+**本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向约定见 gpu 7.2；H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s 双向总和、单向 900 GB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
 
 TP 延迟计算取 $t$ = 8、 $B$ = 60；DP attention 与 PP 例题取 $B$ = 64（原因：DP 按请求均分需整除，60 不整除 8，padding 到 64，§5 声明）；长上下文演示取 $T$ = 131072（原因：展示 KV 主导区，§5 声明）。生产数字标「官方披露」+ doc 行号 + 核实日期 2026-11-23。
 
@@ -77,7 +77,7 @@ $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (2)
 $$
 
-**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；ring 设定下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，custom allreduce / multimem 可压跳数，5.3 §4；教学值 10–20 μs，本章取 15 μs——5.3 取 5 μs，两者都是量级示意非实测，实测依硬件与实现归 gpu 7.2 / 8.4 / 11.2）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和 [C]，发送字节按单向计，方向口径见 gpu 7.2）； $t$ = TP 度。
+**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；ring 设定下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，custom allreduce / multimem 可压跳数，5.3 §4；教学值 10–20 μs，本章取 15 μs——5.3 取 5 μs，两者都是量级示意非实测，实测依硬件与实现归 gpu 7.2 / 8.4 / 11.2）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和 [C]，发送字节按单向计，方向约定见 gpu 7.2）； $t$ = TP 度。
 
 代入 $t$ = 8、 $L$ = 40、 $B$ = 60：ring 系数 $2 \times 7/8 = 1.75$ ，带宽项 $= 1.75 \times 614400 / (4.5 \times 10^{11}) = 2.39$ μs，每次归约 $15 + 2.39 = 17.39$ μs，每步 $\tau_{\mathrm{TP}} = 80 \times 17.39 = 1391.1$ μs ≈ 1.39 ms（纯延迟项 $80 \times 15 = 1.2$ ms）。带宽项只占 13.7%——**延迟项主导**。
 

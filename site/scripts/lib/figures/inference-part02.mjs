@@ -125,14 +125,14 @@ function contigVsPaged() {
 }
 
 /* ============================================================
- * 2.1 §2（block 1）— 块表走读（论文 Fig.6：7 token、b=4）+ decode 两步追加
+ * 2.1 §2（block 1）— 块表逐步讲解（论文 Fig.6：7 token、b=4）+ decode 两步追加
  * ============================================================ */
 function blockTableWalk() {
   const UID = 'i2b';
   const body = [];
   body.push(gradDefs(UID, RAMP));
 
-  body.push(cap(36, 24, '块表走读（论文 Fig.6：prompt 7 token、b = 4）：逻辑 → 物理的地址翻译 + decode 追加', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 24, '块表逐步讲解（论文 Fig.6：prompt 7 token、b = 4）：逻辑 → 物理的地址翻译 + decode 追加', { size: 12, color: 'var(--ink-soft)' }));
 
   body.push(zone({ x: 36, y: 44, w: 200, h: 250, label: '逻辑视图（连续序列）' }));
   body.push(cap(52, 84, '逻辑 0', { size: 9 }));
@@ -749,7 +749,7 @@ export const FIGURES = [
     dim: 'inference',
     slug: '02-kv-cache-systems/01-paged-attention',
     replacesBlock: 1,
-    title: '块表走读：逻辑→物理翻译 + decode 两步追加',
+    title: '块表逐步讲解：逻辑→物理翻译 + decode 两步追加',
     svg: blockTableWalk,
   },
   {

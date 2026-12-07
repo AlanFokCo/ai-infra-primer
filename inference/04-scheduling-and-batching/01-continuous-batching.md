@@ -1,6 +1,6 @@
 # 4.1 Continuous Batching 与迭代级调度（Continuous Batching and Iteration-Level Scheduling）
 
-> batch 里明明还有请求没做完，GPU 为什么在给已完成的请求空转，新请求却只能排在 batch 外面？本章推导 static batching 的三种浪费与利用率上界，给出 Orca 迭代级调度与 selective batching 的机制和正确性命题，把吞吐提升算成结构结论，并将每步调度循环对到 vLLM V1 与 SGLang 的 scheduler 代码 | 前置：inference 1.1（TTFT / TPOT 指标）、1.2（prefill / decode 计算、算术强度与带宽下界步时）、2.1（paged 块管理、slot、watermark）、models 2.4（KV cache 容量与前缀不可变命题） | 锚点：Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）；vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）；SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）；机制片段 `vllm/v1/engine/core.py` + `v1/core/sched/` 与 SGLang `managers/scheduler.py` + `schedule_batch.py`（2026-11-23 main 核实；模块全量走读见 5.2 / 6.2）
+> batch 里明明还有请求没做完，GPU 为什么在给已完成的请求空转，新请求却只能排在 batch 外面？本章推导 static batching 的三种浪费与利用率上界，给出 Orca 迭代级调度与 selective batching 的机制和正确性命题，把吞吐提升算成结构结论，并将每步调度循环对到 vLLM V1 与 SGLang 的 scheduler 代码 | 前置：inference 1.1（TTFT / TPOT 指标）、1.2（prefill / decode 计算、算术强度与带宽下界步时）、2.1（paged 块管理、slot、watermark）、models 2.4（KV cache 容量与前缀不可变命题） | 锚点：Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）；vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）；SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）；机制片段 `vllm/v1/engine/core.py` + `v1/core/sched/` 与 SGLang `managers/scheduler.py` + `schedule_batch.py`（2026-11-23 main 核实；模块全量逐行讲解见 5.2 / 6.2）
 
 ## 1. static batching 的三种浪费：近八成算力在空转
 
@@ -173,7 +173,7 @@ $$
 
 ## 5. vLLM V1 调度循环：代码对照（机制例证级）
 
-三步循环在代码里长什么样？vLLM V1 的 `EngineCore.step()`（`vllm/v1/engine/core.py` L714，2026-11-23 main 核实）就是 schedule → execute → update 三段（机制例证摘录，模块全量走读见 5.1 / 5.2）：
+三步循环在代码里长什么样？vLLM V1 的 `EngineCore.step()`（`vllm/v1/engine/core.py` L714，2026-11-23 main 核实）就是 schedule → execute → update 三段（机制例证摘录，模块全量逐行讲解见 5.1 / 5.2）：
 
 ```python
 # vllm/v1/engine/core.py L714-744（摘录，教学用省略错误处理）
@@ -299,4 +299,4 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——机制片段 `v1/engine/core.py` `step()` L714 / `step_with_batch_queue` L759、`v1/core/sched/scheduler.py` `schedule()` L702 / L778 / L829-833 / L1040-1041、`config/scheduler.py` L47（均 2026-11-23 main 核实）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——机制片段 `managers/scheduler.py` `event_loop_normal` L2231 / `event_loop_overlap` L2266 / `get_next_batch_to_run` L4386 / `run_batch` L5455、`managers/schedule_batch.py` `Req` L442 / `ScheduleBatch` L2009 / `check_decode_mem` L3007（均 2026-11-23 main 核实）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露、开放产品页）——bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s（步时与 padding 折算）
-- 跨维度指引（纯文字）：models 2.4（KV cache 容量、前缀不可变命题）；inference 1.2（式 (1) prefill FLOPs、式 (4) 强度与带宽下界步时）、1.3（datasheet 表、ridge、排队论）、2.1（slot / 块池 / watermark / reservation 浪费）、2.2（prefix cache 命中）、4.2（抢占与策略）、4.3（chunked prefill）、5.1 / 5.2（vLLM 架构与模块全量走读）、6.2（overlap 调度）、8.2（PD 分离）、9.1（容量规划）
+- 跨维度指引（纯文字）：models 2.4（KV cache 容量、前缀不可变命题）；inference 1.2（式 (1) prefill FLOPs、式 (4) 强度与带宽下界步时）、1.3（datasheet 表、ridge、排队论）、2.1（slot / 块池 / watermark / reservation 浪费）、2.2（prefix cache 命中）、4.2（抢占与策略）、4.3（chunked prefill）、5.1 / 5.2（vLLM 架构与模块全量逐行讲解）、6.2（overlap 调度）、8.2（PD 分离）、9.1（容量规划）

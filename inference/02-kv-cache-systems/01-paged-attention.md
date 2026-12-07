@@ -1,6 +1,6 @@
 # 2.1 PagedAttention 与块管理（PagedAttention and Block Management）
 
-> 几十条并发请求的 KV cache 如何装进一块固定显存，且每请求的浪费不超过一个块？本章从连续分配的三种浪费推出碎片上界与 block size 的取舍，给出 COW 正确性的命题与证明，并用 vLLM V1 的块池 / 协调器机制片段把这些语义对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，commit pin 1fd30e4f6e8f；模块全量走读见 5.2）
+> 几十条并发请求的 KV cache 如何装进一块固定显存，且每请求的浪费不超过一个块？本章从连续分配的三种浪费推出碎片上界与 block size 的取舍，给出 COW 正确性的命题与证明，并用 vLLM V1 的块池 / 协调器机制片段把这些语义对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，commit pin 1fd30e4f6e8f；模块全量逐行讲解见 5.2）
 
 ## 1. 连续分配的三种浪费：装得下，却用不满
 
@@ -61,9 +61,9 @@ $$
 j(t) = \lfloor t / b \rfloor, \qquad r(t) = t - j(t) \thinspace b, \qquad \mathrm{slot}(t) = \mathrm{bt}[j(t)] \cdot b + r(t) \qquad (3)
 $$
 
-**符号**： $j(t)$ = 逻辑块号； $r(t)$ = 块内偏移（ $t$ 除以 $b$ 的余数）； $\mathrm{bt}[j]$ = 块表中逻辑块 $j$ 对应的物理块号； $\mathrm{slot}(t)$ = 该 token KV 在整个物理池中的 slot 下标。代入论文 Fig.6 的设定（ $b$ = 4；这里从本章的 16/64 换到 4，只为复用论文 7-token 走读）： $t$ = 5 时 $j$ = 1、 $r$ = 1，若逻辑块 1 映射物理块 1，则 $\mathrm{slot}$ = 1 × 4 + 1 = 5。
+**符号**： $j(t)$ = 逻辑块号； $r(t)$ = 块内偏移（ $t$ 除以 $b$ 的余数）； $\mathrm{bt}[j]$ = 块表中逻辑块 $j$ 对应的物理块号； $\mathrm{slot}(t)$ = 该 token KV 在整个物理池中的 slot 下标。代入论文 Fig.6 的设定（ $b$ = 4；这里从本章的 16/64 换到 4，只为复用论文 7-token 逐步讲解）： $t$ = 5 时 $j$ = 1、 $r$ = 1，若逻辑块 1 映射物理块 1，则 $\mathrm{slot}$ = 1 × 4 + 1 = 5。
 
-Fig.6 的完整走读（ASCII 重绘，出处：论文 Fig.6）：
+Fig.6 的完整逐步讲解（ASCII 重绘，出处：论文 Fig.6）：
 
 ```
 prompt = 7 token, b = 4
@@ -143,7 +143,7 @@ Alpaca trace 上大 $b$ 变差的机制值得写出来：Alpaca 指令短，序�
 
 ## 4. 块池：分配、回收与 watermark
 
-块被释放后内容就失效了吗？vLLM 的答案是否——`ref_cnt` = 0 的块只是驱逐候选，内容仍可能被前缀缓存命中（2.2）。这一节把块池的三个操作对到代码（机制例证片段级；`block_pool.py` 等四文件的模块全量走读见 5.2）。
+块被释放后内容就失效了吗？vLLM 的答案是否——`ref_cnt` = 0 的块只是驱逐候选，内容仍可能被前缀缓存命中（2.2）。这一节把块池的三个操作对到代码（机制例证片段级；`block_pool.py` 等四文件的模块全量逐行讲解见 5.2）。
 
 `BlockPool`（`vllm/v1/core/block_pool.py`，2026-11-23 main 核实）持三件结构：`blocks` = 全部物理块的列表；`free_block_queue` = 空闲块双向链表，按驱逐顺序排列；`cached_block_hash_to_block` = 块 hash → 已缓存块的映射（前缀缓存的查找基础，§4 末与 2.2 展开）。引用计数 `ref_cnt` 是正在使用该块的请求数——它是共享（§5）与驱逐候选判定的唯一依据。
 
@@ -168,7 +168,7 @@ else:
     blocks_to_evict_last.append(block)    # FIFO：缓存块按 LRU 顺序驱逐
 ```
 
-状态走读：
+状态逐步讲解：
 
 ```
 分配中 (ref_cnt≥1) ──请求结束/共享解除──→ ref_cnt=0
@@ -229,7 +229,7 @@ $$
 
 **符号**： $T_p$ = prompt 长度； $n$ = 共享同一 prompt 的输出数。代入本章数字： $b$ = 16 时单次拷贝 2 MiB，按 H100 HBM 3.35 TB/s（[NVIDIA datasheet](../references.md)，[C] 官方规格披露；1.3 参数表）device 侧拷贝约 0.63 μs；对照整段 prompt 拷贝（ $T_p$ = 2048）256 MiB ≈ 80 μs，差 128 倍 = $T_p / b$（读 + 写 2× 流量算法同 §1，两值同乘 2、比值不变）。 $n$ = 4、 $T_p$ = 2048 时节省 3 × 2048 × 128 KiB = 768 MiB，即 prompt KV 的 75%。论文 §6.3：beam search 共享至多省 55% 内存（workload 依赖，非普适上界）。
 
-V1 的实现形态（机制级，2026-11-23 main 核实）：parallel sampling 在 engine 层 fork 出 $n$ 个子请求（`v1/engine/parallel_sampling.py` `ParentRequest`），共享经前缀 hash + `ref_cnt` + `touch`（§4）实现；共享半满尾块走 COW redirect——`single_type_kv_cache_manager.py` `_apply_cow` 分配私有块并记录（源块, 目标块）拷贝对，`take_pending_cow_copies` 取出交 worker 执行；beam search 编排在 entrypoints 层（`entrypoints/generate/beam_search/`）。四文件的模块全量走读归 5.2，这里只讲机制语义。
+V1 的实现形态（机制级，2026-11-23 main 核实）：parallel sampling 在 engine 层 fork 出 $n$ 个子请求（`v1/engine/parallel_sampling.py` `ParentRequest`），共享经前缀 hash + `ref_cnt` + `touch`（§4）实现；共享半满尾块走 COW redirect——`single_type_kv_cache_manager.py` `_apply_cow` 分配私有块并记录（源块, 目标块）拷贝对，`take_pending_cow_copies` 取出交 worker 执行；beam search 编排在 entrypoints 层（`entrypoints/generate/beam_search/`）。四文件的模块全量逐行讲解归 5.2，这里只讲机制语义。
 
 共享块同时是前缀缓存候选：`ref_cnt` $\gt$ 1 的块不在 free 队列、不可驱逐；待全部共享者释放后，它带 hash 进入驱逐候选态，仍可被后续请求命中（§4）。共享与前缀缓存是同一套 `ref_cnt` 机制的两条复用路径——前者在请求组内（本章），后者跨请求（2.2）。
 
@@ -298,4 +298,4 @@ $$
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——机制片段 `v1/core/{block_pool,kv_cache_manager,kv_cache_coordinator,single_type_kv_cache_manager}.py`、`config/cache.py` L185、`config/scheduler.py` L232、`v1/engine/parallel_sampling.py`、`platforms/interface.py` L711、`v1/attention/backends/mla/{sparse_swa,cpu_mla}.py`（均 2026-11-23 main 核实）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露、开放产品页）——80 GB HBM3、3.35 TB/s（拷贝成本例）
 - [DeepSeek-AI, V4.1-Flash config](../references.md)：config.json（key: v41-flash-config，[W]，hf-mirror 传输核实）——sliding_window 128、MLA 几何 head_dim 512 含 rope 64（kv_lora_rank 448，§6 混合 KV 几何）
-- 跨维度指引（纯文字）：models 2.4 式 (9)（KV 容量）与 §4 前缀不可变命题；models 4.1（MLA 低秩）；models 4.2（SWA 模型侧）；inference 1.2（ $\kappa$ 几何表）、1.3（datasheet 参数表）、2.2（块 hash 链）、3.1（paged kernel 算法）、4.2（recompute vs swap 成本计算）、5.2（四文件模块全量走读）
+- 跨维度指引（纯文字）：models 2.4 式 (9)（KV 容量）与 §4 前缀不可变命题；models 4.1（MLA 低秩）；models 4.2（SWA 模型侧）；inference 1.2（ $\kappa$ 几何表）、1.3（datasheet 参数表）、2.2（块 hash 链）、3.1（paged kernel 算法）、4.2（recompute vs swap 成本计算）、5.2（四文件模块全量逐行讲解）

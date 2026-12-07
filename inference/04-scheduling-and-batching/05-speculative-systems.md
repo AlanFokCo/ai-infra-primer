@@ -1,6 +1,6 @@
 # 4.5 投机解码系统实现（Speculative Decoding Systems）
 
-> 4.4 给了 draft-verify 的计算：加速比 $F$ 由接受率 $\alpha$ 与成本比 $c$ 决定。那 draft 模型究竟从哪来、引擎怎么把 propose-verify-accept 接进调度与显存管理？本章走读 EAGLE 三代、Medusa、MTP self-speculative、Draft & Verify 与 REST 的机制，对照 vLLM / SGLang / DeepInfer 的实现路径，再算 verify 的 prefill 形态对 chunked prefill 与 PD 分离的调度含义 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ 、加速比定理、tree verification）、models 4.5（MTP 目标）、inference 1.2（decode 计算）、2.1（块管理 / COW）、3.4（CUDA Graph）、4.3（chunked prefill） | 锚点：EAGLE 系列 [Li et al., 2024] [A]（arXiv:2401.15077 / 2406.16858 / 2503.01840，SafeAILab/EAGLE）、Medusa [Cai et al., 2024] [A]（arXiv:2401.10774，FasterDecoding/Medusa）、REST [He et al., 2023] [A]、Draft & Verify [Zhang et al., 2023] [A]、vLLM / SGLang [A]、V4.1-Flash config [W]、DeepInfer 官方 doc（教学参照 + 官方披露）
+> 4.4 给了 draft-verify 的计算：加速比 $F$ 由接受率 $\alpha$ 与成本比 $c$ 决定。那 draft 模型究竟从哪来、引擎怎么把 propose-verify-accept 接进调度与显存管理？本章逐行讲解 EAGLE 三代、Medusa、MTP self-speculative、Draft & Verify 与 REST 的机制，对照 vLLM / SGLang / DeepInfer 的实现路径，再算 verify 的 prefill 形态对 chunked prefill 与 PD 分离的调度含义 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ 、加速比定理、tree verification）、models 4.5（MTP 目标）、inference 1.2（decode 计算）、2.1（块管理 / COW）、3.4（CUDA Graph）、4.3（chunked prefill） | 锚点：EAGLE 系列 [Li et al., 2024] [A]（arXiv:2401.15077 / 2406.16858 / 2503.01840，SafeAILab/EAGLE）、Medusa [Cai et al., 2024] [A]（arXiv:2401.10774，FasterDecoding/Medusa）、REST [He et al., 2023] [A]、Draft & Verify [Zhang et al., 2023] [A]、vLLM / SGLang [A]、V4.1-Flash config [W]、DeepInfer 官方 doc（教学参照 + 官方披露）
 
 ## 1. EAGLE 系列：feature 级自回归与动态 tree
 
@@ -86,7 +86,7 @@ n-gram 是 REST 的退化形：不查外部 datastore，只查 prompt / 近期�
 
 ## 5. 引擎实现对照：propose-verify-accept 接口
 
-引擎怎么把 4.4 的范式接进运行时？核心是一个 speculator 接口：propose 出 draft token，target verify，accept 决定保留前缀。本节只到机制例证片段级，模块全量走读归 5.4 / 6.x（全书走读分层约定 §4.2）。
+引擎怎么把 4.4 的范式接进运行时？核心是一个 speculator 接口：propose 出 draft token，target verify，accept 决定保留前缀。本节只到机制例证片段级，模块全量逐行讲解归 5.4 / 6.x（全书讲解分层约定 §4.2）。
 
 vLLM（[vLLM repo](../references.md)，[A]，2026-11-23 main 核实）：实现在 `vllm/v1/worker/gpu/spec_decode/`，三个基础 speculator——`eagle/speculator.py`（`EagleSpeculator`）、`ngram/speculator.py`、`mtp/speculator.py`（`MTPSpeculator`），均继承 `TargetDependentARSpeculator`。基类 `speculator.py` 的 `propose` 接口消费 target 的隐藏态：
 
@@ -106,13 +106,13 @@ def propose(self, input_batch, attn_metadata, slot_mappings,
 
 这条流里只有 verify 跑 target 主干，draft 与 accept 都是轻量算子——所以 $c$ 小的路线（EAGLE / MTP）整轮墙钟几乎等于一次 verify，4.4 式 (8) 的前提在接口层兑现。
 
-目录已大幅扩展（`dspark/` / `dflash/` / `suffix/` / `standalone_ar/` / `multi_module_mtp/` 等 + `acceptance_estimator.py` / `adaptive_verification.py`，2026-11-23 核实），本章只走读 eagle / ngram / mtp 三件，其余目录的全量走读归 5.4。旧 `v1/spec_decode/` 现仅保留 metrics / dynamic 辅助。
+目录已大幅扩展（`dspark/` / `dflash/` / `suffix/` / `standalone_ar/` / `multi_module_mtp/` 等 + `acceptance_estimator.py` / `adaptive_verification.py`，2026-11-23 核实），本章只逐行讲解 eagle / ngram / mtp 三件，其余目录的全量逐行讲解归 5.4。旧 `v1/spec_decode/` 现仅保留 metrics / dynamic 辅助。
 
 SGLang（[SGLang repo](../references.md)，[A]，2026-11-23 main 核实）：实现在 `srt/speculative/`。**版本漂移**：`eagle_worker.py` 已重构为 `eagle_worker_v2.py`（`class EAGLEWorkerV2(BaseSpecWorker)`，L1564）+ `eagle_worker_common.py` + `multi_layer_eagle_worker_v2.py`；另有 `eagle_draft_cuda_graph_runner.py` / `eagle_draft_extend_cuda_graph_runner.py`（draft 侧 CUDA Graph 捕获）、`ngram_worker.py` / `cpp_ngram/`、`dspark_components/`（`dspark_draft.py` / `dspark_block_accept_estimator.py` / `dspark_config.py`）、`spec_{info,utils}.py`。
 
 配置面同步迁移：speculative 参数已从 `server_args.py` 迁至 `runtime_context`（经 `get_schedule()` 读取，与 4.3 的 `chunked_prefill_size` 迁移结构相同）——引用配置按新路径，`server_args` 旧名已不适用。
 
-DeepInfer DSpark：Confidence Head 变长 verify（4.4 §6 已立动机与计算），实现在 `dspark_components/`（SGLang 侧）与 DeepInfer 内部；本章只给指针，Confidence Head 结构、接受率排序与吞吐最优子集选择归 7.2 正式走读。
+DeepInfer DSpark：Confidence Head 变长 verify（4.4 §6 已立动机与计算），实现在 `dspark_components/`（SGLang 侧）与 DeepInfer 内部；本章只给指针，Confidence Head 结构、接受率排序与吞吐最优子集选择归 7.2 正式逐行讲解。
 
 | 引擎 | draft 路线 | 关键文件（2026-11-23 核实） | 接受实现 | 版本注 |
 | --- | --- | --- | --- | --- |
@@ -176,4 +176,4 @@ verify 是 prefill 形态，这个事实改变调度。普通 decode 每请求�
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——`v1/worker/gpu/spec_decode/{eagle,ngram,mtp}/speculator.py`、`speculator.py` propose、`rejection_sampler.py`、`eagle/eagle3_utils.py`、`acceptance_estimator.py` / `adaptive_verification.py`（§5 / §6，2026-11-23 main 核实）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——`srt/speculative/eagle_worker_v2.py`（EAGLEWorkerV2，L1564）/ `eagle_worker_common.py` / `ngram_worker.py` / `cpp_ngram/` / `dspark_components/` / `eagle_draft_cuda_graph_runner.py`、配置迁 runtime_context（§5 / §6，2026-11-23 核实）
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：DeepInfer 官方部署 QA，教学参照 + 官方披露（key: deepinfer-doc）——DSpark 变长 verify（§5 指针，详展 7.2，对应 4.4 §6）
-- 跨维度指引（纯文字）：models 4.5（MTP 目标，§3 已讲）；inference 4.4（接受规则 / 加速比 / tree verification）、1.2（decode 计算）、2.1（块管理 / COW，KV 回滚）、3.4（CUDA Graph piecewise）、4.3（chunked prefill 预算）、5.4 / 6.x（引擎模块全量走读）、7.2（DSpark 正式走读，对应本章）、8.2（PD 配比）、9.2（引擎选型）
+- 跨维度指引（纯文字）：models 4.5（MTP 目标，§3 已讲）；inference 4.4（接受规则 / 加速比 / tree verification）、1.2（decode 计算）、2.1（块管理 / COW，KV 回滚）、3.4（CUDA Graph piecewise）、4.3（chunked prefill 预算）、5.4 / 6.x（引擎模块全量逐行讲解）、7.2（DSpark 正式逐行讲解，对应本章）、8.2（PD 配比）、9.2（引擎选型）

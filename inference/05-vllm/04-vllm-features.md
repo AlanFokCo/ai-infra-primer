@@ -1,10 +1,10 @@
 # 5.4 vLLM 高级特性（vLLM Advanced Features）
 
-> 投机解码、结构化输出、KV offload、多 LoRA、多模态、sleep mode、metrics、sampling——八个特性各挂在一步 decode 的哪一段，各自的代价怎么算？本章走读 vLLM 的特性层实现：spec_decode 的薄壳继承链（18 / 63 行的 speculator.py 背后是什么）、grammar bitmask 的异步填充、kv_offload 两模块分工、Punica SGMV 的多 adapter batch 计算、sleep / wake_up 的权重更新接口与 KV 失效边界，末尾给特性 × 配置决策表 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、5.3（分布式执行与编译）、1.1（SLO 指标定义）、1.4（采样链与结构化输出原理）、2.2（prefix caching）、2.4（KV offload 与分层计算）、4.4（投机解码计算）、4.5（投机系统机制）；training 8.5（RL rollout 训练侧）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、Punica（[Chen et al., 2023](../references.md)，arXiv:2310.18547，[A]，master 分支）、S-LoRA（[Sheng et al., 2023](../references.md)，arXiv:2311.03285，[A]）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、guidance / llguidance（[guidance repo](../references.md)，教学参照）、Outlines（[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）、SGLang repo（[SGLang repo](../references.md)，[A]，sleep 对照）
+> 投机解码、结构化输出、KV offload、多 LoRA、多模态、sleep mode、metrics、sampling——八个特性各挂在一步 decode 的哪一段，各自的代价怎么算？本章逐行讲解 vLLM 的特性层实现：spec_decode 的薄壳继承链（18 / 63 行的 speculator.py 背后是什么）、grammar bitmask 的异步填充、kv_offload 两模块分工、Punica SGMV 的多 adapter batch 计算、sleep / wake_up 的权重更新接口与 KV 失效边界，末尾给特性 × 配置决策表 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、5.3（分布式执行与编译）、1.1（SLO 指标定义）、1.4（采样链与结构化输出原理）、2.2（prefix caching）、2.4（KV offload 与分层计算）、4.4（投机解码计算）、4.5（投机系统机制）；training 8.5（RL rollout 训练侧）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、Punica（[Chen et al., 2023](../references.md)，arXiv:2310.18547，[A]，master 分支）、S-LoRA（[Sheng et al., 2023](../references.md)，arXiv:2311.03285，[A]）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、guidance / llguidance（[guidance repo](../references.md)，教学参照）、Outlines（[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）、SGLang repo（[SGLang repo](../references.md)，[A]，sleep 对照）
 
 ## 1. 特性层挂在执行链的哪一段
 
-八个特性不是八条独立流水线：5.1 的数据流是 add_request → schedule → execute_model → sample_tokens → update_from_output，特性挂在这条链的不同位点上——挂错位置就会把 CPU 工作塞进 GPU 关键路径。先给挂载表，后面各节按表走读。
+八个特性不是八条独立流水线：5.1 的数据流是 add_request → schedule → execute_model → sample_tokens → update_from_output，特性挂在这条链的不同位点上——挂错位置就会把 CPU 工作塞进 GPU 关键路径。先给挂载表，后面各节按表逐行讲解。
 
 | 特性 | 挂载位点 | 核心执行件（2026-11-23） | 详展 |
 | --- | --- | --- | --- |
@@ -23,9 +23,9 @@
 
 ## 2. 投机解码：薄壳与继承链
 
-`eagle/speculator.py` 只有 18 行、`mtp/speculator.py` 只有 63 行——照这两个文件走读会拿到空壳。实现在哪？沿继承链往上追四层。
+`eagle/speculator.py` 只有 18 行、`mtp/speculator.py` 只有 63 行——照这两个文件逐行讲解会拿到空壳。实现在哪？沿继承链往上追四层。
 
-接受规则、分布保持证明、 $E[N_{\mathrm{tok}}]$ 与加速比定理 4.4 已经讲过，EAGLE 三代 / Medusa / MTP / REST / n-gram 的机制与 draft 分类学 4.5 已经讲过；公式这里不再重推（本书两层走读约定 §4.2），本节只讲**继承链结构、配置面与辅助件**。
+接受规则、分布保持证明、 $E[N_{\mathrm{tok}}]$ 与加速比定理 4.4 已经讲过，EAGLE 三代 / Medusa / MTP / REST / n-gram 的机制与 draft 分类学 4.5 已经讲过；公式这里不再重推（本书两层讲解约定 §4.2），本节只讲**继承链结构、配置面与辅助件**。
 
 继承链（`vllm/v1/worker/gpu/spec_decode/`，2026-11-23）：
 
@@ -50,7 +50,7 @@
 
 正例：EAGLE 与 MTP 共用同一条 verify / accept 路径（RejectionSampler L152）。边界反例：n-gram 路线不在此链上——NgramGPUSpeculator（ngram/speculator.py L151）自实现 propose（L213），draft 来自 GPU 侧 n-gram 匹配（Triton _ngram_scan_kernel L21，MIN_N / MAX_N 为 constexpr），即 4.5 §4 的查表路线，不消费 target 隐藏态。
 
-> **坑**：只锚 `eagle/speculator.py` / `mtp/speculator.py` 做走读或复核。触发条件：照旧目录说法（「三件均在」）读当前 main；现象：拿到 18 / 63 行薄壳，propose / verify 逻辑全部落空；规避：按 BaseSpeculator → DraftModelSpeculator → AutoRegressiveSpeculator → TargetDependentARSpeculator 链锚定（propose L103），薄壳只作权重加载入口（2026-11-23 核实）。目录已扩展（dspark/ / dflash/ / dflash2/ / dfly/ / suffix/ / standalone_ar/ / multi_module_mtp/ / xpress/ / dspine/ / gemma4/ / lilicorr/ / fly.py）；eagle / ngram / mtp 之外的路线见 4.5，其中 dspark/ 是 DSpark 已进 vLLM 的实现，机制与计算归 7.2。
+> **坑**：只锚 `eagle/speculator.py` / `mtp/speculator.py` 做逐行讲解或复核。触发条件：照旧目录说法（「三件均在」）读当前 main；现象：拿到 18 / 63 行薄壳，propose / verify 逻辑全部落空；规避：按 BaseSpeculator → DraftModelSpeculator → AutoRegressiveSpeculator → TargetDependentARSpeculator 链锚定（propose L103），薄壳只作权重加载入口（2026-11-23 核实）。目录已扩展（dspark/ / dflash/ / dflash2/ / dfly/ / suffix/ / standalone_ar/ / multi_module_mtp/ / xpress/ / dspine/ / gemma4/ / lilicorr/ / fly.py）；eagle / ngram / mtp 之外的路线见 4.5，其中 dspark/ 是 DSpark 已进 vLLM 的实现，机制与计算归 7.2。
 
 接受侧与自适应件（同目录，2026-11-23）：rejection_sampler.py RejectionSampler L152（483 行）+ rejection_sampler_utils.py——4.4 命题 1 的拒绝采样 + 残差修正的实现位置（分布保持证明见 4.4，不重推）；acceptance_estimator.py OnlineAcceptanceEstimator L345（在线估计接受率）；adaptive_verification.py AdaptiveVerificationManager L227 / AdmittedDraftCounts L214（动态调 verify 长度）；另有 speculator_config.py / draft_logits.py / extract_hidden_states{,_config}.py。4.5 §6 已立「接受率测量与自适应 $\gamma$ 」的机制与 oracle 上界，本节只给实现件。
 
@@ -59,7 +59,7 @@
 配置面（`config/speculative.py`，2026-11-23）：SpeculativeMethod L113（ngram / draft_model / dfly / suffix / eagle / eagle3 / extract_hidden_states / mtp 系 / dflash / ngram_gpu / dspark）、RejectionSampleMethod L122（standard / synthetic / block / fly）、DraftSampleMethod L123（greedy / probabilistic）；字段 method L475 / rejection_sample_method L620。三个枚举正交：method 定 draft 来源、draft_sample_method 定 draft 侧采样、rejection_sample_method 定接受规则——4.5 §2 的「分布保持 vs typical acceptance」分水岭在配置面就是第三个枚举的选择。
 
 ```
-投机一轮的调用链（EAGLE / MTP 共用；算法与账归 4.4 / 4.5）
+投机一轮的调用链（EAGLE / MTP 共用；算法与开销计算归 4.4 / 4.5）
 ──────────────────────────────────────────────────────────
 target forward（verify，γ+1 个位置）
    │ last_hidden_states / aux_hidden_states（4.5 §5 接口）
@@ -84,7 +84,7 @@ SpecDecodingStats L19 / SpecDecodingProm L195（→ §7 metrics）
 
 ## 3. 结构化输出：bitmask 与异步填充
 
-一个 $V$ = 131072 的词表、64 条并发请求，每步要往 GPU 送 1 MiB 的合法性 mask——而且这份 mask 必须在采样前就绪。本节走读它的生产与填充时机。
+一个 $V$ = 131072 的词表、64 条并发请求，每步要往 GPU 送 1 MiB 的合法性 mask——而且这份 mask 必须在采样前就绪。本节逐行讲解它的生产与填充时机。
 
 grammar → 自动机 → token mask 的原理、三系统（Outlines FSM / XGrammar PDA / guidance 程序）对照与命题 5（约束保持）1.4 §5 已经讲过；这里不再重复，本节只讲 bitmask 的工程实现与异步填充。
 
@@ -99,7 +99,7 @@ grammar → 自动机 → token mask 的原理、三系统（Outlines FSM / XGra
 
 backend 的配置面：`config/structured_outputs.py` 的 backend 字段默认字面值是 "auto"（L22，docstring 逐字「With "auto", we will make opinionated choices」）——xgrammar 是 auto 解析后的**事实默认**，不是配置字面默认（引用「默认 backend」时须区分这两层）。
 
-> **坑**：把 vLLM 的 guidance backend 当成 guidance Python 库的集成。触发条件：按库名推断依赖；现象：实际 import 的是 llguidance / llguidance.hf / llguidance.torch（backend_guidance.py L28-30），性能与行为特征属 Rust 实现；规避：引用时写「guidance 系 backend，经 llguidance 集成」（guidance-ai/llguidance repo，2026-11-23 核实）。SGLang 侧同构（llguidance_backend.py，6.1 走读）。
+> **坑**：把 vLLM 的 guidance backend 当成 guidance Python 库的集成。触发条件：按库名推断依赖；现象：实际 import 的是 llguidance / llguidance.hf / llguidance.torch（backend_guidance.py L28-30），性能与行为特征属 Rust 实现；规避：引用时写「guidance 系 backend，经 llguidance 集成」（guidance-ai/llguidance repo，2026-11-23 核实）。SGLang 侧同构（llguidance_backend.py，6.1 逐行讲解）。
 
 bitmask 的字节数。每请求每步一份词表长度的位图（合法位 1 / 非法位 0）：
 
@@ -373,7 +373,7 @@ metrics 侧（`v1/metrics/`，2026-11-23）：loggers.py（1467 行）StatLogger
 
 3.（推导 · [30]）命题 4 与 colocate 计算：(a) 独立证明 wake_up 后旧 KV 不可信（三步：物理页释放 → 内容不驻留 → 重映射内容未定义），并指出哪一步用到 3.4 命题 2 的「内容可见」前提；(b) 说明 weights 池与 kv_cache 池的处置差异、wake_up(tags) 为何能选择性恢复；(c) 算单卡 80 GB、权重 16.1 GB、KV 池 40 GB 的 sleep 前后训练器可用显存与倍数。校验：(c) 23.9 → 80 GB、3.35×，与 §6 一致；(a) 结论应蕴含「沿用旧 block table 会静默损坏」。
 
-4.（代码 · [30]）走读继承链与 sampling 位置（vllm main，2026-11-23）：先写出预测——(a) `eagle/speculator.py` 与 `mtp/speculator.py` 各有多少行、override 了哪些方法；(b) propose 的实现在哪个类哪一行、它消费 target 的什么张量；(c) Sampler 在哪个文件、`v1/sample/` 下还剩什么。再对照 `gpu/spec_decode/` 继承链与 `gpu/sample/sampler.py` 验证；并说明 ngram 路线为何不在同一条链上。校验：(a) 18 / 63 行；EAGLE 只 override 权重加载，MTP 另 override 四个 prefill / decode 生命周期 hook（index 共享；share_mtp_topk_indices 是类属性、非 override）；(b) TargetDependentARSpeculator propose L103、last_hidden_states / aux_hidden_states（4.5 §5）；(c) sampler.py L42、v1/sample/ 只剩 ops/。
+4.（代码 · [30]）逐行讲解继承链与 sampling 位置（vllm main，2026-11-23）：先写出预测——(a) `eagle/speculator.py` 与 `mtp/speculator.py` 各有多少行、override 了哪些方法；(b) propose 的实现在哪个类哪一行、它消费 target 的什么张量；(c) Sampler 在哪个文件、`v1/sample/` 下还剩什么。再对照 `gpu/spec_decode/` 继承链与 `gpu/sample/sampler.py` 验证；并说明 ngram 路线为何不在同一条链上。校验：(a) 18 / 63 行；EAGLE 只 override 权重加载，MTP 另 override 四个 prefill / decode 生命周期 hook（index 共享；share_mtp_topk_indices 是类属性、非 override）；(b) TargetDependentARSpeculator propose L103、last_hidden_states / aux_hidden_states（4.5 §5）；(c) sampler.py L42、v1/sample/ 只剩 ops/。
 
 ## 参考
 
@@ -387,4 +387,4 @@ metrics 侧（`v1/metrics/`，2026-11-23）：loggers.py（1467 行）StatLogger
 - [Willard & Louf, 2023](../references.md)：Efficient Guided Generation for Large Language Models（Outlines），arXiv:2307.09702，[A]（key: outlines）——FSM + 预计算 index（1.4 §5），vLLM backend_outlines.py（§3）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——sleep 对照：Engine.release_memory_occupation L1899 / resume_memory_occupation L1905（tags 分池），详展 6.3
 - [NVIDIA, H100/H200/B200 datasheet](../references.md)：[C] 官方规格披露（key: nvidia-datasheet）——H100 SXM 80 GB / 3.35 TB/s、PCIe Gen5 单向 ~64 GB/s（§3 / §6 换算）
-- 跨维度指引（纯文字）：training 8.5（RL rollout 四模型显存与权重同步训练侧，§6 复述）、training 8.4（off-policy 校正）；models 4.5（MTP 目标）、models 维度 LoRA 模型侧形式化；inference 1.1（指标定义式 (1)-(3)）、1.2（权重读计算）、1.4（采样链与命题 2 / 5）、2.1（块表与容量计算）、2.2（hash 链与命中率）、2.4（三层计算与临界带宽）、3.2 / 3.3（量化 GEMM 与 sampling kernel）、3.4（launch 计算式 (2) 与命题 2）、4.4（接受规则 / 分布保持 / 加速比）、4.5（draft 路线与 verify 形态）、5.1（数据流）、5.2（KV 管理器 / EncoderCacheManager / hash extra keys）、5.3（执行链 / 编译 / HiSparse / connector 基线）、6.1（SGLang 结构化输出）、6.3（SGLang 权重更新）、7.2（DSpark 正式走读，dspark/ 机制见 4.5）、9.3（RL rollout serving 全貌）、9.4（多模态与 SO 专用机）
+- 跨维度指引（纯文字）：training 8.5（RL rollout 四模型显存与权重同步训练侧，§6 复述）、training 8.4（off-policy 校正）；models 4.5（MTP 目标）、models 维度 LoRA 模型侧形式化；inference 1.1（指标定义式 (1)-(3)）、1.2（权重读计算）、1.4（采样链与命题 2 / 5）、2.1（块表与容量计算）、2.2（hash 链与命中率）、2.4（三层计算与临界带宽）、3.2 / 3.3（量化 GEMM 与 sampling kernel）、3.4（launch 计算式 (2) 与命题 2）、4.4（接受规则 / 分布保持 / 加速比）、4.5（draft 路线与 verify 形态）、5.1（数据流）、5.2（KV 管理器 / EncoderCacheManager / hash extra keys）、5.3（执行链 / 编译 / HiSparse / connector 基线）、6.1（SGLang 结构化输出）、6.3（SGLang 权重更新）、7.2（DSpark 正式逐行讲解，dspark/ 机制见 4.5）、9.3（RL rollout serving 全貌）、9.4（多模态与 SO 专用机）

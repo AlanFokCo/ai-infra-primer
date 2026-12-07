@@ -577,7 +577,7 @@ function engineFramework() {
     nodes.push(n); body.push(n.svg);
   });
 
-  body.push(zone({ x: 36, y: 140, w: 648, h: 150, label: '三主引擎定位（各一句，走读指针随后）' }));
+  body.push(zone({ x: 36, y: 140, w: 648, h: 150, label: '三主引擎定位（各一句，逐行讲解指针随后）' }));
   const rows = [
     ['vLLM', '通用生态最广：PagedAttention 分页 KV + continuous batching + connector 插件化 PD', '5.1–5.4', 172, 'warm', '#cbb98d'],
     ['SGLang', '结构化程序 + RadixAttention 前缀复用：前端语言与运行时协同设计，PD 引擎内置', '6.1–6.3', 214, 'cool', '#aebcd2'],
@@ -595,7 +595,7 @@ function engineFramework() {
   body.push(cap(36, 312, 'PD 分离选型（直传 vs 存储中转 · 编排三型 · 六轴对照）→ 8.4 §8 选型论断表，此处不重复', { size: 9 }));
   body.push(cap(36, 330, '覆盖边界：llama.cpp / MLC-LLM 类端侧与 CPU 推理不覆盖；非 LLM serving 不覆盖；文本扩散 LLM 见 9.4 展望', { size: 9 }));
   body.push(sealCallout(342, '所有性能数字为官方披露或论文设定，不作跨引擎实测排名；「× vLLM」倍率是特定 workload 披露值，不是普适结论'));
-  return scene(720, 382, body, { label: '对照框架：硬件锁定、生态绑定、开源完整度三类真实差异对应三主引擎定位——vLLM 通用生态最广走读归 5.1–5.4，SGLang 结构化与前缀复用归 6.1–6.3，DeepInfer 模型族专用双平台归 7.1–7.4；PD 分离归八章四，性能数字皆披露值不作实测排名' }).svg();
+  return scene(720, 382, body, { label: '对照框架：硬件锁定、生态绑定、开源完整度三类真实差异对应三主引擎定位——vLLM 通用生态最广逐行讲解归 5.1–5.4，SGLang 结构化与前缀复用归 6.1–6.3，DeepInfer 模型族专用双平台归 7.1–7.4；PD 分离归八章四，性能数字皆披露值不作实测排名' }).svg();
 }
 
 /* ============================================================
@@ -1221,7 +1221,7 @@ function mmLifecycle() {
 
   body.push(cap(36, 408, 'DeepInfer 预处理独立 CPU 进程池（MultimodalProcessor fork worker · pinned host 共享内存池按 rank 常驻）', { size: 9 }));
   body.push(cap(36, 426, 'vLLM 结构相同的三件：独立预处理 + image hash 进 prefix caching + encoder cache；VE-P-D 编排层不在 release（8.4 §6）', { size: 9 }));
-  body.push(cap(36, 444, '本章走读均为引擎侧 release 代码（main@a679bb86）', { size: 9 }));
+  body.push(cap(36, 444, '本章逐行讲解均为引擎侧 release 代码（main@a679bb86）', { size: 9 }));
   return scene(720, 458, body, { label: '多模态请求生命周期：客户端请求经 tokenize 每图一个占位 token，占位符展开由独立 CPU 进程池预处理，VE LB 按 machine 随机加 fewest patches 路由到单 GPU cheaper 的 VE，ViT 前向经三乘三降采样与 MLP projector 输出 embedding，合并进 LLM prefill 可 chunk，decode 流式返回与纯文本结构相同；TTFT 串行分解带图加约百分之十二' }).svg();
 }
 

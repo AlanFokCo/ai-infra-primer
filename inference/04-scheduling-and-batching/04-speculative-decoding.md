@@ -124,7 +124,7 @@ $$
 E[K] = E[N_{\mathrm{tok}}] - 1 = \frac{\alpha - \alpha^{\gamma+1}}{1 - \alpha} \qquad (6)
 $$
 
-代入本章设定： $E[K] = 3.3616 - 1 = 2.3616 \approx 2.36$ 个 draft token 被接受。两种计数恒差 1（那个 target token）。DeepInfer DSpark 增益表里的「accepted length」（3.29 vs 3.20，§6）是 $E[K]$ 计数（被接受的 draft 数），「verified length」（5.00 → 3.2–4.4）是实际送去 verify 的 token 数；读生产数字时先对齐计数方式，勿把 accepted 当 $E[N_{\mathrm{tok}}]$（7.2 正式走读）。
+代入本章设定： $E[K] = 3.3616 - 1 = 2.3616 \approx 2.36$ 个 draft token 被接受。两种计数恒差 1（那个 target token）。DeepInfer DSpark 增益表里的「accepted length」（3.29 vs 3.20，§6）是 $E[K]$ 计数（被接受的 draft 数），「verified length」（5.00 → 3.2–4.4）是实际送去 verify 的 token 数；读生产数字时先对齐计数方式，勿把 accepted 当 $E[N_{\mathrm{tok}}]$（7.2 正式逐行讲解）。
 
 > **坑**：把 $E[N_{\mathrm{tok}}]$ 写成「期望接受长度」再与 DSpark 的 accepted 直接对比会差一个 bonus token。触发条件：跨章 / 跨系统对比接受长度；现象：3.36 对 3.29 看似接近实则计数不同（前者含 bonus、后者不含）；规避：声明计数方式——本书 $E[N_{\mathrm{tok}}]$ 含 bonus（式 (5)）， $E[K]$ 不含（式 (6)），DSpark accepted = $E[K]$。
 
@@ -236,7 +236,7 @@ $\alpha$ 是常量吗？单请求分析里假设 i.i.d.，真实 batch 里不是
 
 变长 verify 正是冲这笔浪费来的。DSpark 的做法（官方 doc L303，详展归 7.2）：用 Confidence Head 预测每个 draft token 的接受率，按期望接受率排序，选最大化有效吞吐的前缀子集送去 verify，而非固定 $\gamma$。生产 draft 一次出 5 个 token，变长 verify 把每步实际 verified 数从 5.00 降到 3.2–4.4（约 −30%），平均 accepted 几乎不变（3.29 vs 3.20， $E[K]$ 计数）；EP64/DP64、约 60 并发/rank 的生产操作点上折合 +4–7% 吞吐（官方披露增益表：60 并发 +5.4%、72 并发 +6.7%）。
 
-机制对应本节的计算：砍掉低接受率尾部的 verify token，compute-bound 区直接省墙钟，而 accepted 几乎不损（被砍的本就大概率被拒）。本节只立动机与计算，DSpark 的 Confidence Head 结构、排序与吞吐最优子集选择归 7.2 正式走读。
+机制对应本节的计算：砍掉低接受率尾部的 verify token，compute-bound 区直接省墙钟，而 accepted 几乎不损（被砍的本就大概率被拒）。本节只立动机与计算，DSpark 的 Confidence Head 结构、排序与吞吐最优子集选择归 7.2 正式逐行讲解。
 
 > **提点**：接受率方差把「 $\gamma$ 选多少」从单参数变成逐请求决策。固定 $\gamma$ 是 i.i.d. 假设下的最优（§4 数值搜索）；方差大时，逐请求按预测接受率分配 verify 预算才是最优——这是 4.5 EAGLE-2 动态 tree 与 7.2 DSpark 变长 verify 的共同动机，两者都在「把 verify 算力花在边际收益最高的 token 上」。
 
@@ -303,4 +303,4 @@ EAGLE（[Li et al., 2024](../references.md)，arXiv:2401.15077，[A]）：在 ta
 - [Ye et al., 2025](../references.md)：FlashInfer: Efficient and Customizable Attention Engine for LLM Inference Serving，arXiv:2501.01005，[A]（key: flashinfer）——tree mask 接口 prefill.py maybe_packed_custom_mask（§5，kernel 算法归 3.1）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露）——3.35 TB/s、989.5 TFLOPS BF16 dense（§1 / §6 带宽与算力下界）
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：DeepInfer 官方部署 QA，教学参照 + 官方披露（key: deepinfer-doc，2026-11-23 核实）——L303 接受率方差与变长 verify、DSpark 增益表（§6，详展归 7.2）
-- 跨维度指引（纯文字）：models 2.4（KV cache 与前缀不可变命题，tree KV 回滚的依据）、models 4.5（MTP 目标，4.5 已讲）；inference 1.2（decode FLOPs 式 (2)、强度式 (4)、ridge）、1.4（采样分布与 logits processor）、2.1（块管理 / COW，speculative KV 回滚）、3.1（tree mask kernel 算法）、4.1（continuous batching）、4.3（chunked prefill，verify 的 prefill 形态调度）、4.5（draft 路线系统实现）、5.4 / 6.x（引擎走读）、7.2（DSpark 变长 verify 正式走读，对应本章 §6）、9.2（引擎选型）
+- 跨维度指引（纯文字）：models 2.4（KV cache 与前缀不可变命题，tree KV 回滚的依据）、models 4.5（MTP 目标，4.5 已讲）；inference 1.2（decode FLOPs 式 (2)、强度式 (4)、ridge）、1.4（采样分布与 logits processor）、2.1（块管理 / COW，speculative KV 回滚）、3.1（tree mask kernel 算法）、4.1（continuous batching）、4.3（chunked prefill，verify 的 prefill 形态调度）、4.5（draft 路线系统实现）、5.4 / 6.x（引擎逐行讲解）、7.2（DSpark 变长 verify 正式逐行讲解，对应本章 §6）、9.2（引擎选型）

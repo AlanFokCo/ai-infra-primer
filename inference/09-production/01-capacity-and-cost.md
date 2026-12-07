@@ -20,7 +20,7 @@ SLO：TTFT 0.5 s、TPOT 30 ms（沿用 1.1 / 8.2 教学值）、attainment 目�
 **符号区分**：本章 $\lambda$ = 到达率（req/s），不是 training GAE 的 $\lambda$ 参数； $n_P / n_D$ = P / D 两池 GPU 数（实例数 = GPU 数 ÷ 每实例 GPU 数，本章教学实例取单 GPU）；并发记 $C$ 、带宽记 $\beta$ ，避免与字节记号混淆；字节数直接写文字「字节」或 $\mathrm{bytes}$ ；货币一律 USD。DeepInfer 生产数字（155T tokens/day、38 USD/GPU-hour、14.4 TB/GPU、64P+64D 等）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**，改用其他设定处一句话声明。
 
 ```text
-容量规划全链（章脊 λ=100 req/s，chatbot 80 / agent 20）
+容量规划全链（本章统一锚点设定 λ=100 req/s，chatbot 80 / agent 20）
 
   到达率 λ + 长度分布 + 命中率 h
         |
@@ -40,7 +40,7 @@ SLO：TTFT 0.5 s、TPOT 30 ms（沿用 1.1 / 8.2 教学值）、attainment 目�
                   v
         [§6] 存储：四约束取 max -> 4 台服务器
                   v
-        [§7] 成本：98 USD/h -> 0.0578 USD/M tokens（全 token 口径）
+        [§7] 成本：98 USD/h -> 0.0578 USD/M tokens（按全 token 统计）
 ```
 
 所谓容量规划（capacity planning），是指在 SLO 约束下把负载需求映射为硬件数量的过程；所谓成本计算，是把硬件数量折成单位 token 货币成本的过程。两者的交点是 goodput：1.1 式 (3) 定义的 per-GPU goodput 是「attainment 目标下每 GPU 可服务的最大请求率」，它直接把「每 GPU 能服务多少请求」与「每请求成本」接成反比——goodput 越高，单位成本越低。本章的 sizing 就是求满足 goodput 约束的最小硬件数。

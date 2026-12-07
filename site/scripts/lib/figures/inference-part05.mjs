@@ -348,7 +348,7 @@ function moduleMap() {
   });
   body.push(edge(e3, e4, { nodes, dash: true, arrow: false, uid: UID, eid: 'e34' }));
 
-  body.push(zone({ x: 36, y: 132, w: 648, h: 78, label: 'core/ — 调度器 + KV 管理（CPU 侧 · 5.2 走读）' }));
+  body.push(zone({ x: 36, y: 132, w: 648, h: 78, label: 'core/ — 调度器 + KV 管理（CPU 侧 · 5.2 逐行讲解）' }));
   mk('k1', 52, 158, 148, 40, 'cool2', '#9fb0c6', 'sched/', 'sched · async · queue · output', 9.5, 7.5);
   mk('k2', 210, 158, 148, 40, 'warm', '#cbb98d', 'block_pool · manager', '块池 / KV 管理接口');
   mk('k3', 368, 158, 148, 40, 'warm', '#cbb98d', 'coordinator · single_type', 'Unitary / Hybrid / 逐类型', 9, 7.5);
@@ -357,7 +357,7 @@ function moduleMap() {
   body.push(`<rect x="36" y="222" width="648" height="30" rx="10" fill="rgb(168 50 40 / 0.03)" stroke="rgb(168 50 40 / 0.4)" stroke-width="1.1" stroke-dasharray="5 6"/>`);
   body.push(cap(52, 242, 'v1/ 根：kv_cache_interface.py · kv_cache_layout.py — spec 数据类与 stride 布局枚举（不在 core/ 下）', { size: 9.5, color: 'var(--seal-deep)' }));
 
-  body.push(zone({ x: 36, y: 266, w: 648, h: 78, label: 'executor/ → worker/ — 执行链（5.3 走读）' }));
+  body.push(zone({ x: 36, y: 266, w: 648, h: 78, label: 'executor/ → worker/ — 执行链（5.3 逐行讲解）' }));
   const x1 = mk('x1', 52, 292, 180, 40, 'cool', '#aebcd2', 'executor/', 'abstract · uniproc · multiproc · ray_v2', 9.5, 7);
   const x2 = mk('x2', 248, 292, 140, 40, 'cool', '#aebcd2', 'gpu_worker.py', '显存预算 / 编译预热');
   const x3 = mk('x3', 404, 292, 270, 40, 'cool', '#aebcd2', 'worker/gpu/', 'model_runner · input_batch · block_table · sample/ · mm/', 9.5, 7.5);

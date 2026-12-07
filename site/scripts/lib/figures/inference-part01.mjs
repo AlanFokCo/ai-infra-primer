@@ -587,13 +587,13 @@ function moeExpertBatch() {
   body.push(cap(384, 268, '这就是 MoE serving 必须开大 DP 组的原因', { size: 9 }));
 
   body.push(gradCard(UID, 'panel', 36, 300, 648, 64, '#cbb98d'));
-  body.push(cap(52, 322, '对账：「Increasing EP raises arithmetic intensity」（DeepInfer doc）', { size: 10, weight: '650' }));
+  body.push(cap(52, 322, '核对：「Increasing EP raises arithmetic intensity」（DeepInfer doc）', { size: 10, weight: '650' }));
   body.push(cap(52, 342, 'EP 本身不改强度（命题 2）；#DP=#EP 耦合扩张把全局 B 随 e 线性放大，才抬强度', { size: 9.5 }));
   body.push(cap(52, 358, '生产取值：prefill EP2–8 / DP2–8；decode EP64–128 Wide-EP（每卡流量见 §6 图）', { size: 9 }));
 
   body.push(sealCallout(376, ['两个前提缺一不可：全局 batch（不是单 DP 组本地）+ 均衡路由（热 expert 实收可远超均值，尾延迟由最慢卡定）']));
 
-  return scene(720, 416, body, { label: 'MoE 权重流量先线性后封顶 654 GB 曲线，每 expert batch Bk/E 与强度稀释双卡，EP 耦合扩全局 batch 的对账注' }).svg();
+  return scene(720, 416, body, { label: 'MoE 权重流量先线性后封顶 654 GB 曲线，每 expert batch Bk/E 与强度稀释双卡，EP 耦合扩全局 batch 的核对注' }).svg();
 }
 
 /* ============================================================

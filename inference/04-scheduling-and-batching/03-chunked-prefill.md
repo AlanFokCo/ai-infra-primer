@@ -47,7 +47,7 @@ chunking 还有第二个用途：统一的 chunk 工作单元让流水各段负�
 
 混合批的组成沿用 Orca selective batching（4.1 已讲：attention 逐序列算、其余算子按 token 合批，[Yu et al., 2022](../references.md)，[B]）。为什么 attention 必须拆开？因为批内各序列的 attention 形状异构：chunk 是 $c_{\mathrm{chunk}}$ 行 query 对 $c + c_{\mathrm{chunk}}$ 长 KV 的 causal 块，decode 是 1 行 query 对各自 $\bar{T}$ 长 KV 的满读——若 padding 到统一形状再合批，短序列要为长序列的空位白算，浪费随长度方差涨。
 
-拆开后各序列走 varlen / paged attention kernel（接口与 kernel 算法归 3.1），GEMM 侧则结构完全相同（每行都是 $d_{\mathrm{model}}$ 维 token），合批无浪费。shape 走读（8B 设定， $c_{\mathrm{chunk}}$ = 512、 $B_D$ = 64）：
+拆开后各序列走 varlen / paged attention kernel（接口与 kernel 算法归 3.1），GEMM 侧则结构完全相同（每行都是 $d_{\mathrm{model}}$ 维 token），合批无浪费。shape 逐步讲解（8B 设定， $c_{\mathrm{chunk}}$ = 512、 $B_D$ = 64）：
 
 ```
 混合批：512 个 prefill token + 64 个 decode token
@@ -226,9 +226,9 @@ rank 2: 本地 quota 40 ms ─┴─► all-reduce MIN = 40 ms（组预算）
 
 ## 5. 引擎实现：vLLM、SGLang、Sarathi-Serve
 
-三个引擎的 chunked prefill 配置面长什么样？本节走读机制例证片段（模块全量走读归 5.2 / 6.2），路径锚定 2026-11-23 tarball 核实。
+三个引擎的 chunked prefill 配置面长什么样？本节逐行讲解机制例证片段（模块全量逐行讲解归 5.2 / 6.2），路径锚定 2026-11-23 tarball 核实。
 
-**vLLM**。三个字段（config/scheduler.py，[vLLM](../references.md)，[A]）：`max_num_batched_tokens`（L47）是每 iteration 的 token 预算——prefill chunk token 与 decode token 共用（decode 每序列每步 1 token）；`long_prefill_token_threshold`（L104）设定触发 chunking 的 prompt 长度阈值；`long_prefill_token_threshold_adaptive`（L112）按 token 预算与请求数自适应调整阈值。预算分配的教学伪码（教学重写，非官方代码；官方实现逐行走读归 5.2）：
+**vLLM**。三个字段（config/scheduler.py，[vLLM](../references.md)，[A]）：`max_num_batched_tokens`（L47）是每 iteration 的 token 预算——prefill chunk token 与 decode token 共用（decode 每序列每步 1 token）；`long_prefill_token_threshold`（L104）设定触发 chunking 的 prompt 长度阈值；`long_prefill_token_threshold_adaptive`（L112）按 token 预算与请求数自适应调整阈值。预算分配的教学伪码（教学重写，非官方代码；官方实现逐行讲解归 5.2）：
 
 ```python
 # 教学重写：每 iteration token 预算分配（机制示意，非官方代码；可运行）
@@ -297,7 +297,7 @@ $c$ = 32768 代入得比值 ≈ 0.47——chunk 应缩到约一半。DeepInfer c
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
 | 整条 prefill 独占 iteration → TBT 尖刺 = prefill 步时；8B @32768 为 781 ms vs 15.1 ms（52×） | 1.2 式 (1)、1.1 命题 1 | §1、练习 1 |
-| 混合批 = prefill chunk + 全部 decode；attention 逐序列、GEMM 合批（selective batching） | §2 shape 走读 | §2、4.1 |
+| 混合批 = prefill chunk + 全部 decode；attention 逐序列、GEMM 合批（selective batching） | §2 shape 逐步讲解 | §2、4.1 |
 | piggyback 省独立权重读 ≈ $W/\mathrm{BW} - 2N_{\mathrm{act}}B_D/F$（8B $B_D$ = 64 时 3.8 ms）； $B_D > 317$ 转负，延迟收益仍在 | §2 边际成本 | §2、练习 3 |
 | chunk attention FLOPs = $4Ld_{\mathrm{model}}(c_{\mathrm{chunk}} c + c_{\mathrm{chunk}}(c_{\mathrm{chunk}}+1)/2)$；与 1.2 式 (1) 同一计法，无双重折扣 | 式 (1)、坑注 | §3、练习 4 |
 | chunking 下 attention FLOPs 精确守恒（任意划分）；效率损失在 KV 重读与开销，不在计算 | 命题 1、式 (3) | §3、练习 2 |
@@ -323,6 +323,6 @@ $c$ = 32768 代入得比值 ≈ 0.47——chunk 应缩到约一半。DeepInfer c
 - [Agrawal et al., 2023](../references.md)：SARATHI: Efficient LLM Inference by Piggybacking Decodes with Chunked Prefills，arXiv:2308.16369，[A]（key: sarathi；官方实现 = microsoft/sarathi-serve 的 sarathi scheduler provider，原文无自链 repo）——chunked-prefills + decode-maximal batching、decode batch 上限三决定因素、统一工作单元减 PP bubble
 - [Agrawal et al., 2024](../references.md)：Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve，arXiv:2403.02310，[A]（key: sarathi-serve；OSDI'24，repo README 自链）——stall-free batching、throughput-latency 权衡、chunk size 调优；repo 含 orca / vllm / faster_transformer 对照 scheduler 与 chunk_size / enable_dynamic_chunking_schedule 配置
 - [Yu et al., 2022](../references.md)：Orca: A Distributed Serving System for Transformer-Based Generative Models，USENIX OSDI'22，无 arXiv，[B]（key: orca）——iteration-level scheduling 与 selective batching（attention 逐序列、其余 token-wise 合批），混合批组成的机制源头
-- [vLLM](../references.md)：vllm-project/vllm repo，[A]（key: vllm-repo）——config/scheduler.py max_num_batched_tokens（L47）/ long_prefill_token_threshold（L104）/ long_prefill_token_threshold_adaptive（L112），2026-11-23 tarball 核实；模块全量走读归 5.2
+- [vLLM](../references.md)：vllm-project/vllm repo，[A]（key: vllm-repo）——config/scheduler.py max_num_batched_tokens（L47）/ long_prefill_token_threshold（L104）/ long_prefill_token_threshold_adaptive（L112），2026-11-23 tarball 核实；模块全量逐行讲解归 5.2
 - [SGLang](../references.md)：sgl-project/sglang repo，[A]（key: sglang-repo）——chunked_prefill_size 经 runtime_context.py get_schedule()（L1351）读取、scheduler.init_chunked_prefill（L1468）、scheduler_components/dynamic_chunk_sizer.py，2026-11-23 tarball 核实；函数级语义归 6.2
 - [DeepSeek-AI, inference_deployment_qa.md](../references.md)：教学参照 + 官方披露（key: deepinfer-doc）——compute-quota 机制（L143 逐字：compute_quota_limit ns / cost(q,c) 二次 / 32768 token 帽 / DP all-reduce MIN）、四长度档与 quota cap（L137）、按剩余 quota pull（L139），2026-11-23 核实；生产负载均衡分析归 7.4

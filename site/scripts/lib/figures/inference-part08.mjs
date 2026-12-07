@@ -2,7 +2,7 @@
 // 规范见 STYLE.md；组件库见 figure-kit.mjs；视觉语言基准 gpu-p02.mjs（渐变卡+软阴影+双栏扫读+缓动脉冲）。
 // 脉冲渐变：页面级 PULSE_GRAD_DEFS 固定 id；pulse delay < 3.5s；sig-cell --i ≤ 2.6、sig-bar --i ≤ 2.6。
 // 块序号 = 该章第 N 个无语言围栏（0 计，2026-11-23 census）；带语言围栏（8.3 cpp / 8.5 text）管线逐字保留，不画。
-// 数值口径：V4.1 MLA = 512 元素（448 latent + 64 rope），NOT 576（V3 几何）；
+// 数值设定：V4.1 MLA = 512 元素（448 latent + 64 rope），NOT 576（V3 几何）；
 //           BW* = 0.376 GB/s（V3 FP8）；moe_lb 1.074/1.045/1.090；NIXL 18 插件；TP 每层 2 次（非 4 非 1）。
 
 import { scene, node, edge, zone, cap as kitCap, bars, PULSE_GRAD_ID } from '../figure-kit.mjs';

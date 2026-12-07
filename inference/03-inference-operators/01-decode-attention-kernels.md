@@ -112,7 +112,7 @@ if (batch_size * gdy >= max_grid_size) {      // gdy = num_kv_heads
 vLLM 的 FA3 backend 把同一决策暴露为 `max_num_splits`（§6 有代码细节）：0 = 启发式（非 CUDA Graph 兼容）、full graph = 固定上界、batch-invariant 模式 = 1（禁分裂）。论文原文还有一条省开销的设计：短 KV 请求不切、partial 直写最终输出 buffer，绕过 workspace 与归约 kernel（[Ye et al., 2025](../references.md)，[A]，附录）。
 
 ```
-split-KV 数据流（B=1、H_kv=8、S=14 示意；8B 口径）
+split-KV 数据流（B=1、H_kv=8、S=14 示意；8B 设定）
 ──────────────────────────────────────────────────────
 KV 序列 T=131072（逻辑连续，物理按块散落——2.1）
   切 S=14 段（view，无数据移动）
@@ -298,7 +298,7 @@ V4.1-Flash 的 index_topk = 512 [W]：主 attention 每步只读 512 行 KV，�
 models 4.2 §6 讲过（不重推）：lightning indexer 对全部历史逐 token 打分（ReLU 加权内积、小维 d_I、可 FP8），TopK 选中后 MLA 主路只 gather 选中行；cache 总量不变，变的是每步读哪几行。V3.2 选 K = 2048（论文原文）→ V4.1 index_topk = 512 / index_n_heads = 32 / index_head_dim = 128（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）。模型侧形式化在 models 维度展开。背景对照：NSA 是块级选择（[Yuan et al., 2025](../references.md)，arXiv:2502.11089，[B]，无官方 repo）；DSA 最终选择是 token 级，但 serving 侧选择链含一个块级预选环节（candidate blocks，下）——预选是加速手段，不改最终选择的粒度。
 
 ```
-DSA decode 选择链（V4.1 口径，T=131072、K=512）
+DSA decode 选择链（V4.1 设定，T=131072、K=512）
 ─────────────────────────────────────────────────────
 indexer K cache [T, 128]/层（头间共享；生产 MXFP4）
    │ indexer 打分（DeepGEMM mqa_logits kernel，3.3）
@@ -306,7 +306,7 @@ indexer K cache [T, 128]/层（头间共享；生产 MXFP4）
 candidate_block_max：按 b_c=16 池化 → 块分数 [T/16]
    │ 块级 TopK（K_b 块）→ 压实 K_b×16 列
    ▼
-DeepSelect token TopK（K=512；式 (9) 期望账）
+DeepSelect token TopK（K=512；式 (9) 期望值计算）
    │ restore：block_id×16+offset（2.1 式 (3) 同形）
    ▼ indices [B, s_q, 512]（页地址已 bake）
 sparse MLA decode（FlashMLA）：只 gather 512 行

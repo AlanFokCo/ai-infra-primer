@@ -1,6 +1,6 @@
 # 4.2 调度器架构与抢占（Scheduler Architecture and Preemption）
 
-> KV cache 池装满的那一刻，调度器该牺牲谁、用什么代价把它请出去、又凭什么决定下一个进批的是谁？本章给出三队列架构与策略空间，推导 recompute vs swap 的恢复成本与临界带宽，拆解 FastServe 的 skip-join MLFQ 与 Llumnix 的在线迁移，并把 SGLang 九种调度策略与 vLLM 的 priority 队列对到源码 | 前置：inference 4.1（迭代级调度与每步循环）、2.1（块池、watermark、抢占语义）、2.4（PCIe 带宽与取回 vs 重算对比）、1.2（prefill FLOPs 计算）、1.1（TTFT / TBT 指标） | 锚点：FastServe（[Wu et al., 2023](../references.md)，arXiv:2305.05920，[A]，NSDI'26 发表 + LLMServe/FastServe 官方 artifact）；Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray）；vLLM / SGLang scheduler（[A]，机制片段 2026-11-23 main 核实，模块全量走读见 5.2 / 6.2）
+> KV cache 池装满的那一刻，调度器该牺牲谁、用什么代价把它请出去、又凭什么决定下一个进批的是谁？本章给出三队列架构与策略空间，推导 recompute vs swap 的恢复成本与临界带宽，拆解 FastServe 的 skip-join MLFQ 与 Llumnix 的在线迁移，并把 SGLang 九种调度策略与 vLLM 的 priority 队列对到源码 | 前置：inference 4.1（迭代级调度与每步循环）、2.1（块池、watermark、抢占语义）、2.4（PCIe 带宽与取回 vs 重算对比）、1.2（prefill FLOPs 计算）、1.1（TTFT / TBT 指标） | 锚点：FastServe（[Wu et al., 2023](../references.md)，arXiv:2305.05920，[A]，NSDI'26 发表 + LLMServe/FastServe 官方 artifact）；Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray）；vLLM / SGLang scheduler（[A]，机制片段 2026-11-23 main 核实，模块全量逐行讲解见 5.2 / 6.2）
 
 ## 1. 调度器架构：三队列与策略空间
 
@@ -202,7 +202,7 @@ CacheAgnostic 族四种：**FCFS** 到达序，开 `enable_priority_scheduling` 
 
 多模态请求的 prefill 还有一道前置门：vision encoder 的输出 embedding 必须先就位。vLLM 把 encoder 输出独立于 KV 缓存管理（`v1/core/encoder_cache_manager.py`，2026-11-23 核实）：容量以 embedding 数计（`num_free_slots`，L79），`allocate` / `free` 逐请求记录（L211 / L300），容量不足时驱逐旧条目腾位（L203-208）。
 
-调度器侧 `_try_schedule_encoder_inputs` 在 `encoder_compute_budget`（`max_num_encoder_input_tokens`）内安排 encoder 计算，预算耗尽的请求本步跳过（调度器的 `num_new_tokens` = 0 跳过分支，循环走读见 4.1 §5）。抢占连带释放 encoder cache（`scheduler.py` L1850）——恢复时 encoder 输出也要重算或重取。
+调度器侧 `_try_schedule_encoder_inputs` 在 `encoder_compute_budget`（`max_num_encoder_input_tokens`）内安排 encoder 计算，预算耗尽的请求本步跳过（调度器的 `num_new_tokens` = 0 跳过分支，循环逐行讲解见 4.1 §5）。抢占连带释放 encoder cache（`scheduler.py` L1850）——恢复时 encoder 输出也要重算或重取。
 
 教学数值（教学构造，非引擎默认）：cache 容量 4096 embedding、单图 576 embedding，则至多缓存 7 张图的输出（4096 / 576 = 7.1），第 8 张触发驱逐。多模态 serving 的完整计算（VE 分离、encoder 算力配比）归 9.4，本章只交代调度接口。
 
@@ -259,4 +259,4 @@ CacheAgnostic 族四种：**FCFS** 到达序，开 `enable_priority_scheduling` 
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——机制片段 `v1/core/sched/scheduler.py` L898-969 / L917-923 / L1041 / L1831-1877、`v1/core/sched/request_queue.py` L13-17 / L131-144、`v1/core/kv_cache_manager.py` L200 / L529-536、`config/scheduler.py` L232、`v1/core/encoder_cache_manager.py` L79 / L203-208 / L211 / L300（均 2026-11-23 main 核实）
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——机制片段 `managers/schedule_policy.py` L181 / L188-204 / L279 / L803-1005、`managers/schedule_batch.py` L3007 / L3030-3124 / L3137-3164、`managers/scheduler.py` L5275-5297、`environ.py` L727（均 2026-11-23 main 核实；策略全集版本漂移注见 §5）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露、开放产品页）——bf16 dense 989.5 TFLOPS、PCIe Gen5（带宽设定 2.4 已讲）
-- 跨维度指引（纯文字）：inference 1.2（prefill FLOPs 计算）、1.3（排队论 / SJF 直觉）、2.1（块池 / watermark / 抢占语义）、2.2（prefix cache 命中与 radix 树）、2.4（PCIe 设定、取回 vs 重算单向对比）、4.1（迭代级调度与步时）、4.3（chunked prefill）、5.2 / 6.2（模块全量走读）、8.3（KV 传输带宽计算）、8.5（弹性伸缩与迁移编排）、9.4（多模态 serving）
+- 跨维度指引（纯文字）：inference 1.2（prefill FLOPs 计算）、1.3（排队论 / SJF 直觉）、2.1（块池 / watermark / 抢占语义）、2.2（prefix cache 命中与 radix 树）、2.4（PCIe 设定、取回 vs 重算单向对比）、4.1（迭代级调度与步时）、4.3（chunked prefill）、5.2 / 6.2（模块全量逐行讲解）、8.3（KV 传输带宽计算）、8.5（弹性伸缩与迁移编排）、9.4（多模态 serving）

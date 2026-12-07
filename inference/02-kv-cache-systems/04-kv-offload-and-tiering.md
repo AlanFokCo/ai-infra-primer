@@ -97,7 +97,7 @@ $$
 
 > 「Because the CUDA copy engine performs poorly on the fine-grained copies of KV cache blocks, swap-in is implemented with GDR: an RDMA NIC saturates PCIe bandwidth without consuming SMs.」
 
-> **坑**：用 CUDA copy engine 做 paged KV 的细粒度 swap-in——paged 布局下 KV 物理不连续，swap-in 是块粒度的非连续 gather（本章 4 GiB KV、 $b$ = 64、每层每块 256 KiB，共 16384 次小拷贝），copy engine 的逐描述符开销在小拷贝上主导，吞吐远低于 PCIe 标称。触发条件：块级非连续拷贝；后果：swap-in 成为 TTFT 瓶颈。规避：GDR（NIC 直写 HBM、不占 SM），或把小块聚合成大拷贝（vLLM swap_blocks 的批处理机制，走读归 5.2）。
+> **坑**：用 CUDA copy engine 做 paged KV 的细粒度 swap-in——paged 布局下 KV 物理不连续，swap-in 是块粒度的非连续 gather（本章 4 GiB KV、 $b$ = 64、每层每块 256 KiB，共 16384 次小拷贝），copy engine 的逐描述符开销在小拷贝上主导，吞吐远低于 PCIe 标称。触发条件：块级非连续拷贝；后果：swap-in 成为 TTFT 瓶颈。规避：GDR（NIC 直写 HBM、不占 SM），或把小块聚合成大拷贝（vLLM swap_blocks 的批处理机制，逐行讲解归 5.2）。
 
 DeepInfer 的三段流水（官方披露，doc 重叠机制）：匹配 = Entrypoint CHECK 角色对 local kvcache-store 做 hash-chain 前缀匹配（metadata only，hit length 路由前算出、不可隐藏——2.2 已讲）；取 KV = 独立进程异步 3FS → host shared memory；swap-in = 引擎进程内线程逐层 H2D 与 forward 重叠。三段各占一种资源，互不抢占：
 
@@ -108,7 +108,7 @@ H2D (GDR)       [L0][L1][L2][L3]...    引擎线程：逐层传输，NIC 直写 
 forward             [L0][L1][L2][L3]...  SM：第 i 层计算与第 i+1 层传输重叠
 ```
 
-存储读（网络 + SSD）、H2D（PCIe）、forward（SM + HBM）三条资源轴并行——§2 的重叠窗口 $t_{\mathrm{overlap}}$ 就是这条流水线的产物。vLLM 侧机制例证：`simple_kv_offload/cuda_mem_ops.py` + `copy_backend.py`（拷贝后端抽象），模块全量走读归 5.2 / 5.3。
+存储读（网络 + SSD）、H2D（PCIe）、forward（SM + HBM）三条资源轴并行——§2 的重叠窗口 $t_{\mathrm{overlap}}$ 就是这条流水线的产物。vLLM 侧机制例证：`simple_kv_offload/cuda_mem_ops.py` + `copy_backend.py`（拷贝后端抽象），模块全量逐行讲解归 5.2 / 5.3。
 
 ## 5. Mooncake：KVCache-centric 架构与 transfer engine
 
@@ -164,7 +164,7 @@ write-back 与版本（doc L195 / L199 官方披露）：写失败不上报引�
 
 三个引擎三条 offload 路线：vLLM 通用分层框架，SGLang 三层 HiCache 加 DSA 专用 HiSparse，DeepInfer decode 不开 offload。分歧不是实现偏好，是 decode 是否被容量约束。
 
-**vLLM**（[vLLM, vllm-project/vllm repo](../references.md)，[A]，main，核实 2026-11-23，两模块均在 vllm/v1/ 下）：`kv_offload/` = 通用 offload / 分层框架——base.py（「Core abstractions for KV cache offloading in vLLM v1」）、config / factory / file_mapper / pointer_utils；cpu/（manager、gpu_worker、swap_blocks_triton、host_register、shared_offload_region、policies/{lru,arc}）；tiering/（manager、async_lookup、backpressure、metrics + fs/ obj/ p2p/ kvcr/ 子后端，p2p = nixl 数据面 + zmq 控制面 + session）。`simple_kv_offload/` = SimpleCPUOffloadConnector 简化 CPU offload connector（manager.py docstring「Scheduler-side manager for SimpleCPUOffloadConnector」；worker / host_buffer / copy_backend / disk_backend / cuda_mem_ops / sizing / metadata / metrics）。分工：前者多后端分层框架，后者单一 CPU offload connector；模块全量走读归 5.2 / 5.3。vLLM 侧 hisparse/ 与 kv_hints/ 目录存在，语义见 5.3，本章不展开。
+**vLLM**（[vLLM, vllm-project/vllm repo](../references.md)，[A]，main，核实 2026-11-23，两模块均在 vllm/v1/ 下）：`kv_offload/` = 通用 offload / 分层框架——base.py（「Core abstractions for KV cache offloading in vLLM v1」）、config / factory / file_mapper / pointer_utils；cpu/（manager、gpu_worker、swap_blocks_triton、host_register、shared_offload_region、policies/{lru,arc}）；tiering/（manager、async_lookup、backpressure、metrics + fs/ obj/ p2p/ kvcr/ 子后端，p2p = nixl 数据面 + zmq 控制面 + session）。`simple_kv_offload/` = SimpleCPUOffloadConnector 简化 CPU offload connector（manager.py docstring「Scheduler-side manager for SimpleCPUOffloadConnector」；worker / host_buffer / copy_backend / disk_backend / cuda_mem_ops / sizing / metadata / metrics）。分工：前者多后端分层框架，后者单一 CPU offload connector；模块全量逐行讲解归 5.2 / 5.3。vLLM 侧 hisparse/ 与 kv_hints/ 目录存在，语义见 5.3，本章不展开。
 
 **SGLang HiCache**（[SGLang, sgl-project/sglang repo](../references.md)，[A]，main，核实 2026-11-23）：L1 GPU HBM / L2 host DRAM / L3 distributed storage；**L1/L2 每实例私有，L3 是否跨实例共享取决于 backend 配置**（hicache_design.mdx tier sharing 表）；L3 backends：file / mooncake / hf3fs（3FS）/ nixl / aibrix / lmcache / eic / flexkv / seaweedfs 等（mem_cache/storage/）；HiRadixTree 元数据 + prefetch 策略 + write-back 策略 + zero-copy 传输：prefetch 决定何时把 L3 拉向 L2 / L1（调度前预取，对应 §4 的 swap-in 时机），write-back 决定何时持久化（对应 §4 的 write-back 时机）——两个策略就是 §2 命中率计算的执行器。路径（python/sglang/srt/ 下）：mem_cache/hicache_storage.py（HiCacheStorage ABC）、hybrid_cache/hybrid_cache_controller.py、memory_pool_host.py、hicache_auto_size.py。
 

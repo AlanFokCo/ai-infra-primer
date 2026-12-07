@@ -4,7 +4,7 @@
 
 ## 1. 多模态请求生命周期：图像从哪一段进入链路
 
-一条带图请求的 TTFT 比纯文本请求多出哪几段？1.1 §1 的链路（tokenize → 排队 → prefill → decode）在图像输入下插入三段：占位符展开与 CPU 预处理、VE（vision encoder，视觉编码器）前向、embedding 合并。先把扩展链路画全（DeepInfer 引擎侧 release 代码 + doc 披露的 VE 分离架构；VE-P-D 编排层不在 release，见 8.4 §6，本章走读均为引擎侧）：
+一条带图请求的 TTFT 比纯文本请求多出哪几段？1.1 §1 的链路（tokenize → 排队 → prefill → decode）在图像输入下插入三段：占位符展开与 CPU 预处理、VE（vision encoder，视觉编码器）前向、embedding 合并。先把扩展链路画全（DeepInfer 引擎侧 release 代码 + doc 披露的 VE 分离架构；VE-P-D 编排层不在 release，见 8.4 §6，本章逐行讲解均为引擎侧）：
 
 ```
 客户端请求（文本 prompt + 图像字节 + 声明尺寸 (w, h)）
@@ -16,7 +16,7 @@ API 协议层 → tokenize（文本 → token ids；每图一个占位 token）
 占位符展开 overwrite_prompt（1 占位 → n_expand 个图像段 token）
   │  ← CPU 预处理 worker：decode / resize（min_pixels / max_image_tokens 管线，§2）
   ▼
-VE LB（machine 随机 + fewest patches，7.4 §7 recap）→ VE（单 GPU、cheaper，doc L51）
+VE LB（machine 随机 + fewest patches，7.4 §7 已介绍）→ VE（单 GPU、cheaper，doc L51）
   │  ViT 前向（n_vit patches）→ 3×3 downsample → MLP projector → [n_llm, d_model]
   ▼
 embedding 合并（IMAGE 位置替换为图像 embedding）→ LLM prefill（可 chunk，embedding 按 chunk 切片）
@@ -27,7 +27,7 @@ decode 循环 → detokenize → 流式返回（与 1.1 完全同形，无多模
 
 DeepInfer 的预处理是独立 CPU 进程池：`ve/multimodal_processor.py` MultimodalProcessor（L29）fork 预处理 worker 子进程（`_start_workers` L93），pinned host 共享内存池按 rank 常驻（L49-56）；`overwrite_prompt`（L105）把每个图像占位 token 按分辨率展开为 `mm_image_token + N×mm_image_pad_token`，N 由 §2 的 layout 管线算出。调度器不必解码图像就能知道每图占多少 token：`estimate_num_tokens`（image_processor.py L308）只跑尺寸规划、不碰图像本体——这是 VE LB 与 prefill 预算能提前计算的前提。
 
-ViT 之后的路径在 `vision_encoder/vl_aligner.py`：VisionLanguageInstructTuner（L10）的 `_encode_images`（L47，docstring L57）逐字「ViT -> downsample -> aligner，输出与 IMAGE token 逐一对应的 embeddings」；downsample（空间降采样）是 3×3 邻域 channel-concat（`mlp_projector.py` L16-17：首层入维 = input_dim × downsample_ratio² = 1024 × 9 = 9216），再经 MLP projector 投到 LLM hidden 宽；NEW_LINE / START / END 等布局 token 不走 ViT，用学习到的 special_embeds（vl_aligner.py L45）。vLLM 侧结构相同的三件（预处理独立进程 + image hash 进 prefix caching + encoder cache）见 5.4 §8（[vLLM Team, 2025](../references.md)，[C]），SGLang 侧的 embedding 调度归 §3 走读。
+ViT 之后的路径在 `vision_encoder/vl_aligner.py`：VisionLanguageInstructTuner（L10）的 `_encode_images`（L47，docstring L57）逐字「ViT -> downsample -> aligner，输出与 IMAGE token 逐一对应的 embeddings」；downsample（空间降采样）是 3×3 邻域 channel-concat（`mlp_projector.py` L16-17：首层入维 = input_dim × downsample_ratio² = 1024 × 9 = 9216），再经 MLP projector 投到 LLM hidden 宽；NEW_LINE / START / END 等布局 token 不走 ViT，用学习到的 special_embeds（vl_aligner.py L45）。vLLM 侧结构相同的三件（预处理独立进程 + image hash 进 prefix caching + encoder cache）见 5.4 §8（[vLLM Team, 2025](../references.md)，[C]），SGLang 侧的 embedding 调度归 §3 逐行讲解。
 
 串行假设下，多模态请求的 TTFT 分解为：
 
@@ -112,7 +112,7 @@ fewest-patches 用 patch 数当负载代理——这个代理与真实 FLOPs 负
 
 第二处节省不改负载代理，而是让部分图根本不进 VE。所谓 encoder cache，是指把 VE 输出的图像 embedding 按输入特征 hash 跨请求保留，同图再现时跳过 ViT 前向。三引擎各有实现：
 
-**vLLM EncoderCacheManager**（`v1/core/encoder_cache_manager.py`，5.2 §8 已走读调度接口，此处补复用计算；行号无漂移，2026-11-24 contents 再核）。容量以 **embedding 行数**计（docstring 说明：布局 / 文本 token 不计入 cache_size），mm_hash 跨请求共享（L36-40）。生命周期四步：`check_and_update_cache`（L111）查命中并记录请求引用；`can_allocate`（L148）双门——先查 encoder compute budget、再查容量，容量不足时从 freeable（无请求引用的旧条目，OrderedDict）**分配时驱逐**、最旧优先（L203-208）；`allocate`（L211）扣 free slots；`free_encoder_input`（L259）解引用，引用集空才进 freeable、并不立即物理释放。
+**vLLM EncoderCacheManager**（`v1/core/encoder_cache_manager.py`，5.2 §8 已逐行讲解调度接口，此处补复用计算；行号无漂移，2026-11-24 contents 再核）。容量以 **embedding 行数**计（docstring 说明：布局 / 文本 token 不计入 cache_size），mm_hash 跨请求共享（L36-40）。生命周期四步：`check_and_update_cache`（L111）查命中并记录请求引用；`can_allocate`（L148）双门——先查 encoder compute budget、再查容量，容量不足时从 freeable（无请求引用的旧条目，OrderedDict）**分配时驱逐**、最旧优先（L203-208）；`allocate`（L211）扣 free slots；`free_encoder_input`（L259）解引用，引用集空才进 freeable、并不立即物理释放。
 
 一个容易漏的语义（L286-293 注释说明）：同一请求内同图多次出现（跨对话轮携带）只算**一个引用**，最后一次出现释放前条目不可驱逐——否则请求还需要它时就被逐出、encoder 重算已有之物。权重更新时 `reset`（L96）全量失效（docstring：invalidate stale embeddings）——VE 输出依赖 VE 权重，9.3 的权重更新接口由此连到多模态 cache。预算侧 `compute_mm_encoder_budget`（L329）返回 (compute budget, cache size) 双预算，各取 max(配置值, 单 item 最大 token 数) 保证最大图装得下；`disable_chunked_mm_input` 且单 item 超 `max_num_batched_tokens` 直接 ValueError（L358-367）。EncoderDecoderCacheManager（L392）的 check 恒 False——enc-dec 模型不做跨请求共享，只用作调度状态记录。
 
@@ -136,7 +136,7 @@ encoder cache 还是 MLLM chunked prefill 的前提（[vLLM Team, 2025](../refer
 
 ## 4. 结构化输出生产形态：SO 专用机与异步编译
 
-grammar 编译是 CPU 工作、decode mask 是每步工作——生产形态为什么把前者搬去专用机？先列原理链（各一句，不重推）：1.4 §5 给出 grammar → 自动机状态 → token mask 的原理与命题 5（约束保持：每步 mask 到合法集且按转移走，输出必被接受）；5.4 §3 走读 vLLM bitmask 异步填充（GPU 跑前向时 CPU 并行填 mask，sample 前就绪）；6.1 §6 走读 SGLang GrammarManager 与三 backend（XGrammar 默认）；7.1 §3 记录 DeepInfer `structure_output/` 引擎侧模块（在 release）。本节展开 doc 披露的**生产部署形态**与编译时序计算。
+grammar 编译是 CPU 工作、decode mask 是每步工作——生产形态为什么把前者搬去专用机？先列原理链（各一句，不重推）：1.4 §5 给出 grammar → 自动机状态 → token mask 的原理与命题 5（约束保持：每步 mask 到合法集且按转移走，输出必被接受）；5.4 §3 逐行讲解 vLLM bitmask 异步填充（GPU 跑前向时 CPU 并行填 mask，sample 前就绪）；6.1 §6 逐行讲解 SGLang GrammarManager 与三 backend（XGrammar 默认）；7.1 §3 记录 DeepInfer `structure_output/` 引擎侧模块（在 release）。本节展开 doc 披露的**生产部署形态**与编译时序计算。
 
 DeepInfer 官方部署 QA 三阶段（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，官方披露，doc L344-348 逐字，2026-11-24 再核）：
 
@@ -264,7 +264,7 @@ SGLang `dllm/algorithm/` 已有 DllmAlgorithm（base.py L30，step L83 / run L98
 
 3.（推导 · [30]）命题 1 闭环（fewest-patches 代理质量）：(a) 补全证明两步（线性项求和交换、二次项交叉项展开），写明等号成立条件；(b) 全数字算反例 1×4096 vs 4×1024 的 attention 项比与总 FLOPs 比；(c) 说明 doc 仍取 patch 代理的两条理由（轻量预估、无需 encoder 运行），并指出 LB 尺寸直算与 resize 管线的第二层近似（用 448×448 例）。校验：(b) attention 项 4×、总 FLOPs 5.57 vs 3.92 TFLOPs（比 1.42×），与 §3 python 复核一致；(c) 1024（LB 估）vs 1521（实际），对回 §2 与 7.4 §7。
 
-4.（代码 · [30]）mm_schedule chunk 切片走读（`managers/mm_schedule.py`，2026-11-24 contents）：(a) 设图像占序列位置 10..493（484 token，items_offset = [(10, 493)]），chunk size 256：手算 get_embedding_chunk（L33）在 chunk 1（prefix 0）与 chunk 2（prefix 256）各取 embedding 哪段行区间，验证两段合计 484 行；(b) 解释为什么 ViT 只跑一次（embedding 整图算好、chunk 只切片）；(c) _batch_encode_per_image_misses（L389）的去重键为什么是 (cache_key, expected_token_count) 双键而非单 hash（读 docstring）；(d) cache 命中但 token count 不符时走哪条路径（L221）。校验：(a) [0:246] 与 [246:484]，246+238 = 484；(c) 防同 hash 不同占位跨度错误去重（docstring 逐字）；(d) 丢弃重算——file:line 锚以 2026-11-24 contents 核实为准。
+4.（代码 · [30]）mm_schedule chunk 切片逐步讲解（`managers/mm_schedule.py`，2026-11-24 contents）：(a) 设图像占序列位置 10..493（484 token，items_offset = [(10, 493)]），chunk size 256：手算 get_embedding_chunk（L33）在 chunk 1（prefix 0）与 chunk 2（prefix 256）各取 embedding 哪段行区间，验证两段合计 484 行；(b) 解释为什么 ViT 只跑一次（embedding 整图算好、chunk 只切片）；(c) _batch_encode_per_image_misses（L389）的去重键为什么是 (cache_key, expected_token_count) 双键而非单 hash（读 docstring）；(d) cache 命中但 token count 不符时走哪条路径（L221）。校验：(a) [0:246] 与 [246:484]，246+238 = 484；(c) 防同 hash 不同占位跨度错误去重（docstring 逐字）；(d) 丢弃重算——file:line 锚以 2026-11-24 contents 核实为准。
 
 ## 参考
 

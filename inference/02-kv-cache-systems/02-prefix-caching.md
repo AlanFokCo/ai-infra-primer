@@ -39,7 +39,7 @@ def hash_block_tokens(hash_function, parent_block_hash,
         (parent_block_hash, tuple(curr_block_token_ids), extra_keys)))
 ```
 
-代入本章数字： $T_p$ = 4096 的 prompt 在 $b$ = 64 下产生 64 个块 hash；新请求前 48 块逐块命中，则复用 48 × 64 = 3072 token，其余 1024 token 走 prefill。哈希计算总量 $O(T_p)$（每块 $O(b)$），查找每块 $O(1)$（字典）。命中判定 = 从 $h_0$ 起的最长连续命中：`get_computed_blocks`（`kv_cache_manager.py` L278）经协调器 `find_longest_cache_hit` 逐组查，命中长度 = 连续命中块数 × $b$（机制级；判定与分配的完整走读见 5.2）。
+代入本章数字： $T_p$ = 4096 的 prompt 在 $b$ = 64 下产生 64 个块 hash；新请求前 48 块逐块命中，则复用 48 × 64 = 3072 token，其余 1024 token 走 prefill。哈希计算总量 $O(T_p)$（每块 $O(b)$），查找每块 $O(1)$（字典）。命中判定 = 从 $h_0$ 起的最长连续命中：`get_computed_blocks`（`kv_cache_manager.py` L278）经协调器 `find_longest_cache_hit` 逐组查，命中长度 = 连续命中块数 × $b$（机制级；判定与分配的完整逐行讲解见 5.2）。
 
 块粒度有尾部损失：命中长度按 $b$ 对齐，尾部不足一块的部分即使内容相同也不命中。余数均匀假设下期望损失 $b/2$ = 32 token ≈ 4 MiB KV，对应 prefill 线性项 $2 \times 7.5 \times 10^{9} \times 32$ = 0.48 TFLOP，按 H100 bf16 dense 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）理想折算约 0.49 ms。SGLang 论文 page = 1 token 无此损失（page 是其 KV 分页单位，§3）；page 可配置后同样有对齐损失。
 
@@ -90,9 +90,9 @@ while num_evicted < num_tokens and eviction_heap:
 
 缓存与 running 请求共享同一个内存池，不预留固定 cache 配额（论文 §3.1 原文）：内存紧张时逐掉全部缓存换更大 batch。这与 vLLM 的「驱逐候选」结构相同（2.1 §4）——缓存不是额外分配，而是空闲块的延迟回收；两边都用引用计数区分「正在用」与「可驱逐」。
 
-**缓存感知调度（cache-aware scheduling）**。缓存感知调度是按前缀匹配长度而非到达顺序给等待请求排序：longest-shared-prefix-first（LPM）优先调度命中更长的请求（论文 §3）。论文结论：cache 容量 $\ge$ 最长请求时，按基数树的 DFS（depth-first search，深度优先搜索）序访问请求可达最优命中率，而 LPM 序等价于 DFS 序（§3 + 附录 A.3）。当前实现为 `CacheAwarePolicy.LPM` / `DFS_WEIGHT`（`schedule_policy.py` L188-192，2026-11-23 核实；策略全量走读归 4.2）。代价论文自己写明：贪心 LPM 可能饿死短前缀请求，与公平调度的集成留作 future work——饥饿与公平的计算归 4.2。
+**缓存感知调度（cache-aware scheduling）**。缓存感知调度是按前缀匹配长度而非到达顺序给等待请求排序：longest-shared-prefix-first（LPM）优先调度命中更长的请求（论文 §3）。论文结论：cache 容量 $\ge$ 最长请求时，按基数树的 DFS（depth-first search，深度优先搜索）序访问请求可达最优命中率，而 LPM 序等价于 DFS 序（§3 + 附录 A.3）。当前实现为 `CacheAwarePolicy.LPM` / `DFS_WEIGHT`（`schedule_policy.py` L188-192，2026-11-23 核实；策略全量逐行讲解归 4.2）。代价论文自己写明：贪心 LPM 可能饿死短前缀请求，与公平调度的集成留作 future work——饥饿与公平的计算归 4.2。
 
-版本漂移注（2026-11-23 main 核实）：`HiRadixCache` 类在当前 main 已不存在，重构为 `UnifiedRadixCache`（`unified_radix_cache.py` L224）+ `hybrid_cache/`（HiCache 用，见 2.4）；`RadixCache`（`radix_cache.py` L282）仍在。论文的 page = 1 token 是实验设定，当前实现 `page_size` 可配置，大于 1 时命中按 page 对齐（`match_prefix` 的 `page_aligned`）——§2 的尾部损失计算对 page 大于 1 同样成立。本章机制级引论文 + `radix_cache.py`，实现全量走读归 6.1。
+版本漂移注（2026-11-23 main 核实）：`HiRadixCache` 类在当前 main 已不存在，重构为 `UnifiedRadixCache`（`unified_radix_cache.py` L224）+ `hybrid_cache/`（HiCache 用，见 2.4）；`RadixCache`（`radix_cache.py` L282）仍在。论文的 page = 1 token 是实验设定，当前实现 `page_size` 可配置，大于 1 时命中按 page 对齐（`match_prefix` 的 `page_aligned`）——§2 的尾部损失计算对 page 大于 1 同样成立。本章机制级引论文 + `radix_cache.py`，实现全量逐行讲解归 6.1。
 
 ## 4. 命中率 → prefill 节省多少
 
@@ -153,7 +153,7 @@ RAG 把多篇检索文档拼进 prompt——文档相互独立，谁也不是谁
 
 跨机复用引出路由问题。Preble（[Srivatsa et al., 2024](../references.md)，arXiv:2407.00023，[A]，WukLab/preble）做分布式 prompt 调度，核心是 prefix affinity——把请求路由到持有其前缀 KV 的 GPU，命中率优先。冲突随之而来：热前缀的请求集中到少数机器，与负载均衡路由打架（练习 4 给量化例）。
 
-DeepInfer 用专用存储集群解开这个冲突（官方披露，2026-11-23 核实）：block KV 放专用 3FS（DeepSeek Fire-Flyer File System，2.4 走读）存储集群而非本地 host memory，任何 prefill 机可命中任何前缀——「Since any engine can hit any prefix, there is no prefix-affinity routing」（doc L139 原文）。代价是 KV 取回走网络（CHECK 匹配在路由前，§2；取回异步、swap-in 与 forward 重叠，机制与 §5 的不等式结构相同，正式计算归 2.4）。收益除解冲突外还有两条（doc L175）：存储与计算的弹性伸缩（autoscaling）解耦；计算节点故障率比存储节点高一个量级以上（原文「more than an order of magnitude higher」），KV 放存储集群不受计算节点故障牵连。
+DeepInfer 用专用存储集群解开这个冲突（官方披露，2026-11-23 核实）：block KV 放专用 3FS（DeepSeek Fire-Flyer File System，2.4 逐行讲解）存储集群而非本地 host memory，任何 prefill 机可命中任何前缀——「Since any engine can hit any prefix, there is no prefix-affinity routing」（doc L139 原文）。代价是 KV 取回走网络（CHECK 匹配在路由前，§2；取回异步、swap-in 与 forward 重叠，机制与 §5 的不等式结构相同，正式计算归 2.4）。收益除解冲突外还有两条（doc L175）：存储与计算的弹性伸缩（autoscaling）解耦；计算节点故障率比存储节点高一个量级以上（原文「more than an order of magnitude higher」），KV 放存储集群不受计算节点故障牵连。
 
 三条路线对照：
 
@@ -187,7 +187,7 @@ DeepInfer 用专用存储集群解开这个冲突（官方披露，2026-11-23 �
 
 2.（推导 · [20]）补全命题 2 证明中的 attention 对数计数：(a) 写出长 $T_p$ 的全量 prefill causal 对数；(b) 写出命中 $\delta$ 前缀后剩余 $T_p - \delta$ 个 token 的对数（注意剩余 token 仍 attend 复用的前缀）；(c) 作差得省下对数 $\delta^{2}/2$，并解释为何与 $T_p$ 无关。校验： $\delta = T_p$（全命中）时式 (2) 退化为全量 prefill FLOPs（与 1.2 一致）； $\delta = 0$ 时节省为 0。
 
-3.（推导 · [30]）基数树操作走读：树初始为空，三条请求依次到达并完成——R1 = [s, a, b, c]（s 为 system prompt），R2 = [s, a, b, d]，R3 = [s, a, e]。(a) 画出每次 insert 后的树（边标与节点边界）；(b) 给出 R2、R3 的 `match_prefix` 命中长度与分裂次数；(c) 设容量只装得下 6 个 token 且三请求均已结束（`lock_ref` = 0），给出 LRU 叶优先的驱逐顺序。校验：(a) 树中 token 总数 = 6（s、a、b、c、d、e 各计一次，边标不重叠）；(b) 每条请求的命中长度 + 新插入长度 = 该请求 token 数（R1/R2 = 4，R3 = 3），与 `_match_prefix_helper` 的部分匹配分裂语义一致；(c) 顺序满足「任一节点在其全部孩子被逐之前不可被逐」的叶优先不变式，且父节点入堆时机与 `evict` 源码一致。
+3.（推导 · [30]）基数树操作逐步讲解：树初始为空，三条请求依次到达并完成——R1 = [s, a, b, c]（s 为 system prompt），R2 = [s, a, b, d]，R3 = [s, a, e]。(a) 画出每次 insert 后的树（边标与节点边界）；(b) 给出 R2、R3 的 `match_prefix` 命中长度与分裂次数；(c) 设容量只装得下 6 个 token 且三请求均已结束（`lock_ref` = 0），给出 LRU 叶优先的驱逐顺序。校验：(a) 树中 token 总数 = 6（s、a、b、c、d、e 各计一次，边标不重叠）；(b) 每条请求的命中长度 + 新插入长度 = 该请求 token 数（R1/R2 = 4，R3 = 3），与 `_match_prefix_helper` 的部分匹配分裂语义一致；(c) 顺序满足「任一节点在其全部孩子被逐之前不可被逐」的叶优先不变式，且父节点入堆时机与 `evict` 源码一致。
 
 4.（计算 · [30]）prefix affinity 与负载均衡的量化冲突（教学设定）：2 张 GPU，各只缓存得下一个前缀；80% 请求共享前缀 P，20% 共享前缀 Q，稳态 LRU 保留更频繁的前缀。(a) affinity 路由（P→GPU-1，Q→GPU-2）：命中率与负载分布；(b) round-robin 负载均衡：稳态命中率与负载分布；(c) 共享存储（任何机命中任何前缀，取回成本另计）：命中率与负载分布。对照 §6 三路线表，说明 DeepInfer 选 (c) 的理由。校验：三行结果应与 §6 表的定性排序一致——本地缓存下命中率与负载均衡不可兼得；(c) 的命中率论断与 doc L139「any engine can hit any prefix」及 Preble 动机节一致。
 
@@ -202,4 +202,4 @@ DeepInfer 用专用存储集群解开这个冲突（官方披露，2026-11-23 �
 - [SGLang repo](../references.md)：sgl-project/sglang，[A]（key: sglang-repo）——`mem_cache/radix_cache.py`、`unified_radix_cache.py`、`managers/schedule_policy.py`（2026-11-23 main 核实；HiRadixCache → UnifiedRadixCache 漂移注见 §3）
 - [DeepInfer doc](../references.md)：doc/inference_deployment_qa.md，教学参照 + 官方实现（key: deepinfer-doc，官方披露）——TTL L187 / L211、prefix affinity L139 / L175、CHECK L191、版本元组 L199（2026-11-23 核实）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露、开放产品页）——bf16 dense 989.5 TFLOPS、PCIe Gen5 128 GB/s
-- 跨维度指引（纯文字）：models 2.4 §4 前缀不可变命题；inference 1.1（benchmark 命中污染）、1.2（prefill FLOPs 计算）、1.3（datasheet 参数表）、2.1（块池与 ref_cnt）、2.4（分层存储与取回带宽计算）、4.2（调度策略与公平）、5.2 / 6.1（引擎走读）、8.2（PD 路由）
+- 跨维度指引（纯文字）：models 2.4 §4 前缀不可变命题；inference 1.1（benchmark 命中污染）、1.2（prefill FLOPs 计算）、1.3（datasheet 参数表）、2.1（块池与 ref_cnt）、2.4（分层存储与取回带宽计算）、4.2（调度策略与公平）、5.2 / 6.1（引擎逐行讲解）、8.2（PD 路由）

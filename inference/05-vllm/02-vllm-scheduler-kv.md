@@ -1,12 +1,12 @@
-# 5.2 vLLM 调度器与 KV 管理器走读（vLLM Scheduler and KV Manager Walkthrough）
+# 5.2 vLLM 调度器与 KV 管理器逐行讲解（vLLM Scheduler and KV Manager Walkthrough）
 
-> 4.1 的 token 预算、4.2 的抢占成本、4.3 的 chunk 钳位、2.1 的块语义，在 vLLM V1 里各是哪几行代码？一个 full + SWA 混合模型的 prefix 命中为什么要跑「不动点」循环？本章对 `v1/core/sched/` 与 `v1/core/` 的 KV 四文件做模块全量走读，把第 1–4 章的公式逐行对到代码，并证明 hybrid 命中协调的收敛性 | 前置：inference 2.1（块表 / 碎片上界 / COW / watermark，机制级）、2.2（hash 链与命中节省）、4.1（迭代级调度）、4.2（抢占成本）、4.3（chunked prefill）、5.1（V1 架构与数据流） | 锚点：vLLM [Kwon et al., 2023] [A]（arXiv:2309.06180）；代码 `vllm/v1/core/sched/` + `v1/core/{block_pool,kv_cache_manager,kv_cache_coordinator,single_type_kv_cache_manager,kv_cache_utils,kv_cache_planning,kv_cache_config_builder,encoder_cache_manager}.py` + `v1/{kv_cache_interface,kv_cache_layout}.py`（2026-11-23 main tarball file:line 核实；commit pin 1fd30e4f6e8f）；官方 `docs/design/{arch_overview,hybrid_kv_cache_manager,prefix_caching}.md`
+> 4.1 的 token 预算、4.2 的抢占成本、4.3 的 chunk 钳位、2.1 的块语义，在 vLLM V1 里各是哪几行代码？一个 full + SWA 混合模型的 prefix 命中为什么要跑「不动点」循环？本章对 `v1/core/sched/` 与 `v1/core/` 的 KV 四文件做模块全量逐行讲解，把第 1–4 章的公式逐行对到代码，并证明 hybrid 命中协调的收敛性 | 前置：inference 2.1（块表 / 碎片上界 / COW / watermark，机制级）、2.2（hash 链与命中节省）、4.1（迭代级调度）、4.2（抢占成本）、4.3（chunked prefill）、5.1（V1 架构与数据流） | 锚点：vLLM [Kwon et al., 2023] [A]（arXiv:2309.06180）；代码 `vllm/v1/core/sched/` + `v1/core/{block_pool,kv_cache_manager,kv_cache_coordinator,single_type_kv_cache_manager,kv_cache_utils,kv_cache_planning,kv_cache_config_builder,encoder_cache_manager}.py` + `v1/{kv_cache_interface,kv_cache_layout}.py`（2026-11-23 main tarball file:line 核实；commit pin 1fd30e4f6e8f）；官方 `docs/design/{arch_overview,hybrid_kv_cache_manager,prefix_caching}.md`
 
 ## 1. 本章定位与模块地图
 
 机制章讲过的块语义，这里不再重推。2.1 已经讲透块管理的**机制**：块表地址翻译、每请求浪费 ≤1 块的碎片上界（2.1 命题 1）、COW 正确性（2.1 命题 2）、`ref_cnt` 与驱逐候选、watermark 准入预留，并给了 `block_pool.py` 的 `touch` / `free_blocks` / `get_new_blocks` 机制摘录与协调器 LCM 摘录。一句话复述：**分页把 KV 切成定长块、按块表 gather、按引用计数共享与驱逐**（机制与证明见 2.1，hash 链见 2.2）。
 
-本章做的是同一批文件的**模块全量走读**：完整调度循环、队列实现、抢占完整流程、KV 三层架构、spec 数据类族、hybrid 协调算法、容量规划链。机制与代码分两层讲是本书的走读约定（§4.2）：2.1 讲机制、5.2 讲代码，前面讲过的片段这里只复述一句并给出指引。
+本章做的是同一批文件的**模块全量逐行讲解**：完整调度循环、队列实现、抢占完整流程、KV 三层架构、spec 数据类族、hybrid 协调算法、容量规划链。机制与代码分两层讲是本书的讲解约定（§4.2）：2.1 讲机制、5.2 讲代码，前面讲过的片段这里只复述一句并给出指引。
 
 模块地图（2026-11-23 main 核实，行号 = 类/函数定义行）：
 
@@ -37,7 +37,7 @@ token 预算 max_num_batched_tokens = 2048（**教学预算**，取 SchedulerCon
 
 ## 2. schedule()：统一 token 视图与预算钳位
 
-一步调度要把「prompt 还没算完」和「decode 只差一个 token」装进同一个循环，靠的是统一 token 视图。`schedule()`（scheduler.py L702）开头的注释逐字：「There's no "decoding phase" nor "prefill phase" in the scheduler. Each request just has the num_computed_tokens and num_tokens_with_spec.」——调度器不贴 phase 标签，只盯差值（4.1 §5 已引此注释）。本节走读完整钳位链。每请求本步要算的 token 数（L824-828）：
+一步调度要把「prompt 还没算完」和「decode 只差一个 token」装进同一个循环，靠的是统一 token 视图。`schedule()`（scheduler.py L702）开头的注释逐字：「There's no "decoding phase" nor "prefill phase" in the scheduler. Each request just has the num_computed_tokens and num_tokens_with_spec.」——调度器不贴 phase 标签，只盯差值（4.1 §5 已引此注释）。本节逐行讲解完整钳位链。每请求本步要算的 token 数（L824-828）：
 
 ```python
 # vllm/v1/core/sched/scheduler.py L824-833（机制摘录）
@@ -70,7 +70,7 @@ FCFS 与 PRIORITY 两档策略，落到数据结构是 deque 与 heap 两个队�
 
 这个差异有调度后果：抢占恢复时 `_preempt_request` 调 `waiting.prepend_request`（§4），FCFS 下被抢请求回**队头**（下一步优先恢复），PRIORITY 下回**按优先级排序的位置**（低优先级者可能继续排后面）。4.2 §1 已讲 victim 选择（FCFS 抢最晚到、PRIORITY 抢最低优先级），此处补恢复侧的队列语义——抢占与恢复共用同一个 `prepend_request` 接口，但两档策略的去向不同。`RequestQueue` 抽象基类（L20）还规定 `peek_request` / `remove_request` / `prepend_requests` 等接口，换策略只换队列实现，块池与抢占机制不动（4.2 §1 提点「机制与策略分离」的代码体现）。config 默认 `policy = "fcfs"`（config/scheduler.py L195）。
 
-## 4. 抢占走读：recompute-only 与 stale output
+## 4. 抢占逐行讲解：recompute-only 与 stale output
 
 KV 池装满、running 请求下一步增量分不到块时，调度器要牺牲一条请求腾地方。`schedule()` 的 running 段里，`allocate_slots` 返回 None 就进抢占重试循环（L898-969）：选 victim → 释放 → 重试分配，直到装下或无可抢者。victim 选择（L917-923，4.2 §1 已引）：PRIORITY 取 `max(running, key=(priority, arrival_time))`，FCFS 取 `running[-1]`。牺牲动作本体是 `_preempt_request`（L1831-1877，机制摘录）：
 
@@ -121,7 +121,7 @@ Scheduler ──► KVCacheManager (L130, 接口)
 
 协调器基类（L84）定下两条结构约束：调度粒度 `scheduler_block_size` = 各组块大小的公倍数（LCM 断言 L106，2.1 §6 已引摘录——保证 chunk 与命中边界同时落在每组块边界上）；全组共享**一个** BlockPool（L112），各组块大小可不同但 page size 统一（§7）。`single_type_managers` 元组逐组创建（L121）。
 
-**BlockPool 全量走读**（2.1 §4 给了 touch/free/get_new_blocks 机制摘录，此处补自由队列实现与 hash 映射）。`BlockPool`（L107）持三件：`blocks`（全部物理块列表）、`free_block_queue`（自由队列）、`cached_block_hash_to_block`（hash → 块映射，`BlockHashToBlockMap` L38）。初始化取 0 号块作 `null_block`（L164，2.1 §4 已讲：SWA 窗外 / Mamba 跳过块的占位，ref_cnt 不维护）。三个操作：
+**BlockPool 全量逐行讲解**（2.1 §4 给了 touch/free/get_new_blocks 机制摘录，此处补自由队列实现与 hash 映射）。`BlockPool`（L107）持三件：`blocks`（全部物理块列表）、`free_block_queue`（自由队列）、`cached_block_hash_to_block`（hash → 块映射，`BlockHashToBlockMap` L38）。初始化取 0 号块作 `null_block`（L164，2.1 §4 已讲：SWA 窗外 / Mamba 跳过块的占位，ref_cnt 不维护）。三个操作：
 
 - `get_new_blocks`（L681）：`free_block_queue.popleft_n(num_blocks)` 取块，逐块 `_maybe_evict_cached_block`（L751，清 hash 映射）再置 `ref_cnt = 1`。取块即覆盖内容，缓存 hash 必须先清（2.1 §4 坑注）。
 - `touch`（L774）：命中复活，`ref_cnt == 0` 先从自由队列 `remove` 再 +1（2.1 §4 摘录）。
@@ -194,7 +194,7 @@ while True:
 
 **一致性**：退出那轮没有组把候选缩到 `hit_length` 以下，即每组各自的命中长 ≥ `hit_length`；full attention 组向下封闭（命中前缀的任意子前缀仍命中，链式 hash 保证），收尾把 full 组块截断到 `hit_length`（L789-799）后仍覆盖该前缀；非 full 组在最后一轮已接受 `hit_length`。故各组块都覆盖 `hit_length` 前缀，返回一致。证毕。
 
-下面两例按**通用不动点算法**走读（多组逐轮缩长）；full+SWA 恰为 simple hybrid，代码实际走 `is_simple_hybrid` 一轮 break + 收尾截断路径（见段末），轮数以此为准。
+下面两例按**通用不动点算法**逐步讲解（多组逐轮缩长）；full+SWA 恰为 simple hybrid，代码实际走 `is_simple_hybrid` 一轮 break + 收尾截断路径（见段末），轮数以此为准。
 
 正例（教学 full + SWA， $b$ = 64、 $w$ = 128，需连续 2 块）：请求 $T$ = 4096（64 块），full 组块 0-47 cached（命中 3072）、48+ miss；SWA 组若块 46、47 cached，从右扫即接受 3072，一轮收敛。
 
@@ -250,7 +250,7 @@ vLLM 的 placeholder 计数 + 乐观推进（§2 `_update_after_schedule`）+ st
 
 | 论断 | 回指 |
 | --- | --- |
-| 两层分工：2.1 讲机制（块表 / 碎片上界 / COW / watermark），本章模块全量走读；interface/layout 在 v1/ 根、FullAttentionSpec/SlidingWindowSpec 不存在、watermarking ≠ KV watermark | §1、坑注 |
+| 两层分工：2.1 讲机制（块表 / 碎片上界 / COW / watermark），本章模块全量逐行讲解；interface/layout 在 v1/ 根、FullAttentionSpec/SlidingWindowSpec 不存在、watermarking ≠ KV watermark | §1、坑注 |
 | schedule() 统一 token 视图：num_new_tokens = num_tokens_with_spec + placeholders − num_computed；三道钳位（threshold / token_budget / input_budget−draft_slots）= 4.3 chunk 上界的代码形 | §2、4.1 §5 / 4.3 §5 |
 | 预算 2048、64 decode + 8192 prompt → chunk 1984、5 步；本步有抢占就不准入（L1041）；_update_after_schedule 乐观推进计数器 | §2 |
 | FCFS = deque（prepend 插队头）/ PRIORITY = heap（prepend 按序重插）；抢占恢复去向随策略异 | §3、4.2 §1 |

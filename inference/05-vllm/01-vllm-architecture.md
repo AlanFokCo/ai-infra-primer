@@ -1,6 +1,6 @@
 # 5.1 vLLM V1 架构总览（vLLM V1 Architecture Overview）
 
-> GPU 每步前向只要 ~5 ms，CPU 侧的调度、组批、detokenize 却可能把它拖成 10 ms。V1 的解法是把引擎拆成几类进程，让 CPU 的活与 GPU 前向重叠。本章走读 vLLM V1 的进程架构与一次请求的完整数据流，给出 diff 协议的控制面字节上界命题，并立起机制 ↔ 文件的映射总表——第 1–4 章的公式各自落在哪个文件，一查便知 | 前置：inference 1.1（请求生命周期与 SLO）、1.2（prefill / decode 计算）、2.1（块管理）、4.1（迭代级调度与每步循环）；models 2.4（KV cache 容量） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；vLLM V1 重构 blog [C]（开放技术博客、非闭源，2025-01-27，全文核实）；代码 `vllm/v1/{engine,executor,worker}/` + `vllm/entrypoints/`（2026-11-23 main tarball file:line 核实；调度器与 KV 管理器全量走读见 5.2，分布式与编译见 5.3，高级特性见 5.4）
+> GPU 每步前向只要 ~5 ms，CPU 侧的调度、组批、detokenize 却可能把它拖成 10 ms。V1 的解法是把引擎拆成几类进程，让 CPU 的活与 GPU 前向重叠。本章逐行讲解 vLLM V1 的进程架构与一次请求的完整数据流，给出 diff 协议的控制面字节上界命题，并立起机制 ↔ 文件的映射总表——第 1–4 章的公式各自落在哪个文件，一查便知 | 前置：inference 1.1（请求生命周期与 SLO）、1.2（prefill / decode 计算）、2.1（块管理）、4.1（迭代级调度与每步循环）；models 2.4（KV cache 容量） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；vLLM V1 重构 blog [C]（开放技术博客、非闭源，2025-01-27，全文核实）；代码 `vllm/v1/{engine,executor,worker}/` + `vllm/entrypoints/`（2026-11-23 main tarball file:line 核实；调度器与 KV 管理器全量逐行讲解见 5.2，分布式与编译见 5.3，高级特性见 5.4）
 
 ## 1. 重构动机：CPU 开销从哪里来
 
@@ -202,7 +202,7 @@ $$
 - 全量重发协议每步发 64 × (4096 × 4 + 64 × 4 + 100) ≈ 64 × 16.35 KiB ≈ **1.02 MiB**；diff 协议每步只发 64 × 32 = **2 KiB**，比值 ≈ 523×。
 - 按 blog 的 5 ms/步折算：全量重发要持续 ~204 MiB/s 的序列化 + 拷贝带宽，diff 只要 ~0.4 MiB/s。前者本身就是可观的 CPU 开销（序列化 1 MiB 的 Python 对象远不止 memcpy），后者可忽略——这就是「worker 缓存 state + 只传 diff」把 IPC 移出关键路径的定量含义。
 
-式 (2) 是结构上界，不是实测吞吐；实测 IPC 时间归 5.3 的 MessageQueue 走读。
+式 (2) 是结构上界，不是实测吞吐；实测 IPC 时间归 5.3 的 MessageQueue 逐行讲解。
 
 ## 6. 一次请求的完整数据流
 
@@ -215,7 +215,7 @@ $$
 | 3 IPC 去 | msgpack + ZMQ 发往 EngineCore | `AsyncMPClient.add_request_async` L1374 |
 | 4 入队 | socket 线程收 → input_queue | `EngineCoreProc.process_input_sockets` L2198 |
 | 5 注册 | busy loop 消化 → scheduler.waiting | `run_busy_loop` L1814 → `EngineCore.add_request` L566 → `Scheduler.add_request` L3112 |
-| 6 调度 | 定组成 + 分块（token 预算） | `Scheduler.schedule` L702（5.2 全量走读） |
+| 6 调度 | 定组成 + 分块（token 预算） | `Scheduler.schedule` L702（5.2 全量逐行讲解） |
 | 7 执行 | 广播 SchedulerOutput → worker 前向 | `Executor.execute_model` → `Worker.execute_model` L1513 → `GPUModelRunner.execute_model` L1865 |
 | 8 采样 | grammar mask + sample | `get_grammar_bitmask` L728 → `GPUModelRunner.sample_tokens` L2279 |
 | 9 更新 | 追加 token / 判完成 / 释放块 | `Scheduler.update_from_output` L2334 |
@@ -242,11 +242,11 @@ HTTP ─► AsyncLLM.add_request ─► InputProcessor ─► EngineCoreRequest
 
 EngineCore 内部的 busy loop 与五段 step 两条路径完全一致——这是 V1 「单卡/多卡、离线/在线行为一致」对称架构的体现（blog 第 4 点）。embedding / pooling 类请求走 `AsyncLLM.encode`（L1053）而非 generate，输出是 pooler 向量不是 token 流，但接入与 IPC 链相同。
 
-token 的生命周期则统一在 scheduler 的计数器里：`num_computed_tokens` 每步前进 `num_scheduled_tokens`，采样 token 追加进 `output_token_ids`，判完成后释放块回池——这就是 4.1 §5 的「完成即补位」，全量走读见 5.2。
+token 的生命周期则统一在 scheduler 的计数器里：`num_computed_tokens` 每步前进 `num_scheduled_tokens`，采样 token 追加进 `output_token_ids`，判完成后释放块回池——这就是 4.1 §5 的「完成即补位」，全量逐行讲解见 5.2。
 
 ## 7. repo 导览与机制 ↔ 文件映射总表
 
-`vllm/v1/` 的模块树如下（2026-11-23 main 骨架，只列本章与 5.2–5.4 走读相关模块；范围外新增模块见本节末）：
+`vllm/v1/` 的模块树如下（2026-11-23 main 骨架，只列本章与 5.2–5.4 逐行讲解相关模块；范围外新增模块见本节末）：
 
 ```
 vllm/v1/
@@ -255,7 +255,7 @@ vllm/v1/
 │   ├── core.py / core_client.py          # EngineCore busy loop / IPC client
 │   ├── input_processor.py / output_processor.py / detokenizer.py
 │   └── coordinator.py / parallel_sampling.py / tensor_ipc.py
-├── core/              # 调度器 + KV 管理（CPU 侧，5.2 全量走读）
+├── core/              # 调度器 + KV 管理（CPU 侧，5.2 全量逐行讲解）
 │   ├── sched/         #   scheduler / async_scheduler / request_queue / output
 │   ├── block_pool.py / kv_cache_manager.py / kv_cache_coordinator.py
 │   ├── single_type_kv_cache_manager.py / kv_cache_utils.py
@@ -277,7 +277,7 @@ vllm/v1/
 
 第 1–4 章的机制与公式落在哪些文件？下表是代码位置对照总表；公式本体在各自章里，这里不重复。
 
-| 机制章 | 公式 / 机制 | vLLM V1 对应代码（2026-11-23 main） | 走读章 |
+| 机制章 | 公式 / 机制 | vLLM V1 对应代码（2026-11-23 main） | 讲解章 |
 | --- | --- | --- | --- |
 | 1.1 | TTFT / TPOT / goodput 指标、请求生命周期 | `v1/metrics/{stats,loggers}.py`（SchedulerStats L224 / PrometheusStatLogger L487）+ engine 输出链 | 5.4 |
 | 1.2 | prefill / decode 算力与带宽计算 | 公式层；引擎侧 `profile_run`（model_runner L1100）+ `determine_available_memory`（gpu_worker L724）实测所约束的可用显存 | 5.2 §7 |
@@ -327,4 +327,4 @@ vllm/v1/
 - [vLLM repo](../references.md)：vllm-project/vllm，[A]（key: vllm-repo）——`v1/engine/{core,core_client,async_llm,llm_engine,input_processor,output_processor,detokenizer,coordinator,parallel_sampling,tensor_ipc}.py`、`v1/executor/{abstract,uniproc_executor,multiproc_executor,ray_executor_v2}.py`、`v1/worker/{gpu_worker,gpu/model_runner,gpu/input_batch,gpu/block_table,gpu/states}.py`、`v1/core/sched/output.py`、`v1/engine/__init__.py`、`v1/serial_utils.py`、`entrypoints/{llm,openai/api_server}.py`、`config/scheduler.py`、`envs.py`、`docs/design/arch_overview.md`（均 2026-11-23 main tarball file:line 核实）
 - [vLLM V1 blog](../references.md)：vLLM V1: A Major Upgrade to vLLM's Core Architecture，vLLM Team，2025-01-27，[C]（key: vllm-v1-blog，开放技术博客、非闭源，全文核实）——CPU overhead 动机（~5 ms）、isolated EngineCore、{request_id: num_tokens} 调度、zero-overhead prefix caching（0% 命中 <1%）、TP 对称架构（worker 缓存 state + diff）、Persistent Batch、1.7× 吞吐、alpha 限制清单（历史快照）
 - [NVIDIA datasheet](../references.md)：H100 SXM 官方 datasheet，[C]（key: nvidia-datasheet，官方规格披露、开放产品页）——bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s（本章硬件设定）
-- 跨维度指引（纯文字）：models 2.4（KV cache 容量）；inference 1.1（请求生命周期 / SLO / 在线离线分界）、1.2（prefill / decode 计算）、1.3（datasheet 参数表）、1.4（增量 detokenize / 结构化输出）、2.1（块管理 / COW）、2.2（hash 链）、4.1（迭代级调度与每步循环）、4.2（抢占）、5.2（调度器与 KV 管理器全量走读）、5.3（分布式 / attention backend / 编译 / MessageQueue）、5.4（采样 / 投机 / 结构化输出 / metrics / sleep）、6.2（overlap bubble 消除计算与正确性证明）、8.1（DP / MoE 通信计算）
+- 跨维度指引（纯文字）：models 2.4（KV cache 容量）；inference 1.1（请求生命周期 / SLO / 在线离线分界）、1.2（prefill / decode 计算）、1.3（datasheet 参数表）、1.4（增量 detokenize / 结构化输出）、2.1（块管理 / COW）、2.2（hash 链）、4.1（迭代级调度与每步循环）、4.2（抢占）、5.2（调度器与 KV 管理器全量逐行讲解）、5.3（分布式 / attention backend / 编译 / MessageQueue）、5.4（采样 / 投机 / 结构化输出 / metrics / sleep）、6.2（overlap bubble 消除计算与正确性证明）、8.1（DP / MoE 通信计算）

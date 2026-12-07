@@ -147,7 +147,7 @@ $$
 \mathrm{bytes}_{\mathrm{dispatch}} = B k \thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}} \qquad (6)
 $$
 
-**符号**： $B$ = 全局 batch； $k$ = top-k； $`\mathrm{bytes}_{\mathrm{act}}`$ = 激活每元素字节（FP8 dispatch = 1，scale 另计）。代入 V3 参数（ $B$ = 1024、 $k$ = 8、 $d_{\mathrm{model}}$ = 7168、FP8）：每 MoE 层 58.7 MB，58 层 dispatch + combine 合计 6.81 GB/step（全局合计，全部 rank 合计）； $e$ = 64 摊到每卡 0.92 MB/层——NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向口径见 gpu 7.2；[NVIDIA datasheet](../references.md)，[C]）下带宽时间仅 2.04 μs。再看逐 peer（通信对端 rank）消息：V4.1 参数（ $B_{\mathrm{local}}$ = 64，单 DP 组本地 batch，1.2 §5 记号； $k$ = 6、 $d_{\mathrm{model}}$ = 5120、FP8）每卡每层 1.97 MB，均衡路由摊到 64 个 rank 后逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级（μs 级；硬件测量归 gpu 9.1 / 11.2）。延迟主导，这就是 low-latency kernel 存在的定量依据。FP8 dispatch 把数据字节减半（README 支持），延迟项不动：量化省带宽不省延迟。
+**符号**： $B$ = 全局 batch； $k$ = top-k； $`\mathrm{bytes}_{\mathrm{act}}`$ = 激活每元素字节（FP8 dispatch = 1，scale 另计）。代入 V3 参数（ $B$ = 1024、 $k$ = 8、 $d_{\mathrm{model}}$ = 7168、FP8）：每 MoE 层 58.7 MB，58 层 dispatch + combine 合计 6.81 GB/step（全局合计，全部 rank 合计）； $e$ = 64 摊到每卡 0.92 MB/层——NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向约定见 gpu 7.2；[NVIDIA datasheet](../references.md)，[C]）下带宽时间仅 2.04 μs。再看逐 peer（通信对端 rank）消息：V4.1 参数（ $B_{\mathrm{local}}$ = 64，单 DP 组本地 batch，1.2 §5 记号； $k$ = 6、 $d_{\mathrm{model}}$ = 5120、FP8）每卡每层 1.97 MB，均衡路由摊到 64 个 rank 后逐 peer 仅 30.7 KB，IB 50 GB/s 下带宽时间 0.61 μs——与 RDMA 单跳延迟同量级（μs 级；硬件测量归 gpu 9.1 / 11.2）。延迟主导，这就是 low-latency kernel 存在的定量依据。FP8 dispatch 把数据字节减半（README 支持），延迟项不动：量化省带宽不省延迟。
 
 > **坑**：V1 两阶段语义勿写成当前 main API。触发条件：引用 DeepEP 时不核对版本；现象：当前 main（V2.5）已无 normal/low-latency 两族 API 与 NVSHMEM 后端，照旧文档写接口会全部对不上；规避：机制讲解锚 tag v1.2.1，接口代码锚当前 main（本章核实日期 2026-11-23），两处分开标注。
 

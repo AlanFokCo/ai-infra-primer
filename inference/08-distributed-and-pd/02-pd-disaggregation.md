@@ -35,7 +35,7 @@ GPU 时间轴 ──[decode 15.1ms][── 新请求整条 prefill 781ms ──]
 
 PD 分离：两池各自迭代
 P 池 ──[prefill r2][prefill r3][prefill r4]──→       compute-bound，小 batch（§2）
-             │ KV(r2) + 首 token 元数据（传输账 §5）
+             │ KV(r2) + 首 token 元数据（传输开销 §5）
 D 池 ──[decode 混合批 r1,r2 15.1ms][15.1ms][15.1ms]──→  memory-bound，大 batch
 r1 的 TBT：   15.1 ms       15.1 ms      15.1 ms     无尖刺
 ```

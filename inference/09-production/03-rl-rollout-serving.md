@@ -43,7 +43,7 @@ colocate 部署下训练器要显存时，推理引擎为什么不能直接杀�
 
 ## 3. SGLang checkpoint_engine / release-resume：另一套答案
 
-SGLang 为什么不做 level 语义？它把显存释放的粒度直接暴露为 tags：release_memory_occupation(tags) 按池释放（kv_cache / weights），resume_memory_occupation(tags) 按池恢复——没有 level 1/2 的权重处置分层，释放哪些池由调用方点名。接口族已在 6.3 §7 走读（connector/ 是权重 / 文件存储不是 PD KV 的语义坑，一句结论 + 指针），本节给漂移后的行号与权重更新面的完整清单。
+SGLang 为什么不做 level 语义？它把显存释放的粒度直接暴露为 tags：release_memory_occupation(tags) 按池释放（kv_cache / weights），resume_memory_occupation(tags) 按池恢复——没有 level 1/2 的权重处置分层，释放哪些池由调用方点名。接口族已在 6.3 §7 逐行讲解（connector/ 是权重 / 文件存储不是 PD KV 的语义坑，一句结论 + 指针），本节给漂移后的行号与权重更新面的完整清单。
 
 > **坑**：按旧版本行号引用 SGLang 显存 / 权重接口。触发条件：HEAD 已移动（sglang ac0243723b0d，2026-11-23）；现象：engine.py 三个入口按旧锚 L1899 / L1905 / L1790 定位偏移。当前事实（2026-11-24 contents API 核实）：**release_memory_occupation L1902 / resume_memory_occupation L1908 / update_weights_from_ipc L1793**（各 +3）；weight_updater.py / checkpoint_engine 文件行号未漂移。规避：同 §2，file:line 以 2026-11-24 核实为准。
 
@@ -136,7 +136,7 @@ partial rollout：一条长 CoT 轨迹（V1 async client 行为）
    ▼ 保留 tokens + logprobs（replay buffer / LB，不在引擎显存）
 权重更新 v_i → v_{i+1}（§4 同步通道）
    │ LB 重试：保留前缀 + 续跑请求重新入引擎
-   ▼ 前缀 KV 重建（一次 prefill，4.2 式 (1) 口径）
+   ▼ 前缀 KV 重建（一次 prefill，按 4.2 式 (1) 计算）
 版本 v_{i+1} 继续 decode → EOS / 下一次 abort
 代价：额外 prefill + 轨迹内策略版本混合（命题 2）
 ```
@@ -176,7 +176,7 @@ veRL 三引擎（workers/rollout/，hybridflow 锚 [Sheng et al., 2024](../refer
 | 显存恢复 | resume L195 → wake_up.remote(tags) | resume L276 → resume_memory_occupation(tags) | wake_up L139 |
 | 权重接收 | vLLM weight_transfer/ 六引擎（§2） | SGLang 四入口（§3） | update_weight L115 / update_weight_cuda_ipc L121 |
 
-OpenRLHF 侧两个细节（training 8.5 §4/§7 已走读，此处只给结论 + 指引）：ZeRO-3 下先 GatheredParameters（L472）把分片聚回再广播——直接播分片，rollout 侧拼到的是碎片（training 8.5 §4 坑注）；CUDA IPC 路径 reduce_tensor → IPC handle → all_gather_object → update_weight_cuda_ipc，省一次拷贝。选型论断（接口级，非性能排名）：**veRL 三引擎 = 引擎可换**——SGLang radix 适配多轮 / 共享前缀的 RL workload、TRT-LLM 适配 NVIDIA 栈（9.2 §4）；**OpenRLHF vLLM-only = 单引擎接口深耕**（NCCL + IPC 双路径），换引擎须自建适配层。
+OpenRLHF 侧两个细节（training 8.5 §4/§7 已逐行讲解，此处只给结论 + 指引）：ZeRO-3 下先 GatheredParameters（L472）把分片聚回再广播——直接播分片，rollout 侧拼到的是碎片（training 8.5 §4 坑注）；CUDA IPC 路径 reduce_tensor → IPC handle → all_gather_object → update_weight_cuda_ipc，省一次拷贝。选型论断（接口级，非性能排名）：**veRL 三引擎 = 引擎可换**——SGLang radix 适配多轮 / 共享前缀的 RL workload、TRT-LLM 适配 NVIDIA 栈（9.2 §4）；**OpenRLHF vLLM-only = 单引擎接口深耕**（NCCL + IPC 双路径），换引擎须自建适配层。
 
 **rollout 吞吐计算**（关键推导）：路线：先算每轮生成 token 总量（采样并发 × 组大小 × 平均长度），除以引擎聚合吞吐得平均时长，再用命题 3 下界校核尾部，最后看投机解码的加速因子。每轮生成 token 数 = n_prompt · G · L̄_out（GRPO 每 prompt 采 G 条），平均 rollout 时长：
 
@@ -225,7 +225,7 @@ $$
 
 3.（计算 · [30]）长 CoT 与 partial rollout 计算（8B 设定，κL = 128 KiB/token，F_eff = 494.75 TFLOPS，t_step,min = 5 ms）：(a) C = 64、T̄ 从 4096 漂到 8192，用式 (5) 算 KV 占用并判断是否超 48 GiB 池；(b) T_pre = 8192 的前缀重建 FLOPs 与时间（4.2 式 (1)），对照丢弃重采 8192 × 5 ms，求比值；(c) 用命题 3 算 max_i T_i = 32768 的 rollout 时长下界，与式 (6) 的 83.9 s 平均估算比较并解释谁决定时长。校验：(a) 32 → 64 GiB（超池 33%）；(b) ≈ 284 ms 对 ≈ 41 s（约 144×）；(c) 164 s > 83.9 s，与 §6 数值一致。
 
-4.（代码 · [30]）引擎接口走读（2026-11-24 contents API 通道）：(a) veRL workers/rollout/ 下三个 backend 目录与 ServerAdapter 行号（vllm L49 / sglang L128）；(b) sglang_rollout release L288 的 tags 参数与 sleep_level 1 LoRA 语义；(c) vllm_rollout update_weights L210 走哪条 RPC + 发送件；(d) 先预测再核对：OpenRLHF ZeRO-3 下若跳过 GatheredParameters 直接广播本 rank 分片，rollout 侧拿到什么？校验：(a)(b)(c) 与 §7 表 file:line 一致；(d) 碎片而非完整模型（training 8.5 §4 坑注）；OpenRLHF 出处经 training 8.5 §7 指引核对。
+4.（代码 · [30]）引擎接口逐行讲解（2026-11-24 contents API 通道）：(a) veRL workers/rollout/ 下三个 backend 目录与 ServerAdapter 行号（vllm L49 / sglang L128）；(b) sglang_rollout release L288 的 tags 参数与 sleep_level 1 LoRA 语义；(c) vllm_rollout update_weights L210 走哪条 RPC + 发送件；(d) 先预测再核对：OpenRLHF ZeRO-3 下若跳过 GatheredParameters 直接广播本 rank 分片，rollout 侧拿到什么？校验：(a)(b)(c) 与 §7 表 file:line 一致；(d) 碎片而非完整模型（training 8.5 §4 坑注）；OpenRLHF 出处经 training 8.5 §7 指引核对。
 
 ## 参考
 
