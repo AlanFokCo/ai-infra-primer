@@ -21,7 +21,11 @@ const formula = katex.renderToString(
   <body style="margin:0">
     <div class="og-card">
       <div class="og-top">
-        <span class="og-seal">算</span>
+        <svg class="og-seal" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 0 C18 0 8 0 4 4 C0 8 0 18 0 32 C0 46 0 56 4 60 C8 64 18 64 32 64 C46 64 56 64 60 60 C64 56 64 46 64 32 C64 18 64 8 60 4 C56 0 46 0 32 0 Z" fill="#1d1d1f"/>
+          <path d="M44 17 H20 L32 32 L20 47" fill="none" stroke="#f5f5f7" stroke-width="5.5" stroke-linejoin="miter" stroke-linecap="butt"/>
+          <path d="M20 47 H44" fill="none" stroke="#c4503f" stroke-width="5.5" stroke-linecap="butt"/>
+        </svg>
         <span class="og-word">ai-infra-primer</span>
       </div>
       <h1 class="og-title">从 token 到 teraflops。</h1>
@@ -47,9 +51,7 @@ const formula = katex.renderToString(
   .og-top { display: flex; align-items: center; gap: 14px; }
   .og-seal {
     width: 44px; height: 44px;
-    background: #a83228; color: #fff;
-    font-weight: 600; font-size: 25px;
-    display: flex; align-items: center; justify-content: center;
+    display: block;
     border-radius: 11px;
   }
   .og-word { font-size: 21px; font-weight: 500; color: #515154; letter-spacing: -0.01em; }
