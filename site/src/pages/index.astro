@@ -71,7 +71,6 @@ const liveDims = dimensions.filter((d) => d.live);
             beats.map((b, i) => (
               <div class:list={['beat', b.final && 'beat-final']} style={`--beat: ${i}`}>
                 <div class="beat-formula" set:html={b.html} />
-                <span class="beat-leader" aria-hidden="true"></span>
                 <p class="beat-note">
                   <span class="beat-step">{'①②③④'[i]}</span>
                   {b.note}

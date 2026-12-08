@@ -124,29 +124,22 @@
   animation: beat-in 600ms var(--ease-out) forwards;
   animation-delay: calc(280ms + var(--beat) * 560ms);
   display: grid;
-  /* 公式 | 点线 leader | 注：配对有连接组织，中部不留真空 */
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+  /* 公式居中于主列、注右对齐（用户裁定居中更美观） */
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   column-gap: var(--space-4);
   margin-bottom: var(--space-4);
 }
-.beat-leader {
-  border-bottom: 1px dotted rgb(245 245 247 / 0.28);
-  transform: translateY(-0.45em);
-  min-width: 1.5rem;
-}
 .beat-formula { min-width: 0; }
 .beat-formula .katex-display {
   margin: 0;
-  padding: var(--space-1) 0 var(--space-1) var(--space-4);
-  text-align: left;
+  padding: var(--space-1) 0;
+  text-align: center;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
 }
-/* KaTeX 内层 .katex 自带 center：推导链前三拍左对齐成账，末拍合成居中 */
-.beat-formula .katex-display > .katex { text-align: left; }
-.beat-final .beat-formula .katex-display > .katex { text-align: center; }
+.beat-formula .katex-display > .katex { text-align: center; }
 .beat-formula .katex { font-size: 1.02em; color: var(--plate-ink); }
 .beat-note {
   margin: 0 0 var(--space-2);
@@ -163,7 +156,6 @@
   padding-top: var(--space-6);
   margin-bottom: 0;
 }
-.beat-final .beat-leader { display: none; }
 .beat-final .beat-formula .katex-display { padding-left: 0; text-align: center; }
 .beat-final .beat-formula .katex { font-size: 1.12em; }
 .beat-final .beat-note { text-align: center; max-width: none; margin-top: var(--space-3); }
@@ -372,7 +364,6 @@
 }
 @media (max-width: 40rem) {
   .beat { grid-template-columns: minmax(0, 1fr); }
-  .beat-leader { display: none; }
   .beat-note { text-align: left; white-space: normal; margin-top: var(--space-1); }
   .beat-formula .katex-display { padding-left: 0; }
   .part-row { grid-template-columns: 2.4rem minmax(0, 1fr) auto; gap: var(--space-3); }
