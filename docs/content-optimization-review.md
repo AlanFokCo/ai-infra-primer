@@ -56,8 +56,12 @@
   - 防回归工具：`scripts/sweep-r2-jargon.sh`（report-only；基线 598 处不含账族人工判 + 图注清单）；lint 闸门化留 W-C。
 - **W-A evaluator 复审一轮**：不通过——R1 练习末尾零容差句残留、R2 「torch=式(6)」旧断言未同步、R3 5.5 正文/练习 18× 与双向除残留、R4 spec N_full 裁定未做（R5/R6/R7 S3）。**补修轮已执行**（R1–R7 全修，含两 spec §4.3 裁定行/条）。
 - **聚焦复审二轮：通过**（R1–R7 全闭合；独立重推导 + ar5iv Reddi Algorithm 2 + torch adam.py 一手核实；11/11 metadata 三格与 lint 全过）。**W-A 已 commit + push：d9bcc23（+ eb621a5 og.png 再生）**。
-- **下一波清单（复审新发现，先前存在）**：F1（S2）inference 5.3/8.1 发送字节÷双向 900（BW 参数贯穿两章公式/例题/练习/总结表，需整章数值重算 + 复审）；F2（S3）training 2.2 §9「只」量词辖域（论文 raw-max 变体亦单调不降）。
-- W-B（总结 prose 157 章）/W-C（黑话 rollout 598 处 + lint 闸门）/W-D（裁定与 minor）待用户后续裁定。
+- **后续波次已全部执行闭环（用户裁定「按你计划走」，2026-12-07→08）**：
+  - F1 扩展批（inference 5.3/8.1/3.3 单向 450 整章重算 + 上游方向注 + research pointer-only 注）：646ec89，两轮复审通过；F2 量词辖域随 W-C training 修。
+  - W-B 总结 prose 157 章五维：9caa807（models+training）/3ac807f（gpu）/1edd334（cluster）/f28e182（inference），逐维 §10 复审通过（S1/S2=0）。
+  - W-C R2 黑话 rollout 五维 sweep 0：3d5072a（training+gpu）/88c8079（inference）/3986413（models）/8474c87（cluster），逐维复审通过；标题改字编号保留、afterHeading 编号型正则零改动、图宽 playwright 实测零新增溢出；metadata hook 换词保三格（裁定）。
+  - W-D 语域收尾：7c0fe10（README×6 + DIMENSIONS + references 活文本清零、跨维链接同步、spec §4.2 指针、**lint-chapter.sh 检查 9 R2 闸门启用，全 203 章 0 失败**）；STYLE_GUIDE \succ 族收编 + 章脊扩表入库。
+- **遗留（存量图几何债务，留图质量波次）**：43 图 50 处作者原稿 viewBox 溢出（qa/fig-overflow.json，census 工具 scripts/fig-overflow-census.mjs）+ cluster-p09 n2 行 1.5px 出卡 + models 5.6 ASCII 条形边框错位 + cluster 2.4 装饰括号线悬出（可选）。
 
 ## 4. 波次计划（建议）
 
