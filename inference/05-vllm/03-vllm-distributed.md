@@ -161,7 +161,7 @@ EPLB 的执行件在 `distributed/eplb/`：EplbState（`eplb_state.py` L321）/ 
 
 ## 5. attention backends：selector 与接口契约（引擎调用级）
 
-同一个 8B 模型，换一张卡或换一种 KV 精度，attention kernel 就换一个。本节逐行讲解引擎调用级：selector 逻辑、backend 接口契约、metadata 构建、CUDA Graph 兼容声明。算子算法级 3.1 已经讲透（split-KV 归约正确性、cascade 两级、MLA 吸收形几何、FlashInfer plan/run 与 BSR 格式），公式与证明这里不再重复（本书两层讲解约定 §4.2）；本节只讲「引擎如何选与调」。
+同一个 8B 模型，换一张卡或换一种 KV 精度，attention kernel 就换一个。本节逐行讲解引擎调用级：selector 逻辑、backend 接口契约、metadata 构建、CUDA Graph 兼容声明。算子算法级 3.1 已经讲透（split-KV 归约正确性、cascade 两级、MLA 吸收形几何、FlashInfer plan/run 与 BSR 格式），公式与证明这里不再重复（本书两层讲解约定 spec §4.2）；本节只讲「引擎如何选与调」。
 
 选择件在 `vllm/v1/attention/selector.py`：get_attn_backend L111（入口）、_cached_get_attn_backend L212（按配置缓存选择结果）、AttentionSelectorConfig L25（选择依据的配置结构）、get_attn_spec_kind L70（取 KV spec 种类——对接 5.2 的 KVCacheSpecKind 枚举）。接口契约在 `backend.py`：AttentionBackend L57 定义一组能力查询与校验方法，AttentionMetadata L402 / CommonAttentionMetadata L410 定义 metadata 基类与跨 backend 公共部分。
 

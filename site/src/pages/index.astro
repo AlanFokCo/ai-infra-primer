@@ -15,7 +15,7 @@ const stats = manifest.stats;
 const beats = [
   { tex: 'o = \\sum_{s=1}^{T} p_s \\, v_s', note: '交付——输出是权重的凸组合' },
   { tex: 'p_s = \\frac{\\exp(z_s)}{\\sum_{j=1}^{T} \\exp(z_j)}', note: '软化——可导的 argmax' },
-  { tex: 'z_s = \\langle q, k_s \\rangle \\, / \\, \\sqrt{d_k}', note: '校准——方差收编到 1' },
+  { tex: 'z_s = \\langle q, k_s \\rangle \\, / \\, \\sqrt{d_k}', note: '校准——方差归一到 1' },
   {
     tex: '\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^{\\top}}{\\sqrt{d_k}}\\right) V',
     note: '合成——式 (4)，2.3 章拆到底的那一条',
@@ -51,7 +51,7 @@ const liveDims = dimensions.filter((d) => d.live);
       <h1 class="hero-title">从 token 到 teraflops。</h1>
       <p class="hero-sub">
         一套把 AI 基础设施算到公式级的中文教程。模型、训练、推理、硬件、集群——
-        五层的技术账，逐式推导，逐数标注证据。
+        五层的机制与开销，逐式推导，逐数标注证据。
       </p>
       <p class="hero-cta">
         <a class="btn-primary" href={`${base}/models/`}>进入教程</a>
@@ -90,7 +90,7 @@ const liveDims = dimensions.filter((d) => d.live);
         </p>
       </figure>
 
-      <p class="hero-stats" aria-label="全书账目">
+      <p class="hero-stats" aria-label="全书统计">
         <strong>{stats.chapters}</strong> 章、<strong>{stats.parts}</strong> Part、<strong>{(stats.totalCjk / 10000).toFixed(1)}</strong> 万字、<strong>{stats.formulas.toLocaleString('en-US')}</strong> 式，全部带证据分级。
       </p>
     </div>
@@ -100,7 +100,7 @@ const liveDims = dimensions.filter((d) => d.live);
   <section class="section section-gray" aria-labelledby="dim-h">
     <div class="section-inner">
       <div class="section-head">
-        <h2 id="dim-h" class="section-title">五个维度，一张账。</h2>
+        <h2 id="dim-h" class="section-title">五个维度，一套核算。</h2>
         <p class="section-note">维度边界按机制归属划分；交叉处只做链接，不重复展开。</p>
       </div>
       <div class="dim-grid">

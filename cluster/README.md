@@ -1,26 +1,26 @@
 # cluster 维度：目录、依赖图与进度表
 
-cluster 维度讲 K8S/Ray 平台编排层全栈——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」（serving 运行时系统），gpu 回答「硅片与通信基底如何把算子跑快、把数据搬动」（kernel 实现、硬件机制、transport 级通信），cluster 回答「**workload 如何在机群上被放置、调度、编排、联动、隔离、观测**」：GPU 资源模型与容器化、批调度与多租户、训练作业编排与容错、Ray 集群与 RL 编排、推理服务平台、AI 网关、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流，共 10 个 Part / 35 章，是五维度中的第五个、最后一维。写法与 models / training / inference / gpu 同规：公式级推导不跳步、逐公式附符号表、与官方 docs 和实现代码对照；数值事实（版本 / GA 状态 / 开销数字 / 利用率 / 统计）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；cluster 对平台官方 docs 与无 paper 官方 repo 锚点的口径细化见 spec §4.1——[C]「官方规格披露·一手权威」是平台机制事实的最高证据档，闭源未披露细节只讲已披露信息、禁推测当事实）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。**cluster 重定义（2026-11-24 用户裁定）**：原通信 scope（EP all-to-all、Ring Attention 通信细节、集合通信与网络拓扑、NVLink/IB 层级）全部并入 gpu 维度，cluster 重定义为 K8S/Ray 平台编排层。**seam 规则（2026-11-29 用户确认，spec §2）**：平台编排（K8S/容器/Sandbox/作业调度/device plugin/调度策略/混部/网关/部署架构/Ray 编排）归 cluster；硬件机制与通信全栈归 gpu（MIG/vGPU/SR-IOV 硬件分区机制 → gpu 11.1，XID/ECC 硬件诊断 → gpu 11.3，Nsight profiling → gpu 11.2）；训练算法与系统账归 training；serving 算法与引擎运行时归 inference；模型侧数学形式归 models，cluster 不涉及。**recap-not-re-derive 是 cluster 的核心纪律**——cluster 的 recap 网比 gpu 更密：training 8.5 已走读 veRL 模块、inference 8.4 §4 已推 Dynamo 成本模型、training 7.3/7.4 已交付中断统计与 MTBF/Young-Daly、inference 1.3/9.1 已推排队账、gpu 11.1/11.3 已交付硬件分区与故障诊断——每章大纲必须声明 recap 源章号 + 本章平台增量，evaluator 把「重推已交付公式 / 重做 veRL 模块走读 / 重推 Dynamo 成本模型 / 重推 M/M/1」判 S2（spec §2/§4.2）。对兄弟维度依赖一律纯文字交叉指引 + recap 一句，不重复展开、不放死链。K8S/Ray 基本原理不展开（读者已会，用户 2026-11-29 裁定），P1（1.1）与 P4（4.1）各留一节最小 recap；非 NVIDIA GPU 平台编排细节、边缘/CPU 集群不覆盖（Slurm 仅作选型对照，10.3）。
+cluster 维度讲 K8S/Ray 平台编排层全栈——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」（serving 运行时系统），gpu 回答「硅片与通信基底如何把算子跑快、把数据搬动」（kernel 实现、硬件机制、transport 级通信），cluster 回答「**workload 如何在机群上被放置、调度、编排、联动、隔离、观测**」：GPU 资源模型与容器化、批调度与多租户、训练作业编排与容错、Ray 集群与 RL 编排、推理服务平台、AI 网关、混部与利用率、可观测性与集群可靠性、Agent Sandbox、生产合流，共 10 个 Part / 35 章，是五维度中的第五个、最后一维。写法与 models / training / inference / gpu 同规：公式级推导不跳步、逐公式附符号表、与官方 docs 和实现代码对照；数值事实（版本 / GA 状态 / 开销数字 / 利用率 / 统计）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；cluster 对平台官方 docs 与无 paper 官方 repo 锚点的口径细化见 spec §4.1——[C]「官方规格披露·一手权威」是平台机制事实的最高证据档，闭源未披露细节只讲已披露信息、禁推测当事实）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。**cluster 重定义（2026-11-24 用户裁定）**：原通信 scope（EP all-to-all、Ring Attention 通信细节、集合通信与网络拓扑、NVLink/IB 层级）全部并入 gpu 维度，cluster 重定义为 K8S/Ray 平台编排层。**seam 规则（2026-11-29 用户确认，spec §2）**：平台编排（K8S/容器/Sandbox/作业调度/device plugin/调度策略/混部/网关/部署架构/Ray 编排）归 cluster；硬件机制与通信全栈归 gpu（MIG/vGPU/SR-IOV 硬件分区机制 → gpu 11.1，XID/ECC 硬件诊断 → gpu 11.3，Nsight profiling → gpu 11.2）；训练算法与系统账归 training；serving 算法与引擎运行时归 inference；模型侧数学形式归 models，cluster 不涉及。**recap-not-re-derive 是 cluster 的核心纪律**——cluster 的 recap 网比 gpu 更密：training 8.5 已走读 veRL 模块、inference 8.4 §4 已推 Dynamo 成本模型、training 7.3/7.4 已交付中断统计与 MTBF/Young-Daly、inference 1.3/9.1 已推排队开销计算、gpu 11.1/11.3 已交付硬件分区与故障诊断——每章大纲必须声明 recap 源章号 + 本章平台增量，evaluator 把「重推已交付公式 / 重做 veRL 模块逐行讲解 / 重推 Dynamo 成本模型 / 重推 M/M/1」判 S2（spec §2/§4.2）。对兄弟维度依赖一律纯文字交叉指引 + recap 一句，不重复展开、不放死链。K8S/Ray 基本原理不展开（读者已会，用户 2026-11-29 裁定），P1（1.1）与 P4（4.1）各留一节最小回顾；非 NVIDIA GPU 平台编排细节、边缘/CPU 集群不覆盖（Slurm 仅作选型对照，10.3）。
 
 本文件是全维度唯一进度事实源：逐章状态见下方进度表，各波 evaluator 审查结论追加在文末审查记录区。章节大纲与波次划分的唯一设计事实源是 [spec](../docs/superpowers/specs/2026-11-29-cluster-dimension-design.md)；文献索引与术语表见 [references.md](references.md)。
 
 ## 前置知识
 
-- **training 维度相关章**：4.1/5.x（DP/TP/PP/EP/CP 并行算法与通信账、ring 消息量与 α-β 模型）、7.3（Llama3 中断统计/SDC/spike 监控）、7.4（checkpoint 字节账/MTBF/Young-Daly 最优间隔/§4 异步 staging/§6 straggler 闭环/练习 3 作业级 MTBF 规模律）、8.5（RL 四模型/两引擎/weight sync resharding 数学/veRL 模块走读）——或同等知识；本维度只 recap 一句 + 纯文字指引，不重推导，只接 K8S/Ray 编排/调度/运行/监控的平台增量
-- **inference 维度相关章**：1.3/9.1（M/M/1/Kingman/attainment 排队账、容量成本 USD/M）、8.2-8.4（PD goodput/xPyD/KV 传输语义/Dynamo 编排层成本模型与 planner）、8.5（弹性触发账/SLO 伸缩/grace period/训推共调度）、9.3（rollout 引擎 sleep/wake/colocate vs disagg/async rollout）——或同等知识；cluster 只接部署形态/网关 plumbing/伸缩接线/平台编排增量
-- **gpu 维度相关章**：7.x（NVLink 域/NUMA min 账）、9.2（GDR 硬件路径）、10.1（fabric 拓扑/收敛比/rail-optimized）、11.1-11.3（MIG/vGPU 硬件分区/DCGM profiling/XID ECC 故障诊断）——或同等知识；cluster 只接平台侧策略配置/编排/放置增量，不重推硬件机制
-- **models 维度**：cluster 不涉及模型侧数学形式；RL/serving 例若需模型锚点沿 inference 口径引用，给纯文字指引
-- **K8S 基础**：Pod/Deployment/CRD/controller/scheduler 概念——读者假设已会，本维度不讲基本原理；1.1 留一段最小 recap（≤300 字概念回指，不展开原理，spec §4.2）
-- **Ray 基础**：task/actor/object store/placement group 概念——同上；4.1 留一段最小 recap（≤300 字）
-- 线性代数与概率论：同 models 维度；编程：能读部署配置/CRD/编排接口级代码（helm values、RayJob yaml、resource pool config、device plugin 配置、scheduler plugin 接口）——cluster 代码 scope 以配置级/编排接口级为主，不做引擎模块全量走读（veRL 模块走读归 training 8.5 §6、Dynamo router 代码归 inference 8.4 §4、vLLM/SGLang 引擎归 inference P5-P6）
+- **training 维度相关章**：4.1/5.x（DP/TP/PP/EP/CP 并行算法与通信开销计算、ring 消息量与 α-β 模型）、7.3（Llama3 中断统计/SDC/spike 监控）、7.4（checkpoint 字节开销计算/MTBF/Young-Daly 最优间隔/§4 异步 staging/§6 straggler 闭环/练习 3 作业级 MTBF 规模律）、8.5（RL 四模型/两引擎/weight sync resharding 数学/veRL 模块逐行讲解）——或同等知识；本维度只回顾一句 + 纯文字指引，不重推导，只接 K8S/Ray 编排/调度/运行/监控的平台增量
+- **inference 维度相关章**：1.3/9.1（M/M/1/Kingman/attainment 排队开销计算、容量成本 USD/M）、8.2-8.4（PD goodput/xPyD/KV 传输语义/Dynamo 编排层成本模型与 planner）、8.5（弹性触发开销计算/SLO 伸缩/grace period/训推共调度）、9.3（rollout 引擎 sleep/wake/colocate vs disagg/async rollout）——或同等知识；cluster 只接部署形态/网关 plumbing/伸缩接线/平台编排增量
+- **gpu 维度相关章**：7.x（NVLink 域/NUMA min 开销计算）、9.2（GDR 硬件路径）、10.1（fabric 拓扑/收敛比/rail-optimized）、11.1-11.3（MIG/vGPU 硬件分区/DCGM profiling/XID ECC 故障诊断）——或同等知识；cluster 只接平台侧策略配置/编排/放置增量，不重推硬件机制
+- **models 维度**：cluster 不涉及模型侧数学形式；RL/serving 例若需模型锚点按 inference 约定引用，给纯文字指引
+- **K8S 基础**：Pod/Deployment/CRD/controller/scheduler 概念——读者假设已会，本维度不讲基本原理；1.1 留一段最小回顾（≤300 字概念回指，不展开原理，spec §4.2）
+- **Ray 基础**：task/actor/object store/placement group 概念——同上；4.1 留一段最小回顾（≤300 字）
+- 线性代数与概率论：同 models 维度；编程：能读部署配置/CRD/编排接口级代码（helm values、RayJob yaml、resource pool config、device plugin 配置、scheduler plugin 接口）——cluster 代码 scope 以配置级/编排接口级为主，不做引擎模块全量逐行讲解（veRL 模块逐行讲解归 training 8.5 §6、Dynamo router 代码归 inference 8.4 §4、vLLM/SGLang 引擎归 inference P5-P6）
 
-章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。recap 兄弟维度公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则：training d（DP 度）→ n（rank 数）、fleet 禁裸 n 用 n_GPU/n_node、ρ 专归排队利用率（收敛比禁 ρ，写文字或 r_sub）、GPU 利用率用 u_GPU（禁裸 u——inference 8.5 u=quota 利用率、9.1 u_P/u_D=GPU 时价）、配额禁 q（q=inference TTFT 预算，用 q_quota）、T 专归序列长（checkpoint 间隔用 T*/τ_ckpt）、goodput 时间占比 G vs inference 吞吐 𝒢 章首声明、作业故障率 p_fail（禁混 gpu 11.3 per-flit p）、α/β 章首声明通信语义），附一句口径注。已交付公式只 recap 忠实性核对，不重推导（spec §4.2 / §6.3 强制清单）。
+章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。回顾兄弟维度公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则：training d（DP 度）→ n（rank 数）、fleet 禁裸 n 用 n_GPU/n_node、ρ 专归排队利用率（收敛比禁 ρ，写文字或 r_sub）、GPU 利用率用 u_GPU（禁裸 u——inference 8.5 u=quota 利用率、9.1 u_P/u_D=GPU 时价）、配额禁 q（q=inference TTFT 预算，用 q_quota）、T 专归序列长（checkpoint 间隔用 T*/τ_ckpt）、goodput 时间占比 G vs inference 吞吐 𝒢 章首声明、作业故障率 p_fail（禁混 gpu 11.3 per-flit p）、α/β 章首声明通信语义），附一句约定注。已交付公式只做回顾忠实性核对，不重推导（spec §4.2 / §6.3 强制清单）。
 
 锚定纪律：官方实现引用一律到 repo + 文件 + 函数级并记录核实日期；平台机制事实以官方 docs（kubernetes.io / NVIDIA docs / docs.ray.io / kubeflow.org / volcano.sh / kueue.sigs.k8s.io / kserve.github.io / koordinator.sh / gvisor.dev / katacontainers.io / gateway-api-inference-extension.sigs.k8s.io / llm-d.ai 等）为最高证据档（[C] 官方规格披露·一手权威，spec §4.1）；版本/GA 状态是 cluster 的高频事实，全部经 research pass 核实当前状态，标注核实日期 + 版本锚，不凭记忆；库内部类名/路径随版本漂移时，正文标注核实时的版本或 tag。
 
 ## 目录
 
-### Part 1 · GPU 资源模型与容器化（`01-gpu-resource-model/`，4 章，W1）· 1.1 含 K8S 最小 recap 节
+### Part 1 · GPU 资源模型与容器化（`01-gpu-resource-model/`，4 章，W1）· 1.1 含 K8S 最小回顾 节
 
 - 1.1 Device Plugin 与 GPU 资源模型（`01-device-plugin-resource-model.md`）
 - 1.2 GPU 共享与分区策略（`02-gpu-sharing-partitioning-strategies.md`）
@@ -41,7 +41,7 @@ cluster 维度讲 K8S/Ray 平台编排层全栈——models 回答「模型是�
 - 3.3 Checkpoint 编排（`03-checkpoint-orchestration.md`）【重】
 - 3.4 集群级故障检测与恢复编排（`04-fault-detection-recovery-orchestration.md`）
 
-### Part 4 · Ray 集群与 RL 编排（`04-ray-rl-orchestration/`，4 章，W2）· 4.1 含 Ray 最小 recap 节
+### Part 4 · Ray 集群与 RL 编排（`04-ray-rl-orchestration/`，4 章，W2）· 4.1 含 Ray 最小回顾 节
 
 - 4.1 KubeRay 与 Ray 集群 on K8S（`01-kuberay-ray-cluster.md`）
 - 4.2 RL 集群架构（`02-rl-cluster-architecture.md`）

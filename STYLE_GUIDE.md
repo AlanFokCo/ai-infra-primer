@@ -58,6 +58,7 @@
 | 补充符号（W4） | `\det`、`\varnothing`——W4 波末收编（2026-11-12），章节已有使用先例（`\det`：7.1 式 (4) 及同节正文、练习 2；`\varnothing`：4.2 式 (9)、7.4 §4 CFG 段式 (17)(18)(20)(23) 及正文）；probe 文件 P19 待首次推送后复核 | [M2] |
 | 间距 | `\ `（控制空格）、`\quad`、`\qquad`；细间距/负间距用 `\thinspace`、`\negthinspace`，其余用 `\hspace{<N>mu}`（如 5mu 代 `\;`）；`\,`、`\:`、`\;`、`\!` 因反转义陷阱禁用（§3） | [M2][R1] |
 | 补充命令（2026-11-13 收编，W1-W7 章节在用、渲染实测正常，本条补账） | `\ell`、`\notin`、`\cap`、`\mathbf`、`\leftrightarrow`、`\mp`、`\angle`、`\lfloor`、`\rfloor`、`\longrightarrow` | [M2][R1] |
+| 补充命令（2026-12-07 裁定收编，W-B 复审 finding 3；MathJax base 宏、无 GitHub 反转义/flanking 陷阱，training 3.2/9.3 等既定记号） | `\succ`、`\succeq`、`\prec`、`\preceq`、`\gt` | [M2] |
 | 反转义替代命令（2026-11-13 收编） | `\lbrace`、`\rbrace`、`\Vert`、`\thinspace`、`\negthinspace`、`\hspace`、`\ast`（display 内代 `*`）；display 内 `\%`/`\#` 用 `\text{％}`/`\text{＃}` | [M2][R1] |
 | 其他 | `\mathcal{}`（`\operatorname` 全系被 GitHub 客户端按子串禁用——报 macros are not allowed，P15/P27；函数名一律用 `\mathrm`）、`\binom{n}{k}`、`\dbinom{n}{k}`、`\tbinom{n}{k}`、`\Pr`、`\stackrel{}{}`、`\underbrace{}_{}`、`\overbrace{}^{}`、`\times`、`\setminus`、`\forall`、`\exists`、`\oplus`、`\oslash`、`\ldots`、`\cdots`、`\vdots`、`\ddots` | [M2]（`\operatorname`、`\binom` 族亦见 [M1]） |
 | 数集 / 算子字体 | `\mathbb{R}`、`\mathrm{softmax}` | [M2] |
@@ -168,6 +169,7 @@
 | 走读 | 逐行讲解 / 一步步看（代码或数据） |
 | 对账 | 核对 / 对照验证 |
 | 收编 | 纳入 / 收录 |
+| 章脊 / 章脊锁定（2026-12-07 裁定扩表） | 本章统一锚点设定 / 本章统一按 X 计算 |
 
 - **R1 术语桶改判**：R1 spec §1.1「保留（签名语域）」桶（账 / 走读 / 对账 / 收编）整桶改判「改正常表达」，不再作为本书签名风格保留；本文件为唯一标准，R1 该桶决定由本表取代。
 - **保留的正常教材记号**：「中文（English Term）」首现格式、「§」「式 (N)」回指不是黑话，保留。

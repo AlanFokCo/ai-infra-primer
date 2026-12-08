@@ -86,7 +86,7 @@ n-gram 是 REST 的退化形：不查外部 datastore，只查 prompt / 近期�
 
 ## 5. 引擎实现对照：propose-verify-accept 接口
 
-引擎怎么把 4.4 的范式接进运行时？核心是一个 speculator 接口：propose 出 draft token，target verify，accept 决定保留前缀。本节只到机制例证片段级，模块全量逐行讲解归 5.4 / 6.x（全书讲解分层约定 §4.2）。
+引擎怎么把 4.4 的范式接进运行时？核心是一个 speculator 接口：propose 出 draft token，target verify，accept 决定保留前缀。本节只到机制例证片段级，模块全量逐行讲解归 5.4 / 6.x（全书讲解分层约定 spec §4.2）。
 
 vLLM（[vLLM repo](../references.md)，[A]，2026-11-23 main 核实）：实现在 `vllm/v1/worker/gpu/spec_decode/`，三个基础 speculator——`eagle/speculator.py`（`EagleSpeculator`）、`ngram/speculator.py`、`mtp/speculator.py`（`MTPSpeculator`），均继承 `TargetDependentARSpeculator`。基类 `speculator.py` 的 `propose` 接口消费 target 的隐藏态：
 

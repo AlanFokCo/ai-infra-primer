@@ -35,7 +35,12 @@
 - 图表：cluster 2.4 ASCII 份额图轴刻度与条长标度不符（注册 SVG 正确）；cluster-p02 title「按份额加权」括注歧义、「唯 DRF 全满足」过宽、fairshare/Admission FS 合并卡误套 240 min；cluster-p09 C 列 verdict 用 FC 数、design.md 归入 homepage 卡；part07 ABAR tile 舍入与表不一；part10 snake 曲线无数值轴（可选）、式 21 略 (m) 上标（可选）。
 - 引用：models 10.3 [Chen et al., 2024]×2 / [Du et al., 2024]×2 同标签指不同系统（加系统名或 a/b 后缀）。
 - 模板/语域：metadata 定位格路线图稀释 hook（可选压缩）；站点营销「账」隐喻与正文 R2 语域落差（最小改：hero「技术账」→「技术开销」、section「一张账」→「一套核算」、aria「全书账目」→「全书统计」；creed 镜像 §2 锁定条款可保留）。
-- 裁定项：裸「章脊」9 处（R2 表外同族）→ 扩表或明确保留；`[B, T, d]` 36 处与 [B,T,H,D] 约定关系 → 裁定；3 章篇幅 3032/3474/3413 低于标准下限（另 2 章展望类豁免）→ 补或裁定豁免。
+- 裁定项（2026-12-07 controller 裁定，W-D）：
+  - **章脊**：扩 R2 表（STYLE_GUIDE §9 已加行：章脊/章脊锁定 → 本章统一锚点设定），9 处随 W-C 替换。
+  - **[B, T, d]**：裁定为合法局部记号（d = head 切分前 model width），保留但首现须就地 gloss（「d 为 model width，切 head 后记 H×d_head」类）；36 处随 W-C 补 gloss。
+  - **篇幅**：models 4.8 frontier-outlook（2845）、training 6.3 modern-training-stacks（3032）、inference 6.3 other-engines（2831）、cluster 10.3 cluster-selection-evolution（3413）裁定为 §8 短篇/展望章豁免（≥2500）；training 7.5 long-context-and-mid-training（3474）由 W-B prose 补足过 3500。
+  - **站点语域**：hero「技术账」→「机制与开销」、section「一张账」→「一套核算」、aria「全书账目」→「全书统计」、404「不在账上」→「不在索引里」；creed 镜像 §2 锁定条款保留（已执行）。
+  - **F2**（training 2.2 §9「只」量词辖域）：待 W-B training 批完成后补半句「论文不校正变体（raw max）亦单调不降」，随 W-C 提交。
 
 ## 3. 系统性发现与工作量
 

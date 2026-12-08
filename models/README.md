@@ -8,7 +8,7 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 
 - 线性代数：矩阵乘法与 rank、内积与投影、特征分解；张量 shape 全书统一 `[B, T, H, D]` 记法
 - 概率论：条件分布与边缘化、期望、KL 散度、高斯分布、Bayes 规则；7.3 / 7.5 另需 ODE 直觉
-- Python / PyTorch：能读官方 modeling 代码——代码走读锚点是 transformers、flash-attention、diffusers 等 repo 的具体文件与函数
+- Python / PyTorch：能读官方 modeling 代码——代码逐行讲解锚点是 transformers、flash-attention、diffusers 等 repo 的具体文件与函数
 
 章节自包含：每个公式附符号表；跨章前置概念给链接，不重复展开。
 
@@ -17,19 +17,19 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 ### Part 1 · Foundations（`01-foundations/`，3 章，W1）
 
 - 1.1 [语言建模的数学形式化](01-foundations/01-formulation.md)：样本空间 = token 序列、AR 分解推导、cross-entropy ↔ KL、perplexity 的陷阱
-- 1.2 [参数、计算、内存的核算](01-foundations/02-compute-accounting.md)：matmul FLOPs、C≈6ND 完整推导、参数 / 激活 / KV cache / 优化器态四笔内存账
+- 1.2 [参数、计算、内存的核算](01-foundations/02-compute-accounting.md)：matmul FLOPs、C≈6ND 完整推导、参数 / 激活 / KV cache / 优化器态四笔内存开销
 - 1.3 [Scaling Laws（作为理论）](01-foundations/03-scaling-laws.md)：Kaplan 与 Chinchilla 幂律、compute-optimal 分配的 Lagrangian 推导、emergence 的测量学解释
 
 ### Part 2 · Transformer Anatomy（`02-transformer-anatomy/`，8 章，W1）
 
-- 2.1 [架构总览与设计约束](02-transformer-anatomy/01-overview.md)：residual stream 形式化、12Ld² 参数账、每层计算量 / 顺序操作 / 路径长度三指标
+- 2.1 [架构总览与设计约束](02-transformer-anatomy/01-overview.md)：residual stream 形式化、12Ld² 参数核算、每层计算量 / 顺序操作 / 路径长度三指标
 - 2.2 [Tokenization 与 Embedding](02-transformer-anatomy/02-tokenization-and-embeddings.md)：BPE / Unigram 算法、vocab size 三方权衡、weight tying 梯度耦合
 - 2.3 [Attention 机制解剖](02-transformer-anatomy/03-attention-mechanism.md)：√d_k 方差推导、softmax Jacobian 与饱和、permutation equivariance 证明
 - 2.4 [Causality 与 KV Cache](02-transformer-anatomy/04-causality-and-kv-cache.md)：mask 数学、KV 可缓存性推导、cache size 公式、prefill / decode 算术强度
 - 2.5 [位置编码全谱系](02-transformer-anatomy/05-positional-encoding.md)：sinusoidal 相对位移、ALiBi、RoPE 内积不变性完整证明、外推失败模式
 - 2.6 [FFN 与非线性](02-transformer-anatomy/06-ffn.md)：GELU / SwiGLU、三矩阵参数等价推导、FFN-as-key-value-memory 分解
 - 2.7 [Normalization 与 Residual](02-transformer-anatomy/07-norm-and-residual.md)：RMSNorm、Pre-LN vs Post-LN 梯度分析、QK-Norm、residual 梯度流
-- 2.8 [组装完整 Decoder Block](02-transformer-anatomy/08-assembly.md)：config.json ↔ 公式映射表、~150 行 minimal PyTorch、modeling_llama.py 走读
+- 2.8 [组装完整 Decoder Block](02-transformer-anatomy/08-assembly.md)：config.json ↔ 公式映射表、~150 行 minimal PyTorch、modeling_llama.py 逐行讲解
 
 ### Part 3 · Objectives & Variants（`03-objectives-and-variants/`，3 章，W2）
 
@@ -42,7 +42,7 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 - 4.1 [KV 压缩与精确 Attention 加速](04-modern-architectures/01-kv-compression-and-exact-attention.md)：MQA / GQA / MLA 推导、W_UK absorption、FlashAttention online softmax 正确性
 - 4.2 [Sparse Attention](04-modern-architectures/02-sparse-attention.md)：SWA 感受野、attention sinks、NSA 三分支、DSA lightning indexer、MoBA 块路由
 - 4.3 [Linear Attention 与 State-Space Models](04-modern-architectures/03-linear-attention-and-ssm.md)：结合律重排、linear attention ≡ 矩阵状态 RNN、DeltaNet / GDN / KDA 状态更新、Mamba 离散化
-- 4.4 [Hybrid 架构（linear + full attention 交错）](04-modern-architectures/04-hybrid-architectures.md)：交错模式对照（Qwen3-Next / Kimi Linear / Jamba）、每层固定 state vs 线性增长 KV 的内存账
+- 4.4 [Hybrid 架构（linear + full attention 交错）](04-modern-architectures/04-hybrid-architectures.md)：交错模式对照（Qwen3-Next / Kimi Linear / Jamba）、每层固定 state vs 线性增长 KV 的内存开销
 - 4.5 [Mixture-of-Experts 与 MTP](04-modern-architectures/05-moe.md)：noisy top-k gating、load balancing aux loss 推导、aux-loss-free routing、MTP 目标
 - 4.6 [Long Context](04-modern-architectures/06-long-context.md)：FLOPs / KV 内存 / 熵稀释 / 位置外推四堵墙、PI / NTK / YaRN 缩放族推导、RULER 评测方法论
 - 4.7 [机制可解释性基础](04-modern-architectures/07-interpretability-primer.md)：logit lens、superposition、SAE、induction head circuits、activation patching
@@ -52,7 +52,7 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 
 - 5.1 [Llama 谱系（开源参照系）](05-case-studies/01-llama-lineage.md)：Llama-1 标准配方 → Llama-4 MoE，逐代 config diff 与每个改动的技术原因
 - 5.2 [DeepSeek](05-case-studies/02-deepseek.md)：V2 / V3 / V3.2 谱系、MLA 与 aux-loss-free routing、DeepSeek-V3 config.json 逐字段精读
-- 5.3 [Qwen](05-case-studies/03-qwen.md)：Qwen1.5 → Qwen3-Next hybrid 谱系、150K vocab 压缩率账、layer_types 字段走读
+- 5.3 [Qwen](05-case-studies/03-qwen.md)：Qwen1.5 → Qwen3-Next hybrid 谱系、150K vocab 压缩率核算、layer_types 字段逐行讲解
 - 5.4 [GLM](05-case-studies/04-glm.md)：blank infilling objective 谱系、GLM-4.5 / 4.6、无 paper 模型的事实核查方法论示范
 - 5.5 [Kimi / Moonshot](05-case-studies/05-kimi-moonshot.md)：Moonlight upcycling、K2 MuonClip（QK-clip）、KDA / K3 谱系
 - 5.6 [跨家对照与方法论](05-case-studies/06-cross-lab-comparison.md)：五家旗舰总表、收敛点机制分析、30 分钟拆解新模型的 checklist
@@ -61,7 +61,7 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 
 - 6.1 [Vision Transformer](06-vision-representations/01-vit.md)：patchify = conv ≡ linear、2D 位置编码、SigLIP sigmoid pairwise loss
 - 6.2 [CLIP 与对比学习](06-vision-representations/02-clip-and-contrastive.md)：InfoNCE 双向 CE 推导、zero-shot 分类 = 检索、alignment & uniformity 指标
-- 6.3 [Autoencoder 与 Visual Tokenizer](06-vision-representations/03-autoencoders-and-tokenizers.md)：VAE ELBO、VQ-VAE straight-through、RVQ 递推与 bitrate 账、LFQ、DC-AE 深压缩
+- 6.3 [Autoencoder 与 Visual Tokenizer](06-vision-representations/03-autoencoders-and-tokenizers.md)：VAE ELBO、VQ-VAE straight-through、RVQ 递推与 bitrate 核算、LFQ、DC-AE 深压缩
 
 ### Part 7 · Diffusion & Image Generation（`07-diffusion-image-generation/`，7 章，W4）
 
@@ -70,12 +70,12 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 - 7.3 [Score-Based 视角与 SDE/ODE](07-diffusion-image-generation/03-score-sde.md)：denoising score matching 等价性（Vincent 定理）、probability-flow ODE
 - 7.4 [采样器与 Guidance](07-diffusion-image-generation/04-sampling-and-guidance.md)：DDIM、CFG 完整推导、DPM-Solver、consistency / DMD 蒸馏族
 - 7.5 [Flow Matching](07-diffusion-image-generation/05-flow-matching.md)：conditional FM 定理、rectified flow 线性路径、FM ↔ diffusion 参数化映射
-- 7.6 [Latent Diffusion、DiT 与 MMDiT](07-diffusion-image-generation/06-latent-diffusion-and-dit.md)：latent token 账、adaLN-Zero、MMDiT 联合 attention 矩阵
+- 7.6 [Latent Diffusion、DiT 与 MMDiT](07-diffusion-image-generation/06-latent-diffusion-and-dit.md)：latent token 核算、adaLN-Zero、MMDiT 联合 attention 矩阵
 - 7.7 [T2I 系统拆解与 AR 生图](07-diffusion-image-generation/07-t2i-systems-and-ar-image.md)：SD3 / SDXL / Imagen、LlamaGen / VAR / Infinity、MaskGIT、Emu3 全 token 统一
 
 ### Part 8 · Multimodal LLMs（`08-multimodal-llm/`，5 章，W5）
 
-- 8.1 [VLM 架构分类学](08-multimodal-llm/01-vlm-architecture-taxonomy.md)：input-level / cross-attention / 混合三个接入点公式、visual token 预算账
+- 8.1 [VLM 架构分类学](08-multimodal-llm/01-vlm-architecture-taxonomy.md)：input-level / cross-attention / 混合三个接入点公式、visual token 预算核算
 - 8.2 [Connector 与分辨率处理](08-multimodal-llm/02-connectors-and-resolution.md)：MLP / Q-Former / Perceiver resampler、pixel shuffle、AnyRes tiling、M-RoPE 三元组
 - 8.3 [VLM 训练目标与数据形式](08-multimodal-llm/03-training-objectives.md)：loss masking、多阶段配方、幻觉的形式化与缓解、评测方法论
 - 8.4 [视频理解](08-multimodal-llm/04-video-understanding.md)：帧数 × token 预算、dynamic FPS 与绝对时间编码、时间压缩、temporal grounding
@@ -83,17 +83,17 @@ models 维度讲生成式模型的数学：文本 LLM 主干、视觉表征、�
 
 ### Part 9 · Video Generation（`09-video-generation/`，4 章，W6）
 
-- 9.1 [Video VAE](09-video-generation/01-video-vae.md)：3D causal conv 结构、时空压缩率预算、720p×5s 全链路内存账
-- 9.2 [时空 DiT](09-video-generation/02-spatiotemporal-dit.md)：full 3D vs factorized attention 的 FLOPs 账、CogVideoX / HunyuanVideo / Wan 走读、Wan2.2 SNR-split MoE
+- 9.1 [Video VAE](09-video-generation/01-video-vae.md)：3D causal conv 结构、时空压缩率预算、720p×5s 全链路内存开销
+- 9.2 [时空 DiT](09-video-generation/02-spatiotemporal-dit.md)：full 3D vs factorized attention 的 FLOPs 核算、CogVideoX / HunyuanVideo / Wan 逐行讲解、Wan2.2 SNR-split MoE
 - 9.3 [训练配方与加速/流式生成](09-video-generation/03-training-and-acceleration.md)：CausVid 非对称蒸馏、Diffusion Forcing、Self-Forcing、长视频三路线
 - 9.4 [控制与编辑](09-video-generation/04-control-and-editing.md)：I2V 条件注入、ControlNet-for-DiT zero-conv、Plücker 相机控制、DDIM inversion 视频编辑
 
 ### Part 10 · Audio & Speech（`10-audio-speech/`，4 章，W7）
 
-- 10.1 [音频表征：特征与 Neural Codec](10-audio-speech/01-audio-representations.md)：STFT / mel 公式、semantic vs acoustic tokens、RVQ bitrate 账、Mimi split-RVQ
-- 10.2 [语音识别](10-audio-speech/02-asr.md)：CTC 边缘化与 forward-backward 推导、RNN-T lattice、Whisper 走读
+- 10.1 [音频表征：特征与 Neural Codec](10-audio-speech/01-audio-representations.md)：STFT / mel 公式、semantic vs acoustic tokens、RVQ bitrate 核算、Mimi split-RVQ
+- 10.2 [语音识别](10-audio-speech/02-asr.md)：CTC 边缘化与 forward-backward 推导、RNN-T lattice、Whisper 逐行讲解
 - 10.3 [语音合成](10-audio-speech/03-tts.md)：HiFi-GAN / BigVGAN vocoder、VITS、VALL-E 两阶段、CosyVoice / F5-TTS 的 FM 路线
-- 10.4 [Speech LLM 与全双工](10-audio-speech/04-speech-llm-and-duplex.md)：Thinker-Talker、Moshi multi-stream 与 RQ-Transformer、full-duplex 延迟账
+- 10.4 [Speech LLM 与全双工](10-audio-speech/04-speech-llm-and-duplex.md)：Thinker-Talker、Moshi multi-stream 与 RQ-Transformer、full-duplex 延迟核算
 
 ## Part 依赖图
 

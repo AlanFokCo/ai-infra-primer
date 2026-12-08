@@ -122,7 +122,7 @@
 | deepseekv2 | DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model | DeepSeek-AI | arXiv:2405.04434 | [A] | 2026-11-11 | 4.1, 4.5, 5.2, 5.6 |
 | flashattention | FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness | Dao et al. | arXiv:2205.14135 | [A] | 2026-11-11 | 4.1, 9.2 |
 | fa2 | FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning | Dao | arXiv:2307.08691 | [A] | 2026-11-11 | 4.1 |
-| flash-attention-repo | FlashAttention 官方 repo（kernel 走读锚点） | Dao-AILab | https://github.com/Dao-AILab/flash-attention | [A] | 2026-11-11 | 4.1 |
+| flash-attention-repo | FlashAttention 官方 repo（kernel 逐行讲解锚点） | Dao-AILab | https://github.com/Dao-AILab/flash-attention | [A] | 2026-11-11 | 4.1 |
 | nsa | Native Sparse Attention: Hardware-Aligned and Natively Trainable Sparse Attention | Yuan et al. | arXiv:2502.11089 | [B] | 2026-11-11 | 4.2 |
 | deepseek-v3.2 | DeepSeek-V3.2: Pushing the Frontier of Open Large Language Models（DSA 出处） | DeepSeek-AI | arXiv:2512.02556 ; https://github.com/deepseek-ai/DeepSeek-V3.2-Exp | [A] | 2026-11-11 | 4.2, 4.6, 4.8, 5.2, 5.6 |
 | moba | MoBA: Mixture of Block Attention for Long-Context LLMs（官方 repo 仅代码、无开放权重，2026-11-12 波末审查降为 [B]） | Lu et al. | arXiv:2502.13189 ; https://github.com/MoonshotAI/MoBA | [B] | 2026-11-11 | 4.2 |
@@ -138,7 +138,7 @@
 | kimi-linear-config | Kimi-Linear-48B-A3B-Instruct config.json（HF：20 KDA + 7 full-attn、mla_use_nope=true） | Moonshot AI | https://huggingface.co/moonshotai/Kimi-Linear-48B-A3B-Instruct/blob/main/config.json | [A] | 2026-11-11 | 4.4, 4.6, 5.5 |
 | mamba | Mamba: Linear-Time Sequence Modeling with Selective State Spaces | Gu & Dao | arXiv:2312.00752 ; https://github.com/state-spaces/mamba | [A] | 2026-11-11 | 4.3 |
 | mamba2 | Transformers are SSMs: Generalized Models and Efficient Algorithms Through Structured State Space Duality | Dao & Gu | arXiv:2405.21060 | [A] | 2026-11-11 | 4.3 |
-| fla-repo | flash-linear-attention（fla）官方库：GDN/KDA/DeltaNet chunkwise kernel 走读锚点 | fla-org | https://github.com/fla-org/flash-linear-attention | [A] | 2026-11-11 | 4.3, 4.4, 5.3, 5.6 |
+| fla-repo | flash-linear-attention（fla）官方库：GDN/KDA/DeltaNet chunkwise kernel 逐行讲解锚点 | fla-org | https://github.com/fla-org/flash-linear-attention | [A] | 2026-11-11 | 4.3, 4.4, 5.3, 5.6 |
 | minimax01 | MiniMax-01: Scaling Foundation Models with Lightning Attention | MiniMax | arXiv:2501.08313 ; https://github.com/MiniMax-AI/MiniMax-01 | [A] | 2026-11-11 | 4.4, 4.6, 5.6 |
 | minimax-text-01-config | MiniMaxAI/MiniMax-Text-01 config.json（HF：attn_type_list 70 linear + 10 full） | MiniMax | https://huggingface.co/MiniMaxAI/MiniMax-Text-01/blob/main/config.json | [A] | 2026-11-11 | 4.4, 5.6 |
 | jamba | Jamba: A Hybrid Transformer-Mamba Language Model | Lieber et al. | arXiv:2403.19887 ; https://huggingface.co/ai21labs/Jamba-v0.1 | [A] | 2026-11-11 | 4.4 |
@@ -215,10 +215,10 @@
 | vision-transformer-repo | google-research/vision_transformer（ViT 官方 JAX 实现；vit_jax/models_vit.py） | Google | https://github.com/google-research/vision_transformer | [A] | 2026-11-12 | 6.1 |
 | big-vision | google-research/big_vision（SigLIP/SigLIP 2/NaViT 官方训练代码；big_vision/models/vit.py） | Google | https://github.com/google-research/big_vision | [A] | 2026-11-12 | 6.1 |
 | clip-repo | openai/CLIP 官方 repo（模型与 zero-shot 协议） | OpenAI | https://github.com/openai/CLIP | [A] | 2026-11-12 | 6.2 |
-| open-clip | mlfoundations/open_clip（开放复现训练；src/open_clip/loss.py 为 InfoNCE/SigLIP loss 走读锚点） | LAION et al. | https://github.com/mlfoundations/open_clip | [A] | 2026-11-12 | 6.2 |
+| open-clip | mlfoundations/open_clip（开放复现训练；src/open_clip/loss.py 为 InfoNCE/SigLIP loss 逐行讲解锚点） | LAION et al. | https://github.com/mlfoundations/open_clip | [A] | 2026-11-12 | 6.2 |
 | taming-transformers-repo | CompVis/taming-transformers（VQGAN 官方实现；taming/models/vqgan.py） | CompVis | https://github.com/CompVis/taming-transformers | [A] | 2026-11-12 | 6.3 |
 | efficientvit-repo | mit-han-lab/efficientvit（DC-AE 官方实现；applications/dc_ae） | MIT Han Lab | https://github.com/mit-han-lab/efficientvit | [A] | 2026-11-12 | 6.3 |
-| autoencoderkl | diffusers AutoencoderKL 实现（SD/SD3/FLUX VAE 走读锚点；src/diffusers/models/autoencoders/autoencoder_kl.py） | HuggingFace | https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/autoencoders/autoencoder_kl.py | [A] | 2026-11-12 | 6.3 |
+| autoencoderkl | diffusers AutoencoderKL 实现（SD/SD3/FLUX VAE 逐行讲解锚点；src/diffusers/models/autoencoders/autoencoder_kl.py） | HuggingFace | https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/autoencoders/autoencoder_kl.py | [A] | 2026-11-12 | 6.3 |
 | vector-quantize-pytorch | lucidrains/vector-quantize-pytorch（VQ/RVQ/LFQ 教学实现） | lucidrains | https://github.com/lucidrains/vector-quantize-pytorch | 教学参照 | 2026-11-12 | 6.3 |
 
 ### Part 7 · Diffusion & Image Generation
@@ -246,22 +246,22 @@
 | dpm-solver | DPM-Solver: A Fast ODE Solver for Diffusion Probabilistic Model Sampling in Around 10 Steps | Lu et al. | arXiv:2206.00927 | [A] | 2026-11-12 | 7.4 |
 | progressive-distillation | Progressive Distillation for Fast Sampling of Diffusion Models（**v-prediction 参数化原始出处**；iDDPM 的 v 是方差插值系数，勿混） | Salimans & Ho | arXiv:2202.00512 | [A] | 2026-11-12 | 7.2, 7.4, 7.5 |
 | ddim-repo | ermongroup/ddim（DDIM 官方实现） | Song et al. | https://github.com/ermongroup/ddim | [A] | 2026-11-12 | 7.4 |
-| consistency-models-repo | openai/consistency_models（官方；cm/karras_diffusion.py、cm/losses.py 走读锚点） | OpenAI | https://github.com/openai/consistency_models | [A] | 2026-11-12 | 7.4 |
+| consistency-models-repo | openai/consistency_models（官方；cm/karras_diffusion.py、cm/losses.py 逐行讲解锚点） | OpenAI | https://github.com/openai/consistency_models | [A] | 2026-11-12 | 7.4 |
 | dmd2-repo | tianweiy/DMD2（DMD/DMD2 官方实现） | Yin et al. | https://github.com/tianweiy/DMD2 | [A] | 2026-11-12 | 7.4 |
-| common-diffusion | Common Diffusion Noise Schedules and Sample Steps are Flawed（rescaled CFG 出处；无官方 repo，HF 权重经论文脚注链——[B] 口径） | Shanchuan Lin et al. | arXiv:2305.08891 | [B] | 2026-11-12 | 7.4 |
+| common-diffusion | Common Diffusion Noise Schedules and Sample Steps are Flawed（rescaled CFG 出处；无官方 repo，HF 权重经论文脚注链——[B] 设定） | Shanchuan Lin et al. | arXiv:2305.08891 | [B] | 2026-11-12 | 7.4 |
 | flow-matching | Flow Matching for Generative Modeling | Lipman et al. | arXiv:2210.02747 | [A] | 2026-11-12 | 7.5, 9.2, 9.3 |
 | sd3 | Scaling Rectified Flow Transformers for High-Resolution Image Synthesis | Esser et al. | arXiv:2403.03206 | [A] | 2026-11-12 | 7.5, 7.6, 7.7, 9.2 |
 | flow-matching-repo | facebookresearch/flow_matching（FM 官方库；flow_matching/path/、solver/、loss/ 包结构实测） | Meta | https://github.com/facebookresearch/flow_matching | [A] | 2026-11-12 | 7.5 |
-| sd3.5-repo | Stability-AI/sd3.5（SD3.5 官方推理代码；mmditx.py、sd3_impls.py——MMDiT 走读锚点） | Stability AI | https://github.com/Stability-AI/sd3.5 | [A] | 2026-11-12 | 7.5, 7.6, 7.7 |
+| sd3.5-repo | Stability-AI/sd3.5（SD3.5 官方推理代码；mmditx.py、sd3_impls.py——MMDiT 逐行讲解锚点） | Stability AI | https://github.com/Stability-AI/sd3.5 | [A] | 2026-11-12 | 7.5, 7.6, 7.7 |
 | ldm | High-Resolution Image Synthesis with Latent Diffusion Models | Rombach et al. | arXiv:2112.10752 | [A] | 2026-11-12 | 7.6 |
 | dit | Scalable Diffusion Models with Transformers | Peebles & Xie | arXiv:2212.09748 | [A] | 2026-11-12 | 7.6, 9.2, 9.4 |
 | pixart-alpha | PixArt-α: Fast Training of Diffusion Transformer for Photorealistic Text-to-Image Synthesis | Chen et al. | arXiv:2310.00426 | [A] | 2026-11-12 | 7.6 |
 | pixart-sigma | PixArt-Σ: Weak-to-Strong Training of Diffusion Transformer for 4K Text-to-Image Generation | Chen et al. | arXiv:2403.04692 | [A] | 2026-11-12 | 7.6 |
 | sana | SANA: Efficient High-Resolution Image Synthesis with Linear Diffusion Transformers | Xie et al. | arXiv:2410.10629 | [A] | 2026-11-12 | 7.6 |
 | dit-repo | facebookresearch/DiT（官方；models.py 含 adaLN-Zero 实现） | Meta | https://github.com/facebookresearch/DiT | [A] | 2026-11-12 | 7.6 |
-| latent-diffusion-repo | CompVis/latent-diffusion（LDM 官方；ldm/models/diffusion/ddpm.py、ddim.py 走读锚点） | CompVis | https://github.com/CompVis/latent-diffusion | [A] | 2026-11-12 | 7.6 |
+| latent-diffusion-repo | CompVis/latent-diffusion（LDM 官方；ldm/models/diffusion/ddpm.py、ddim.py 逐行讲解锚点） | CompVis | https://github.com/CompVis/latent-diffusion | [A] | 2026-11-12 | 7.6 |
 | sgm-repo | Stability-AI/generative-models（SGM：SDXL/SD3 训练代码；sgm/modules/diffusionmodules/ 目录实测） | Stability AI | https://github.com/Stability-AI/generative-models | [A] | 2026-11-12 | 7.6, 7.7 |
-| flux-repo | black-forest-labs/flux（官方推理代码；HF 权重 gated——spec 口径 [C]） | Black Forest Labs | https://github.com/black-forest-labs/flux | [C] | 2026-11-12 | 7.6 |
+| flux-repo | black-forest-labs/flux（官方推理代码；HF 权重 gated——spec 设定 [C]） | Black Forest Labs | https://github.com/black-forest-labs/flux | [C] | 2026-11-12 | 7.6 |
 | sana-repo | NVlabs/Sana（SANA 官方实现） | NVIDIA | https://github.com/NVlabs/Sana | [A] | 2026-11-12 | 7.6 |
 | pixart-repo | PixArt-alpha/PixArt-alpha（官方，含 PixArt-Σ） | PixArt team | https://github.com/PixArt-alpha/PixArt-alpha | [A] | 2026-11-12 | 7.6 |
 | var | Visual Autoregressive Modeling: Scalable Image Generation via Next-Scale Prediction | Tian et al. | arXiv:2404.02905 | [A] | 2026-11-12 | 7.7 |
@@ -272,7 +272,7 @@
 | emu3 | Emu3: Next-Token Prediction is All You Need | Wang et al. | arXiv:2409.18869 | [A] | 2026-11-12 | 7.7, 8.5 |
 | imagen | Photorealistic Text-to-Image Diffusion Models with Deep Language Understanding（Google，无官方代码） | Saharia et al. | arXiv:2205.11487 | [B] | 2026-11-12 | 7.4, 7.6, 7.7 |
 | sdxl | SDXL: Improving Latent Diffusion Models for High-Resolution Image Synthesis | Podell et al. | arXiv:2307.01952 | [A] | 2026-11-12 | 7.7 |
-| var-repo | FoundationVision/VAR（官方；models/var.py、models/vqvae.py 走读锚点） | FoundationVision | https://github.com/FoundationVision/VAR | [A] | 2026-11-12 | 7.7 |
+| var-repo | FoundationVision/VAR（官方；models/var.py、models/vqvae.py 逐行讲解锚点） | FoundationVision | https://github.com/FoundationVision/VAR | [A] | 2026-11-12 | 7.7 |
 | llamagen-repo | FoundationVision/LlamaGen（官方） | FoundationVision | https://github.com/FoundationVision/LlamaGen | [A] | 2026-11-12 | 7.7 |
 | infinity-repo | FoundationVision/Infinity（官方） | FoundationVision | https://github.com/FoundationVision/Infinity | [A] | 2026-11-12 | 7.7 |
 | emu3-repo | baaivision/Emu3（官方） | BAAI | https://github.com/baaivision/Emu3 | [A] | 2026-11-12 | 7.7, 8.5 |
@@ -304,13 +304,13 @@
 | show-o | Show-o: One Single Transformer to Unify Multimodal Understanding and Generation | Xie et al. | arXiv:2408.12528 | [A] | 2026-11-12 | 8.5 |
 | show-o2 | Show-o2: Improved Native Unified Multimodal Models（代码在 showlab/Show-o 的 show-o2/ 子目录，无独立 repo） | Xie et al. | arXiv:2506.15564 | [A] | 2026-11-12 | 8.5 |
 | bagel | Emerging Properties in Unified Multimodal Pretraining（**BAGEL 出处论文——arXiv 标题不含 "BAGEL"，勿张冠李戴**；BAGEL-7B-MoT 7B active / 14B total） | Deng et al. | arXiv:2505.14683 | [A] | 2026-11-12 | 8.5 |
-| llava-repo | haotian-liu/LLaVA 官方 repo（llava/model 目录实测——input-level 拼接走读锚点） | LLaVA team | https://github.com/haotian-liu/LLaVA | [A] | 2026-11-12 | 8.1, 8.3 |
-| open-flamingo-repo | mlfoundations/open_flamingo（Flamingo 开放复现；open_flamingo/src/flamingo.py gated_cross_attn_layers 实测——gated xattn 走读锚点） | mlfoundations | https://github.com/mlfoundations/open_flamingo | [A] | 2026-11-12 | 8.1, 8.2 |
+| llava-repo | haotian-liu/LLaVA 官方 repo（llava/model 目录实测——input-level 拼接逐行讲解锚点） | LLaVA team | https://github.com/haotian-liu/LLaVA | [A] | 2026-11-12 | 8.1, 8.3 |
+| open-flamingo-repo | mlfoundations/open_flamingo（Flamingo 开放复现；open_flamingo/src/flamingo.py gated_cross_attn_layers 实测——gated xattn 逐行讲解锚点） | mlfoundations | https://github.com/mlfoundations/open_flamingo | [A] | 2026-11-12 | 8.1, 8.2 |
 | qwen-vl-repo | QwenLM/Qwen3-VL（**QwenLM/Qwen2.5-VL 已 301 重定向至此**——系列 repo 归并，引用写新地址） | Qwen | https://github.com/QwenLM/Qwen3-VL | [A] | 2026-11-12 | 8.1, 8.4 |
 | qwen25vl-config | Qwen/Qwen2.5-VL-7B-Instruct config.json（HF 实测：rope_scaling={type: mrope, mrope_section [16,24,24]}、vision 32L/hidden 1280/patch 14/spatial_merge 2/window 112+fullattn [7,15,23,31]、LLM 28L/3584/28Q-4KV/ctx 128000/vocab 152064/rope_theta 1e6） | Qwen | https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/blob/main/config.json | [A] | 2026-11-12 | 8.1, 8.2, 8.4 |
-| qwen25vl-modeling | transformers repo：Qwen2.5-VL modeling 代码（modeling_qwen2_5_vl.py；mrope_section split 与 get_rope_index (t,h,w) 三元组构造——M-RoPE 走读锚点） | HuggingFace | https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2_5_vl/modeling_qwen2_5_vl.py | [A] | 2026-11-12 | 8.2, 8.4 |
-| lavis-repo | salesforce/LAVIS（BLIP-2 官方训练代码；lavis/models/blip2_models/blip2_qformer.py 实测——Q-Former 三目标走读锚点） | Salesforce | https://github.com/salesforce/LAVIS | [A] | 2026-11-12 | 8.2 |
-| internvl-repo | OpenGVLab/InternVL 官方 repo（internvl_chat/internvl/model/internvl_chat/modeling_internvl_chat.py 实测：pixel_shuffle(scale_factor=downsample_ratio=0.5)、num_image_token=(H/p)²·r²——pixel shuffle 走读锚点） | OpenGVLab | https://github.com/OpenGVLab/InternVL | [A] | 2026-11-12 | 8.2 |
+| qwen25vl-modeling | transformers repo：Qwen2.5-VL modeling 代码（modeling_qwen2_5_vl.py；mrope_section split 与 get_rope_index (t,h,w) 三元组构造——M-RoPE 逐行讲解锚点） | HuggingFace | https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2_5_vl/modeling_qwen2_5_vl.py | [A] | 2026-11-12 | 8.2, 8.4 |
+| lavis-repo | salesforce/LAVIS（BLIP-2 官方训练代码；lavis/models/blip2_models/blip2_qformer.py 实测——Q-Former 三目标逐行讲解锚点） | Salesforce | https://github.com/salesforce/LAVIS | [A] | 2026-11-12 | 8.2 |
+| internvl-repo | OpenGVLab/InternVL 官方 repo（internvl_chat/internvl/model/internvl_chat/modeling_internvl_chat.py 实测：pixel_shuffle(scale_factor=downsample_ratio=0.5)、num_image_token=(H/p)²·r²——pixel shuffle 逐行讲解锚点） | OpenGVLab | https://github.com/OpenGVLab/InternVL | [A] | 2026-11-12 | 8.2 |
 | llava-next-repo | LLaVA-VL/LLaVA-NeXT 官方 repo（LLaVA-OneVision 代码家；README 实测含 llava_onevision 锚点） | LLaVA team | https://github.com/LLaVA-VL/LLaVA-NeXT | [A] | 2026-11-12 | 8.2, 8.3, 8.4 |
 | molmo-repo | allenai/Molmo 官方 repo（模型 + PixMo 数据全开放） | AllenAI | https://github.com/allenai/Molmo | [A] | 2026-11-12 | 8.3 |
 | minicpm-v-repo | OpenBMB/MiniCPM-V 官方 repo | OpenBMB | https://github.com/OpenBMB/MiniCPM-V | [A] | 2026-11-12 | 8.2 |
@@ -318,7 +318,7 @@
 | janus-repo | deepseek-ai/Janus 官方 repo（janus/models 目录实测；Janus 与 Janus-Pro 同 repo） | DeepSeek-AI | https://github.com/deepseek-ai/Janus | [A] | 2026-11-12 | 8.5 |
 | showo-repo | showlab/Show-o 官方 repo（**含 show-o2/ 子目录**——Show-o2 代码无独立 repo） | Show Lab | https://github.com/showlab/Show-o | [A] | 2026-11-12 | 8.5 |
 | bagel-repo | ByteDance-Seed/Bagel 官方 repo（README 原文「7B active parameters (14B total)」、MoT 架构） | ByteDance Seed | https://github.com/ByteDance-Seed/Bagel | [A] | 2026-11-12 | 8.5 |
-| chameleon-modeling | transformers repo：Chameleon modeling 代码（modeling_chameleon.py 实测存在；官方权重撤回——走读看结构、不对权重，[B] 口径） | HuggingFace | https://github.com/huggingface/transformers/blob/main/src/transformers/models/chameleon/modeling_chameleon.py | [B] | 2026-11-12 | 8.5 |
+| chameleon-modeling | transformers repo：Chameleon modeling 代码（modeling_chameleon.py 实测存在；官方权重撤回——逐行讲解看结构、不对权重，[B] 设定） | HuggingFace | https://github.com/huggingface/transformers/blob/main/src/transformers/models/chameleon/modeling_chameleon.py | [B] | 2026-11-12 | 8.5 |
 
 ### Part 9 · Video Generation
 
@@ -333,7 +333,7 @@
 | open-sora-2 | Open-Sora 2.0: Training a Commercial-Level Video Generation Model in $200k（11B、Video DC-AE + MMDiT 出处） | Zheng et al. | arXiv:2503.09642 | [A] | 2026-11-13 | 9.1, 9.2 |
 | open-sora-plan | Open-Sora Plan: Open-Source Large Video Generation Model（v1.3 报告；v1.5 = 高压缩 WFVAE 8×8×8_32dim + SUV sparse DiT） | Lin et al. | arXiv:2412.00131 | [A] | 2026-11-13 | 9.1, 9.2 |
 | wfvae | WF-VAE: Enhancing Video VAE by Wavelet-Driven Energy Flow for Latent Video Diffusion Model | Li et al. | arXiv:2411.17459 | [A] | 2026-11-13 | 9.1 |
-| mochi | Mochi 1 官方 repo（**无论文——[C] 口径只登记已披露信息**：AsymmDiT 10B、AsymmVAE 因果 8×8×6→12ch、单 T5-XXL；**genmoai/models 已 301 → genmoai/mochi**） | Genmo | https://github.com/genmoai/mochi | [C] | 2026-11-13 | 9.1, 9.2 |
+| mochi | Mochi 1 官方 repo（**无论文——[C] 设定只登记已披露信息**：AsymmDiT 10B、AsymmVAE 因果 8×8×6→12ch、单 T5-XXL；**genmoai/models 已 301 → genmoai/mochi**） | Genmo | https://github.com/genmoai/mochi | [C] | 2026-11-13 | 9.1, 9.2 |
 | moviegen | Movie Gen: A Cast of Media Foundation Models（30B transformer、73K video tokens=16s@16fps、FM；**Meta 未开源代码/权重**） | Polyak et al. | arXiv:2410.13720 | [B] | 2026-11-13 | 9.2, 9.3 |
 | sora | Video generation models as world simulators（OpenAI Sora 技术页，**spacetime patches / diffusion transformer 出处**；curl 403 为全站 JS checkpoint，存在性经 WebFetch+镜像复核） | OpenAI | https://openai.com/index/video-generation-models-as-world-simulators/ | [C] | 2026-11-13 | 9.2 |
 | diffusion-forcing | Diffusion Forcing: Next-token Prediction Meets Full-Sequence Diffusion（per-token 独立噪声水平、统一 teacher forcing 与全序列扩散出处） | Chen et al. | arXiv:2407.01392 ; https://github.com/buoyancy99/diffusion-forcing | [A] | 2026-11-13 | 9.3 |
@@ -352,29 +352,29 @@
 | motionctrl | MotionCtrl: A Unified and Flexible Motion Controller for Video Generation（相机+物体运动统一控制） | Wang et al. | arXiv:2312.03641 | [A] | 2026-11-13 | 9.4 |
 | svd | Stable Video Diffusion: Scaling Latent Video Diffusion Models to Large Datasets（noise augmentation 出处：§4.3 条件帧通道拼接加噪、附录 D.5 latent 空间施加，上溯 Ho et al.；**[B] 无官方代码**） | Blattmann et al. | arXiv:2311.15127 | [B] | 2026-11-13 | 9.4 |
 | cogvideo-repo | zai-org/CogVideo（**THUDM/CogVideo 已 301 重定向至此**——引用写新地址；sat/ 目录实测） | Z.ai | https://github.com/zai-org/CogVideo | [A] | 2026-11-13 | 9.1, 9.2 |
-| hunyuanvideo-repo | Tencent-Hunyuan/HunyuanVideo 官方 repo（hyvideo/modules/models.py 实测 rope_dim_list [16,56,56]——t/h/w 三轴 RoPE 走读锚点） | Tencent | https://github.com/Tencent-Hunyuan/HunyuanVideo | [A] | 2026-11-13 | 9.1, 9.2 |
-| wan2.1-repo | Wan-Video/Wan2.1 官方 repo（wan/modules/model.py 实测：rope_apply 频段切 [c−2⌊c/3⌋,⌊c/3⌋,⌊c/3⌋]、I2V clip_fea 条件注入——走读锚点） | Alibaba | https://github.com/Wan-Video/Wan2.1 | [A] | 2026-11-13 | 9.1, 9.2, 9.4 |
+| hunyuanvideo-repo | Tencent-Hunyuan/HunyuanVideo 官方 repo（hyvideo/modules/models.py 实测 rope_dim_list [16,56,56]——t/h/w 三轴 RoPE 逐行讲解锚点） | Tencent | https://github.com/Tencent-Hunyuan/HunyuanVideo | [A] | 2026-11-13 | 9.1, 9.2 |
+| wan2.1-repo | Wan-Video/Wan2.1 官方 repo（wan/modules/model.py 实测：rope_apply 频段切 [c−2⌊c/3⌋,⌊c/3⌋,⌊c/3⌋]、I2V clip_fea 条件注入——逐行讲解锚点） | Alibaba | https://github.com/Wan-Video/Wan2.1 | [A] | 2026-11-13 | 9.1, 9.2, 9.4 |
 | open-sora-repo | hpcaitech/Open-Sora 官方 repo（Open-Sora 2.0 代码家） | HPC-AI Tech | https://github.com/hpcaitech/Open-Sora | [A] | 2026-11-13 | 9.2 |
-| open-sora-plan-repo | PKU-YuanGroup/Open-Sora-Plan 官方 repo（WFVAE/SUV 走读锚点） | PKU-YuanGroup | https://github.com/PKU-YuanGroup/Open-Sora-Plan | [A] | 2026-11-13 | 9.1, 9.2 |
+| open-sora-plan-repo | PKU-YuanGroup/Open-Sora-Plan 官方 repo（WFVAE/SUV 逐行讲解锚点） | PKU-YuanGroup | https://github.com/PKU-YuanGroup/Open-Sora-Plan | [A] | 2026-11-13 | 9.1, 9.2 |
 | ltx-video-repo | Lightricks/LTX-Video 官方 repo | Lightricks | https://github.com/Lightricks/LTX-Video | [A] | 2026-11-13 | 9.2 |
 | causvid-repo | tianweiy/CausVid 官方 repo（causvid/ 目录实测；configs/wan_causal_dmd.yaml 为 4 步配置锚点） | Yin et al. | https://github.com/tianweiy/CausVid | [A] | 2026-11-13 | 9.3 |
 | self-forcing-repo | guandeh17/Self-Forcing 官方 repo（建于 CausVid 代码 + Wan2.1 基座） | He et al. | https://github.com/guandeh17/Self-Forcing | [A] | 2026-11-13 | 9.3 |
 | causal-forcing-repo | thu-ml/Causal-Forcing 官方 repo（Causal Forcing/++ 代码与模型发布处） | Tsinghua et al. | https://github.com/thu-ml/Causal-Forcing | [A] | 2026-11-13 | 9.3 |
 | rcm-repo | NVlabs/rcm 官方 repo（rCM/Causal-rCM 官方实现） | NVIDIA | https://github.com/NVlabs/rcm | [A] | 2026-11-13 | 9.3 |
-| controlnet-repo | lllyasviel/ControlNet 官方 repo（ldm/ 目录实测——zero-conv 走读锚点） | Zhang | https://github.com/lllyasviel/ControlNet | [A] | 2026-11-13 | 9.4 |
+| controlnet-repo | lllyasviel/ControlNet 官方 repo（ldm/ 目录实测——zero-conv 逐行讲解锚点） | Zhang | https://github.com/lllyasviel/ControlNet | [A] | 2026-11-13 | 9.4 |
 | cameractrl-repo | hehao13/CameraCtrl 官方 repo | He et al. | https://github.com/hehao13/CameraCtrl | [A] | 2026-11-13 | 9.4 |
 | skyreels-v2-repo | SkyworkAI/SkyReels-V2 官方 repo | Skywork | https://github.com/SkyworkAI/SkyReels-V2 | [A] | 2026-11-13 | 9.3 |
 | cogvideox-config | zai-org/CogVideoX-5b VAE/transformer config.json（HF 实测：temporal_compression 4、latent 16、scaling 0.7；transformer 42L/48 头/patch 2/text 4096=T5-XXL；**原 THUDM/CogVideoX-5b 已迁**） | Z.ai | https://huggingface.co/zai-org/CogVideoX-5b/blob/main/vae/config.json | [A] | 2026-11-13 | 9.1, 9.2 |
 | hunyuanvideo-vae-config | tencent/HunyuanVideo hunyuan-video-t2v-720p/vae/config.json（HF 实测：AutoencoderKLCausal3D、time_compression 4、latent 16、scaling 0.476986） | Tencent | https://huggingface.co/tencent/HunyuanVideo/blob/main/hunyuan-video-t2v-720p/vae/config.json | [A] | 2026-11-13 | 9.1 |
 | wan21-i2v-config | Wan-AI/Wan2.1-I2V-14B-720P config.json（HF 实测：in_dim 36 = 16 噪声+16 条件 latent+4 mask——I2V latent concat 物证） | Alibaba | https://huggingface.co/Wan-AI/Wan2.1-I2V-14B-720P/blob/main/config.json | [A] | 2026-11-13 | 9.4 |
-| wan2.2-a14b-hf | Wan-AI/Wan2.2 HF 仓实测（**T2V-A14B：high_noise_model/ + low_noise_model/ 双 expert 目录**——SNR-split MoE 物证，各 expert config = WanModel dim 5120/40L/40H；**TI2V-5B：in_dim/out_dim 48**——高压缩 VAE 48 通道物证，dim 3072/30L/24H，9.1 引此口径） | Alibaba | https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B ; https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B | [A] | 2026-11-13 | 9.1, 9.2 |
-| autoencoderkl-wan | diffusers AutoencoderKLWan 实现（src/diffusers/models/autoencoders/autoencoder_kl_wan.py 实测：WanCausalConv3d 时间维 causal padding + feature caching——3D causal conv 走读锚点） | HuggingFace | https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/autoencoders/autoencoder_kl_wan.py | [A] | 2026-11-13 | 9.1 |
+| wan2.2-a14b-hf | Wan-AI/Wan2.2 HF 仓实测（**T2V-A14B：high_noise_model/ + low_noise_model/ 双 expert 目录**——SNR-split MoE 物证，各 expert config = WanModel dim 5120/40L/40H；**TI2V-5B：in_dim/out_dim 48**——高压缩 VAE 48 通道物证，dim 3072/30L/24H，9.1 引此设定） | Alibaba | https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B ; https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B | [A] | 2026-11-13 | 9.1, 9.2 |
+| autoencoderkl-wan | diffusers AutoencoderKLWan 实现（src/diffusers/models/autoencoders/autoencoder_kl_wan.py 实测：WanCausalConv3d 时间维 causal padding + feature caching——3D causal conv 逐行讲解锚点） | HuggingFace | https://github.com/huggingface/diffusers/blob/main/src/diffusers/models/autoencoders/autoencoder_kl_wan.py | [A] | 2026-11-13 | 9.1 |
 
 ### Part 10 · Audio & Speech
 
 | key | 标题 | 作者 | arXiv ID / URL | 证据等级 | 核实日期 | 被引章节 |
 | --- | --- | --- | --- | --- | --- | --- |
-| soundstream | SoundStream: An End-to-End Neural Audio Codec（75Hz@24kHz（stride 320）、N_q·log2N 每帧比特公式、8×10×75=6kbps 实例账、3–18kbps 可变码率出处；**Google 未开源**） | Zeghidour et al. | arXiv:2107.03312 | [B] | 2026-11-13 | 10.1 |
+| soundstream | SoundStream: An End-to-End Neural Audio Codec（75Hz@24kHz（stride 320）、N_q·log2N 每帧比特公式、8×10×75=6kbps 实例核算、3–18kbps 可变码率出处；**Google 未开源**） | Zeghidour et al. | arXiv:2107.03312 | [B] | 2026-11-13 | 10.1 |
 | encodec | High Fidelity Neural Audio Compression（EnCodec：75Hz@24kHz、≤32×1024 码本、1.5–24kbps 挡位、multi-scale STFT discriminator 出处） | Défossez et al. | arXiv:2210.13438 | [A] | 2026-11-13 | 10.1 |
 | dac | High-Fidelity Audio Compression with Improved RVQGAN（DAC：factorized+L2-normalized codes、quantizer dropout 副作用修正、44.1kHz/86Hz/9×1024 出处） | Kumar et al. | arXiv:2306.06546 | [A] | 2026-11-13 | 10.1 |
 | moshi | Moshi: a speech-text foundation model for real-time dialogue（Mimi：12.5Hz、split-RVQ=1 语义 VQ+7 声学 RVQ、第一层 cosine 蒸馏 WavLM、Q=8×2048=1.1kbps；RQ-Transformer 时间/深度两级；Inner Monologue；multi-stream 全双工；160ms 理论/200ms 实测延迟；Helium 7B 基座） | Défossez et al. | arXiv:2410.00037 | [A] | 2026-11-13 | 10.1, 10.4 |
@@ -416,12 +416,12 @@
 | encodec-repo | facebookresearch/encodec 官方 repo（encodec/model.py 文件级实测） | Meta | https://github.com/facebookresearch/encodec | [A] | 2026-11-13 | 10.1 |
 | fairseq-repo | facebookresearch/fairseq 官方 repo（HuBERT 官方实现所在——examples/hubert 预训练代码） | Meta | https://github.com/facebookresearch/fairseq | [A] | 2026-11-13 | 10.1 |
 | dac-repo | descriptinc/descript-audio-codec 官方 repo（dac/model/dac.py 文件级实测） | Descript | https://github.com/descriptinc/descript-audio-codec | [A] | 2026-11-13 | 10.1 |
-| moshi-repo | kyutai-labs/moshi 官方全栈 repo（moshi/moshi/models/compression.py 实测 `class MimiModel(CompressionModel)`——Mimi 走读锚点） | Kyutai | https://github.com/kyutai-labs/moshi | [A] | 2026-11-13 | 10.1, 10.4 |
+| moshi-repo | kyutai-labs/moshi 官方全栈 repo（moshi/moshi/models/compression.py 实测 `class MimiModel(CompressionModel)`——Mimi 逐行讲解锚点） | Kyutai | https://github.com/kyutai-labs/moshi | [A] | 2026-11-13 | 10.1, 10.4 |
 | mimi-config | kyutai/mimi config.json（HF 实测：codebook_size 2048、frame_rate 12.5、hidden_size 512——Mimi 参数物证） | Kyutai | https://huggingface.co/kyutai/mimi/blob/main/config.json | [A] | 2026-11-13 | 10.1 |
 | whisper-repo | openai/whisper 官方 repo（whisper/model.py 文件级实测） | OpenAI | https://github.com/openai/whisper | [A] | 2026-11-13 | 10.2 |
 | espnet-repo | espnet/espnet（CTC/RNN-T 标准第三方实现锚点；hybrid L=λL_CTC+(1−λ)L_att 配方出处实现） | ESPnet | https://github.com/espnet/espnet | [A] | 2026-11-13 | 10.2 |
 | sensevoice-repo | QwenAudio/SenseVoice 官方 repo（**FunAudioLLM/SenseVoice 已 301 重定向至此**——引用写新地址） | Alibaba | https://github.com/QwenAudio/SenseVoice | [A] | 2026-11-13 | 10.2 |
-| hifigan-repo | jik876/hifi-gan 官方 repo（models.py 文件级实测——MPD/MRF 走读锚点） | Kong et al. | https://github.com/jik876/hifi-gan | [A] | 2026-11-13 | 10.3 |
+| hifigan-repo | jik876/hifi-gan 官方 repo（models.py 文件级实测——MPD/MRF 逐行讲解锚点） | Kong et al. | https://github.com/jik876/hifi-gan | [A] | 2026-11-13 | 10.3 |
 | vits-repo | jaywalnut310/vits 官方 repo（models.py 文件级实测） | Kim | https://github.com/jaywalnut310/vits | [A] | 2026-11-13 | 10.3 |
 | cosyvoice-repo | QwenAudio/CosyVoice 官方 repo（**FunAudioLLM/CosyVoice 已 301 重定向至此**；cosyvoice/{tokenizer,flow,llm,hifigan} 目录文件级实测） | Alibaba | https://github.com/QwenAudio/CosyVoice | [A] | 2026-11-13 | 10.3 |
 | f5-tts-repo | SWivid/F5-TTS 官方 repo（src/f5_tts 目录实测） | F5-TTS | https://github.com/SWivid/F5-TTS | [A] | 2026-11-13 | 10.3 |

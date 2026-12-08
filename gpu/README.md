@@ -1,19 +1,19 @@
 # gpu 维度：目录、依赖图与进度表
 
-gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」（serving 运行时系统），gpu 回答「**硅片与通信基底如何把算子跑快、把数据搬动**」：芯片组织与世代、SM 内部、Tensor Core 与 MMA、指令流水线与延迟隐藏、内存层级与带宽账、CUDA 编程模型、kernel 访存优化、kernel 计算优化与并行原语、低精度与注意力 kernel、节点内 NVLink/NVSwitch、NCCL 集合通信、RDMA 与 GPUDirect、机间 fabric 与大规模通信、系统集成与生产，共 11 个 Part / 41 章。写法与 models / training / inference 同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（带宽 / 延迟 / 容量 / MMA 吞吐 / 拓扑规格 / config 字段）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；gpu 对硬件官方规格与无 paper 官方 repo 锚点的口径细化见 spec §4.1——[C]「官方规格披露·一手权威」是硬件事实的最高证据档，闭源未披露细节只讲已披露信息、禁推测当事实）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。模型侧数学形式归 `models/`，训练侧并行算法与通信账归 `training/`，serving 算子算法与策略级、KV cache 系统管理、调度与引擎编排归 `inference/`，平台编排归 `cluster/`——gpu 讲**指令级 kernel 实现、硬件机制、transport 级通信实现**，交叉处只做纯文字指引 + recap 一句、不重复展开（规则见 spec §2/§4.2）。**gpu↔cluster 新 seam（2026-11-24 用户裁定）**：硬件机制与通信全栈（节点内 NVLink → NCCL → RDMA → 机间 fabric → 大规模通信工程）归 gpu；平台编排（K8S GPU 调度 / device plugin / 容器运行时 / Agent Sandbox 隔离 / 多租户编排 / 集群作业调度）归 cluster（cluster 维度重定义为 K8S/容器/Agent Sandbox）。MIG/vGPU/SR-IOV 的硬件分区机制归 gpu 11.1，K8S device plugin 与调度策略归 cluster。原 cluster 通信 scope（EP a2a 通信实现、Ring Attention 通信细节、集合通信与网络拓扑、NVLink/IB 层级）全部重判到 gpu，P10 承接。边缘 / CPU 推理与非 NVIDIA GPU（AMD/Ascend）微架构不覆盖（spec §2；Ascend 规格事实若 serving 账需要沿 inference [C] keynote 口径引用，不做微架构展开）。
+gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」（serving 运行时系统），gpu 回答「**硅片与通信基底如何把算子跑快、把数据搬动**」：芯片组织与世代、SM 内部、Tensor Core 与 MMA、指令流水线与延迟隐藏、内存层级与带宽核算、CUDA 编程模型、kernel 访存优化、kernel 计算优化与并行原语、低精度与注意力 kernel、节点内 NVLink/NVSwitch、NCCL 集合通信、RDMA 与 GPUDirect、机间 fabric 与大规模通信、系统集成与生产，共 11 个 Part / 41 章。写法与 models / training / inference 同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（带宽 / 延迟 / 容量 / MMA 吞吐 / 拓扑规格 / config 字段）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；gpu 对硬件官方规格与无 paper 官方 repo 锚点的证据分级细化见 spec §4.1——[C]「官方规格披露·一手权威」是硬件事实的最高证据档，闭源未披露细节只讲已披露信息、禁推测当事实）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。模型侧数学形式归 `models/`，训练侧并行算法与通信开销核算归 `training/`，serving 算子算法与策略级、KV cache 系统管理、调度与引擎编排归 `inference/`，平台编排归 `cluster/`——gpu 讲**指令级 kernel 实现、硬件机制、transport 级通信实现**，交叉处只做纯文字指引 + 复述一句、不重复展开（规则见 spec §2/§4.2）。**gpu↔cluster 新 seam（2026-11-24 用户裁定）**：硬件机制与通信全栈（节点内 NVLink → NCCL → RDMA → 机间 fabric → 大规模通信工程）归 gpu；平台编排（K8S GPU 调度 / device plugin / 容器运行时 / Agent Sandbox 隔离 / 多租户编排 / 集群作业调度）归 cluster（cluster 维度重定义为 K8S/容器/Agent Sandbox）。MIG/vGPU/SR-IOV 的硬件分区机制归 gpu 11.1，K8S device plugin 与调度策略归 cluster。原 cluster 通信 scope（EP a2a 通信实现、Ring Attention 通信细节、集合通信与网络拓扑、NVLink/IB 层级）全部重判到 gpu，P10 承接。边缘 / CPU 推理与非 NVIDIA GPU（AMD/Ascend）微架构不覆盖（spec §2；Ascend 规格事实若 serving 开销计算需要沿用 inference [C] keynote 设定引用，不做微架构展开）。
 
 本文件是全维度唯一进度事实源：逐章状态见下方进度表，各波 evaluator 审查结论追加在文末审查记录区。章节大纲与波次划分的唯一设计事实源是 [spec](../docs/superpowers/specs/2026-11-24-gpu-dimension-design.md)；文献索引与术语表见 [references.md](references.md)。
 
 ## 前置知识
 
-- **models 维度 Part 1-2**：参数/计算/内存的账（1.2）、Transformer 各组件推导（2.1-2.8，尤其 2.4 KV cache 容量式与算术强度 / roofline 入口）——或同等知识；跨章引用一律纯文字（如「models 2.4 §6」）
-- **models 维度 4.1**：FlashAttention 前向数学与 online softmax 正确性、IO 复杂度定理、MLA 低秩推导与吸收形——本维度只 recap 一句 + 纯文字指引，不重复推导
-- **training 维度 Part 4-5**：DDP ring all-reduce 消息量与 α-β 模型（4.1）、TP/SP-CP/PP/EP 并行账（5.1 TP / 5.2 SP-CP / 5.3 PP / 5.4 EP / 5.5 组合策略）——或同等知识；本维度 recap 时符号翻译（training d → gpu n）
-- **inference 维度 Part 1/3/8**：serving 性能账与 datasheet 参数表（1.2/1.3）、推理算子算法与策略级（P3）、分布式并行与 KV 传输语义（P8）——或同等知识；gpu 只接指令级 / transport 级增量
+- **models 维度 Part 1-2**：参数/计算/内存的核算（1.2）、Transformer 各组件推导（2.1-2.8，尤其 2.4 KV cache 容量式与算术强度 / roofline 入口）——或同等知识；跨章引用一律纯文字（如「models 2.4 §6」）
+- **models 维度 4.1**：FlashAttention 前向数学与 online softmax 正确性、IO 复杂度定理、MLA 低秩推导与吸收形——本维度只复述一句 + 纯文字指引，不重复推导
+- **training 维度 Part 4-5**：DDP ring all-reduce 消息量与 α-β 模型（4.1）、TP/SP-CP/PP/EP 并行开销核算（5.1 TP / 5.2 SP-CP / 5.3 PP / 5.4 EP / 5.5 组合策略）——或同等知识；本维度复述时符号翻译（training d → gpu n）
+- **inference 维度 Part 1/3/8**：serving 性能核算与 datasheet 参数表（1.2/1.3）、推理算子算法与策略级（P3）、分布式并行与 KV 传输语义（P8）——或同等知识；gpu 只接指令级 / transport 级增量
 - 线性代数与概率论：同 models 维度
-- C/C++/Python：能读 kernel 与通信栈源码——代码走读锚点是 CUTLASS、FlashAttention、NCCL、DeepEP、Marlin、DeepGEMM 等 repo 的具体文件与函数；CUDA 编程模型与 kernel 章需能读 CUDA C++
+- C/C++/Python：能读 kernel 与通信栈源码——代码逐行讲解锚点是 CUTLASS、FlashAttention、NCCL、DeepEP、Marlin、DeepGEMM 等 repo 的具体文件与函数；CUDA 编程模型与 kernel 章需能读 CUDA C++
 
-章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。recap models / training / inference 公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则：training d（DP 度）→ n（rank 数）、models b（每元素字节）→ bytes、models 4.1 FA d（head 维）→ d_head、IO 定理 M（SRAM 元素计）→ M_SRAM 章首声明、α/β 章首声明通信语义非 inference 接受率），附一句口径注。已交付公式只 recap 忠实性核对，不重推导（spec §4.2 / §6.3 强制清单）。
+章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。复述 models / training / inference 公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则：training d（DP 度）→ n（rank 数）、models b（每元素字节）→ bytes、models 4.1 FA d（head 维）→ d_head、IO 定理 M（SRAM 元素计）→ M_SRAM 章首声明、α/β 章首声明通信语义非 inference 接受率），附一句设定注。已交付公式只复述忠实性核对，不重推导（spec §4.2 / §6.3 强制清单）。
 
 锚定纪律：官方实现引用一律到 repo + 文件 + 函数级并记录核实日期；硬件事实以 NVIDIA 官方规格（whitepaper / datasheet / CUDA Programming Guide / PTX ISA / NCCL docs / GPUDirect docs / IBTA 规范）为最高证据档（[C] 官方规格披露·一手权威，spec §4.1）；库内部类名/路径随版本漂移时，正文标注核实时的版本或 tag（如 DeepEP 机制锚 tag v1.2.1、接口锚当前 main）。
 
@@ -26,12 +26,12 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 - 1.3 Tensor Core 与 MMA 微架构（`03-tensor-core-mma.md`）
 - 1.4 指令流水线与延迟隐藏（`04-instruction-pipeline-latency-hiding.md`）
 
-### Part 2 · 内存层级与带宽账（`02-memory-hierarchy/`，4 章，W1）
+### Part 2 · 内存层级与带宽核算（`02-memory-hierarchy/`，4 章，W1）
 
 - 2.1 HBM 与显存子系统（`01-hbm-and-memory-subsystem.md`）
 - 2.2 缓存层级（`02-cache-hierarchy.md`）
 - 2.3 片上存储与 register（`03-onchip-storage-registers.md`）
-- 2.4 内存带宽账与 roofline（`04-bandwidth-accounting-roofline.md`）【重】
+- 2.4 内存带宽计算与 roofline（`04-bandwidth-accounting-roofline.md`）【重】
 
 ### Part 3 · CUDA 编程模型（`03-cuda-programming-model/`，4 章，W2）
 
@@ -64,12 +64,12 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 ### Part 7 · 节点内互连 NVLink/NVSwitch（`07-nvlink-nvswitch/`，3 章，W4）
 
 - 7.1 NVLink / NVSwitch 架构（`01-nvlink-nvswitch-architecture.md`）
-- 7.2 节点内拓扑与带宽账（`02-node-topology-bandwidth.md`）
+- 7.2 节点内拓扑与带宽计算（`02-node-topology-bandwidth.md`）
 - 7.3 GPUDirect P2P（`03-gpudirect-p2p.md`）
 
 ### Part 8 · NCCL 集合通信（`08-nccl-collectives/`，4 章，W4）
 
-- 8.1 集合原语与消息量账（`01-collective-primitives.md`）
+- 8.1 集合原语与消息量计算（`01-collective-primitives.md`）
 - 8.2 Ring 算法（`02-ring-algorithms.md`）【重】
 - 8.3 Tree / 双二叉树算法（`03-tree-algorithms.md`）
 - 8.4 NCCL 实现讲解（`04-nccl-implementation.md`）
@@ -97,7 +97,7 @@ gpu 维度讲 GPU 硅片与通信全栈——models 回答「模型是什么」�
 
 ```mermaid
 graph LR
-    P1["P1 GPU 微架构"] --> P2["P2 内存层级与带宽账"]
+    P1["P1 GPU 微架构"] --> P2["P2 内存层级与带宽核算"]
     P2 --> P3["P3 CUDA 编程模型"]
     P3 --> P4["P4 kernel 访存优化"]
     P3 --> P5["P5 kernel 计算优化"]
@@ -113,7 +113,7 @@ graph LR
     P6 --> P11
 ```
 
-机制线 P1→P2→P3→P4/P5→P6（硬件→编程模型→kernel 深水区），通信线 P2→P7→P8/P9→P10（带宽账→互连→集合/RDMA→fabric），P11 合流生产。14 边。波次序与依赖一致（W1=P1+P2 / W2=P3+P4 / W3=P5+P6 / W4=P7+P8 / W5=P9+P10 / W6=P11）；波内依赖 5 边（P1→P2、P3→P4、P5→P6、P7→P8、P9→P10）由 writer brief 大纲固定 + 并行写作（inference W1 先例）。章级 recap 接口与前瞻指针（典型枚举，全量以大纲回链为准）：recap 接口 6.1←1.3（MMA 指令几何）、6.3←4.3（tiling 强度）、10.2←8.4（NCCL 机制）——定义章早于使用章；波内前瞻 10.3←9.2（GDR）；跨波前瞻 1.2→3.4、1.4→11.2、2.2→7.x、2.3→4.2、3.1→5.1、4.3→5.2、4.4→5.2、7.1→10.2、7.3→9.2；波内章级互引（9.2↔10.3、5.4↔6.3 等）由固定大纲覆盖。
+机制线 P1→P2→P3→P4/P5→P6（硬件→编程模型→kernel 深水区），通信线 P2→P7→P8/P9→P10（带宽核算→互连→集合/RDMA→fabric），P11 合流生产。14 边。波次序与依赖一致（W1=P1+P2 / W2=P3+P4 / W3=P5+P6 / W4=P7+P8 / W5=P9+P10 / W6=P11）；波内依赖 5 边（P1→P2、P3→P4、P5→P6、P7→P8、P9→P10）由 writer brief 大纲固定 + 并行写作（inference W1 先例）。章级复述接口与前瞻指针（典型枚举，全量以大纲回链为准）：复述接口 6.1←1.3（MMA 指令几何）、6.3←4.3（tiling 强度）、10.2←8.4（NCCL 机制）——定义章早于使用章；波内前瞻 10.3←9.2（GDR）；跨波前瞻 1.2→3.4、1.4→11.2、2.2→7.x、2.3→4.2、3.1→5.1、4.3→5.2、4.4→5.2、7.1→10.2、7.3→9.2；波内章级互引（9.2↔10.3、5.4↔6.3 等）由固定大纲覆盖。
 
 ## 进度表
 
@@ -128,14 +128,14 @@ graph LR
 | 1.3 Tensor Core 与 MMA 微架构 | 03-tensor-core-mma.md | 已关闭 |
 | 1.4 指令流水线与延迟隐藏 | 04-instruction-pipeline-latency-hiding.md | 已关闭 |
 
-### Part 2 · 内存层级与带宽账（W1）
+### Part 2 · 内存层级与带宽核算（W1）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 2.1 HBM 与显存子系统 | 01-hbm-and-memory-subsystem.md | 已关闭 |
 | 2.2 缓存层级 | 02-cache-hierarchy.md | 已关闭 |
 | 2.3 片上存储与 register | 03-onchip-storage-registers.md | 已关闭 |
-| 2.4 内存带宽账与 roofline | 04-bandwidth-accounting-roofline.md | 已关闭 |
+| 2.4 内存带宽计算与 roofline | 04-bandwidth-accounting-roofline.md | 已关闭 |
 
 ### Part 3 · CUDA 编程模型（W2）
 
@@ -178,14 +178,14 @@ graph LR
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 7.1 NVLink / NVSwitch 架构 | 01-nvlink-nvswitch-architecture.md | 已关闭 |
-| 7.2 节点内拓扑与带宽账 | 02-node-topology-bandwidth.md | 已关闭 |
+| 7.2 节点内拓扑与带宽计算 | 02-node-topology-bandwidth.md | 已关闭 |
 | 7.3 GPUDirect P2P | 03-gpudirect-p2p.md | 已关闭 |
 
 ### Part 8 · NCCL 集合通信（W4）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 8.1 集合原语与消息量账 | 01-collective-primitives.md | 已关闭 |
+| 8.1 集合原语与消息量计算 | 01-collective-primitives.md | 已关闭 |
 | 8.2 Ring 算法 | 02-ring-algorithms.md | 已关闭 |
 | 8.3 Tree / 双二叉树算法 | 03-tree-algorithms.md | 已关闭 |
 | 8.4 NCCL 实现讲解 | 04-nccl-implementation.md | 已关闭 |

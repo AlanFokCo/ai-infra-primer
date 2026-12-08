@@ -25,7 +25,7 @@
 
 `eagle/speculator.py` 只有 18 行、`mtp/speculator.py` 只有 63 行——照这两个文件逐行讲解会拿到空壳。实现在哪？沿继承链往上追四层。
 
-接受规则、分布保持证明、 $E[N_{\mathrm{tok}}]$ 与加速比定理 4.4 已经讲过，EAGLE 三代 / Medusa / MTP / REST / n-gram 的机制与 draft 分类学 4.5 已经讲过；公式这里不再重推（本书两层讲解约定 §4.2），本节只讲**继承链结构、配置面与辅助件**。
+接受规则、分布保持证明、 $E[N_{\mathrm{tok}}]$ 与加速比定理 4.4 已经讲过，EAGLE 三代 / Medusa / MTP / REST / n-gram 的机制与 draft 分类学 4.5 已经讲过；公式这里不再重推（本书两层讲解约定 spec §4.2），本节只讲**继承链结构、配置面与辅助件**。
 
 继承链（`vllm/v1/worker/gpu/spec_decode/`，2026-11-23）：
 

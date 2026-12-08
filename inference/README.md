@@ -1,27 +1,27 @@
 # inference 维度：目录、依赖图与进度表
 
-inference 维度讲 serving 运行时系统——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」：请求生命周期与 SLO 指标、prefill / decode 性能账与 roofline、采样与解码策略、KV cache 系统管理（paged / prefix / 量化 / 驱逐 / offload / 分层存储）、推理算子算法与系统接口、调度与 batching、投机解码、三大引擎代码走读（vLLM V1 / SGLang / DeepInfer）、serving 侧分布式并行与 PD 分离、弹性伸缩与容错、生产全流程，共 9 个 Part / 37 章。写法与 models / training 同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（带宽账 / 显存账 / 吞吐数字 / 生产披露 / config 字段）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；inference 对引擎/系统锚点的口径细化见 spec §4.1）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。模型侧数学形式归 `models/`，训练侧并行算法与通信账归 `training/`，GPU silicon 与通信全栈（含跨机通信硬件）归 `gpu/`，平台编排归 `cluster/`，交叉处只做纯文字指引、不重复展开（规则见 spec §2/§4.2）。V4.1-Flash 模型侧架构（CED / YOCO 混合注意力、Engram、DSpark draft 结构等）models 尚未覆盖，本维度只引用 config / DeepInfer 官方文档中与 serving 决策相关的事实（[W] / 官方披露口径），不做模型侧推导（形式化归 models，V4.1 待补）。边缘 / CPU 推理与非 LLM serving 不覆盖（spec §2）。
+inference 维度讲 serving 运行时系统——models 回答「模型是什么」（前向的数学），training 回答「参数怎么来」（反向、优化、并行与配方），inference 回答「模型如何以低延迟、低成本、高吞吐服务请求」：请求生命周期与 SLO 指标、prefill / decode 性能核算与 roofline、采样与解码策略、KV cache 系统管理（paged / prefix / 量化 / 驱逐 / offload / 分层存储）、推理算子算法与系统接口、调度与 batching、投机解码、三大引擎代码逐行讲解（vLLM V1 / SGLang / DeepInfer）、serving 侧分布式并行与 PD 分离、弹性伸缩与容错、生产全流程，共 9 个 Part / 37 章。写法与 models / training 同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（带宽核算 / 显存开销 / 吞吐数字 / 生产披露 / config 字段）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；inference 对引擎/系统锚点的证据分级细化见 spec §4.1）；教材笔法（R2）自始适用（spec §4.6，无 retrofit 轮）。模型侧数学形式归 `models/`，训练侧并行算法与通信开销核算归 `training/`，GPU silicon 与通信全栈（含跨机通信硬件）归 `gpu/`，平台编排归 `cluster/`，交叉处只做纯文字指引、不重复展开（规则见 spec §2/§4.2）。V4.1-Flash 模型侧架构（CED / YOCO 混合注意力、Engram、DSpark draft 结构等）models 尚未覆盖，本维度只引用 config / DeepInfer 官方文档中与 serving 决策相关的事实（[W] / 官方披露设定），不做模型侧推导（形式化归 models，V4.1 待补）。边缘 / CPU 推理与非 LLM serving 不覆盖（spec §2）。
 
 本文件是全维度唯一进度事实源：逐章状态见下方进度表，各波 evaluator 审查结论追加在文末审查记录区。章节大纲与波次划分的唯一设计事实源是 [spec](../docs/superpowers/specs/2026-11-22-inference-dimension-design.md)；文献索引与术语表见 [references.md](references.md)。
 
 ## 前置知识
 
-- **models 维度 Part 1-2**：语言建模形式化（1.1）、参数/计算/内存的账（1.2）、Transformer 各组件推导（2.1-2.8，尤其 2.4 KV cache）——或同等知识；跨章引用一律纯文字（如「models 2.4 §5」）
-- **models 维度 Part 4 相关章**：4.1（MLA 低秩推导、FlashAttention 前向数学与 online softmax）、4.2（sparse attention：SWA / NSA / DSA / MoBA）、4.5（MoE 路由与 MTP 目标）——本维度只 recap 一句 + 纯文字指引，不重复推导
-- **training 维度 Part 5**：并行算法与通信账（TP f/g、PP 气泡、EP all-to-all 训练账）——或同等知识；RL rollout 的训练侧编排（四模型显存、权重同步）见 training 8.5 / 8.4，本维度 9.3 只取引擎侧增量
+- **models 维度 Part 1-2**：语言建模形式化（1.1）、参数/计算/内存的核算（1.2）、Transformer 各组件推导（2.1-2.8，尤其 2.4 KV cache）——或同等知识；跨章引用一律纯文字（如「models 2.4 §5」）
+- **models 维度 Part 4 相关章**：4.1（MLA 低秩推导、FlashAttention 前向数学与 online softmax）、4.2（sparse attention：SWA / NSA / DSA / MoBA）、4.5（MoE 路由与 MTP 目标）——本维度只复述一句 + 纯文字指引，不重复推导
+- **training 维度 Part 5**：并行算法与通信开销核算（TP f/g、PP 气泡、EP all-to-all 训练开销核算）——或同等知识；RL rollout 的训练侧编排（四模型显存、权重同步）见 training 8.5 / 8.4，本维度 9.3 只取引擎侧增量
 - 线性代数与概率论：同 models 维度；1.3 / 9.1 另需排队论直觉（M/M/1 章内建立）
-- Python：能读 serving 栈源码——代码走读锚点是 vLLM、SGLang、DeepInfer、FlashInfer、TensorRT-LLM、LMDeploy 等 repo 的具体文件与函数
+- Python：能读 serving 栈源码——代码逐行讲解锚点是 vLLM、SGLang、DeepInfer、FlashInfer、TensorRT-LLM、LMDeploy 等 repo 的具体文件与函数
 
-章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。recap models / training 公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则），附一句口径注。
+章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。复述 models / training 公式时一律把兄弟维度符号翻译为本维度约定（spec §4.3 翻译硬规则），附一句设定注。
 
 锚定纪律：官方实现引用一律到 repo + 文件 + 函数级并记录核实日期；库内部类名/路径随版本漂移时，正文标注核实时的版本（如「此路径核实于 vLLM main，2026-11-22」）。
 
 ## 目录
 
-### Part 1 · 推理原理与性能账（`01-principles-and-accounting/`，4 章，W1）
+### Part 1 · 推理原理与性能核算（`01-principles-and-accounting/`，4 章，W1）
 
 - 1.1 请求生命周期与 SLO 指标（`01-request-lifecycle-and-slos.md`）
-- 1.2 Prefill / Decode 的算力与带宽账（`02-prefill-decode-accounting.md`）【重】
+- 1.2 Prefill / Decode 的算力与带宽计算（`02-prefill-decode-accounting.md`）【重】
 - 1.3 Roofline 与延迟-吞吐权衡（`03-roofline-and-tradeoffs.md`）
 - 1.4 采样与解码策略（`04-sampling-and-decoding.md`）
 
@@ -44,17 +44,17 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 - 4.1 Continuous Batching 与迭代级调度（`01-continuous-batching.md`）
 - 4.2 调度器架构与抢占（`02-scheduler-and-preemption.md`）
 - 4.3 Chunked Prefill 与混合批（`03-chunked-prefill.md`）【重】
-- 4.4 投机解码原理与账（`04-speculative-decoding.md`）【重】
+- 4.4 投机解码原理与计算（`04-speculative-decoding.md`）【重】
 - 4.5 投机解码系统实现（`05-speculative-systems.md`）
 
-### Part 5 · vLLM 走读（`05-vllm/`，4 章，W3）
+### Part 5 · vLLM 逐行讲解（`05-vllm/`，4 章，W3）
 
 - 5.1 vLLM V1 架构总览（`01-vllm-architecture.md`）
 - 5.2 vLLM 调度器与 KV 管理器逐行讲解（`02-vllm-scheduler-kv.md`）
 - 5.3 vLLM 分布式执行与编译（`03-vllm-distributed.md`）
 - 5.4 vLLM 高级特性（`04-vllm-features.md`）
 
-### Part 6 · SGLang 走读（`06-sglang/`，3 章，W3）
+### Part 6 · SGLang 逐行讲解（`06-sglang/`，3 章，W3）
 
 - 6.1 SGLang 架构与 RadixAttention 实现（`01-sglang-architecture.md`）
 - 6.2 Overlap Scheduler 与零开销调度（`02-sglang-overlap-scheduler.md`）【重】
@@ -69,7 +69,7 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 
 ### Part 8 · 分布式推理与 PD 分离（`08-distributed-and-pd/`，5 章，W5）
 
-- 8.1 Serving 侧并行策略与账（`01-serving-parallelism.md`）【重】
+- 8.1 Serving 侧并行策略与通信计算（`01-serving-parallelism.md`）【重】
 - 8.2 PD 分离原理（`02-pd-disaggregation.md`）【重】
 - 8.3 KV 传输与互联（`03-kv-transfer.md`）
 - 8.4 PD 分离系统实现对照（`04-pd-systems.md`）
@@ -77,7 +77,7 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 
 ### Part 9 · 生产全流程（`09-production/`，4 章，W6）
 
-- 9.1 容量规划与成本账（`01-capacity-and-cost.md`）【重】
+- 9.1 容量规划与成本计算（`01-capacity-and-cost.md`）【重】
 - 9.2 其他推理引擎对照与选型（短篇）（`02-other-engines.md`）
 - 9.3 RL Rollout Serving（`03-rl-rollout-serving.md`）
 - 9.4 多模态与特殊 Serving（`04-multimodal-and-special-serving.md`）
@@ -86,15 +86,15 @@ inference 维度讲 serving 运行时系统——models 回答「模型是什么
 
 ```mermaid
 graph LR
-    P1["P1 推理原理与性能账"] --> P2["P2 KV cache 系统"]
+    P1["P1 推理原理与性能核算"] --> P2["P2 KV cache 系统"]
     P1 --> P3["P3 推理算子"]
     P1 --> P4["P4 调度与 batching"]
     P2 --> P4
     P3 --> P4
-    P2 --> P5["P5 vLLM 走读"]
+    P2 --> P5["P5 vLLM 逐行讲解"]
     P3 --> P5
     P4 --> P5
-    P2 --> P6["P6 SGLang 走读"]
+    P2 --> P6["P6 SGLang 逐行讲解"]
     P4 --> P6
     P2 --> P7["P7 DeepInfer 与 DeepSeek 栈"]
     P3 --> P7
@@ -106,17 +106,17 @@ graph LR
     P8 --> P9
 ```
 
-机制线 P1 → P2 / P3 → P4，引擎走读 P5 / P6 / P7 立于机制之上，分布式 P8 收三引擎的分布式实现，生产 P9 合流。四处章级前瞻引用（先于定义章使用、以回链闭合）：2.3 用量化格式记号（3.2 正式交付格式账，回链 2.3）；4.4 用 DSpark batch 效应动机（7.2 正式走读，回链 4.4）；4.5 用 DSpark 概念（7.2 正式走读，回链 4.5）；1.4 用结构化输出生产形态（9.4 正式展开 SO 专用机异步编译，回链 1.4）。
+机制线 P1 → P2 / P3 → P4，引擎逐行讲解 P5 / P6 / P7 立于机制之上，分布式 P8 收三引擎的分布式实现，生产 P9 合流。四处章级前瞻引用（先于定义章使用、以回链闭合）：2.3 用量化格式记号（3.2 正式交付格式核算，回链 2.3）；4.4 用 DSpark batch 效应动机（7.2 正式逐行讲解，回链 4.4）；4.5 用 DSpark 概念（7.2 正式逐行讲解，回链 4.5）；1.4 用结构化输出生产形态（9.4 正式展开 SO 专用机异步编译，回链 1.4）。
 
 ## 与 models / training 的接口
 
 models / training 写于 inference 存在之前，交叉指针现泛指向本维度（或把 serving 主题判给 gpu / cluster），W1 起随章号生效经 errata 通道逐步收窄到章号或重判归属（spec §2）；全部指针、目标章号与收窄波次见文末「跨维度指针盘点」节。主要接口：
 
-- [models 1.2 参数、计算、内存的账](../models/01-foundations/02-compute-accounting.md)：prefill / decode 算术强度（§10）→ 本维度 1.2 / 1.3 的 recap 入口；量化方法与精度损失 → 3.2
-- [models 2.4 Causality 与 KV Cache](../models/02-transformer-anatomy/04-causality-and-kv-cache.md)：KV cache 容量式 (9)、算术强度式 (10)-(12) → 本维度 1.2 / 1.3 / 2.1 的 recap 入口；系统手段（paging / offload / 量化）→ P2
-- [models 4.1 KV 压缩与精确 Attention 加速](../models/04-modern-architectures/01-kv-compression-and-exact-attention.md)：MLA 低秩推导与吸收形 → 3.1 / 7.3；FlashAttention 前向数学与 online softmax → 3.1 recap
+- [models 1.2 参数、计算、内存的核算](../models/01-foundations/02-compute-accounting.md)：prefill / decode 算术强度（§10）→ 本维度 1.2 / 1.3 的回顾入口；量化方法与精度损失 → 3.2
+- [models 2.4 Causality 与 KV Cache](../models/02-transformer-anatomy/04-causality-and-kv-cache.md)：KV cache 容量式 (9)、算术强度式 (10)-(12) → 本维度 1.2 / 1.3 / 2.1 的回顾入口；系统手段（paging / offload / 量化）→ P2
+- [models 4.1 KV 压缩与精确 Attention 加速](../models/04-modern-architectures/01-kv-compression-and-exact-attention.md)：MLA 低秩推导与吸收形 → 3.1 / 7.3；FlashAttention 前向数学与 online softmax → 3.1 复述
 - [models 4.5 MoE 与 MTP](../models/04-modern-architectures/05-moe.md)：MTP self-speculative 的系统侧（§6）→ 4.4 / 4.5 / 7.2；EP 接口的 EPLB 归属句（§7）重判 → 7.4 / 8.1
-- [training 5.4 EP：专家并行与 All-to-All](../training/05-model-parallelism/04-expert-parallelism.md)：all-to-all 训练账 → 8.1 recap；EPLB 的 serving 侧（§4）→ 7.4 / 8.1
+- [training 5.4 EP：专家并行与 All-to-All](../training/05-model-parallelism/04-expert-parallelism.md)：all-to-all 训练开销核算 → 8.1 复述；EPLB 的 serving 侧（§4）→ 7.4 / 8.1
 - [training 8.5 LLM-RL 的系统实现](../training/08-rl-math/05-llm-rl-systems.md)：rollout / train 引擎拆分、权重同步训练侧 → 9.3 引擎侧增量
 - [training 6.3 现代训练栈对照与选型](../training/06-megatron-and-stacks/03-modern-training-stacks.md)：rollout 引擎内部机制指针 → 9.3 / P5-P6
 
@@ -124,12 +124,12 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 
 状态取值与流转：未开始 → 已写（write pass 完成）→ 审查中（evaluator 对抗审查与修复进行中）→ 已关闭（S1/S2 findings 全部修复、复审通过）。更新规则：每章状态变化即改对应行，随同该波 commit 提交（spec §6.4 / §6.5）；其他文件不重复维护进度。
 
-### Part 1 · 推理原理与性能账（W1）
+### Part 1 · 推理原理与性能核算（W1）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
 | 1.1 请求生命周期与 SLO 指标 | 01-request-lifecycle-and-slos.md | 已关闭 |
-| 1.2 Prefill / Decode 的算力与带宽账 | 02-prefill-decode-accounting.md | 已关闭 |
+| 1.2 Prefill / Decode 的算力与带宽计算 | 02-prefill-decode-accounting.md | 已关闭 |
 | 1.3 Roofline 与延迟-吞吐权衡 | 03-roofline-and-tradeoffs.md | 已关闭 |
 | 1.4 采样与解码策略 | 04-sampling-and-decoding.md | 已关闭 |
 
@@ -158,10 +158,10 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 | 4.1 Continuous Batching 与迭代级调度 | 01-continuous-batching.md | 已关闭 |
 | 4.2 调度器架构与抢占 | 02-scheduler-and-preemption.md | 已关闭 |
 | 4.3 Chunked Prefill 与混合批 | 03-chunked-prefill.md | 已关闭 |
-| 4.4 投机解码原理与账 | 04-speculative-decoding.md | 已关闭 |
+| 4.4 投机解码原理与计算 | 04-speculative-decoding.md | 已关闭 |
 | 4.5 投机解码系统实现 | 05-speculative-systems.md | 已关闭 |
 
-### Part 5 · vLLM 走读（W3）
+### Part 5 · vLLM 逐行讲解（W3）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
@@ -170,7 +170,7 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 | 5.3 vLLM 分布式执行与编译 | 03-vllm-distributed.md | 已关闭 |
 | 5.4 vLLM 高级特性 | 04-vllm-features.md | 已关闭 |
 
-### Part 6 · SGLang 走读（W3）
+### Part 6 · SGLang 逐行讲解（W3）
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
@@ -191,7 +191,7 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 8.1 Serving 侧并行策略与账 | 01-serving-parallelism.md | 已关闭 |
+| 8.1 Serving 侧并行策略与通信计算 | 01-serving-parallelism.md | 已关闭 |
 | 8.2 PD 分离原理 | 02-pd-disaggregation.md | 已关闭 |
 | 8.3 KV 传输与互联 | 03-kv-transfer.md | 已关闭 |
 | 8.4 PD 分离系统实现对照 | 04-pd-systems.md | 已关闭 |
@@ -201,7 +201,7 @@ models / training 写于 inference 存在之前，交叉指针现泛指向本维
 
 | 章节 | 文件 | 状态 |
 | --- | --- | --- |
-| 9.1 容量规划与成本账 | 01-capacity-and-cost.md | 已关闭 |
+| 9.1 容量规划与成本计算 | 01-capacity-and-cost.md | 已关闭 |
 | 9.2 其他推理引擎对照与选型（短篇） | 02-other-engines.md | 已关闭 |
 | 9.3 RL Rollout Serving | 03-rl-rollout-serving.md | 已关闭 |
 | 9.4 多模态与特殊 Serving | 04-multimodal-and-special-serving.md | 已关闭 |

@@ -6,7 +6,7 @@
 
 - 条目只由 research pass 写入；「核实日期」= 当次核实 ID / URL 的日期（YYYY-MM-DD）。spec 中 `⟨verify⟩` 标记的条目必须经 WebFetch 复核（arXiv abs 页 / HF config / repo 路径）后才收录。
 - 非 arXiv 来源（blog、官方文档、repo 文件、无 arXiv 的经典文献）在「arXiv ID / URL」字段写完整 URL 或标准出处（如「Polyak 1964, USSR Computational Mathematics」）。lint 只机械核对 arXiv ID，URL 条目的真实性由 research pass 与 evaluator 把关。
-- 「证据等级」五档：[A] / [B] / [C] / [W] / 教学参照，定义见 STYLE_GUIDE §6；training 维度对方法/框架锚点的口径细化（paper + official code 即 [A]、无 paper 的官方库为教学参照）见 training spec §4.1。[W] 级找到正式 paper 后的回升判定同 STYLE_GUIDE §6。
+- 「证据等级」五档：[A] / [B] / [C] / [W] / 教学参照，定义见 STYLE_GUIDE §6；training 维度对方法/框架锚点的证据分级细化（paper + official code 即 [A]、无 paper 的官方库为教学参照）见 training spec §4.1。[W] 级找到正式 paper 后的回升判定同 STYLE_GUIDE §6。
 - key 为小写 slug，全文件唯一，取论文或资源的通用短名（如 `zero`、`megatron-lm`）。
 - 章节写完（或引用关系变化）后回写「被引章节」；一条目被多章引用时逗号分隔累加（如 `4.1, 4.2`）。
 - 正文引用格式 `[Rafailov et al., 2023]`，链接到本文件对应条目（spec §4.6 / STYLE_GUIDE §6）。
@@ -176,7 +176,7 @@
 
 ## 术语表
 
-全书术语累积表：章节首现概念按「中文（English Term）」格式处理（STYLE_GUIDE §1）后在此登记——「中文处理」记录该术语的全书统一写法（译名或保留英文），保证跨章一致。各波次追加。本表覆盖 training 维度自身机制术语（autograd 与算子反向 / optimizer 与 LR / 混合精度与 FP8 / 数据并行与显存切分 / 模型并行全家桶 / Megatron 与现代训练栈 / 预训练全流程 / RL 数学 / 后训练全流程）。**列语义**：「首次出现章节」= 该术语首次进入某章自身的机制解释或数值账的章；纯前瞻指针（「X 归 N 章」）与单纯示例标签不计；首次实质引入章与正式定义章不同时在「中文处理」列注后者。recap 兄弟维度术语注源章号（正式定义在 models/inference/gpu/cluster 者注「recap models N.N」等）。符号约定（n / N / B / T / b / m / d / t / c / p / e / s / h / L / α / β / γ / η / ε / λ / κ / τ / δ / Σ 等）以 training spec §4.3 统一表为准，不在本表重复。
+全书术语累积表：章节首现概念按「中文（English Term）」格式处理（STYLE_GUIDE §1）后在此登记——「中文处理」记录该术语的全书统一写法（译名或保留英文），保证跨章一致。各波次追加。本表覆盖 training 维度自身机制术语（autograd 与算子反向 / optimizer 与 LR / 混合精度与 FP8 / 数据并行与显存切分 / 模型并行全家桶 / Megatron 与现代训练栈 / 预训练全流程 / RL 数学 / 后训练全流程）。**列语义**：「首次出现章节」= 该术语首次进入某章自身的机制解释或数值核算的章；纯前瞻指针（「X 归 N 章」）与单纯示例标签不计；首次实质引入章与正式定义章不同时在「中文处理」列注后者。兄弟维度术语注源章号（正式定义在 models/inference/gpu/cluster 者注「models N.N 已介绍」等）。符号约定（n / N / B / T / b / m / d / t / c / p / e / s / h / L / α / β / γ / η / ε / λ / κ / τ / δ / Σ 等）以 training spec §4.3 统一表为准，不在本表重复。
 
 | 英文术语 | 中文处理 | 首次出现章节 |
 | --- | --- | --- |
@@ -186,14 +186,14 @@
 | vjp / jvp | 向量-雅可比积（vjp）/ 雅可比-向量积（jvp，切线 tangent）；Jacobian 永不物化 | 1.1 |
 | forward mode / reverse mode | 前向模式（forward mode）/ 反向模式（reverse mode）；n≪m 用前向、m≪n 用反向，LLM 只能反向 | 1.1 |
 | automatic differentiation (AD) | 自动微分（AD）；对照符号微分（表达式膨胀）/ 数值微分（差商） | 1.1 |
-| chain rule / backpropagation | 链式法则；定义 recap models 1.1，本章给出逐节点 vjp 执行形式（反向传播 = 反向模式执行） | 1.1 |
+| chain rule / backpropagation | 链式法则；定义 models 1.1 已介绍，本章给出逐节点 vjp 执行形式（反向传播 = 反向模式执行） | 1.1 |
 | define-by-run / graph-mode APIs | 动态图（define-by-run）；retain_graph / no_grad / inference_mode / detach 四 API 语义；编译栈归 gpu 3.3 / 5.4 | 1.1 |
 | matmul backward | 保留英文（matmul）；∂L/∂A = GBᵀ、∂L/∂B = AᵀG 母式，FLOPs 比 = 2，batched 逐 batch 成立；gradcheck 数值证伪 | 1.2 |
-| softmax-CE fused backward | softmax-CE 融合反向；p − e_y 消除 1/p_y 奇点；mean / sum 归约（reduction）口径 | 1.2 |
-| RMSNorm / LayerNorm / GELU / SiLU / SwiGLU backward | 保留英文；前向定义 recap models 2.6 / 2.7，本章给反向闭式与 save 清单 | 1.2 |
-| scatter-add / embedding backward | 保留英文（scatter-add，index_add 语义）；行稀疏梯度；weight tying 两路求和（recap models 2.2） | 1.2 |
+| softmax-CE fused backward | softmax-CE 融合反向；p − e_y 消除 1/p_y 奇点；mean / sum 归约（reduction）设定 | 1.2 |
+| RMSNorm / LayerNorm / GELU / SiLU / SwiGLU backward | 保留英文；前向定义 models 2.6 / 2.7 已介绍，本章给反向闭式与 save 清单 | 1.2 |
+| scatter-add / embedding backward | 保留英文（scatter-add，index_add 语义）；行稀疏梯度；weight tying 两路求和（models 2.2 已介绍） | 1.2 |
 | inverted dropout / RNG state replay | 保留英文（inverted dropout）；mask 复用或计数器型 RNG（Philox）状态重抽 | 1.2 |
-| FlashAttention backward | 保留英文；前向 recap models 4.1，反向存 O + 行统计、重算 S/P，FLOPs 比 2.5；重计算（recomputation，算力换内存）思想源头 | 1.2 |
+| FlashAttention backward | 保留英文；前向 models 4.1 已介绍，反向存 O + 行统计、重算 S/P，FLOPs 比 2.5；重计算（recomputation，算力换内存）思想源头 | 1.2 |
 | FLCE / chunked CE | 保留英文（fused linear cross-entropy / chunked cross-entropy）；logits 永不全量物化（Liger Kernel） | 1.2 |
 | mixed precision | 混合精度（mixed precision）；fp32 master + loss scaling + fp32 累加三件套 | 1.3 |
 | fp32 / fp16 / bf16 / FP8 (E4M3 / E5M2) | 保留英文；位布局与范围对照表；E4M3 权重/激活、E5M2 梯度（格式论文分工） | 1.3 |
@@ -202,22 +202,22 @@
 | loss scaling / GradScaler / autocast | 保留英文；scale 恒等式 + 可行窗口 + 动态进退（2^16 起、溢出减半、2000 步翻倍）；AMP 按算子 cast 策略 | 1.3 |
 | fine-grained quantization | 细粒度量化（1×128 激活 tile / 128×128 权重块）；online vs delayed quantization；per-tensor scaling 对照 | 1.3 |
 | Fprop / Dgrad / Wgrad | 保留英文；Linear 三个 GEMM（V3 全 FP8）；CUDA Core 提升累加（N_C=128）与 E5M6 例外 | 1.3 |
-| activation memory | 激活内存（activation memory）；源头 recap models 1.2 账二，逐算子字节账 sbh(34 + 5as/h) | 1.4 |
-| gradient checkpointing | 梯度检查点（gradient checkpointing，亦称激活检查点 / re-materialization）；正式定义 recap models 1.2，√L 分段最优（+33%） | 1.4 |
+| activation memory | 激活内存（activation memory）；源头 models 1.2 已介绍（预算二），逐算子字节核算 sbh(34 + 5as/h) | 1.4 |
+| gradient checkpointing | 梯度检查点（gradient checkpointing，亦称激活检查点 / re-materialization）；正式定义 models 1.2 已介绍，√L 分段最优（+33%） | 1.4 |
 | full / selective activation recomputation | 全量 / 选择性重计算；selective 只重算 attention 核心（GPT-3 省 70% 激活付 2.7% FLOPs） | 1.4 |
 | torch.utils.checkpoint (use_reentrant) | 保留英文；重入 / 非重入两版，saved_tensors_hooks 占位 + early stop | 1.4 |
 | RNG state stash / restore | 保留英文（preserve_rng_state / fork_rng）；重算一致性（dropout mask 逐位复现）的正确性条件 | 1.4 |
-| gradient accumulation | 梯度累积（gradient accumulation）；m 个 micro-batch 累加 ≡ 大 batch（等权 / 逐样本独立 / token 口径三前提） | 1.5 |
+| gradient accumulation | 梯度累积（gradient accumulation）；m 个 micro-batch 累加 ≡ 大 batch（等权 / 逐样本独立 / token 计数设定三前提） | 1.5 |
 | micro-batch | 保留英文（micro-batch）；每设备 b 条序列，激活峰值 ∝ b | 1.5 |
 | effective batch (tokens) | 等效 batch（effective batch）；B_tok = b·m·d·T，配方比较只认 tokens/step | 1.5 |
 | no_sync | 保留英文（DDP no_sync）；context 内关同步 hook（前向须包入），通信 ÷ m | 1.5 |
 | SGD / GD | 随机梯度下降（SGD）/ 梯度下降（GD）；mini-batch 估计无偏、协方差 Σ/B | 2.1 |
 | learning rate (lr) | 学习率（learning rate, lr）；正文一律记 lr | 2.1 |
-| gradient noise scale / critical batch size | 梯度噪声尺度（B_simple = trΣ/‖g‖²）/ 临界 batch；一阶定义本章，精确口径与测量 2.3 | 2.1 |
+| gradient noise scale / critical batch size | 梯度噪声尺度（B_simple = trΣ/‖g‖²）/ 临界 batch；一阶定义本章，精确设定与测量 2.3 | 2.1 |
 | linear scaling rule | 线性缩放规则（linear scaling rule）；η ∝ B 噪声主导区近似（Goyal），失效边界 2.3 | 2.1 |
 | momentum / EMA / velocity | 动量（momentum）/ 指数移动平均（EMA）/ 速度（velocity）；两形式等价 η' = η/(1−β)；CM / Nesterov（NAG）外推点求梯 | 2.1 |
 | condition number / heavy ball | 条件数（condition number κ）/ 保留英文（heavy ball，Polyak 1964）；二次碗速率 κ vs √κ（Hessian / 光滑常数 L） | 2.1 |
-| optimizer states | 优化器状态（optimizer states）；momentum buffer 第一份常驻账，内存账 recap models 1.2 式 (8) | 2.1 |
+| optimizer states | 优化器状态（optimizer states）；momentum buffer 第一份常驻开销，内存开销 models 1.2 式 (8) 已介绍 | 2.1 |
 | Adam / AdamW | 保留英文；两阶矩 EMA + bias correction + ε；AdamW 解耦 weight decay | 2.2 |
 | per-coordinate adaptivity | 逐坐标自适应（per-coordinate adaptivity）；步长除以坐标梯度尺度、缩放不变；信噪比（SNR）读法 | 2.2 |
 | bias correction | 偏差校正（bias correction）；零初始化权重和 1 − β^t，首步固定 η·sign(g) | 2.2 |
@@ -225,52 +225,52 @@
 | AMSGrad / regret | 保留英文；v̂^max 单调分母修 Adam 不收敛反例（在线凸优化 regret 框架） | 2.2 |
 | weight decay / L2 regularization | 保留英文（weight decay）/ L2 正则；SGD 下等价、Adam 下不等价（四层扭曲）；param groups no-wd 名单 | 2.2 |
 | foreach / fused optimizer | 保留英文；优化器算子融合变体（_multi_tensor / _fused_adam） | 2.2 |
-| warmup | 保留英文（warmup）；Post-LN 梯度剖面（recap models 2.7）+ RAdam 早期 v̂ 方差两个独立论证 | 2.3 |
+| warmup | 保留英文（warmup）；Post-LN 梯度剖面（models 2.7 已介绍）+ RAdam 早期 v̂ 方差两个独立论证 | 2.3 |
 | lr schedule (cosine / linear / WSD) | 保留英文（lr schedule）；WSD（warmup-stable-decay）梯形 stable 段可延长、checkpoint 复用分叉 decay（MiniCPM） | 2.3 |
 | RAdam | 保留英文；ρ_t ≤ 4 关自适应项，warmup = 方差截断的解析形式 | 2.3 |
 | sqrt rule / noise scale | sqrt 规则（η ∝ √B，Adam 系经验）/ 噪声尺度（B_noise vs B_simple）；两 batch 梯度范数测量法 | 2.3 |
-| temperature (lr/batch) | 温度（McCandlish App. C：T = ε/B，非物理温度；采样温度 recap models 1.1） | 2.3 |
-| batch ramp / annealing | 保留英文（batch ramp-up）/ 退火（annealing）；ramp 步数账 7.2 §3，数据课程角色 7.1 §5 / 7.5 §2 | 2.3 |
+| temperature (lr/batch) | 温度（McCandlish App. C：T = ε/B，非物理温度；采样温度 models 1.1 已介绍） | 2.3 |
+| batch ramp / annealing | 保留英文（batch ramp-up）/ 退火（annealing）；ramp 步数核算 7.2 §3，数据课程角色 7.1 §5 / 7.5 §2 | 2.3 |
 | gradient clipping / global norm clipping | 梯度裁剪 / 全局范数裁剪；1.3 unscale 顺序、1.5 累加后顺序语义先立；全体等比缩放只缩不放（clip_grad_norm_） | 2.4 |
 | per-value clipping | 逐值裁剪（per-value clipping）；ℓ∞ 盒子投影，方向扭曲（(100,1) 扭 44.4°） | 2.4 |
 | grad norm / total_norm | 保留英文；分位数定阈值 + 触发率监控，spike 先行指标（7.3） | 2.4 |
 | consistent clipping | 一致裁剪假设（consistent clipping）；保险丝 vs 归一化 regime，v 宿醉 ≈ 1/(1−β₂) 步 | 2.4 |
 | loss spike / EGS | 保留英文（loss spike）；四类机制预告（详拆 7.3）；EGS = embedding gradient shrink（GLM-130B α=0.1） | 2.4 |
-| stability primitives / DeepNorm | 稳定原语（stability primitives）placement 总图；DeepNorm 型 Post-LN 主支有界（LN 变体分析 recap models 2.7） | 2.4 |
+| stability primitives / DeepNorm | 稳定原语（stability primitives）placement 总图；DeepNorm 型 Post-LN 主支有界（LN 变体分析 models 2.7 已介绍） | 2.4 |
 | Muon | 保留英文；隐藏层矩阵优化器（momentum → NS 正交化 → RMS 匹配 → wd，Moonlight） | 2.5 |
 | spectral norm / nuclear norm | 谱范数（spectral norm）/ 核范数（nuclear norm）；对偶范数配对，范数约束最速下降框架 | 2.5 |
 | msign / Newton-Schulz | 矩阵符号函数（msign = UVᵀ，最近半正交矩阵）/ 保留英文（NS 迭代）；五次系数 (3.4445, −4.7750, 2.0315)，5 步 bf16 | 2.5 |
 | RMS matching | RMS 尺度匹配；0.2·√max(A,B) 对齐 AdamW 经验 RMS（0.2–0.4） | 2.5 |
 | MuonClip / QK-Clip | 保留英文；post-update 逐 head 权重缩放（τ=100），不进计算图；监控量 max attention logit | 2.5 |
 | Distributed Muon | 保留英文；ZeRO-1 分片 + DP gather + 全矩阵 NS | 2.5 |
-| cross-entropy (training-side) | 交叉熵（cross-entropy）；定义 recap models 1.1，per-token 平均 / mask / 归约训练侧口径 | 3.1 |
-| loss mask | 保留英文（loss mask）；屏蔽监督不屏蔽计算，ignore_index = −100；定义 recap models 8.3 | 3.1 |
-| logsumexp | 保留英文；max 减法 log 域对偶（recap models 2.3 §4），值域 [m, m + log V] | 3.1 |
+| cross-entropy (training-side) | 交叉熵（cross-entropy）；定义 models 1.1 已介绍，per-token 平均 / mask / 归约训练侧设定 | 3.1 |
+| loss mask | 保留英文（loss mask）；屏蔽监督不屏蔽计算，ignore_index = −100；定义 models 8.3 已介绍 | 3.1 |
+| logsumexp | 保留英文；max 减法 log 域对偶（models 2.3 §4 已介绍），值域 [m, m + log V] | 3.1 |
 | label smoothing / focal loss | 标签平滑（label smoothing）/ 保留英文（focal loss）；LS 有限最优 logit gap ≈ 14 nats；focal 改逐样本权重、LLM 无对应结构 | 3.1 |
-| z-loss | 保留英文（z-loss）；梯度 2 log Z·p 管平移方向；谱系 recap models 4.5（ST-MoE）/ 8.5（Chameleon） | 3.1 |
-| injection point / QK-norm / soft-capping | 注入点（injection point）；三手段对照，QK-norm / soft-capping 公式 recap models 2.7 | 3.1 |
+| z-loss | 保留英文（z-loss）；梯度 2 log Z·p 管平移方向；谱系 models 4.5（ST-MoE）/ 8.5（Chameleon）已介绍 | 3.1 |
+| injection point / QK-norm / soft-capping | 注入点（injection point）；三手段对照，QK-norm / soft-capping 公式 models 2.7 已介绍 | 3.1 |
 | vocab-parallel CE / auxiliary loss | 词表并行交叉熵（VocabParallelCrossEntropy，三次 [B,T] all-reduce）/ 辅助 loss（加权 = 梯度量级配比） | 3.1 |
 | Bradley-Terry / random utility model | 保留英文（BT）/ 随机效用模型；Gumbel 差 = logistic ⇒ P = σ(r_w − r_l)，Luce 公理路径 | 3.2 |
 | reward model (RM) | 奖励模型（reward model, RM）；BT 负对数似然目标，完整训练配方 9.2 | 3.2 |
 | pairwise preference / shift unidentifiability | 成对偏好（pairwise preference）/ reward 平移不可识别性（gauge）；等价类 [r] = {r + c(x)}，DPO 伏笔 9.3 | 3.2 |
-| InfoNCE / contrastive objective | 保留英文（InfoNCE）/ 对比目标；推导 recap models 6.2，接口形态（anchor, positive, batch 内负样本） | 3.2 |
+| InfoNCE / contrastive objective | 保留英文（InfoNCE）/ 对比目标；推导 models 6.2 已介绍，接口形态（anchor, positive, batch 内负样本） | 3.2 |
 | on-policy / off-policy / offline | 保留英文；判据 = 目标期望号下的采样分布是谁，判据表兑现 9.4 §7 | 3.2 |
 | reference policy | 参考策略（reference policy, π_ref）；被求值的固定函数，不是采样源 | 3.2 |
 | TRL | 保留英文（huggingface/trl）；DPOTrainer 三键 + 对半拼批 + fused LM head；SFTTrainer 9.1 / GRPOTrainer 8.4 | 3.2 |
 | data parallelism (DP) | 数据并行（data parallelism, DP）；d 副本梯度平均 = 大 batch 梯度（1.5 §4 组合式先立） | 4.1 |
 | DDP | 保留英文（DistributedDataParallel）；bucket 化 / hook / overlap / 平均语义（1.1 §6.1 hook 挂接为背景） | 4.1 |
-| all-reduce / ring | 保留英文；集合原语语义与消息账 recap gpu 8.1；ring = scatter-reduce + all-gather，每 rank 2(d−1)/d·M | 4.1 |
+| all-reduce / ring | 保留英文；集合原语语义与消息量核算 gpu 8.1 已介绍；ring = scatter-reduce + all-gather，每 rank 2(d−1)/d·M | 4.1 |
 | bucket / overlap | 桶（bucket，参数注册逆序入桶，默认 25 MiB）/ 通信计算重叠（overlap）；判据：桶通信 ≤ 剩余反向时间 | 4.1 |
-| asynchronous SGD / staleness | 异步 SGD（parameter server 路线）/ 陈旧度（staleness）；RL 版本错位 8.5 §5，cluster 4.3 recap | 4.1 |
-| model states (16N) | 模型状态（参数 / 梯度 / 优化器态三态账）；分解 recap models 1.2 式 (8)，DDP 不省显存 ⇒ ZeRO 动机 | 4.1 |
-| NCCL / Gloo | 保留英文；集合通信库，变体选择与走读 recap gpu 8.3 / 8.4 / 10.2 | 4.1 |
+| asynchronous SGD / staleness | 异步 SGD（parameter server 路线）/ 陈旧度（staleness）；RL 版本错位 8.5 §5，cluster 4.3 复述 | 4.1 |
+| model states (16N) | 模型状态（参数 / 梯度 / 优化器态三态开销）；分解 models 1.2 式 (8) 已介绍，DDP 不省显存 ⇒ ZeRO 动机 | 4.1 |
+| NCCL / Gloo | 保留英文；集合通信库，变体选择与逐行讲解 gpu 8.3 / 8.4 / 10.2 已介绍 | 4.1 |
 | ZeRO (ZeRO-1/2/3) | 保留英文；优化器态 / 梯度 / 参数逐阶切分（P_os / P_g / P_p）；1/2 通信与 DP 严格相等，3 上限 ×1.5 | 4.2 |
-| reduce-scatter | 保留英文；梯度归约到 owner 分区（原语 recap gpu 8.1） | 4.2 |
-| ZeRO-Offload / DPU / CPU Adam | 保留英文；CPU 卸载 4N bytes/step PCIe 下界（硬件 recap gpu 7.2 / 7.3）+ 一步延迟参数更新（DPU）+ SIMD 重写 Adam | 4.2 |
+| reduce-scatter | 保留英文；梯度归约到 owner 分区（原语 gpu 8.1 已介绍） | 4.2 |
+| ZeRO-Offload / DPU / CPU Adam | 保留英文；CPU 卸载 4N bytes/step PCIe 下界（硬件 gpu 7.2 / 7.3 已介绍）+ 一步延迟参数更新（DPU）+ SIMD 重写 Adam | 4.2 |
 | ZeRO-Infinity | 保留英文；NVMe 第三层 + bandwidth-centric partitioning（跨设备聚合带宽）；memory-centric tiling | 4.2 |
 | ZeRO++ (qwZ / hpZ / qgZ) | 保留英文；INT8 权重通信 / 节点内副本 / INT4 梯度 all-to-all，跨节点 3M → 0.75M | 4.2 |
 | DeepSpeed / prefetch | 保留英文；ZeRO 原厂实现（stage 枚举 = 该阶新切什么）；trace 预取（FSDP 排序 4.3 §4） | 4.2 |
-| all-to-all | 保留英文；无归约语义集合通信（每 rank / 每 peer 账 recap gpu 8.1）；EP dispatch/combine 5.4、Ulysses 5.2 | 4.2 |
+| all-to-all | 保留英文；无归约语义集合通信（每 rank / 每 peer 消息量核算 gpu 8.1 已介绍）；EP dispatch/combine 5.4、Ulysses 5.2 | 4.2 |
 | FSDP / FSDP2 | 保留英文（Fully Sharded Data Parallel）；FSDP = ZeRO-3 的 PyTorch 实现；FSDP2 per-param DTensor 重写 | 4.3 |
 | FlatParameter | 保留英文；flatten-concat-chunk（padding ≤ F−1），33M 元素通信效率悬崖 | 4.3 |
 | hybrid sharding (HSDP) | 混合分片（hybrid sharding）；组内分片 + 组间复制，跨机流量 ≈ 1/G | 4.3 |
@@ -278,41 +278,41 @@
 | DTensor / meta device | 保留英文（distributed tensor）；dim-0 分片、state dict 免通信；meta 上建图分片先于物化 | 4.3 |
 | MixedPrecisionPolicy | 保留英文；param_dtype / reduce_dtype 分离（fp32 归约梯度字节翻倍） | 4.3 |
 | TorchTitan / device mesh | 保留英文；PyTorch 原生最小栈接线样本（栈对照 6.3）；多维 mesh 组装归 5.5 / 6.3 | 4.3 |
-| MFU | 算力利用率（model FLOPs utilization）；定义 recap models 1.2，四个口径开关与三家披露对照 | 4.4 |
+| MFU | 算力利用率（model FLOPs utilization）；定义 models 1.2 已介绍，四个设定开关与三家披露对照 | 4.4 |
 | effective training time / GPU-hours | 有效训练时间占比 / 保留英文（GPU-hours）；Llama-3 直报 vs DeepSeek-V3 卡时反推 | 4.4 |
-| NVLink / InfiniBand (IB) | 保留英文；节点内 vs 跨节点带宽量级差（硬件 recap gpu 7.1 / 9.1） | 4.4 |
-| model parallelism (MP) | 模型并行（model parallelism）；TP/SP/CP/PP/EP 家族总称（组合总账 5.5） | 5.1 |
+| NVLink / InfiniBand (IB) | 保留英文；节点内 vs 跨节点带宽量级差（硬件 gpu 7.1 / 9.1 已介绍） | 4.4 |
+| model parallelism (MP) | 模型并行（model parallelism）；TP/SP/CP/PP/EP 家族总称（组合总核算 5.5） | 5.1 |
 | tensor parallelism (TP) | 张量并行（tensor parallelism, TP）；沿宽度维切参数、通信搬激活，节点内度数 ≤ 8 | 5.1 |
 | column / row parallel / f / g | 列切（column parallel）/ 行切（row parallel）；f 前向恒等 / 反向 all-reduce，g 相反（共轭算子） | 5.1 |
-| head partitioning / GQA / MLA | 按 head 切分（head 独立性免通信，t 整除 a）；GQA KV 复制 / MLA latent 无处可切（结构 recap models 4.1） | 5.1 |
+| head partitioning / GQA / MLA | 按 head 切分（head 独立性免通信，t 整除 a）；GQA KV 复制 / MLA latent 无处可切（结构 models 4.1 已介绍） | 5.1 |
 | VocabParallelEmbedding | 保留英文；词表维切分查表 + 掩码置零 + all-reduce | 5.1 |
 | TP-group RNG partitioning | TP 组 RNG 分区管理；复制区段共享 / 分片区段独立（Megatron random.py） | 5.1 |
 | sequence parallelism (SP) | 序列并行（sequence parallelism, SP）；复制区段沿 s 切，AG/RS 对替换 f/g 通信恒等 | 5.2 |
-| context parallelism (CP) | 上下文并行（context parallelism, CP）；独立进程组沿序列切，attention 轮转 K/V（通信侧 gpu 10.4 recap） | 5.2 |
-| Ring Attention | 保留英文；K/V 分块轮转 c−1 步 + online softmax 逐块累积（引理 recap models 4.1） | 5.2 |
+| context parallelism (CP) | 上下文并行（context parallelism, CP）；独立进程组沿序列切，attention 轮转 K/V（通信侧 gpu 10.4 复述） | 5.2 |
+| Ring Attention | 保留英文；K/V 分块轮转 c−1 步 + online softmax 逐块累积（引理 models 4.1 已介绍） | 5.2 |
 | causal load balancing (striped / zigzag) | causal 负载均衡；倾斜比 2c/(c+1) → 2；striped 取余条带（近似）/ zigzag 2c 半块首末配对（精确） | 5.2 |
 | Ulysses | 保留英文（DeepSpeed Ulysses）；all-to-all 换维，每卡 ≈ 8bsh/c，c ≤ a（GQA 下 a_kv） | 5.2 |
 | pipeline parallelism (PP) / P2P | 流水线并行（pipeline parallelism, PP）；按层切 p 个 stage，P2P send/recv 边界通信与 N 无关 | 5.3 |
-| pipeline bubble / GPipe | 流水线气泡（pipeline bubble）；(p−1)/(m+p−1)（GPipe）vs (p−1)/m（Megatron）两口径；GPipe 全 F 后全 B + flush | 5.3 |
+| pipeline bubble / GPipe | 流水线气泡（pipeline bubble）；(p−1)/(m+p−1)（GPipe）vs (p−1)/m（Megatron）两设定；GPipe 全 F 后全 B + flush | 5.3 |
 | 1F1B / in-flight | 保留英文（PipeDream-Flush）；warmup / steady / cooldown 三相，气泡不变峰值 ≤ p 份；in-flight = 前向已完成反向未完成份数 | 5.3 |
 | interleaved 1F1B | 保留英文（virtual stage / model chunk）；每设备 v 个不相邻层段，气泡 ÷v 通信 ×v；scatter/gather 优化跨机 ÷t | 5.3 |
 | Zero Bubble (B/W split) | 保留英文；反向拆 input-grad（B）/ weight-grad（W），W 填气泡；ZB-H1/H2/1p/2p/V，post-validation 旁路同步 | 5.3 |
 | DualPipe | 保留英文；双向流水线 + chunk 内计算通信重叠（DeepSeek-V3），参数 ×2 | 5.3 |
-| MoE / expert parallelism (EP) | 保留英文（MoE）/ 专家并行（EP）；模型侧 recap models 2.6 / 4.5，训练系统层本章（gpu 10.3 recap） | 5.4 |
+| MoE / expert parallelism (EP) | 保留英文（MoE）/ 专家并行（EP）；模型侧 models 2.6 / 4.5 已介绍，训练系统层本章（gpu 10.3 复述） | 5.4 |
 | dispatch / combine | 保留英文；两次 all-to-all（置换矩阵 P 与其加权转置）；permute / unpermute | 5.4 |
-| capacity factor / dropless | 保留英文（capacity factor, CF）/ dropless（grouped GEMM 变长组批）；溢出 / 丢弃 / padding 三笔系统账（kernel recap gpu 6.2） | 5.4 |
-| node-limited routing | 组限定分发（node-limited routing）；副本扇出 ≤ M 节点（V3 M=4，模型侧公式 recap models 4.5） | 5.4 |
-| aux-loss-free bias / tail latency | 保留英文（aux-loss-free）/ 尾延迟（tail latency）；偏置 = 队列长度积分控制器（数学 recap models 4.5）；层时间 ∝ max_j R_j 木桶 | 5.4 |
-| DeepEP / two-level forwarding | 保留英文（DeepEP）/ 两级转发内核；IB → NVLink 同序号 GPU 接力，20/132 SM 专责通信（recap gpu 9.2 / 10.3） | 5.4 |
+| capacity factor / dropless | 保留英文（capacity factor, CF）/ dropless（grouped GEMM 变长组批）；溢出 / 丢弃 / padding 三笔系统开销（kernel gpu 6.2 已介绍） | 5.4 |
+| node-limited routing | 组限定分发（node-limited routing）；副本扇出 ≤ M 节点（V3 M=4，模型侧公式 models 4.5 已介绍） | 5.4 |
+| aux-loss-free bias / tail latency | 保留英文（aux-loss-free）/ 尾延迟（tail latency）；偏置 = 队列长度积分控制器（数学 models 4.5 已介绍）；层时间 ∝ max_j R_j 木桶 | 5.4 |
+| DeepEP / two-level forwarding | 保留英文（DeepEP）/ 两级转发内核；IB → NVLink 同序号 GPU 接力，20/132 SM 专责通信（gpu 9.2 / 10.3 已介绍） | 5.4 |
 | random routing (GShard) | 保留英文；第二 expert 按门控权重概率改派做负载平滑 | 5.4 |
 | placement rules | 放置规则（topology-bandwidth matching）；TP 进节点 / PP 跨节点 / DP 最外层 / EP 折中 / CP 按需 | 5.5 |
 | world size product constraint / expert grid | world size 乘积约束；world = t·c·p·d = t'·p·e·d_e，相容条件 d = e·d_e（expert 网格） | 5.5 |
-| group tree (mixed-radix rank mapping) | 进程组树（group 树）；混合进制分解，内层维度组连续 rank（代码走读 6.2） | 5.5 |
-| RoCE | 保留英文（RoCE, RDMA over Converged Ethernet）；K2 / Llama-3 跨节点网络（recap gpu 9.1） | 5.5 |
+| group tree (mixed-radix rank mapping) | 进程组树（group 树）；混合进制分解，内层维度组连续 rank（代码逐行讲解 6.2） | 5.5 |
+| RoCE | 保留英文（RoCE, RDMA over Converged Ethernet）；K2 / Llama-3 跨节点网络（gpu 9.1 已介绍） | 5.5 |
 | Megatron-LM / Megatron-Core | 保留英文；层栈并行原语（tensor_parallel / transformer / parallel_state 三层） | 6.1 |
 | dgrad async fusion (allreduce_dgrad) | 保留英文；f 的反向 all-reduce 折进 GEMM backward 异步发出（CUDA_DEVICE_MAX_CONNECTIONS=1） | 6.1 |
 | per-shard RNG streams / CPU initialization | 保留英文（CudaRNGStatesTracker）；DP 副本一致 / TP 分片互异 / 默认流不污染；CPU 路径先造全量再切、与度数无关 | 6.1 |
-| RoPE / norm SP attribution | 旋转位置编码（RoPE，公式 recap models 2.5）；RoPE 归 TP 区段零通信、norm 归 SP 区段权重复制；GLU stride=2 交错分片 | 6.1 |
+| RoPE / norm SP attribution | 旋转位置编码（RoPE，公式 models 2.5 已介绍）；RoPE 归 TP 区段零通信、norm 归 SP 区段权重复制；GLU stride=2 交错分片 | 6.1 |
 | DP-with-CP / embedding group | 保留英文（dp-cp）；权重梯度归约域并 CP（数据加载按纯 dp）；embedding group = PP 首末 stage（tied wgrad 归约） | 6.2 |
 | main_grad buffer | 保留英文；权重梯度累加进连续缓冲 view（不进 .grad），bucket 就绪触发 RS | 6.2 |
 | DistributedOptimizer (dist-opt) | 保留英文；Megatron ZeRO-1 族（显存 = ZeRO-1、通信 = ZeRO-2 同形、参数不切） | 6.2 |
@@ -323,7 +323,7 @@
 | OLMo-core / Megatron-DeepSpeed | 保留英文；数据/代码/配置/权重四全开复现锚点 / TP-PP + ZeRO 组合仓（2025-08 后无新提交） | 6.3 |
 | torch.distributed.pipelining | 保留英文；PyTorch 原生 PP schedule API（TorchTitan 用） | 6.3 |
 | data pipeline / FineWeb / DCLM | 数据管线五段（来源 / 过滤 / 去重 / 配比 / tokenize+pack）；FineWeb / DCLM 开放语料与消融协议锚点 | 7.1 |
-| heuristic filtering / quality classifier | 启发式过滤（heuristic rules）/ 质量分类器（fastText 族）；perplexity 过滤（recap models 1.1）退居次要 | 7.1 |
+| heuristic filtering / quality classifier | 启发式过滤（heuristic rules）/ 质量分类器（fastText 族）；perplexity 过滤（models 1.1 已介绍）退居次要 | 7.1 |
 | MinHash / LSH / Jaccard | 保留英文；碰撞率 = Jaccard 系数，banding S 形曲线阈值 (1/b)^(1/r) | 7.1 |
 | per-snapshot dedup / SemDedup / Bloom filter | 逐快照去重（全局去重反伤，FineWeb 消融）/ 语义级去重（GLM-4.5）/ Bloom filter（DCLM，10TB+ 扩展） | 7.1 |
 | domain mixing / DoReMi | 数据配比（domain mixing）/ 保留英文（DoReMi, group DRO）；手工表（Llama-3 50/25/17/8）vs minimax 超额损失学权重 | 7.1 |
@@ -334,25 +334,25 @@
 | µP / µTransfer | 保留英文（maximal update parametrization）；宽度缩放结论表（隐藏/输出 Adam lr ∝ 1/fan_in）+ 小代理零样本迁移（2.5 §8 对照先立） | 7.2 |
 | standard parametrization (SP) | 标准参数化（standard parametrization）；µP 对照基线（勿与 sequence parallelism SP 混） | 7.2 |
 | scaled initialization / std convention | 深度缩放初始化（scaled initialization，残差输出投影方差 ×1/(2L)）vs 平坦 std 0.02（OLMo 2）/ 0.006（DSv3）；init 是参数化选择 | 7.2 |
-| inference-aware over-training | 推理感知的过训练；tokens 预算 = 训练 + 服役期推理联合账（Chinchilla / compute-optimal recap models 1.3） | 7.2 |
+| inference-aware over-training | 推理感知的过训练；tokens 预算 = 训练 + 服役期推理联合核算（Chinchilla / compute-optimal models 1.3 已介绍） | 7.2 |
 | spike score | 保留英文（OLMo 2）；7σ / 1000 窗滚动判据的触发率 | 7.3 |
 | update ratio / param norm | 更新比（update ratio, r = ‖Δθ‖/‖θ‖ ≈ 1e-3/step）/ 保留英文（param norm）；wd 平衡准稳态 RMS(θ*) ≈ √(η/2λ)·RMS(u) | 7.3 |
-| attention entropy | attention 熵；塌缩向 one-hot / 摊平向均匀的异常指向（熵 recap models 1.1） | 7.3 |
+| attention entropy | attention 熵；塌缩向 one-hot / 摊平向均匀的异常指向（熵 models 1.1 已介绍） | 7.3 |
 | skip batch / rewind / re-warmup | 保留英文 / 回滚重训 / 重新 warmup；干预四档（rewind 须连优化器状态回滚；干净恢复免 warmup 7.4 §5） | 7.3 |
-| SDC (silent data corruption) | 静默数据损坏（SDC）；不报错、无法提前检出，间接检出 + 硬件隔离（硬件错误分类 recap gpu 11.3） | 7.3 |
+| SDC (silent data corruption) | 静默数据损坏（SDC）；不报错、无法提前检出，间接检出 + 硬件隔离（硬件错误分类 gpu 11.3 已介绍） | 7.3 |
 | reordered norm / n-gram filtering | 保留英文（reordered norm）；RMSNorm 移子层输出侧（OLMo 2）；重复 n-gram 两层过滤（清洗 + trainer mask，spike 顺序依赖） | 7.3 |
 | checkpoint (five components) / exact resumption | 检查点五分量（参数 / 优化器态含 step 计数 / 三路 RNG / 全局数据游标 / schedule 相位）/ 精确续训（状态级精确，逐位不保证）；区别于 1.4 激活 checkpoint | 7.4 |
 | consumed samples | 保留英文（consumed samples）；全局样本序号游标保 exactly-once（per-rank 偏移换度数失效） | 7.4 |
-| DCP / resharding | 保留英文（torch.distributed.checkpoint）/ 重分片（resharding）；保存/加载网格解耦（机制位置 6.2 §5，RL 权重侧 8.5 §4，cluster 3.3 recap） | 7.4 |
-| async checkpoint (staging) | 异步 checkpoint（async_save）；staging D2H + 后台写盘，双 future（staging_completion / upload_completion）；cluster 3.3 recap | 7.4 |
-| MTBF / optimal checkpoint interval | 保留英文（MTBF，平均故障间隔）/ 最优存档间隔；466 次 / 54 天 ≈ 2.8h；T* = √(2δ·MTBF)，重启成本 R 不进最优条件（cluster 3.3 recap） | 7.4 |
-| straggler / NCCL flight recorder | 掉队者（straggler）/ 保留英文（NCCL flight recorder）；检测 → 定位 → 隔离替换 → 恢复闭环（cluster 3.4 recap） | 7.4 |
+| DCP / resharding | 保留英文（torch.distributed.checkpoint）/ 重分片（resharding）；保存/加载网格解耦（机制位置 6.2 §5，RL 权重侧 8.5 §4，cluster 3.3 复述） | 7.4 |
+| async checkpoint (staging) | 异步 checkpoint（async_save）；staging D2H + 后台写盘，双 future（staging_completion / upload_completion）；cluster 3.3 复述 | 7.4 |
+| MTBF / optimal checkpoint interval | 保留英文（MTBF，平均故障间隔）/ 最优存档间隔；466 次 / 54 天 ≈ 2.8h；T* = √(2δ·MTBF)，重启成本 R 不进最优条件（cluster 3.3 复述） | 7.4 |
+| straggler / NCCL flight recorder | 掉队者（straggler）/ 保留英文（NCCL flight recorder）；检测 → 定位 → 隔离替换 → 恢复闭环（cluster 3.4 复述） | 7.4 |
 | elastic training (rendezvous) | 弹性训练（elastic training）；torchrun rendezvous worker 增删不终止作业 + 并行度无关格式 | 7.4 |
 | mid-training | 保留英文（mid-training）；分界三判据 = loss 仍 NTP + schedule 连续 + 量级 10^9–10^12（GLM-4.5 命名） | 7.5 |
-| staged long-context extension | 分阶段长上下文扩展（staged extension）；配方 recap models 4.6 §4，training 侧成本账 C_k = B_k(2N_act + 2hLW_k) | 7.5 |
+| staged long-context extension | 分阶段长上下文扩展（staged extension）；配方 models 4.6 §4 已介绍，training 侧成本核算 C_k = B_k(2N_act + 2hLW_k) | 7.5 |
 | Polyak averaging / model averaging | Polyak 平均（checkpoint 平均）；Llama-3 annealing 段 / OLMo 2 mid-training（9.1 §5 同机制） | 7.5 |
-| long-document upsampling / position distribution | 长文档上采样（recap models 4.6）；窗长定成本、文档长度分布定长程信号（Qwen2.5-1M 75/25 配比） | 7.5 |
-| training vs extrapolation window / FIM | 训练窗长 vs 推理外推窗长（两列不混排，DCA + YaRN recap models 4.6）/ 保留英文（FIM, fill-in-the-middle，合成长数据类型） | 7.5 |
+| long-document upsampling / position distribution | 长文档上采样（models 4.6 已介绍）；窗长定成本、文档长度分布定长程信号（Qwen2.5-1M 75/25 配比） | 7.5 |
+| training vs extrapolation window / FIM | 训练窗长 vs 推理外推窗长（两列不混排，DCA + YaRN models 4.6 已介绍）/ 保留英文（FIM, fill-in-the-middle，合成长数据类型） | 7.5 |
 | MDP / policy / trajectory | 马尔可夫决策过程（MDP）/ 策略（policy）/ 轨迹（trajectory）；LLM 映射 P 确定 / r 末端 / γ=1（吸收态 absorbing state / 截断 truncation） | 8.1 |
 | reward-to-go / discount factor | 折扣回报（reward-to-go, G_t）/ 折扣因子（discount factor）；LLM 惯例 γ=1，末端奖励下 reward-to-go 退化为常数 | 8.1 |
 | log-derivative trick / score function | 对数导数技巧（log-derivative trick）/ 得分函数（score function）；score 零均值是 baseline 合法性前提 | 8.1 |
@@ -360,17 +360,17 @@
 | Q / V function / baseline | 动作价值函数（Q^π）/ 状态价值函数（V^π）/ 基线（baseline）；无偏性 + 最优 baseline = score 范数平方加权 Q 平均 | 8.1 |
 | REINFORCE / pseudo-loss | 保留英文（REINFORCE, Williams 1992）/ 伪损失（pseudo-loss）；credit 加权 log π，credit 必须 detach | 8.1 |
 | credit assignment / contextual bandit | 信用分配（credit assignment）/ 保留英文（contextual bandit）；sequence-level ≡ token-level（链式分解），per-token baseline 是唯一杠杆 | 8.1 |
-| noise floor / rollout | 噪声地板（Tσ²(σ_R² + μ_R²) 随序列长线性涨）/ 保留英文（rollout）；rollout:训练 FLOPs ≈ 1:3（系统侧 8.5，inference 9.3 recap） | 8.1 |
+| noise floor / rollout | 噪声地板（Tσ²(σ_R² + μ_R²) 随序列长线性涨）/ 保留英文（rollout）；rollout:训练 FLOPs ≈ 1:3（系统侧 8.5，inference 9.3 复述） | 8.1 |
 | actor-critic / advantage | 保留英文（actor-critic）/ 优势函数（advantage, A = Q − V）；E_a[A] = 0 | 8.2 |
-| Bellman equation / TD(0) / bootstrap | Bellman 方程 / 保留英文（TD(0) / bootstrap）；半梯度（semi-gradient）口径，target stop-gradient（8.1 §4.3 推导先引） | 8.2 |
+| Bellman equation / TD(0) / bootstrap | Bellman 方程 / 保留英文（TD(0) / bootstrap）；半梯度（semi-gradient）设定，target stop-gradient（8.1 §4.3 推导先引） | 8.2 |
 | TD residual (δ) | TD 残差（Bellman residual）；V 精确时是 advantage 的一步无偏估计 | 8.2 |
 | GAE / λ-return | 保留英文（generalized advantage estimation）；(γλ)^l 残差折扣和，偏差-方差旋钮 λ；critic 回归目标 R̂ = Â + V（λ-return） | 8.2 |
 | entropy bonus / γ-just | 熵奖励（entropy bonus）/ 保留英文（γ-just）；维持探索（熵塌缩对策 8.4）；GAE 论文估计器无偏性框架 | 8.2 |
-| CleanRL | 保留英文；单文件教学实现（cleanrl/ppo.py 走读） | 8.2 |
+| CleanRL | 保留英文；单文件教学实现（cleanrl/ppo.py 逐行讲解） | 8.2 |
 | importance sampling / surrogate objective | 重要性采样（importance sampling）/ 替代目标（surrogate objective）；ratio 只纠动作分布、状态失配靠邻域假设；一阶匹配（CPI 谱系） | 8.3 |
 | TRPO / trust region / FIM | 保留英文（TRPO）/ 信任域（trust region）/ Fisher 信息矩阵（FIM）；单调改进界 + KL 硬约束（δ=0.01），共轭梯度 + 线搜索 | 8.3 |
 | PPO clip | 保留英文（PPO）；L^CLIP = min(r·Â, clip(r, 1±ε)·Â)，悲观下界 + 梯度开关，反向永不截断 | 8.3 |
-| clipfrac / approx_kl / KL early-stop | 保留英文；撞平台样本占比（双向计数上界口径）/ 新旧策略 KL 诊断 / 超 target_kl 提前终止本 epoch | 8.3 |
+| clipfrac / approx_kl / KL early-stop | 保留英文；撞平台样本占比（双向计数上界设定）/ 新旧策略 KL 诊断 / 超 target_kl 提前终止本 epoch | 8.3 |
 | value clipping / advantage normalization | 保留英文（value clipping）/ advantage 标准化；价值截断（实现层发明，非论文式 (9)）/ minibatch 级归一 | 8.3 |
 | PPO-Penalty (adaptive β) | 保留英文；β 减半/加倍（1.5× 阈），clip 全面胜出（论文 Table 1）；veRL 比例控制版 9.2 §5.3 | 8.3 |
 | chi-square / f-divergence | 卡方散度（χ²）/ f-散度；IS ratio 方差 = D_χ²，近端二阶等价 | 8.3 |
@@ -383,11 +383,11 @@
 | dynamic sampling / token-level aggregation / overlong | 动态采样（过采样 + 过滤全对全错组）/ token 级损失聚合（全批 token 归一，反 per-response 均值）/ overlong 软惩罚（缓冲区间 L_cache 线性） | 8.4 |
 | entropy collapse | 熵塌缩（entropy collapse）；组内样本趋同；clip-higher（DAPO）vs 调度侧 entropy 控制（Qwen3）两种干预位置 | 8.4 |
 | GSPO / Routing Replay | 保留英文；序列级几何平均 ratio（长度归一），clip 半径差一个量级；MoE 免 Routing Replay（固定专家分配重放）；GSPO-token sg 变体 | 8.4 |
-| four-model residency / engine separation | 四模型同驻（actor/critic/reference/reward，38N + KV 账）/ rollout/train 引擎拆分（生成 ≈ 80% PPO 时间） | 8.5 |
-| weight sync / 3D-HybridEngine | 权重同步（weight sync, t_sync ≥ 2N_a/B）/ 保留英文；micro-DP 组内 all-gather 零冗余 resharding（cluster 4.3 recap） | 8.5 |
-| colocate / separate | 共卡时分复用（colocate）/ 分卡专用（separate）；sleep/wake 错峰 KV 与训练显存（cluster 4.2 recap） | 8.5 |
+| four-model residency / engine separation | 四模型同驻（actor/critic/reference/reward，38N + KV 开销）/ rollout/train 引擎拆分（生成 ≈ 80% PPO 时间） | 8.5 |
+| weight sync / 3D-HybridEngine | 权重同步（weight sync, t_sync ≥ 2N_a/B）/ 保留英文；micro-DP 组内 all-gather 零冗余 resharding（cluster 4.3 复述） | 8.5 |
+| colocate / separate | 共卡时分复用（colocate）/ 分卡专用（separate）；sleep/wake 错峰 KV 与训练显存（cluster 4.2 复述） | 8.5 |
 | hybrid control model / veRL | hybrid 控制模型 / 保留英文（veRL, HybridFlow）；single-controller 编排 + multi-controller 计算（6.3 §5 接口定位先立） | 8.5 |
-| OpenRLHF / vLLM / Ray | 保留英文；Ray 分卡放置 + vLLM 引擎组（vLLM 内部机制 recap inference 2.1 / 4.1 / 5.x，Ray 平台 recap cluster 4.1） | 8.5 |
+| OpenRLHF / vLLM / Ray | 保留英文；Ray 分卡放置 + vLLM 引擎组（vLLM 内部机制 inference 2.1 / 4.1 / 5.x 复述，Ray 平台 cluster 4.1 复述） | 8.5 |
 | truncated IS / engine numerical mismatch | 截断重要性比（r̂ = min(r, c)）/ 引擎数值差；bypass vs decoupled 重算 old logp 锚点（区别于 9.4 拒绝采样微调） | 8.5 |
 | k3+ / CUDA IPC weight transfer | 保留英文；straight-through（前向 k3 反向 k2 梯度，±20/±10 clamp）/ IPC handle 权重传递省一次拷贝 | 8.5 |
 | SFT | 监督微调（supervised fine-tuning，指令微调）；预训练同形 CE + response-only 掩码 | 9.1 |
@@ -396,7 +396,7 @@
 | Superficial Alignment Hypothesis | 表层对齐假设（LIMA）；能力在预训练、对齐学形式；质量与多样性压过数量（1000 条实证） | 9.1 |
 | catastrophic forgetting / replay | 灾难性遗忘（catastrophic forgetting）/ 保留英文（replay，预训练混入）；PPO-ptx γ=27.8 归 9.2 | 9.1 |
 | BFD packing / padding-free | 保留英文（best-fit decreasing）；样本降序贪心填箱 + 展平 varlen；SFT 截断 keep_start 保回答端 | 9.1 |
-| LoRA / PEFT | 保留英文；公式 recap models 9.4 §6，训练侧差异只在配置层（优化器态账随可训参数缩、lr 上探） | 9.1 |
+| LoRA / PEFT | 保留英文；公式 models 9.4 §6 已介绍，训练侧差异只在配置层（优化器态开销随可训参数缩、lr 上探） | 9.1 |
 | RLHF | 保留英文（reinforcement learning from human feedback）；SFT → RM → PPO 三段链（InstructGPT） | 9.2 |
 | inter-annotator agreement / margin | 标注员间一致率（72.6% 是整条链精度地板）/ 保留英文（margin，偏好强度分档；Llama-2 引入、Llama-3 删除） | 9.2 |
 | RM scalar head / calibration | RM 标量头（去 unembedding，末非 pad token 读分）/ 校准与分布外（OOD）泛化（数据随策略滚动重采） | 9.2 |
@@ -420,8 +420,8 @@
 | language consistency reward | 语言一致性奖励；R1 阶段 2 组件（R1-Zero 无），轻微性能代价换可读性 | 9.5 |
 | online policy mirror descent | 保留英文；K1.5 变体（KL 正则闭式解 → 平方代理，组均值 baseline + log-ratio ℓ₂，每轮重置优化器） | 9.5 |
 | length penalty / long2short | 长度惩罚（overthinking 对策，组内线性退火 λ、错误只罚不奖）/ 保留英文（long2short 四法：merging / shortest RS / DPO / RL） | 9.5 |
-| curriculum / prioritized sampling / partial rollout | 保留英文；先易后难 / 按历史通过率反比采样 / 固定 token 预算截断 + replay buffer 续算（inference 9.3 同名机制 recap） | 9.5 |
+| curriculum / prioritized sampling / partial rollout | 保留英文；先易后难 / 按历史通过率反比采样 / 固定 token 预算截断 + replay buffer 续算（inference 9.3 同名机制复述） | 9.5 |
 | thinking mode fusion / thinking budget | 保留英文；Qwen3 /think 与 /no_think 开关的模式融合 SFT；thinking budget 是融合副产物（非显式训练） | 9.5 |
 | strong-to-weak distillation | 保留英文；R1 SFT-only 蒸馏（Distill-32B 72.6% vs 自训 RL 47.0%）vs Qwen3 off/on-policy logits KL 两相 | 9.5 |
-| long CoT dynamics / test-time scaling | 长 CoT 长度动力学（能力内化 + 归一化伪影双归因，Dr.GRPO）/ 保留英文（test-time scaling）；推理预算内化为策略变量（推理侧 recap models 4.8） | 9.5 |
-| pass@k / cons@k / false positive filtering | 保留英文（pass@1 / cons@64 majority voting 评估口径）/ 验证器假阳性过滤（K1.5 排除可猜题 + N=8 直接猜过滤） | 9.5 |
+| long CoT dynamics / test-time scaling | 长 CoT 长度动力学（能力内化 + 归一化伪影双归因，Dr.GRPO）/ 保留英文（test-time scaling）；推理预算内化为策略变量（推理侧 models 4.8 已介绍） | 9.5 |
+| pass@k / cons@k / false positive filtering | 保留英文（pass@1 / cons@64 majority voting 评估设定）/ 验证器假阳性过滤（K1.5 排除可猜题 + N=8 直接猜过滤） | 9.5 |

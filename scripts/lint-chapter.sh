@@ -41,5 +41,10 @@ echo "$tmp" | grep -nE "[}')]_" >/dev/null && { echo "FAIL: 标点后 _ 强调�
 if command -v python3 >/dev/null 2>&1; then
   python3 "$(dirname "$0")/lint-math-boundary.py" "$f" || fail=1
 fi
+# 9. R2 退役黑话闸门（STYLE_GUIDE §9，2026-12-07 W-C 清零后启用）：章节正文不得含退役电报体。
+#    合法词（账面/账单）不在闸门词表；历史裁定记录在 README/references，不在本检查范围。
+if grep -nE "走读|口径|收编|对账|白送|章脊|锁死|表外不再换|recap|沿 [0-9]+\.[0-9]+|带宽账|延迟账|传输账|利用率账|统一账|消息量账|参数账|内存账|显存账|排队账|系统账|性能账|格式账|并发账|的账|一笔账" "$f"; then
+  echo "FAIL: R2 退役黑话（§9 替换表择一改写）"; fail=1
+fi
 [ "$fail" -eq 0 ] && echo "LINT OK: $f"
 exit $fail

@@ -1,14 +1,14 @@
 # training 维度：目录、依赖图与进度表
 
-training 维度讲训练动力学与训练系统：autograd 与反向机制、optimizer 与 LR 动力学、loss 函数族、数据并行（DDP / ZeRO / FSDP）与模型并行（TP / SP / CP / PP / EP）、Megatron-LM 系统实现、预训练全流程、RL 数学、后训练全流程，共 9 个 Part / 39 章。写法与 models 维度同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（通信量 / 显存账 / 配方字段 / 报告数字）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；training 对方法/框架锚点的口径细化见 spec §4.1）。模型结构与训练目标的数学形式归 `models/`，serving 归 `inference/`，kernel 与通信网络/拓扑归 `gpu/`，平台编排归 `cluster/`，交叉处只做纯文字指引、不重复展开（规则见 spec §2/§4.2）。
+training 维度讲训练动力学与训练系统：autograd 与反向机制、optimizer 与 LR 动力学、loss 函数族、数据并行（DDP / ZeRO / FSDP）与模型并行（TP / SP / CP / PP / EP）、Megatron-LM 系统实现、预训练全流程、RL 数学、后训练全流程，共 9 个 Part / 39 章。写法与 models 维度同规：公式级推导不跳步、逐公式附符号表、与官方实现代码对照；数值事实（通信量 / 显存开销 / 配方字段 / 报告数字）全部带出处并标注证据等级 [A]/[B]/[C]/[W]（定义见 [STYLE_GUIDE.md](../STYLE_GUIDE.md)；training 对方法/框架锚点的证据分级细化见 spec §4.1）。模型结构与训练目标的数学形式归 `models/`，serving 归 `inference/`，kernel 与通信网络/拓扑归 `gpu/`，平台编排归 `cluster/`，交叉处只做纯文字指引、不重复展开（规则见 spec §2/§4.2）。
 
 本文件是全维度唯一进度事实源：逐章状态见下方进度表，各波 evaluator 审查结论追加在文末审查记录区。章节大纲与波次划分的唯一设计事实源是 [spec](../docs/superpowers/specs/2026-11-16-training-dimension-design.md)；文献索引与术语表见 [references.md](references.md)。
 
 ## 前置知识
 
-- **models 维度 Part 1-2**：语言建模形式化（1.1）、参数/计算/内存的账（1.2）、Transformer 各组件推导（2.1-2.8：attention、KV cache、RoPE、RMSNorm、SwiGLU）——或同等知识；跨章引用一律纯文字（如「models 2.3 §3.4」）
+- **models 维度 Part 1-2**：语言建模形式化（1.1）、参数/计算/内存的核算（1.2）、Transformer 各组件推导（2.1-2.8：attention、KV cache、RoPE、RMSNorm、SwiGLU）——或同等知识；跨章引用一律纯文字（如「models 2.3 §3.4」）
 - 线性代数与概率论：同 models 维度；P8 另需 MDP 直觉（章内建立）
-- Python / PyTorch：能读训练栈源码——代码走读锚点是 pytorch、Megatron-LM、DeepSpeed、TRL、veRL 等 repo 的具体文件与函数
+- Python / PyTorch：能读训练栈源码——代码逐行讲解锚点是 pytorch、Megatron-LM、DeepSpeed、TRL、veRL 等 repo 的具体文件与函数
 
 章节自包含：每个公式附符号表；跨章前置概念给纯文字指引，不重复展开。
 
@@ -18,9 +18,9 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 
 ### Part 1 · Autograd 与反向机制（`01-autograd-and-backprop/`，5 章，W1）
 
-- 1.1 计算图与 autograd 的执行机制：vjp 链式执行、前向/反向模式账、PyTorch autograd 机制走读（`01-computation-graph-and-autograd.md`）
+- 1.1 计算图与 autograd 的执行机制：vjp 链式执行、前向/反向模式核算、PyTorch autograd 机制逐行讲解（`01-computation-graph-and-autograd.md`）
 - 1.2 训练算子的反向推导：matmul / norm / softmax-CE 融合反向、FlashAttention 反向重算、fused CE（`02-operator-backward.md`）【重】
-- 1.3 混合精度与 FP8：fp16/bf16/FP8 格式账、loss scaling 推导、DeepSeek-V3 FP8 方案全拆（`03-mixed-precision.md`）
+- 1.3 混合精度与 FP8：fp16/bf16/FP8 格式核算、loss scaling 推导、DeepSeek-V3 FP8 方案全拆（`03-mixed-precision.md`）
 - 1.4 激活内存与 Gradient Checkpointing：√L 分段最优、selective recompute、torch.utils.checkpoint 机制（`04-gradient-checkpointing.md`）
 - 1.5 Gradient Accumulation 与 Micro-batch：累加等价性、与 LR/DDP no_sync 的耦合（`05-gradient-accumulation.md`）
 
@@ -30,32 +30,32 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 - 2.2 Adam → AdamW 完整推导：bias correction、L2 ≠ weight decay 解耦证明、LLM 超参惯例（`02-adam-and-adamw.md`）【重】
 - 2.3 LR Schedule、Warmup 与 Batch 联动：WSD、linear/sqrt scaling rule、critical batch size（`03-lr-schedules.md`）
 - 2.4 梯度裁剪与稳定性原语：global norm clipping、稳定原语 placement 总图（`04-gradient-clipping-and-stability.md`）
-- 2.5 Muon 与谱方法：谱约束最速下降 = msign、Newton-Schulz 迭代、MuonClip、效率账（`05-muon-and-spectral.md`）【重】
+- 2.5 Muon 与谱方法：谱约束最速下降 = msign、Newton-Schulz 迭代、MuonClip、效率核算（`05-muon-and-spectral.md`）【重】
 
 ### Part 3 · Loss 函数族（`03-loss-functions/`，2 章，W2）
 
-- 3.1 CE 家族与数值稳定实现：logsumexp、fused CE 的账、label smoothing、z-loss 对照（`01-ce-family.md`）
+- 3.1 CE 家族与数值稳定实现：logsumexp、fused CE 的核算、label smoothing、z-loss 对照（`01-ce-family.md`）
 - 3.2 偏好与对比目标的接口：Bradley-Terry、reward 平移不可识别、在线/离线分界定义（`02-preference-and-contrastive-objectives.md`）
 
 ### Part 4 · 数据并行与显存切分（`04-data-parallelism/`，4 章，W2）
 
-- 4.1 DP → DDP：数据并行的数学与实现、ring all-reduce 通信账、bucket 化与 overlap（`01-dp-and-ddp.md`）
-- 4.2 ZeRO：优化器状态、梯度、参数的逐阶切分：各阶通信量推导、ZeRO-3 取回时序、DeepSpeed 走读（`02-zero.md`）【重】
+- 4.1 DP → DDP：数据并行的数学与实现、ring all-reduce 通信开销核算、bucket 化与 overlap（`01-dp-and-ddp.md`）
+- 4.2 ZeRO：优化器状态、梯度、参数的逐阶切分：各阶通信量推导、ZeRO-3 取回时序、DeepSpeed 逐行讲解（`02-zero.md`）【重】
 - 4.3 FSDP / FSDP2：PyTorch 原生的全分片：分片语义、峰值显存公式、FSDP2 DTensor（`03-fsdp.md`）
 - 4.4 显存与通信的统一核算：单卡显存总开销、真实数字表、MFU 计算、DP/ZeRO/FSDP 家族决策树（`04-memory-and-comms-accounting.md`）
 
 ### Part 5 · 模型并行全家桶（`05-model-parallelism/`，5 章，W3）
 
-- 5.1 TP：列切、行切与 all-reduce 位置：f/g 恒等算子推导、每层通信账（`01-tensor-parallelism.md`）【重】
+- 5.1 TP：列切、行切与 all-reduce 位置：f/g 恒等算子推导、每层通信开销核算（`01-tensor-parallelism.md`）【重】
 - 5.2 SP / CP：序列维的切分：SP 通信恒等、Ring Attention、striped 均衡、Ulysses（`02-sequence-and-context-parallelism.md`）
 - 5.3 PP：流水线气泡与 Schedule：气泡公式、1F1B、interleaved、zero-bubble、DualPipe（`03-pipeline-parallelism.md`）【重】
-- 5.4 EP：专家并行与 All-to-All：dispatch/combine、通信账、负载不均衡的系统形态（`04-expert-parallelism.md`）
-- 5.5 组合策略总览：拓扑-带宽匹配、GPU 数乘积、真实配置走读对照（`05-combining-strategies.md`）
+- 5.4 EP：专家并行与 All-to-All：dispatch/combine、通信开销核算、负载不均衡的系统形态（`04-expert-parallelism.md`）
+- 5.5 组合策略总览：拓扑-带宽匹配、GPU 数乘积、真实配置逐行讲解对照（`05-combining-strategies.md`）
 
 ### Part 6 · Megatron-LM 与现代训练栈（`06-megatron-and-stacks/`，3 章，W3）
 
-- 6.1 Megatron 的层栈并行原语：ColumnParallel/RowParallel/VocabParallel 走读、f/g 的 autograd 实现（`01-megatron-architecture.md`）
-- 6.2 Megatron 运行时：进程组、调度与 Distributed Optimizer：parallel_state 走读、与 ZeRO 对照（`02-megatron-runtime.md`）
+- 6.1 Megatron 的层栈并行原语：ColumnParallel/RowParallel/VocabParallel 逐行讲解、f/g 的 autograd 实现（`01-megatron-architecture.md`）
+- 6.2 Megatron 运行时：进程组、调度与 Distributed Optimizer：parallel_state 逐行讲解、与 ZeRO 对照（`02-megatron-runtime.md`）
 - 6.3 现代训练栈对照与选型（短篇）：Megatron-Core / NeMo / TorchTitan / DeepSpeed / 后训练栈（`03-modern-training-stacks.md`）
 
 ### Part 7 · 预训练全流程（`07-pretraining/`，5 章，W4）
@@ -63,8 +63,8 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 - 7.1 数据管线与配比：过滤/去重/配比/packing、FineWeb 与 DCLM 方法学（`01-data-pipeline.md`）
 - 7.2 预训练配方：lr / bsz / warmup / decay / µP：真实配方全字段对照表、µP 缩放规则（`02-recipes.md`）【重】
 - 7.3 训练稳定性：Loss Spike、监控与干预：机制分类学、指标体系、干预手册、各家记录（`03-training-stability.md`）
-- 7.4 Checkpoint 与续训：完整可恢复性、分布式 checkpoint、异步写盘、MTBF 账（`04-checkpointing-and-resumption.md`）
-- 7.5 长上下文扩展与中后期训练（短篇）：mid-training 概念、training 侧成本账（`05-long-context-and-mid-training.md`）
+- 7.4 Checkpoint 与续训：完整可恢复性、分布式 checkpoint、异步写盘、MTBF 核算（`04-checkpointing-and-resumption.md`）
+- 7.5 长上下文扩展与中后期训练（短篇）：mid-training 概念、training 侧成本核算（`05-long-context-and-mid-training.md`）
 
 ### Part 8 · RL 数学详解（`08-rl-math/`，5 章，W5）
 
@@ -72,7 +72,7 @@ training 维度讲训练动力学与训练系统：autograd 与反向机制、op
 - 8.2 Actor-Critic 与 GAE：TD 残差、λ-return 组合、LLM 场景退化形态（`02-actor-critic-and-gae.md`）
 - 8.3 PPO 完整推导：clip 目标、完整算法、实现细节清单（`03-ppo.md`）【重】
 - 8.4 GRPO 与 LLM-RL 变体：组基线推导、k3 KL 估计、Dr.GRPO / DAPO / GSPO（`04-grpo-and-variants.md`）【重】
-- 8.5 LLM-RL 的系统实现：四模型显存账、rollout/train 引擎拆分、权重同步、veRL/OpenRLHF 走读（`05-llm-rl-systems.md`）
+- 8.5 LLM-RL 的系统实现：四模型显存开销、rollout/train 引擎拆分、权重同步、veRL/OpenRLHF 逐行讲解（`05-llm-rl-systems.md`）
 
 ### Part 9 · 后训练全流程（`09-post-training/`，5 章，W6）
 
@@ -100,13 +100,13 @@ graph LR
     P8 --> P9
 ```
 
-优化线 P1→P2→P3、并行线 P4→P5→P6、合流于 P7；P8 立于 P2 与 models 1.1 之上、与 P3 一同汇入 P9。两处章级前瞻引用（先于定义章使用、以回链闭合）：1.5 用 DDP `no_sync` 的 API 语义（4.1 正式走读 DDP 机制，回链 1.5）；4.4 引用 P5 的 TP/PP 激活切分公式（标注「P5 预告」，5.5 汇总通信总量）。
+优化线 P1→P2→P3、并行线 P4→P5→P6、合流于 P7；P8 立于 P2 与 models 1.1 之上、与 P3 一同汇入 P9。两处章级前瞻引用（先于定义章使用、以回链闭合）：1.5 用 DDP `no_sync` 的 API 语义（4.1 正式逐行讲解 DDP 机制，回链 1.5）；4.4 引用 P5 的 TP/PP 激活切分公式（标注「P5 预告」，5.5 汇总通信总量）。
 
 ## 与 models 的接口
 
 models 侧交叉链接到这里的章节（training 上线后这些指针生效）：
 
-- [1.2 参数、计算、内存的账](../models/01-foundations/02-compute-accounting.md)：优化器状态内存账（式 (8)）
+- [1.2 参数、计算、内存的核算](../models/01-foundations/02-compute-accounting.md)：优化器状态内存开销（式 (8)）
 - P5 案例章训练侧：[5.2 DeepSeek](../models/05-case-studies/02-deepseek.md)（FP8 训练工程 → 本维度 1.3）、[5.3 Qwen](../models/05-case-studies/03-qwen.md)（thinking 模式 → 9.5）、[5.5 Kimi / Moonshot](../models/05-case-studies/05-kimi-moonshot.md)（Muon → 2.5、K1.5 RL → 9.5）
 - [4.5 MoE](../models/04-modern-architectures/05-moe.md) §7：EP 训练侧主题 → 本维度 5.3 / 5.4（2026-11-16 errata 修订，见审查记录）
 
