@@ -1,6 +1,6 @@
 # 1.3 混合精度与 FP8（Mixed Precision and FP8）
 
-> 本章回答「训练中每个张量该用多少位」。先给五种浮点格式（fp32 / fp16 / bf16 / E4M3 / E5M2）的位布局与范围对照；再推 fp16 混合精度三件套与 loss scaling（下溢界 $2^{-24}$ 、scale 恒等式、dynamic scaling 的进退规则）；然后论证 bf16 为何免 scaling；最后逐条拆 DeepSeek-V3 的全 E4M3 FP8 方案（ $128 \times 128$ 权重块、 $1 \times 128$ 激活 tile、CUDA Core 高精度累加、E5M6 例外），全部对回论文原文 | 前置：1.1（反向 = 逐节点 vjp、save 的内存语义）、1.2（matmul 反向公式）、models 1.2（ $2N$ / $6ND$ 与显存四项预算） | 锚点：DeepSeek-V3 技术报告 §3.3 [A]、PyTorch AMP（`torch.amp`，教学参照 + 官方实现）；[Micikevicius et al., 2017] [B]、[Micikevicius et al., 2022] [B]
+> 指数位买范围，尾数位买精度——每个张量该用多少位，就是在这两者之间取舍。fp16 梯度会下溢，bf16 用尾数换指数免掉 scaling，FP8 则靠细粒度缩放与高精度累加把误差补回来。 | 前置：1.1（反向 = 逐节点 vjp、save 的内存语义）、1.2（matmul 反向公式）、models 1.2（ $2N$ / $6ND$ 与显存四项预算） | 锚点：DeepSeek-V3 技术报告 §3.3 [A]、PyTorch AMP（`torch.amp`，教学参照 + 官方实现）；[Micikevicius et al., 2017] [B]、[Micikevicius et al., 2022] [B]
 
 ## 1. 浮点格式对照：指数位买范围，尾数位买精度
 
@@ -22,11 +22,11 @@ $$
 | E4M3 | 1 / 4 / 3 | 7 | 448 | $2^{-6}$ | $2^{-9}$ | $2^{-3}$ | 无 inf，单一 NaN |
 | E5M2 | 1 / 5 / 2 | 15 | 57344 | $2^{-14}$ | $2^{-16}$ | $2^{-2}$ | inf、NaN 齐全 |
 
-表里有两个 fp16 边界值值得记住：最大值 65504 等于 $(2 - 2^{-10}) \cdot 2^{15}$ ；最小正规数 $2^{-14} \approx 6.1 \times 10^{-5}$ ，最小次正规数 $2^{-24} \approx 6.0 \times 10^{-8}$ 。第 3 节 loss scaling 的全部推导都建立在这两个下界上。E4M3 与 E5M2 的分歧在设计原则。E5M2 守 IEEE 惯例（保留 inf 与多个 NaN 模式），相当于「少尾数位版的 fp16」（论文原话），可与 fp16 直接互转。E4M3 相反：不表 inf、只留一个 NaN 码位，把腾出的特殊值码位换成正规数——最大值从 240 扩到 448，动态范围从 17 个 binade 扩到 18 个（[Micikevicius et al., 2022](../references.md)，[B]，§3.1）。
+表里有两个 fp16 边界值值得记住：最大值 65504 等于 $(2 - 2^{-10}) \cdot 2^{15}$ ；最小正规数 $2^{-14} \approx 6.1 \times 10^{-5}$ ，最小次正规数 $2^{-24} \approx 6.0 \times 10^{-8}$ 。第 3 节 loss scaling 的全部推导都建立在这两个下界上。
+
+E4M3 与 E5M2 的分歧在设计原则。E5M2 守 IEEE 惯例（保留 inf 与多个 NaN 模式），相当于「少尾数位版的 fp16」（论文原话），可与 fp16 直接互转。E4M3 相反：不表 inf、只留一个 NaN 码位，把腾出的特殊值码位换成正规数。最大值因此从 240 扩到 448，动态范围从 17 个 binade 扩到 18 个（[Micikevicius et al., 2022](../references.md)，[B]，§3.1）。
 
 位宽减半买两样东西：算力与带宽。[Micikevicius et al., 2017](../references.md)（arXiv:1710.03740，[B]，§1）记录当时 GPU 的半精度吞吐为单精度的 2 至 8 倍；存储与访存随位宽线性减半。第 2 节起的全部技术，都是为这两样收益付出的代价。
-
-本章设定：格式常数以本节表为准；训练侧实例的主锚是 DeepSeek-V3（671B 参数、H800 集群）；fp16 时代的实验数字（Mandarin 语音模型、SSD 检测器）按原论文报告值引用。
 
 ## 2. 混合精度三件套
 
@@ -46,17 +46,25 @@ $$
 
 master weights 为什么必须 fp32？论文 §3.1 给出两个相互独立的机制，都能精确算出代价。
 
-**机制一：更新量下溢**。fp16 最小次正规数是 $2^{-24}$ ，比它小的值在 fp16 中就是零。权重梯度本身已经偏小：论文在 Mandarin 语音识别模型的梯度直方图（其 Figure 2(b)）上量出约 5% 的权重梯度值指数小于 −24，再乘 $\eta$（典型 $10^{-3}$ 量级，约合 $2^{-10}$ ）之后下溢面更宽。如果更新直接作用在 fp16 权重上，这部分坐标每步原地不动，长期累积成可观的精度损失。
+**机制一：更新量下溢**。fp16 最小次正规数是 $2^{-24}$ ，比它小的值在 fp16 中就是零。权重梯度本身已经偏小：论文在 Mandarin 语音识别模型（fp16 时代实验，按原论文报告值）的梯度直方图（其 Figure 2(b)）上量出约 5% 的权重梯度值指数小于 −24，再乘 $\eta$（典型 $10^{-3}$ 量级，约合 $2^{-10}$ ）之后下溢面更宽。如果更新直接作用在 fp16 权重上，这部分坐标每步原地不动，长期累积成可观的精度损失。
 
-**机制二：大数吃小数**。写成可判定的形式——**命题**（更新消失界）：浮点加法先对齐阶码，小数的有效位右移 $\Delta e$ 位（ $\Delta e$ 为两数指数差）；fp16 有效位共 11 位（1 位隐含 + 10 位尾数），当 $|\theta| / |\Delta\theta| > 2048 = 2^{11}$ 时， $\Delta\theta$ 被右移至少 12 位，全部移出、舍入不可恢复地为零。**证明**（要点）：对齐之后，更新量的每一位都落到 fp16 的 11 位有效窗口之外；右移恰好 11 位的边角情形可由舍入救回，一般形式（有效位 p 位时界为 2 的 p 次方）留作练习 1。fp32 有效位 24 位，同法算出安全比值上限 $2^{24} \approx 1.7 \times 10^{7}$ ——同样的更新量在 fp32 主副本上不会丢。论文用 Mandarin 模型做了对照：更新 fp32 主副本则与纯 fp32 训练曲线重合，直接更新 fp16 权重则相对精度损失 80%。
+**机制二：大数吃小数**。写成可判定的形式：
+
+**命题**（更新消失界）：浮点加法先对齐阶码，小数的有效位右移 $\Delta e$ 位（ $\Delta e$ 为两数指数差）。fp16 有效位共 11 位（1 位隐含 + 10 位尾数）；当 $|\theta| / |\Delta\theta| > 2048 = 2^{11}$ 时， $\Delta\theta$ 被右移至少 12 位，全部移出，舍入不可恢复地为零。
+
+**证明**（要点）：对齐之后，更新量的每一位都落到 fp16 的 11 位有效窗口之外。右移恰好 11 位的边角情形可由舍入救回；一般形式（有效位 p 位时界为 2 的 p 次方）留作练习 1。
+
+fp32 有效位 24 位，同法算出安全比值上限 $2^{24} \approx 1.7 \times 10^{7}$ 。同样的更新量在 fp32 主副本上不会丢。论文用 Mandarin 模型做了对照：更新 fp32 主副本则与纯 fp32 训练曲线重合，直接更新 fp16 权重则相对精度损失 80%。
 
 > **说明**：内存也要算公平——master 副本使权重存储较纯 fp32 训练多 50%，但训练显存的大头是激活（models 1.2 第二项）。激活同样转半精度后，论文报告总显存「roughly halved」。
 
-第三件套是 **fp32 累加**：半精度相乘、fp32 累加器。两个 fp16 相乘是精确的——有效位至多 11 + 11 = 22 位，不超 fp32 的 24 位，指数范围也够——误差全部来自 $K$ 次累加。fp32 累加器把每次加法的相对误差压在 $2^{-24}$ 量级。Tensor Core 的 GEMM 数据通路正是这个结构；第 6 节会看到，FP8 时代连这条都要重新审视。
+第三件套是 **fp32 累加**：半精度相乘、fp32 累加器。两个 fp16 相乘是精确的：有效位至多 11 + 11 = 22 位，不超 fp32 的 24 位，指数范围也够。误差全部来自 $K$ 次累加。fp32 累加器把每次加法的相对误差压在 $2^{-24}$ 量级。Tensor Core 的 GEMM 数据通路正是这个结构；第 6 节会看到，FP8 时代连这条都要重新审视。
 
 ## 3. Loss scaling：下溢界、恒等式与进退规则
 
-路线：先证 scaling 在实数算术里是恒等式，再求 scale 在 fp16 下的可行窗口，最后给不知道梯度先验时的动态调节规则。fp16 的正规数指数居中在 $[2^{-14}, 2^{15}]$ ，而实际梯度直方图由小幅度值主导（负指数占绝大多数）。[Micikevicius et al., 2017](../references.md)（[B]，§3.2）用 Multibox SSD 检测器的激活梯度直方图展示了这一错位：fp16 可表范围的大半空着，而梯度直方图的长尾落在最小可表值之下、被压成零。**命题**（scale 恒等）：把 loss 乘上常数 $S$ ，梯度放大同样倍数，更新前除回，则参数更新在实数算术下不变。证明只有一步：梯度的线性性。
+fp16 的正规数指数居中在 $[2^{-14}, 2^{15}]$ ，而实际梯度直方图由小幅度值主导（负指数占绝大多数）。[Micikevicius et al., 2017](../references.md)（[B]，§3.2）用 Multibox SSD 检测器的激活梯度直方图展示了这一错位：fp16 可表范围的大半空着，而梯度直方图的长尾落在最小可表值之下、被压成零。loss scaling 就是为这条错位打的补丁。
+
+本节先证 scaling 在实数算术里是恒等式，再求 scale 在 fp16 下的可行窗口，最后给不知道梯度先验时的动态调节规则。**命题**（scale 恒等）：把 loss 乘上常数 $S$ ，梯度放大同样倍数，更新前除回，则参数更新在实数算术下不变。证明只有一步：梯度的线性性。
 
 $$
 \widetilde{\mathcal{L}} = S \cdot \mathcal{L} \quad\Longrightarrow\quad \nabla_{w} \widetilde{\mathcal{L}} = S \cdot \nabla_{w} \mathcal{L}, \qquad \theta - \eta \cdot \frac{\nabla_{w} \widetilde{\mathcal{L}}}{S} = \theta - \eta \cdot \nabla_{w} \mathcal{L} \qquad (3)
@@ -64,7 +72,7 @@ $$
 
 **符号**： $S > 0$：loss scale； $\widetilde{\mathcal{L}}$：放大后的 loss。右式的含义：在实数算术中，先放大再除回是恒等操作，什么都没变。全部工程内容在**哪一步以什么精度执行**：反向传播的整条链在放大 $S$ 倍的量级上计算，远离 $2^{-24}$ 的下溢下界；除回 $1/S$ 发生在更新前的最后一刻，且除法在 fp32 侧做。常数 $S$ 穿过反向链逐节点传播（每个 vjp 都是线性的），不需要逐算子改动。
 
-$S$ 的可行窗口由两界夹出。记该步全部梯度中最大绝对值为 $g_{\max}$ 、需要保留的最小梯度为 $g_{\min}$ 。上端不溢出，要求 $S \cdot g_{\max} \lt 65504$ ；下端不压死，要求 $S \cdot g_{\min}$ 不低于次正规下界 $2^{-24}$ （更保守的取法是正规下界 $2^{-14}$ ——次正规区有效尾数随幅度递减，精度已经在丢）：
+$S$ 的可行窗口由两界夹出。记该步全部梯度中最大绝对值为 $g_{\max}$ 、需要保留的最小梯度为 $g_{\min}$ 。上端不溢出，要求 $S \cdot g_{\max} \lt 65504$ ；下端不压死，要求 $S \cdot g_{\min}$ 不低于次正规下界 $2^{-24}$ 。更保守的取法是正规下界 $2^{-14}$ ：次正规区有效尾数随幅度递减，精度已经在丢。窗口条件写成
 
 $$
 \frac{2^{-24}}{g_{\min}} \le S \lt \frac{65504}{g_{\max}} \qquad (4)
@@ -113,11 +121,15 @@ for x, y in loader:
 
 ## 4. bf16：用尾数换指数，scaling 消失
 
-bf16 是 fp32 的截断：同样 8 位指数，只留 7 位尾数。对照第 1 节的表，它的动态范围与 fp32 完全相同（最小正规数 $2^{-126}$ ）。第 3 节那种「梯度由 $2^{-20}$ 量级的小值主导」的分布，离下溢下界有上百个二倍程——下溢与溢出在训练中都不构成约束，loss scaling 整个机制随之消失。这就是现代 LLM 预训练默认 bf16 而非 fp16 的原因：少一套需要在线校准、溢出时跳步的活动部件。
+bf16 是 fp32 的截断：同样 8 位指数，只留 7 位尾数。对照第 1 节的表，它的动态范围与 fp32 完全相同（最小正规数 $2^{-126}$ ）。第 3 节那种「梯度由 $2^{-20}$ 量级的小值主导」的分布，离下溢下界有上百个二倍程。下溢与溢出在训练中都不构成约束，loss scaling 整个机制随之消失。这就是现代 LLM 预训练默认 bf16 而非 fp16 的原因：少一套需要在线校准、溢出时跳步的活动部件。
 
-代价在横轴的另一端：machine epsilon $2^{-7} \approx 7.8 \times 10^{-3}$ ，是 fp16 的 8 倍。两个配套事实因此不能省。其一，master weights 更不能省。第 2 节机制二的有效位论证原样适用：bf16 有效位 8 位，安全比值上限从 fp16 的 $2^{11} = 2048$ 收紧到 $2^{8} = 256$ —— $|\theta| / |\Delta\theta|$ 超过 256 的坐标在 bf16 直更下原地不动，比 fp16 苛刻一档。其二，累加照旧 fp32。bf16 乘积同样精确——有效位 8 位（含隐含位），乘积至多 16 位，不超 fp32 的 24 位——误差全在累加，与 fp16 情形同构。
+代价在横轴的另一端：machine epsilon $2^{-7} \approx 7.8 \times 10^{-3}$ ，是 fp16 的 8 倍。两个配套事实因此不能省。
 
-optimizer 内部各状态的精度需求并不均匀。DeepSeek-V3 的做法（arXiv:2412.19437，[A]，§3.3.3）是一份现成的分级实例：AdamW 的一阶、二阶矩估计降到 BF16 存储（「without incurring observable performance degradation」），master weights 与梯度（梯度要跨 micro-batch 累加，归 1.5）保持 FP32（「to ensure numerical stability」）。读法与本章机制一致：矩估计只参与求更新方向、短期重生，容忍低精度；主权重承担上万步的长期累加，是机制二的直接暴露面，必须 fp32。
+其一，master weights 更不能省。第 2 节机制二的有效位论证原样适用：bf16 有效位 8 位，安全比值上限从 fp16 的 $2^{11} = 2048$ 收紧到 $2^{8} = 256$ 。 $|\theta| / |\Delta\theta|$ 超过 256 的坐标在 bf16 直更下原地不动，比 fp16 苛刻一档。
+
+其二，累加照旧 fp32。bf16 乘积同样精确：有效位 8 位（含隐含位），乘积至多 16 位，不超 fp32 的 24 位。误差全在累加，与 fp16 情形同构。
+
+optimizer 内部各状态的精度需求并不均匀。DeepSeek-V3 的做法（arXiv:2412.19437，[A]，§3.3.3）是一份现成的分级实例：AdamW 的一阶、二阶矩估计降到 BF16 存储（「without incurring observable performance degradation」）；master weights 与梯度保持 FP32（「to ensure numerical stability」），梯度要跨 micro-batch 累加，归 1.5。读法与本章机制一致：矩估计只参与求更新方向、短期重生，容忍低精度；主权重承担上万步的长期累加，是机制二的直接暴露面，必须 fp32。
 
 ## 5. FP8：E4M3/E5M2 分工与 per-tensor scaling
 
@@ -137,19 +149,19 @@ FP8 的误差来源可以拆成三项，它们恰好对应下一节 DeepSeek-V3 
 
 ## 6. DeepSeek-V3 的 FP8 方案全拆（论文 §3.3 报告值）
 
-DeepSeek-V3 的预训练全程（14.8T token）在其自研 FP8 混合精度框架下完成。方案先在两个较小规模（与 DeepSeek-V2-Lite、DeepSeek-V2 相当）上各训约 1T token 验证：相对 BF16 基线的 loss 偏差稳定低于 0.25%（「well within the acceptable range of training randomness」）。以下全部设定与数字出自 [DeepSeek-AI, 2024](../references.md)（arXiv:2412.19437，[A]，§3.3），按误差来源分组。
+本章训练侧实例的主锚是 DeepSeek-V3（671B 参数、H800 集群）。V3 的预训练全程（14.8T token）在其自研 FP8 混合精度框架下完成。方案先在两个较小规模（与 DeepSeek-V2-Lite、DeepSeek-V2 相当）上各训约 1T token 验证：相对 BF16 基线的 loss 偏差稳定低于 0.25%（「well within the acceptable range of training randomness」）。以下全部设定与数字出自 [DeepSeek-AI, 2024](../references.md)（arXiv:2412.19437，[A]，§3.3），按误差来源分组。
 
 ### 6.1 框架：算子级精度分配
 
-Linear 算子的三个 GEMM——Fprop（前向）、Dgrad（激活反向）、Wgrad（权重反向）——全部以 FP8 执行：输入 FP8，输出 BF16 或 FP32。论文原话，这条设计「theoretically doubles the computational speed compared with the original BF16 method」。Wgrad 走 FP8 还带来一个副产品：前向激活可以 FP8 缓存供反向使用（1.4 的激活内存随之减半：2 字节变 1 字节）。保持高精度的算子清单：embedding、输出头、MoE gating、normalization、attention——这些要么对低精度敏感，要么计算占比低、升精度代价可忽略。master weights、weight gradients、optimizer states 同样保持高精度（存储细节见第 4 节与 §6.5）。
+Linear 算子的三个 GEMM（Fprop 前向、Dgrad 激活反向、Wgrad 权重反向）全部以 FP8 执行：输入 FP8，输出 BF16 或 FP32。论文原话，这条设计「theoretically doubles the computational speed compared with the original BF16 method」。Wgrad 走 FP8 还带来一个副产品：前向激活可以 FP8 缓存供反向使用（1.4 的激活内存随之减半：2 字节变 1 字节）。保持高精度的算子清单：embedding、输出头、MoE gating、normalization、attention。这些要么对低精度敏感，要么计算占比低、升精度代价可忽略。master weights、weight gradients、optimizer states 同样保持高精度（存储细节见第 4 节与 §6.5）。
 
 ### 6.2 全部张量 E4M3（Mantissa over Exponents）
 
-前作的 hybrid 方案按第 5 节的分工执行：E4M3 用于 Fprop，E5M2 用于 Dgrad 与 Wgrad（DeepSeek-V3 论文对 NVIDIA 2024b / Peng et al. / Sun et al. 方案的描述）。V3 的选择相反，论文原话「we adopt the E4M3 format on all tensors for higher precision」。可行性归因于细粒度量化。E4M3 的弱点是动态范围只有 18 个 binade；小组量化让同组元素共享指数位——每组自带 scale，组内只需覆盖该组的局部范围，格式全局范围的短板就这样被粒度补足。
+前作的 hybrid 方案按第 5 节的分工执行：E4M3 用于 Fprop，E5M2 用于 Dgrad 与 Wgrad（DeepSeek-V3 论文对 NVIDIA 2024b / Peng et al. / Sun et al. 方案的描述）。V3 的选择相反，论文原话「we adopt the E4M3 format on all tensors for higher precision」。可行性来自细粒度量化。E4M3 的弱点是动态范围只有 18 个 binade。小组量化让同组元素共享指数位：每组自带 scale，组内只需覆盖该组的局部范围。格式全局范围的短板就这样被粒度补足。
 
 ### 6.3 Fine-grained quantization：粒度与开销
 
-量化粒度：激活按 $1 \times 128$ tile 分组（每 token 每 128 通道一个 scale），权重按 $128 \times 128$ 块分组（每 128 输入通道 × 128 输出通道一个 scale）。scale 在线计算（online quantization）：每组当场取最大绝对值求 scale 再量化；对照前作的 delayed quantization——维护历史迭代的 amax 序列外推当前值（论文对 tensor-wise 框架的描述）。量化与误差的形式化：
+量化粒度：激活按 $1 \times 128$ tile 分组（每 token 每 128 通道一个 scale），权重按 $128 \times 128$ 块分组（每 128 输入通道 × 128 输出通道一个 scale）。scale 在线计算（online quantization）：每组当场取最大绝对值求 scale 再量化。前作的 delayed quantization 则维护历史迭代的 amax 序列外推当前值（论文对 tensor-wise 框架的描述）。量化与误差的形式化：
 
 $$
 s_g = \frac{\max_{i \in g} |x_i|}{448}, \qquad \hat{x}_i = Q_{\mathrm{E4M3}}\left( \frac{x_i}{s_g} \right), \qquad x_i \approx s_g \cdot \hat{x}_i \qquad (6)
@@ -161,11 +173,15 @@ $$
 
 ### 6.4 高精度累加：每 128 个元素提升一次
 
-第三项误差来源在硬件里。V3 团队实测，H800 的 FP8 GEMM 在 Tensor Core 内的累加精度「limited to retaining around 14 bits」——对照 fp32 累加的 24 位尾数。在 $K = 4096$ 的随机矩阵 GEMM 预实验中，最大相对误差接近 2%，且随 $K$ 增大而恶化（大 batch、宽模型的常态）。对策是把部分和周期性地提升到 CUDA Core：每累计 $N_C = 128$ 个元素（恰合 4 条 WGMMA 指令），把 Tensor Core 内的低位宽部分和搬进 CUDA Core 的 fp32 寄存器做全精度累加；per-group scale 的反量化乘子融合在这一步完成，代价可控。重叠设计：H800 上两条 WGMMA 并发执行，一个 warpgroup 做提升时另一个继续 MMA，Tensor Core 利用率不受提升操作拖累。论文结论： $N_C = 128$ 是在不引入实质开销的前提下切实提高精度的最小间隔。
+第三项误差来源在硬件里。V3 团队实测，H800 的 FP8 GEMM 在 Tensor Core 内的累加精度「limited to retaining around 14 bits」，对照 fp32 累加的 24 位尾数。在 $K = 4096$ 的随机矩阵 GEMM 预实验中，最大相对误差接近 2%，且随 $K$ 增大而恶化（大 batch、宽模型的常态）。
+
+对策是把部分和周期性地提升到 CUDA Core：每累计 $N_C = 128$ 个元素（恰合 4 条 WGMMA 指令），把 Tensor Core 内的低位宽部分和搬进 CUDA Core 的 fp32 寄存器做全精度累加。per-group scale 的反量化乘子融合在这一步完成，代价可控。重叠设计：H800 上两条 WGMMA 并发执行，一个 warpgroup 做提升时另一个继续 MMA，Tensor Core 利用率不受提升操作拖累。论文结论： $N_C = 128$ 是在不引入实质开销的前提下切实提高精度的最小间隔。
 
 ### 6.5 存储与通信的低精度化
 
-激活缓存：Linear 的输入以 FP8 缓存供 Wgrad 使用（§6.1 的副产品落地），有两处例外。第一，attention 之后的 Linear 输入：这份激活同时被 attention 反向消费、对精度敏感，专用自定义 E5M6 格式存储；反向时量化 tile 从 $1 \times 128$ 转为 $128 \times 1$ ，全部 scale 取 2 的整数幂（round scaled）——幂次 scale 的乘除是精确的指数加减，不再引入额外量化误差。第二，MoE 中 SwiGLU 算子的输入：存 FP8、反向时重算其输出（重计算换显存的一次局部应用，机制归 1.4）。通信：MoE up-projection 之前的激活量化到 FP8 再 dispatch，down-projection 之前的激活梯度同法；前向与反向的 combine 环节保持 BF16 不动。optimizer 态：矩估计 BF16、master weights 与梯度 FP32（第 4 节）。
+激活缓存：Linear 的输入以 FP8 缓存供 Wgrad 使用（§6.1 的副产品落地），有两处例外。第一，attention 之后的 Linear 输入：这份激活同时被 attention 反向消费、对精度敏感，专用自定义 E5M6 格式存储。反向时量化 tile 从 $1 \times 128$ 转为 $128 \times 1$ ，全部 scale 取 2 的整数幂（round scaled）。幂次 scale 的乘除是精确的指数加减，不再引入额外量化误差。第二，MoE 中 SwiGLU 算子的输入：存 FP8、反向时重算其输出（重计算换显存的一次局部应用，机制归 1.4）。
+
+通信：MoE up-projection 之前的激活量化到 FP8 再 dispatch，down-projection 之前的激活梯度同法；前向与反向的 combine 环节保持 BF16 不动。optimizer 态：矩估计 BF16、master weights 与梯度 FP32（第 4 节）。
 
 各主题的展开去处如下：
 

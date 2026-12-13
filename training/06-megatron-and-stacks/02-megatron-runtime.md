@@ -1,10 +1,10 @@
 # 6.2 Megatron 运行时：进程组、调度与 Distributed Optimizer（Megatron Runtime: Process Groups, Schedules, and the Distributed Optimizer）
 
-> 本章回答三个问题：world size 怎样变成一棵进程组树、一次 train step 在调度层走哪些代码、Megatron 的 Distributed Optimizer 与 DeepSpeed ZeRO 是什么关系——顺带给出 dist-ckpt 的并行度无关保存（衔接 7.4） | 前置：5.1（TP 通信量计算）、5.2（SP/CP）、5.3（PP 气泡与 1F1B / 交错 schedule）、5.4（EP）、6.1（层栈并行原语代码）、4.2（ZeRO 逐阶显存与通信计算）、1.4（激活与重计算用量）、1.5（梯度累加与 `no_sync`） | 锚点：NVIDIA/Megatron-LM repo（`megatron/core/parallel_state.py`、`megatron/core/pipeline_parallel/schedules.py`、`megatron/core/optimizer/`、`megatron/core/distributed/`、`megatron/core/dist_checkpointing/`——全部路径与函数名 2026-11-17 经 GitHub 核实）[A]、Megatron-LM 论文（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、Megatron 集群调度论文（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]）、ZeRO 论文（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）、selective recompute 论文（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]）
+> 几千张卡各属哪个通信组，Megatron 在启动时一次算清：默认 order 把通信最频的 TP 排在最相邻的 rank 上，正是「TP 进节点内」的代码落地。本章沿一次 train step 读调度层代码，再核对 Distributed Optimizer 与 ZeRO 各阶的异同。| 前置：5.1（TP 通信量计算）、5.2（SP/CP）、5.3（PP 气泡与 1F1B / 交错 schedule）、5.4（EP）、6.1（层栈并行原语代码）、4.2（ZeRO 逐阶显存与通信计算）、1.4（激活与重计算用量）、1.5（梯度累加与 `no_sync`） | 锚点：NVIDIA/Megatron-LM repo（`megatron/core/parallel_state.py`、`megatron/core/pipeline_parallel/schedules.py`、`megatron/core/optimizer/`、`megatron/core/distributed/`、`megatron/core/dist_checkpointing/`——全部路径与函数名 2026-11-17 经 GitHub 核实）[A]、Megatron-LM 论文（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、Megatron 集群调度论文（[Narayanan et al., 2021](../references.md)，arXiv:2104.04473，[A]）、ZeRO 论文（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）、selective recompute 论文（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]）
 
 ## 1. rank 映射：world size 到进程组树
 
-几千个 rank、五个并行度，哪块 GPU 进哪个通信组，Megatron 在启动时一次算清：把 $W$ 个 rank 排成一张正交并行网格，每种通信原语各属一组。先看 dense 侧。四个并行度——TP/CP/DP/PP，记为 $t, c, d, p$（本书符号约定，与数据并行、模型并行各章一致）——满足整除关系
+几千个 rank、五个并行度，哪块 GPU 进哪个通信组，Megatron 在启动时一次算清：把 $W$ 个 rank 排成一张正交并行网格，每种通信原语各属一组。先看 dense 侧。四个并行度 TP/CP/DP/PP 记为 $t, c, d, p$（本书符号约定，与数据并行、模型并行各章一致），满足整除关系
 
 $$
 W = t \cdot c \cdot d \cdot p \qquad (1)
@@ -12,7 +12,7 @@ $$
 
 **符号**： $t$：tensor parallel 度； $c$：context parallel 度； $d$：data parallel 度； $p$：pipeline parallel 度。注意 $d$ 不是独立输入。`initialize_model_parallel`（`megatron/core/parallel_state.py`）先算 `model_size = t · c · p`（再乘 GTP-remat 轴，默认 1）；`world_size % model_size != 0` 就直接报错，否则取 `data_parallel_size = world_size // model_size`。EP 度 $e$ 不进式 (1) 这张 dense 网格——expert 层有另一张网格，下文的双 generator 机制会讲。
 
-代入数字：world = 15360、t = 8、c = 1、p = 12 时，d = 15360 / 96 = 160。本章的数字设定先统一：进程组示例统一用 world = 16 的网格（引自源码 docstring 的算例另行注明出处）；显存计算统一按 bf16 混合精度，实例取 128 亿参数与 d = 64；练习题的设定随题面另给。
+代入数字：world = 15360、t = 8、c = 1、p = 12 时，d = 15360 / 96 = 160。
 
 **order 与 stride**。`initialize_model_parallel` 有个 `order` 参数，默认 `"tp-cp-ep-dp-pp"`。语义一句话：order 串从左到右，对应 rank 坐标从低位到高位——**最左的并行维 stride 最小，组内 rank 最相邻；最右的 stride 最大**。默认 order 下，全局 rank 分解为
 
@@ -26,7 +26,7 @@ $$
 
 同一个 order 串被两个 rank generator 复用。dense 侧 generator 拿 $e = 1$（坐标 $i_{\mathrm{ep}}$ 恒为 0，式 (2) 退化为四维嵌套）；expert 侧 generator 拿 $c = 1$。CP 与 EP 不同时展开，原因是一条硬断言：`RankGenerator.__init__` 里 `ep == 1 or cp == 1`——同一张网格内两者互斥。
 
-代入一组具体度数，把映射看活。取 $W = 16$、 $t = 2$、 $c = 1$、 $e = 1$、 $d = 2$、 $p = 4$，式 (2) 实例化成 $r = i_{\mathrm{tp}} + 2 \thinspace i_{\mathrm{dp}} + 4 \thinspace i_{\mathrm{pp}}$：
+代入一组具体度数，把映射看活。进程组示例统一用 world = 16 的网格（引自源码 docstring 的算例另行注明出处）。取 $W = 16$、 $t = 2$、 $c = 1$、 $e = 1$、 $d = 2$、 $p = 4$，式 (2) 实例化成 $r = i_{\mathrm{tp}} + 2 \thinspace i_{\mathrm{dp}} + 4 \thinspace i_{\mathrm{pp}}$：
 
 ```
 world = 16, t = 2, c = 1, e = 1, d = 2, p = 4   →   r = i_tp + 2·i_dp + 4·i_pp
@@ -41,9 +41,9 @@ DP 组（stride 2，8 组）: {0,2} {1,3} … {13,15}
 PP 组（stride 4，4 组）: {0,4,8,12} {1,5,9,13} {2,6,10,14} {3,7,11,15}  ← stride 最大，跨节点
 ```
 
-这个默认 order 不是任意约定，而是 5.5「TP 进节点内、PP 跨节点」组合规则的代码落地。原因按通信频率排。TP 每层两次 all-reduce（通信量见 5.1），频率最高、延迟最敏感，所以放在最小 stride 上；rank 连续分配时——第 $r$ 块 GPU 在第 $\lfloor r / 8 \rfloor$ 个节点—— $t \le 8$ 的 TP 组就整组落在同一节点的 NVLink 域内。PP 相反：它只传 stage 边界激活（5.3），通信量最小，于是放到最大 stride 上跨节点。想重排也行，改 `order` 参数（比如 `"tp-pp-dp"`）即可，进程组树会整体重算（练习 1、2 考这条性质）。
+这个默认 order 不是任意约定，而是 5.5「TP 进节点内、PP 跨节点」组合规则的代码落地。原因按通信频率排。TP 每层两次 all-reduce（通信量见 5.1），频率最高、延迟最敏感，所以放在最小 stride 上。rank 连续分配时，第 $r$ 块 GPU 在第 $\lfloor r / 8 \rfloor$ 个节点， $t \le 8$ 的 TP 组就整组落在同一节点的 NVLink 域内。PP 相反：它只传 stage 边界激活（5.3），通信量最小，于是放到最大 stride 上跨节点。想重排也行，改 `order` 参数（比如 `"tp-pp-dp"`）即可，进程组树会整体重算（练习 1、2 考这条性质）。
 
-源码自带的两个 docstring 算例，可以把 stride 语义再验算一遍。第一个在 `generate_masked_orthogonal_rank_groups` 的 docstring 里：进制链是 global_rank = tp_rank + dp_rank × tp_size + pp_rank × tp_size × dp_size，配一个度数 2-3-4（ $W = 24$ ）的算例，两者都对应 order `"tp-dp-pp"`——DP 组为 $\lbrace 0, 2, 4 \rbrace$、 $\lbrace 1, 3, 5 \rbrace$、……、 $\lbrace 19, 21, 23 \rbrace$，DP 轴的 stride 恰为 $t = 2$ ，与式 (2) 逐项一致。
+源码自带的两个 docstring 算例，可以把 stride 语义再验算一遍。第一个在 `generate_masked_orthogonal_rank_groups` 的 docstring 里。进制链是 global_rank = tp_rank + dp_rank × tp_size + pp_rank × tp_size × dp_size，配一个度数 2-3-4（ $W = 24$ ）的算例，两者都对应 order `"tp-dp-pp"`。DP 组为 $\lbrace 0, 2, 4 \rbrace$、 $\lbrace 1, 3, 5 \rbrace$、……、 $\lbrace 19, 21, 23 \rbrace$，DP 轴的 stride 恰为 $t = 2$ ，与式 (2) 逐项一致。
 
 > **注意**：同一段 docstring 的 prose 两处把 order 写成 `"tp-pp-dp"`，与进制链和算例的 tp-dp-pp 设定矛盾——源码自身不一致。本章统一按算例与公式的 tp-dp-pp 设定引用，5.5 引用同一 docstring 时也用同一设定。
 
@@ -69,15 +69,17 @@ DP 有两组，分工不同：`_DATA_PARALLEL_GROUP`（`"dp"`）与 `_DATA_PARAL
 
 **前向段**。`forward_step`（schedules.py 行 404）做三件事：从 data_iterator 取一个 micro-batch，跑模型，返回输出张量与 loss 闭包。PP 非首 stage 的输入先经 p2p 收上一 stage 的激活。`get_forward_backward_func` 的 docstring 里有一条形状注记：开 SP 时张量的序列维按原长除以 $t$ 传入——SP 的序列切分在调度入口就体现在形状里（机制见 5.2）。
 
-层内的集合通信——TP 的 f/g 恒等算子、SP 区段的 all-gather / reduce-scatter、CP 的 ring 收发、EP 的 all-to-all——全部发生在各 transformer 层内部，机制与通信量计算见 6.1 与 5.1-5.4。调度层要管的只有 PP 的跨 stage 传递，它由 `P2PCommunicator`（`megatron/core/pipeline_parallel/p2p_communication.py` 行 148）的复合算子承担。1F1B 稳态里，每个 micro-batch 典型地调一次 `send_forward_recv_backward`：把本 stage 的前向输出发往下一 stage，同时收下一 stage 回传的梯度。warmup / cooldown 段则用 `recv_forward`、`send_forward` 等单方向算子。
+层内的集合通信（TP 的 f/g 恒等算子、SP 区段的 all-gather / reduce-scatter、CP 的 ring 收发、EP 的 all-to-all）全部发生在各 transformer 层内部，机制与通信量计算见 6.1 与 5.1-5.4。调度层要管的只有 PP 的跨 stage 传递，它由 `P2PCommunicator`（`megatron/core/pipeline_parallel/p2p_communication.py` 行 148）的复合算子承担。1F1B 稳态里，每个 micro-batch 典型地调一次 `send_forward_recv_backward`：把本 stage 的前向输出发往下一 stage，同时收下一 stage 回传的梯度。warmup / cooldown 段则用 `recv_forward`、`send_forward` 等单方向算子。
 
 交错分支多一层 model chunk：每 rank 持有 $v$ 个不连续的层段， `(microbatch_id, model_chunk_id)` 的交替次序由 `get_schedule_table`（行 983）预生成，warmup 段长度与气泡大小随之改变（精确推导见 5.3，这里只给出代码位置）。
 
-**反向段**。`backward_step`（行 551）经 `custom_backward`（行 204）把 output_tensor_grad 喂进 autograd。权重梯度不进 `.grad` 字段，而是累加进一块连续大缓冲。机制在 DDP 包装层：`megatron/core/distributed/distributed_data_parallel.py` 的 `DistributedDataParallel`（行 88）把每个参数的 `main_grad` 注册成梯度缓冲里的 view（view 即共享底层存储的张量视图，不另占显存）。某 bucket 内全部参数的 wgrad 就绪后，反向 hook 触发 `start_grad_sync`；distributed optimizer 开启时，这就是 per-bucket 的 reduce-scatter（`megatron/core/distributed/param_and_grad_buffer.py` 行 662，底层为 `reduce_scatter_tensor`），`overlap_grad_reduce` 开启时它与后续反向计算重叠。
+**反向段**。`backward_step`（行 551）经 `custom_backward`（行 204）把 output_tensor_grad 喂进 autograd。权重梯度不进 `.grad` 字段，而是累加进一块连续大缓冲。机制在 DDP 包装层：`megatron/core/distributed/distributed_data_parallel.py` 的 `DistributedDataParallel`（行 88）把每个参数的 `main_grad` 注册成梯度缓冲里的 view（view 即共享底层存储的张量视图，不另占显存）。
+
+某 bucket 内全部参数的 wgrad 就绪后，反向 hook 触发 `start_grad_sync`。distributed optimizer 开启时，这就是 per-bucket 的 reduce-scatter（`megatron/core/distributed/param_and_grad_buffer.py` 行 662，底层为 `reduce_scatter_tensor`）。`overlap_grad_reduce` 开启时，它与后续反向计算重叠。
 
 梯度累加的中段用 `no_sync_func`（schedules.py 行 2272 起的 disable / enable 对）把同步整段关掉，最后一个 micro-batch 才放行——1.5 的通信 ÷ $m$ 机制在此落地。schedule 返回后，`finish_grad_sync` 等全部 bucket 的归约落地。
 
-流水线收尾处还有一项容易漏掉的跨 stage 同步：tied embedding 的 wgrad。首 stage 的输入 embedding 与末 stage 的输出 head 共享同一权重，两处 wgrad 在各自 stage 的反向里先后算出，时机错开，必须合流。schedule 在 cooldown 段经 `finalize_model_grads_func` 路径调 `clear_embedding_activation_buffer`（行 888）与 `finish_embedding_wgrad_compute`（行 907），在 §1 的 embedding group 上把两份 wgrad 归约成一份——PP 组首末 rank 的派生组在这里真正被用到。
+流水线收尾处还有一项容易漏掉的跨 stage 同步：tied embedding 的 wgrad。首 stage 的输入 embedding 与末 stage 的输出 head 共享同一权重，两处 wgrad 在各自 stage 的反向里先后算出，时机错开，必须合流。schedule 在 cooldown 段经 `finalize_model_grads_func` 路径调 `clear_embedding_activation_buffer`（行 888）与 `finish_embedding_wgrad_compute`（行 907），在 §1 的 embedding group 上把两份 wgrad 归约成一份。PP 组首末 rank 的派生组在这里真正被用到。
 
 一次 step 的通信事件时序（ $p > 1$ 非交错、dist-opt 开、overlap 开）：
 
@@ -117,12 +119,12 @@ train_step（p > 1，非交错 1F1B，dist-opt 开，overlap 开）
 
 Megatron 把 1.4 的重计算策略做成了三个配置字段，都在 `TransformerConfig`（`megatron/core/transformer/transformer_config.py`，行 699 / 710 / 718 核实）：
 
-- `recompute_granularity ∈ {full, selective}`。`full`：每个被标记的重算单元只存输入、弃全部中间激活，反向时整段重算。`selective`：只重算 attention 核心那部分 $O(T^{2})$ 激活（attention score 与 softmax 输出），保留廉价的逐元素激活——即 [Korthikanti et al., 2022](../references.md)（arXiv:2205.05198，[A]）的 selective recompute，1.4 已给完整计算（重算量 < 10% 换激活大头）。selective 开启时下面两个字段不适用。
-- `recompute_method ∈ {uniform, block}` + `recompute_num_layers`（granularity 为 full 时生效）。`uniform`：把本 stage 的层每 `recompute_num_layers` 层切成一个重算单元（单元内层数越多，越省激活、重算也越多——1.4 的 $\sqrt{L}$ 权衡在本 stage 层数上重演）；`block`：只对前 `recompute_num_layers` 层整段重算，其余层的激活全量保留。
+- `recompute_granularity ∈ {full, selective}`。`full`：每个被标记的重算单元只存输入、弃全部中间激活，反向时整段重算。`selective`：只重算 attention 核心那部分 $O(T^{2})$ 激活（attention score 与 softmax 输出），保留廉价的逐元素激活，即 [Korthikanti et al., 2022](../references.md)（arXiv:2205.05198，[A]）的 selective recompute；1.4 已给完整计算（重算量 < 10% 换激活大头）。selective 开启时下面两个字段不适用。
+- `recompute_method ∈ {uniform, block}` + `recompute_num_layers`（granularity 为 full 时生效）。`uniform`：把本 stage 的层每 `recompute_num_layers` 层切成一个重算单元。单元内层数越多，越省激活、重算也越多，1.4 的 $\sqrt{L}$ 权衡在本 stage 层数上重演。`block`：只对前 `recompute_num_layers` 层整段重算，其余层的激活全量保留。
 
 PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执行（1.4 的 PP 交互设定）。
 
-> **坑**：`parallel_state.py` 里的 `gtp_remat` 轴名字也带 "remat"，但它指 weight rematerialization——沿 out_features 维切权重、每次前向反向用异步 all-gather 重新物化权重——不是 activation recomputation。读源码时把两者混淆会错配并行轴语义；该轴 docstring 有显式声明（"remat here is NOT activation recomputation"），以其为准。本节的激活重计算与它无关。
+> **坑**：`parallel_state.py` 里的 `gtp_remat` 轴名字也带 "remat"，但它指 weight rematerialization（沿 out_features 维切权重、每次前向反向用异步 all-gather 重新物化权重），不是 activation recomputation。读源码时把两者混淆会错配并行轴语义。该轴 docstring 有显式声明（"remat here is NOT activation recomputation"），以其为准。本节的激活重计算与它无关。
 
 ## 4. Distributed Optimizer：Megatron 的 ZeRO 同族实现
 
@@ -142,7 +144,7 @@ PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执
 | bf16 参数 + fp32 梯度 | 18 | $6 + 12/d$ |
 | fp32 参数 + fp32 梯度 | 16 | $8 + 8/d$ |
 
-非分布式列 = 参数 + 梯度 + fp32 master + $m$ + $v$ 全量复制（如 18 = 2 + 4 + 4 + 4 + 4）；分布式列只把优化器侧状态除以 $d$ ，参数与梯度缓冲保持全量常驻。换成 bf16 参数 + bf16 梯度即 $4N + 12N/d$ ——与 4.2 式 (1) 的 ZeRO-1 计算逐项相同。代入数字（128 亿参数、d = 64，bf16 参数 + fp32 梯度行）：非分布式每 rank 为 18 × 128 = 2304 亿字节，dist-opt 降到 (6 + 12/64) × 128 = 792 亿字节。
+非分布式列 = 参数 + 梯度 + fp32 master + $m$ + $v$ 全量复制（如 18 = 2 + 4 + 4 + 4 + 4）；分布式列只把优化器侧状态除以 $d$ ，参数与梯度缓冲保持全量常驻。换成 bf16 参数 + bf16 梯度即 $4N + 12N/d$ ，与 4.2 式 (1) 的 ZeRO-1 计算逐项相同。显存计算统一按 bf16 混合精度，实例取 128 亿参数与 d = 64。代入 bf16 参数 + fp32 梯度行：非分布式每 rank 为 18 × 128 = 2304 亿字节，dist-opt 降到 (6 + 12/64) × 128 = 792 亿字节。
 
 **通信量**。先立命题再解释。**命题**（通信同量）：dist-opt 每 rank 每 step 的 DP 域通信与 DP all-reduce 及 ZeRO-1 严格相等——梯度 RS（约 $N$ 元素）加参数 AG（约 $N$ 元素），每 rank 约 $2N$ 元素。**证明**（要点）：ring 下 all-reduce 本来就是 RS + AG 两段，dist-opt 把这两段分别落在梯度归约与参数同步两个本就需要的事件上，通信模式一字未改；4.2 §2 的同构论证逐字适用。开关语义写在 `DistributedDataParallelConfig`（`megatron/core/distributed/distributed_data_parallel_config.py`）的字段注释里：`use_distributed_optimizer` 开 = 梯度走 reduce-scatter、参数走 all-gather，关 = 梯度 all-reduce；`bucket_size` 默认 `max(4×10^7, 10^6 × dp_size)` 个参数。分片粒度还有一个旋钮：`num_distributed_optimizer_instances` 把 DP 域再切成若干独立 dist-opt 实例做部分分片（`initialize_model_parallel` 行 668 起，要求 DP 域大小被它整除）。
 
@@ -157,15 +159,15 @@ PP 下每个 stage 只持有自己的层，重计算按 stage 独立配置与执
 | 参数同步 | step 后一次 AG | step 后一次 AG | step 后一次 AG | 无（下步重新 gather） |
 | 每 step DP 域通信 | ≈ $2N$ 元素 | ≈ $2N$ | ≈ $2N$ | ≈ $3N$（1.5× 上限，4.2 式 (3)） |
 
-对照上表：Megatron dist-opt 的显存占用等于 ZeRO-1，通信模式（per-bucket RS 流水）与 ZeRO-2 结构相同，参数维完全不动。它没有 ZeRO-2 的梯度显存切分——全量缓冲常驻是 `main_grad` view 机制的代价；也不需要 ZeRO-3 的反向二次参数 gather（4.2 §4.1）——参数根本没有被切走。为什么停在 ZeRO-1 族？Megatron 的显存杠杆在模型并行维：TP/PP/EP 先把参数与激活切掉（5.1-5.5），DP 域只负责摊薄优化器状态。要 ZeRO-3 语义，要走 FSDP 系（4.3）或 DeepSpeed 系（4.2 §4）的栈——这是本书的分析读法。
+对照上表：Megatron dist-opt 的显存占用等于 ZeRO-1，通信模式（per-bucket RS 流水）与 ZeRO-2 结构相同，参数维完全不动。它没有 ZeRO-2 的梯度显存切分，全量缓冲常驻是 `main_grad` view 机制的代价。也不需要 ZeRO-3 的反向二次参数 gather（4.2 §4.1），参数根本没有被切走。为什么停在 ZeRO-1 族？Megatron 的显存杠杆在模型并行维：TP/PP/EP 先把参数与激活切掉（5.1-5.5），DP 域只负责摊薄优化器状态。要 ZeRO-3 语义，要走 FSDP 系（4.3）或 DeepSpeed 系（4.2 §4）的栈，这是本书的分析读法。
 
-分片之后，逐 step 的监控统计多一项归约。梯度范数与零元素计数本是全局量——2.4 的 global norm clipping 定义在全体参数拼成的向量上——而 dist-opt 下每个 rank 只持自己分片的归约梯度。归约域写在 `DistributedOptimizer.get_grad_stats_parallel_group`（distrib_optimizer.py 行 1111）的 docstring 里：dist-opt 下梯度统计在 distributed optimizer 实例的全部 rank 上归约（非分布式时只需在 model-parallel 组上归约）。这项通信是标量级小量，但它是 clip 阈值语义正确的前提：范数必须在全 DP 域归约，否则每个 rank 拿局部范数裁剪，有效阈值会被抬高 $\sqrt{d}$ 倍量级（2.4 练习可推）。
+分片之后，逐 step 的监控统计多一项归约。梯度范数与零元素计数本是全局量（2.4 的 global norm clipping 定义在全体参数拼成的向量上），而 dist-opt 下每个 rank 只持自己分片的归约梯度。归约域写在 `DistributedOptimizer.get_grad_stats_parallel_group`（distrib_optimizer.py 行 1111）的 docstring 里：dist-opt 下梯度统计在 distributed optimizer 实例的全部 rank 上归约（非分布式时只需在 model-parallel 组上归约）。这项通信是标量级小量，但它是 clip 阈值语义正确的前提：范数必须在全 DP 域归约，否则每个 rank 拿局部范数裁剪，有效阈值会被抬高 $\sqrt{d}$ 倍量级（2.4 练习可推）。
 
 ## 5. dist-ckpt：并行度无关的保存（前瞻 7.4）
 
 Megatron 的 checkpoint 层是 `megatron/core/dist_checkpointing/`（repo README 的模块注释："Distributed checkpoint saving, loading, and resharding"）。核心抽象是 `ShardedTensor`（`dist_checkpointing/mapping.py` 行 64）：每个张量以 key + 全局 shape + 全局 offset + 本地分片的元数据记录。`serialization.py` 的 `load`（行 78）与 `save`（行 364）按这套元数据写读，**保存时的并行网格与加载时的网格解耦**——换并行度续训（resharding）就是按新网格重新规划每个 rank 读哪些分片。
 
-optimizer 侧，`DistributedOptimizer` 声明了 fully-reshardable 格式集合（`checkpoint_fully_reshardable_formats`，行 216：`fully_reshardable` / `fully_sharded_model_space` / `fsdp_dtensor`）。这里有个细节：§4 的分片按缓冲连续区间、可切断参数，optimizer state 的保存因此必须携带区间映射元数据（`sharded_state_dict`，distrib_optimizer.py 行 1774）——dist-ckpt 的元数据层正是为这类分片设计的。读写后端可插拔：`get_default_save_sharded_strategy(backend="torch_dist")`（serialization.py 行 67）给出默认后端；加载前可用 `load_sharded_metadata` 只读元数据检视 checkpoint 内容，不搬数据。checkpoint 的完整内容清单（RNG / dataloader cursor / schedule 步数）、异步写盘成本与 MTBF 计算见 7.4，本节只给出机制位置。
+optimizer 侧，`DistributedOptimizer` 声明了 fully-reshardable 格式集合（`checkpoint_fully_reshardable_formats`，行 216：`fully_reshardable` / `fully_sharded_model_space` / `fsdp_dtensor`）。这里有个细节：§4 的分片按缓冲连续区间、可切断参数，optimizer state 的保存因此必须携带区间映射元数据（`sharded_state_dict`，distrib_optimizer.py 行 1774），dist-ckpt 的元数据层正是为这类分片设计的。读写后端可插拔：`get_default_save_sharded_strategy(backend="torch_dist")`（serialization.py 行 67）给出默认后端；加载前可用 `load_sharded_metadata` 只读元数据检视 checkpoint 内容，不搬数据。checkpoint 的完整内容清单（RNG / dataloader cursor / schedule 步数）、异步写盘成本与 MTBF 计算见 7.4，本节只给出机制位置。
 
 想深入的方向，按下表跳转：
 

@@ -1,6 +1,6 @@
 # 2.1 SGD 与 Momentum 完整推导（SGD and Momentum: The Complete Derivations）
 
-> 本章回答一个问题：随机梯度下降为什么这样工作，能不能一步一步推出来。先从 mini-batch 梯度的统计性质入手——无偏性，以及噪声按 $\Sigma / B$ 缩放——推出最优步长与 batch 的关系，看清 linear scaling 的适用区。再证明 momentum 两种写法（速度形式与 EMA 形式）的等价，说清 Nesterov 的外推点差异。然后在二次碗上算出精确收敛速率：GD 每步收缩 $(\kappa-1)/(\kappa+1)$ ，heavy ball 收缩 $(\sqrt\kappa-1)/(\sqrt\kappa+1)$ 。最后把 momentum 与梯度噪声的相互作用量化清楚 | 前置：1.5（等效 batch 按 tokens 计的约定与噪声缩放）、models 1.1（loss 记号）、models 1.2（优化器状态内存的计算约定） | 锚点：`torch.optim.SGD`（pytorch/pytorch repo `torch/optim/sgd.py`，教学参照 + 官方实现）；[Polyak, 1964](../references.md)（无 arXiv，[B]）；[Sutskever et al., 2013](../references.md)（ICML，无 arXiv，[B]）；[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]；[Goyal et al., 2017](../references.md)，arXiv:1706.02677，[B]
+> 「batch 乘 k、步长乘 k」不是普适规律，只在噪声主导区成立；momentum 也不只是惯性——它在二次碗上把条件数开方，同一精度所需步数从 69078 降到 691。本章从 mini-batch 梯度的两条统计性质出发，把 SGD 与 momentum 的行为推到闭式。 | 前置：1.5（等效 batch 按 tokens 计的约定与噪声缩放）、models 1.1（loss 记号）、models 1.2（优化器状态内存的计算约定） | 锚点：`torch.optim.SGD`（pytorch/pytorch repo `torch/optim/sgd.py`，教学参照 + 官方实现）；[Polyak, 1964](../references.md)（无 arXiv，[B]）；[Sutskever et al., 2013](../references.md)（ICML，无 arXiv，[B]）；[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]；[Goyal et al., 2017](../references.md)，arXiv:1706.02677，[B]
 
 ## 1. 全批 GD 到 mini-batch SGD：无偏性与噪声缩放
 
@@ -11,8 +11,6 @@ $$
 $$
 
 **符号**： $\theta \in \mathbb{R}^{N}$ ：参数； $\eta$ ：步长（learning rate）； $t$ ：step 下标； $\mathcal{L}$ 按期望定义，有限数据集时替换为经验平均，本章结论不变。
-
-本章动量系数的数值例统一取 0.9 / 0.95 / 0.99 三档，二次碗步数例共用一对条件数；PyTorch 与 Goyal 的配方、Sutskever 的 schedule 取值是引用值，随出处给出。
 
 真梯度算不起：一次 $g$ 要扫完全部数据。mini-batch SGD 用 $B$ 个 iid 样本的均值代替：
 
@@ -34,13 +32,15 @@ $$
 \mathbb{E}\left\lVert \hat g_B \right\rVert^{2} = \lVert g \rVert^{2} + \frac{1}{B} \mathrm{tr}\thinspace \Sigma \qquad (4)
 $$
 
-把 $\mathbb{E}\lVert \hat g - g \rVert^{2} = \mathrm{tr}\thinspace \mathrm{Cov}(\hat g)$ 展开即得。两项的比值定义梯度噪声尺度（gradient noise scale），本章取简化形式 $`\mathcal{B}_{\mathrm{simple}} = \mathrm{tr}\thinspace \Sigma / \lVert g \rVert^{2}`$ 。McCandlish 原文另定义带 Hessian 的 $`\mathcal{B}_{\mathrm{noise}} = \mathrm{tr}(H\Sigma) / (g^{\top} H g)`$ ，两者差一个小常数倍（其式 (2.8)/(2.9)）；本章按 L-光滑假设处理，对应的正是 simple 版，完整区分见 2.3。 $`B \ll \mathcal{B}_{\mathrm{simple}}`$ 时噪声项主导，估计的模长主要成分是噪声； $`B \gg \mathcal{B}_{\mathrm{simple}}`$ 时 $\mathbb{E}\lVert \hat g \rVert^{2} \approx \lVert g \rVert^{2}$ ，再加 batch 几乎不改变估计。
+把 $\mathbb{E}\lVert \hat g - g \rVert^{2} = \mathrm{tr}\thinspace \mathrm{Cov}(\hat g)$ 展开即得。两项的比值定义梯度噪声尺度（gradient noise scale），本章取简化形式 $`\mathcal{B}_{\mathrm{simple}} = \mathrm{tr}\thinspace \Sigma / \lVert g \rVert^{2}`$ 。McCandlish 原文另定义带 Hessian 的 $`\mathcal{B}_{\mathrm{noise}} = \mathrm{tr}(H\Sigma) / (g^{\top} H g)`$ ，两者差一个小常数倍（其式 (2.8)/(2.9)）；本章按 L-光滑假设处理，对应的正是 simple 版，完整区分见 2.3。
+
+$`B \ll \mathcal{B}_{\mathrm{simple}}`$ 时噪声项主导，估计的模长主要成分是噪声； $`B \gg \mathcal{B}_{\mathrm{simple}}`$ 时 $\mathbb{E}\lVert \hat g \rVert^{2} \approx \lVert g \rVert^{2}$ ，再加 batch 几乎不改变估计。
 
 McCandlish et al. 的实证结论：这个纯统计量在数量级精度上预测「最大有用 batch」（critical batch size），且随训练漂移——loss 下降、 $\lVert g \rVert$ 缩小，噪声尺度上升。噪声尺度的估计器、critical batch 的定义与测量见 2.3；本章只用式 (3)(4) 两个恒等式。
 
 ## 2. 步长跟着噪声走：最优步长的两个区域
 
-batch 加大一倍，步长能跟着加大一倍吗？答案取决于噪声是否主导。式 (3)(4) 还只是静态性质，要把它们接到训练进程上，需要损失的几何。路线：先对精确二次做一步展开，再取期望，最后对步长求顶点。取局部二次模型（§5 的完整分析对象）： $`\mathcal{L}(\theta) = \frac{1}{2} (\theta - \theta^{\ast})^{\top} H (\theta - \theta^{\ast})`$ ， $H \succ 0$ 为 Hessian，最大特征值 $L$ 即光滑常数。对精确二次做一步 $\theta \leftarrow \theta - \eta \hat g$ ：
+batch 加大一倍，步长能跟着加大一倍吗？答案取决于噪声是否主导。式 (3)(4) 还只是静态性质，要把它们接到训练进程上，需要损失的几何。下面对精确二次做一步展开，取期望后对步长求顶点。取局部二次模型（§5 的完整分析对象）： $`\mathcal{L}(\theta) = \frac{1}{2} (\theta - \theta^{\ast})^{\top} H (\theta - \theta^{\ast})`$ ， $H \succ 0$ 为 Hessian，最大特征值 $L$ 即光滑常数。对精确二次做一步 $\theta \leftarrow \theta - \eta \hat g$ ：
 
 $$
 \mathcal{L}(\theta - \eta \hat g) = \mathcal{L}(\theta) - \eta \langle g, \hat g \rangle + \frac{\eta^{2}}{2} \hat g^{\top} H \hat g \le \mathcal{L}(\theta) - \eta \langle g, \hat g \rangle + \frac{\eta^{2} L}{2} \lVert \hat g \rVert^{2} \qquad (5)
@@ -99,7 +99,7 @@ $$
 v_{t+1} = \sum_{s=1}^{t+1} \beta^{t+1-s} \hat g_s, \qquad \sum_{s=1}^{t+1} \beta^{t+1-s} = \frac{1 - \beta^{t+1}}{1-\beta} \to \frac{1}{1-\beta} \qquad (11)
 $$
 
-三个直接读数：
+三个直接读数。本章动量系数的数值例统一取 0.9 / 0.95 / 0.99 三档：
 
 - **有效步长放大**：历史梯度同号的方向上，更新幅度 ≈ $\eta \cdot \frac{1}{1-\beta} \cdot \lVert \hat g \rVert$ ——momentum 把有效步长放大 $1/(1-\beta)$ 倍（ $\beta = 0.9$ 为 10 倍）。换 $\beta$ 必须联动 $\eta$ ，否则步长偷偷变了一个数量级。
 - **平均视野**：最近 $k$ 步的权重占比 $1 - \beta^{k}$ ；覆盖 90% 权重需 $k \ge \ln 0.1 / \ln \beta$ ： $\beta$ = 0.9 / 0.95 / 0.99 对应约 22 / 45 / 229 步。 $\beta$ 的含义就是记忆长度。
@@ -122,7 +122,9 @@ $$
 
 代换 $u_t = -v_t / \varepsilon$ 立即化为式 (8)（ $\eta = \varepsilon$ ）：定常步长下，两约定等价。**但步长随时间变化时不再等价**。式 (12) 的历史项里固化的是旧步长；切换到新步长，需把历史乘 $\eta_{t+1} / \eta_t$ 。[Goyal et al., 2017](../references.md)（[B]，§3 式 (9)–(10)）把这个修正称为 momentum correction，并指出 warmup 期步长快速上升时缺了它会不稳定（历史项相对新梯度过小）。PyTorch 的式 (8) 约定把步长放在速度外，天然免修正——这是 warmup 普及后更稳的写法。
 
-**PyTorch 实现核对**（pytorch/pytorch repo `torch/optim/sgd.py`，教学参照 + 官方实现；`_single_tensor_sgd` 逐行）。核心两行对应式 (8)：`buf.mul_(momentum).add_(grad, alpha=1-dampening)` 是第一式，`param.add_(grad, alpha=-lr)` 是第二式。还有三个附带事实。第一，dampening $\tau$ 把新梯度乘 $(1-\tau)$ ，等价于有效步长乘 $(1-\tau)$ ，默认 0。第二，首步 `buf` 直接克隆首个梯度而非从零加，恰对应 $v_0 = 0$ 下 $v_1 = \hat g_1$ 。第三，`weight_decay` 参数把 $\lambda \theta$ **加进梯度**再进 buffer——L2 与 momentum 耦合进同一 EMA；2.2 会证明这在自适应优化器下不等价于 weight decay，正是 AdamW 的动机。`foreach` / `fused` 分支是同一数学的算子融合变体，逐行语义相同。momentum buffer 是一份和参数形状相同的常驻内存——优化器状态的内存占用从这里开始，2.2 会再加两份。
+**PyTorch 实现核对**（pytorch/pytorch repo `torch/optim/sgd.py`，教学参照 + 官方实现；`_single_tensor_sgd` 逐行）。核心两行对应式 (8)：`buf.mul_(momentum).add_(grad, alpha=1-dampening)` 是第一式，`param.add_(grad, alpha=-lr)` 是第二式。还有三个附带事实。第一，dampening $\tau$ 把新梯度乘 $(1-\tau)$ ，等价于有效步长乘 $(1-\tau)$ ，默认 0。第二，首步 `buf` 直接克隆首个梯度而非从零加，恰对应 $v_0 = 0$ 下 $v_1 = \hat g_1$ 。第三，`weight_decay` 参数把 $\lambda \theta$ **加进梯度**再进 buffer——L2 与 momentum 耦合进同一 EMA；2.2 会证明这在自适应优化器下不等价于 weight decay，正是 AdamW 的动机。
+
+`foreach` / `fused` 分支是同一数学的算子融合变体，逐行语义相同。momentum buffer 是一份和参数形状相同的常驻内存——优化器状态的内存占用从这里开始，2.2 会再加两份。
 
 ## 4. Nesterov：先外推，再求梯
 
@@ -198,7 +200,7 @@ $$
 \sqrt{\beta^{\ast}} = \frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}, \qquad \eta^{\ast} = \frac{4}{\left(\sqrt L + \sqrt\mu\right)^{2}}, \qquad \rho_{\mathrm{HB}} = \frac{\sqrt\kappa - 1}{\sqrt\kappa + 1} \qquad (20)
 $$
 
-大 $\kappa$ 下 $\rho_{\mathrm{HB}} \approx 1 - 2/\sqrt\kappa$ 。对照式 (16)：达到给定精度所需步数从 $\Theta(\kappa \ln(1/\varepsilon))$ 降到 $\Theta(\sqrt\kappa \ln(1/\varepsilon))$ ——momentum 在二次碗上把条件数开方。数值感（步数 = $\ln 10^{6} / (-\ln \rho)$ ，误差压到 $10^{-6}$ ）：
+大 $\kappa$ 下 $\rho_{\mathrm{HB}} \approx 1 - 2/\sqrt\kappa$ 。对照式 (16)：达到给定精度所需步数从 $\Theta(\kappa \ln(1/\varepsilon))$ 降到 $\Theta(\sqrt\kappa \ln(1/\varepsilon))$ ——momentum 在二次碗上把条件数开方。数值感：步数按 $\ln 10^{6} / (-\ln \rho)$ 计算，误差压到 $10^{-6}$ ，GD 与 HB 两列共用同一对条件数：
 
 | $\kappa$ | $\rho_{\mathrm{GD}}$ | $\rho_{\mathrm{HB}}$ | GD 步数 | HB 步数 |
 | --- | --- | --- | --- | --- |
@@ -243,9 +245,13 @@ $$
 
 ## 7. 实践惯例与边界： $\beta$ 的读数与 LLM 为什么不是 SGD-momentum
 
-$\beta = 0.9$ 是深度学习的事实默认值。PyTorch 官方 docstring 的示例写作 `SGD(..., lr=0.1, momentum=0.9)` ；[Goyal et al., 2017](../references.md)（[B]）的 8192-batch ImageNet 配方用 Nesterov $m = 0.9$ 、weight decay $10^{-4}$ 、 $\eta = 0.1 \cdot B/256$ 。更大 $\beta$ 的出处是更难优化的问题。[Sutskever et al., 2013](../references.md)（[B]）对深 autoencoder 用递增 schedule $\mu_t = \min\left(1 - 2^{-1-\log_2(\lfloor t/250 \rfloor + 1)}, \mu_{\max}\right)$ ， $\mu_{\max}$ 取自 $\lbrace 0.999, 0.995, 0.99, 0.9, 0 \rbrace$ ；长程 RNN 实验用前 1000 步 $\mu = 0.9$ ，随后切 $\mu_0 \in \lbrace 0, 0.9, 0.98, 0.995 \rbrace$ 。规律：问题越病态——曲率 $\kappa$ 越大、时间依赖越长——视野 $1/(1-\beta)$ 要越长。schedule 递增的原因也直观：训练初期方向尚未对准，长记忆只会固化错误方向。
+$\beta = 0.9$ 是深度学习的事实默认值。PyTorch 官方 docstring 的示例写作 `SGD(..., lr=0.1, momentum=0.9)` ；[Goyal et al., 2017](../references.md)（[B]）的 8192-batch ImageNet 配方用 Nesterov $m = 0.9$ 、weight decay $10^{-4}$ 、 $\eta = 0.1 \cdot B/256$ 。更大 $\beta$ 的出处是更难优化的问题。
 
-LLM 预训练的主流却不是 SGD-momentum：各家公开配方的 optimizer 列几乎一律 Adam/AdamW（全字段对照表见 7.2，数学推导见 2.2）。背后的机制在于：LLM 各参数块的梯度幅度跨数量级。embedding 行的更新稀疏而猛烈，dense 矩阵的更新稠密而平缓，logit 尺度随训练漂移。单一标量步长配 momentum 只能按全局几何折中；逐坐标自适应——每坐标独立有效步长——是对这个结构的直接回应，这就是 2.2 的起点。另一条回应路线是按矩阵结构的谱方法（2.5）。注意区分：LLM 文献里成对出现的「0.9 / 0.95」是 Adam 的 $(\beta_1, \beta_2)$ 两个矩系数（见 2.2 的超参表），和这里 momentum 的 $\beta$ 不是同一个东西；尽管 $\beta_1$ 的机制正是式 (9) 的 EMA，其「0.9」的读数（视野约 10 步）与本章一致。SGD-momentum 留下的基准不会过时：式 (16)(20) 的二次碗速率是全部加速分析的参照系，linear scaling 与 critical batch 的计算（2.3）都以本章的噪声模型为基础。
+[Sutskever et al., 2013](../references.md)（[B]）对深 autoencoder 用递增 schedule $\mu_t = \min\left(1 - 2^{-1-\log_2(\lfloor t/250 \rfloor + 1)}, \mu_{\max}\right)$ ， $\mu_{\max}$ 取自 $\lbrace 0.999, 0.995, 0.99, 0.9, 0 \rbrace$ ；长程 RNN 实验用前 1000 步 $\mu = 0.9$ ，随后切 $\mu_0 \in \lbrace 0, 0.9, 0.98, 0.995 \rbrace$ 。规律：问题越病态——曲率 $\kappa$ 越大、时间依赖越长——视野 $1/(1-\beta)$ 要越长。schedule 递增的原因也直观：训练初期方向尚未对准，长记忆只会固化错误方向。
+
+LLM 预训练的主流却不是 SGD-momentum：各家公开配方的 optimizer 列几乎一律 Adam/AdamW（全字段对照表见 7.2，数学推导见 2.2）。背后的机制在于：LLM 各参数块的梯度幅度跨数量级。embedding 行的更新稀疏而猛烈，dense 矩阵的更新稠密而平缓，logit 尺度随训练漂移。单一标量步长配 momentum 只能按全局几何折中；逐坐标自适应——每坐标独立有效步长——是对这个结构的直接回应，这就是 2.2 的起点。另一条回应路线是按矩阵结构的谱方法（2.5）。
+
+注意区分：LLM 文献里成对出现的「0.9 / 0.95」是 Adam 的 $(\beta_1, \beta_2)$ 两个矩系数（见 2.2 的超参表），和这里 momentum 的 $\beta$ 不是同一个东西；尽管 $\beta_1$ 的机制正是式 (9) 的 EMA，其「0.9」的读数（视野约 10 步）与本章一致。SGD-momentum 留下的基准不会过时：式 (16)(20) 的二次碗速率是全部加速分析的参照系，linear scaling 与 critical batch 的计算（2.3）都以本章的噪声模型为基础。
 
 想深入的方向，按下表跳转：
 

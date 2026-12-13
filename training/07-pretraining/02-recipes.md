@@ -1,10 +1,10 @@
 # 7.2 预训练配方：lr / bsz / warmup / decay / µP（Pretraining Recipes: LR, Batch Size, Warmup, Decay, and µP）
 
-> 本章把第 2 章的理论（2.2 的 AdamW、2.3 的 schedule 与噪声尺度、2.5 的 Muon）落成一张七家真实配方对照表：GPT-3 / Llama-2 / Llama-3 / DeepSeek-V3 / OLMo 2 / GLM-4.5 / Qwen3 的 lr、batch（tokens 单位）、warmup、decay、wd、 $\beta$ 、 $\epsilon$ 、clip，逐字段带节号级出处；披露粒度的差异也入表（Qwen3 只披露方法、不披露数值）。表后是三块推导与对照：batch ramp-up 的步数计算与噪声尺度读法（DeepSeek-V3 与 GLM-4.5 两家 ramp 实证并列）、µP 的宽度缩放结论表与推导路线、µTransfer 的成本，外加 Moonlight「RMS 匹配替代调参」的对照哲学 | 前置：2.2（AdamW 超参结构）、2.3（schedule 族、critical batch size、batch ramp 的规律陈述）、2.5 §4-5（Moonlight 更新式与 RMS 匹配）、1.5（tokens 换算规则）；models 1.3（Chinchilla 分配律，纯文字指引） | 锚点：OLMo 2 [A]（全开放配方）、DeepSeek-V3 [A]、Llama-3 herd [A]、GLM-4.5 [A]、Tensor Programs V（[Yang et al., 2022](../references.md)，arXiv:2203.03466，[B]）、Moonlight [A]、GPT-3 [B]、Llama-2 [A]、MiniCPM [A]
+> 七家公开预训练配方，只有 OLMo 2 全字段开放——「未披露」本身就是研究对象。本章把 lr、batch、warmup、decay 摆进同一张表对照，读出两条规模规律、算清 batch ramp 的步数，再对照 µP 与 RMS 匹配两条免调参路线。 | 前置：2.2（AdamW 超参结构）、2.3（schedule 族、critical batch size、batch ramp 的规律陈述）、2.5 §4-5（Moonlight 更新式与 RMS 匹配）、1.5（tokens 换算规则）；models 1.3（Chinchilla 分配律，纯文字指引） | 锚点：OLMo 2 [A]（全开放配方）、DeepSeek-V3 [A]、Llama-3 herd [A]、GLM-4.5 [A]、Tensor Programs V（[Yang et al., 2022](../references.md)，arXiv:2203.03466，[B]）、Moonlight [A]、GPT-3 [B]、Llama-2 [A]、MiniCPM [A]
 
 ## 1. 七家配方对照表
 
-七家公开配方的 lr、batch、warmup、decay 全部列在下面这张对照表里，它是本章的核心对象。先立单位：batch 一律按 1.5 式 (5) 折成每步 tokens 数（序列数 × 序列长）；lr 指峰值；「步」指 optimizer step；ramp 指训练前期小 batch、随后调大的日程（§3 展开）。逐字段出处见表下注；原文没披露的一律标「未披露」，不用二手转述补齐。
+七家公开配方到底差多少？下面这张对照表把 lr、batch、warmup、decay 逐字段并列，逐字段出处见表下注。读表前先统一单位：batch 按 1.5 式 (5) 折成每步 tokens 数（序列数 × 序列长），lr 指峰值，「步」指 optimizer step，ramp 指训练前期小 batch、随后调大的日程（§3 展开）。原文没披露的一律标「未披露」，不用二手转述补齐。
 
 | 字段 | GPT-3 175B [B] | Llama-2 70B [A] | Llama-3 405B [A] | DeepSeek-V3 671B/37B [A] | OLMo 2 7B [A] | GLM-4.5 355B/32B [A] | Qwen3 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -30,7 +30,7 @@
 - **GLM-4.5**：[GLM Team, 2025](../references.md)，arXiv:2508.06471，[A]。§2.4 全段：Muon（Newton-Schulz 5 步、动量 0.95、update RMS 匹配 0.2，embedding/bias/RMSNorm 增益除外——这些参数的优化器原文未点名）、cosine（明确不用 WSD，原文给出 early experiments 的欠拟合理由）、warmup 0 → $2.5 \times 10^{-4}$ 、衰减至 $2.5 \times 10^{-5}$ 、batch ramp 16M → 64M tokens（前 500B tokens）、wd 0.1、无 dropout。23T tokens 为摘要数字（含 mid-training）；warmup 步数与梯度裁剪未披露。
 - **Qwen3**：[Qwen Team, 2025](../references.md)，arXiv:2505.09388，[A]。36T tokens、119 种语言。超参的披露粒度是方法而非数值：「we develop scaling laws for optimal hyper-parameters (e.g., learning rate scheduler, and batch size) predictions……we set the predicted optimal learning rate and batch size strategy for each dense or MoE model」——lr 与 batch 由 scaling-law 拟合预测，具体数值未披露。
 
-读这张表的第一条纪律：把「未披露」当作表的一部分来读。七家里只有 OLMo 2 一家全字段开放，连 config 与数据都可下载。披露粒度本身就是配方研究的可观测对象：披露越少的字段（ $\epsilon$ 、初始化、Qwen3 整行），越是各家最想守住的部分。
+读这张表的第一条纪律：把「未披露」当作表的一部分来读。七家里只有 OLMo 2 一家全字段开放，连 config 与数据都可下载。披露粒度本身就是配方研究的可观测对象：披露越少的字段（ $\epsilon$ 、初始化、Qwen3 整行），越是各家最想守住的部分。各列模型规模不同，这正是这张表要对照的对象。
 
 表内还有三组结构性读法。
 
@@ -60,7 +60,7 @@ lr/peak
 
 四种形态共享的只有一件事：峰值之前都有一段短 warmup，峰值之后都单调不增。在此之上，cosine（Llama-3、GLM-4.5）、梯形加常数尾（DeepSeek-V3）、截断转线性归零（OLMo 2）三种分歧，没有公开的跨家消融可以裁决。2.3 §3 的 MiniCPM 风洞证据支持两条：「decay 段占约 10% tokens 足够」、「梯形 vs cosine 同预算等价」。各家形状差异在当前证据等级下应读作工程偏好，不是性能结论。
 
-数字来源说明：对照表逐列各回各家原文——各列模型规模不同，正是这张表要对照的对象；本章自立的约定只有两处：ramp 的线性增长假设与 µP 的宽度记号，分别在 §3 与 §4 给出。
+本章自立的约定只有两处：ramp 的线性增长假设（§3）与 µP 的宽度记号（§4），其余数字均回各家原文。
 
 ## 2. 读表：tokens 单位与两条规模规律
 
@@ -75,7 +75,7 @@ schedule 的横轴也要换算：GPT-3 的 warmup 按 tokens 计（375M），其
 
 一个工作例把换算流程走一遍。DeepSeek-V3 的 batch 报告值是「15360 序列」：折 tokens 为 $15360 \times 4096 \approx 62.9$ M tokens/step。这是 1.5 式 (5) 的算法—— $b \cdot m \cdot d$ 的分配原文未披露、也不必披露，等效 batch 才是配方语义的全部。全程 14.8T tokens 对应约 23.5 万个 optimizer step（按末值 batch 估下界）。
 
-同理，Llama-3 405B 的 1.2M 步日程按末值 16M tokens/step 折算约 19.2T tokens 的吞吐上限（设定：步数 × 末值 batch 的包络，非实际消费量），与披露的 15.6T 同量级；差额由 ramp 期的小 batch 吸收（ramp 段约 33 万步运行在 16M 以下；长上下文阶段 batch 恒为 16M，herd Table 4 设定，不参与缺口）。这类「步数 × batch = tokens」的交叉验算是读任何配方表的第一动作：两个数字对不上，多半是有未写明的 ramp 或中途换过序列长。
+同理，Llama-3 405B 的 1.2M 步日程按末值 16M tokens/step 折算约 19.2T tokens 的吞吐上限（设定：步数 × 末值 batch 的包络，非实际消费量），与披露的 15.6T 同量级。差额由 ramp 期的小 batch 吸收：ramp 段约 33 万步运行在 16M 以下；长上下文阶段 batch 恒为 16M（herd Table 4 设定），不参与缺口。这类「步数 × batch = tokens」的交叉验算是读任何配方表的第一动作：两个数字对不上，多半是有未写明的 ramp 或中途换过序列长。
 
 > **说明**：「约 33 万步」是近似读数，对应把存疑节点「252M」按 252B 修正后的复算；若严格用照录节点（252M 与 2.87T）按阶梯 batch 复算，16M 以下约 36 万步。两个读数的差异全部来自该节点的量级存疑（§1 已标注）。
 
@@ -131,7 +131,7 @@ ramp 的精确语义由此成立： $B(t)$ 从「硬件能喂饱的最小值」�
 | SGD lr | $\mathrm{fan\\_out}$（SP：1） | $1/\mathrm{fan\\_in}$（SP：1） | 1 |
 | Adam lr | 1 | $1/\mathrm{fan\\_in}$（SP：1） | $1/\mathrm{fan\\_in}$（SP：1） |
 
-对 Transformer 实例化（ $\mathrm{fan\\_in} \approx d_{\mathrm{model}}$ ）：隐藏矩阵与输出头的 Adam lr 都按 $1/d_{\mathrm{model}}$ 缩放——「宽度翻倍、lr 减半」是 µP 对 LLM 最直接的一条推论；embedding 行（输入权重）lr 不随宽度变。论文另给一组等价写法（其 Lemma J.1 与 Table 8/9）：同一 µP 语义可以在「参数乘子 + 初始化 + lr」三者之间不同分配——SGD 下 $(A, B, C) \mapsto (A\theta, B/\theta, C/\theta^{2})$ 、Adam 下 $(A\theta, B/\theta, C/\theta)$ 保持函数逐点不变——A、B、C 依次对应参数乘子、初始化尺度与 lr 三者，θ 是任取的正缩放因子。工程实现里用「输出头乘子 $1/\mathrm{fan\\_in}$ 、lr 不变」的写法，与上表完全等价。
+对 Transformer 实例化（ $\mathrm{fan\\_in} \approx d_{\mathrm{model}}$ ）：隐藏矩阵与输出头的 Adam lr 都按 $1/d_{\mathrm{model}}$ 缩放——「宽度翻倍、lr 减半」是 µP 对 LLM 最直接的一条推论；embedding 行（输入权重）lr 不随宽度变。论文另给一组等价写法（其 Lemma J.1 与 Table 8/9）：同一 µP 语义可以在「参数乘子 + 初始化 + lr」三者之间不同分配。SGD 下 $(A, B, C) \mapsto (A\theta, B/\theta, C/\theta^{2})$ 、Adam 下 $(A\theta, B/\theta, C/\theta)$ 保持函数逐点不变；A、B、C 依次对应参数乘子、初始化尺度与 lr 三者，θ 是任取的正缩放因子。工程实现里用「输出头乘子 $1/\mathrm{fan\\_in}$ 、lr 不变」的写法，与上表完全等价。
 
 Transformer 还有一处 µP 特有的改动，在 attention 内部（论文 Definition 4.1）：logit 的归一化从 $1/\sqrt{d}$ 改成 $1/d$（ $q, k$ 各为 $d$ 维时）。理由是同一个相关性机制的两面：初始化处 $q$ 与 $k$ 不相关，内积按 CLT 以 $\sqrt{d}$ 涨， $1/\sqrt{d}$ 是对的；训练中两者变得相关， $q^{\top} k$ 由大数律按 $d$ 涨，要保 logit 为 $\Theta(1)$ 就该除 $d$ 。这条改动与 models 2.3 的 $\sqrt{d_k}$ 推导不矛盾——那里推的是前向在初始化附近的尺度，这里要的是训练全程的尺度不变性，两者回答不同时刻的问题。结论表的全部条目可按层特化（论文 Table 2 注记：lr、初始化方差、参数乘子都允许逐层取值），µP 因此是一张「逐层缩放律」，而非一个全局规则。
 
@@ -143,7 +143,7 @@ Transformer 还有一处 µP 特有的改动，在 attention 内部（论文 Def
 
 µP 的回报形态是 µTransfer（论文 §7）：在缩窄的代理模型上扫超参，零样本迁移到目标模型。论文的 GPT-3 案例（§7.4）：代理是宽度 256 的约 40M 参数模型，目标是宽度 4096 的 6.7B（参数量差 168 倍）。代理上随机搜索的总调参成本，约为目标模型一次预训练成本的 7%。迁移后的 6.7B 超过按原配方重训的 6.7B 基线，在评测集上达到两倍大的 13B 的水平（论文 Table 7/11 设定）。这项成本的结构是普适的：调参预算从此与目标模型规模**解耦**——无论目标多大，代理固定在一个可负担的宽度上扫。
 
-迁移的适用边界，论文自己列得很清楚（§6 与 Table 1）：(i) 可迁移的是优化器相关、初始化、参数乘子三类（lr、momentum、schedule 形状等）；(ii) 以正则化为功能的超参（dropout、weight decay）不随宽度迁移——正则强度本来就是模型规模与数据规模的函数；(iii) 跨维度迁移有实证条件，宽度、depth、batch、序列长、训练时长各自存在最小门槛（论文给的参考量级：宽 256、深 4、batch 32、序列 128、步数 5000）；(iv) 两个已知失效点：初始化标准差不随深度迁移（深度方向要固定 init、只调其余），且深度迁移只对 Pre-LN 成立。LLM 预训练的主流形态（Pre-LN、宽度远比深度可调）恰好落在 µP 表现最好的区域。
+迁移的适用边界，论文自己列得很清楚（§6 与 Table 1）。(i) 可迁移的是优化器相关、初始化、参数乘子三类（lr、momentum、schedule 形状等）。(ii) 以正则化为功能的超参（dropout、weight decay）不随宽度迁移——正则强度本来就是模型规模与数据规模的函数。(iii) 跨维度迁移有实证条件：宽度、depth、batch、序列长、训练时长各自存在最小门槛（论文给的参考量级：宽 256、深 4、batch 32、序列 128、步数 5000）。(iv) 两个已知失效点：初始化标准差不随深度迁移（深度方向要固定 init、只调其余），且深度迁移只对 Pre-LN 成立。LLM 预训练的主流形态（Pre-LN、宽度远比深度可调）恰好落在 µP 表现最好的区域。
 
 把 µTransfer 与「每档规模各扫一遍」的朴素路线放在同一套计算里。无迁移时， $s$ 个规模档、每档 $g$ 个超参点，扫描成本为 $s \cdot g \cdot C_{\mathrm{proxy}}(n)$ ，且代理成本 $C_{\mathrm{proxy}}$ 本身随档位宽度上涨。µTransfer 把它压成一档： $g \cdot C_{\mathrm{proxy}}(n_0)$ 外加目标模型的一次正式训练， $n_0$ 固定在最小可靠宽度。GPT-3 案例的 7% 即来自这个结构（40M 代理上完整随机搜索一次）。
 

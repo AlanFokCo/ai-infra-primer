@@ -1,6 +1,6 @@
 # 9.1 SFT：指令微调的流程与数据形态（SFT: Pipeline and Data Forms of Instruction Tuning）
 
-> SFT 是后训练的第一段，目标函数却没有新东西：还是预训练那个逐 token 交叉熵，唯一的变化是 loss 只计 response token。本章讲「同一个 CE」之下的工程语义——chat template 怎么把消息列表写成 token 序列（Llama-3 与 Qwen2.5 实例对照）、多轮对话的 masking 策略各自意味着什么梯度、LIMA 的质量实证、SFT 配方（LR、epoch、packing）、catastrophic forgetting 的 replay 对策，最后逐行讲解 TRL `SFTTrainer` 的实现 | 前置：3.1（CE 训练侧数值纪律）、3.2（后训练目标接口表）、7.1 §6（packing 效率计算）、models 8.3 式 (1)（loss masking 定义，纯文字指引） | 锚点：TRL `trl/trainer/sft_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Llama-3 herd post-training 节（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、LIMA（[Zhou et al., 2023](../references.md)，arXiv:2305.11206，[B]）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]）
+> SFT 的目标函数与预训练是同一个逐 token CE，唯一变化是 loss 只计 response token——但掩码不是格式细节：算哪些轮、在哪归一、EOS 进不进，每一项都改变梯度分布。本章把「同一个 CE」之下的工程语义讲清，落到 TRL 的实现。| 前置：3.1（CE 训练侧数值纪律）、3.2（后训练目标接口表）、7.1 §6（packing 效率计算）、models 8.3 式 (1)（loss masking 定义，纯文字指引） | 锚点：TRL `trl/trainer/sft_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Llama-3 herd post-training 节（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、LIMA（[Zhou et al., 2023](../references.md)，arXiv:2305.11206，[B]）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]）
 
 ## 1. SFT 目标：同一个 CE，换的是掩码
 
@@ -12,11 +12,11 @@ $$
 
 **符号**： $m_s = 1$ 当且仅当位置 $s$ 属于 response（assistant 回答段）； $\sum_s m_s$ 为归一化的 response token 数。「当且仅当」配一个边界反例：若把 assistant 轮末的终止 token 划到掩码外，这条定义就被破坏——模型学不到「说完就停」，这正是下一节 EOS 纪律的出处。
 
-这个公式的完整定义、两类被屏蔽位置（prompt 与视觉 token）的机制理由、shift-by-one 对齐、「被 mask 位置不省 forward」的反向语义，都已在 models 8.3 §1（式 (1) 及同节代码讲解）给出，本书不重复推导；CE 的数值纪律（logsumexp 稳定、fused 实现）见 3.1。
+这个公式的完整定义在 models 8.3 §1（式 (1) 及同节代码讲解）：两类被屏蔽位置（prompt 与视觉 token）的机制理由、shift-by-one 对齐、「被 mask 位置不省 forward」的反向语义，该节都已给出，本书不重复推导。CE 的数值纪律（logsumexp 稳定、fused 实现）见 3.1。
 
-本章回答工程一侧的三个问题： $m_s$ 由谁生成（chat template 与 collator，§2 与 §6）；多轮对话里 $m_s$ 的两种取法各自意味着什么梯度（§3）；监督密度 $\eta = \sum_s m_s / S$ 如何进入配方选择（§4）。
+工程一侧有三个问题要回答。 $m_s$ 由谁生成？chat template 与 collator 负责（§2 与 §6）。多轮对话里 $m_s$ 的两种取法各自意味着什么梯度，是 §3 的推导点；监督密度 $\eta = \sum_s m_s / S$ 如何进入配方选择，见 §4。
 
-本章约定：配方数字逐家给原始出处、不作横向换算；算例一律落在 Llama-3 SFT 的 Table 7 统计上。先固定归一化方式：式 (1) 按 response token 数取平均（TRL 的默认，§6）。若改成按序列求和，长回答的逐 token 梯度被摊薄——归约位置会改变目标语义，与 3.1 §1 的 mean 归约注记同一道理。本章后面的监督密度与 packing 计算，都用这同一组均值归一。
+归一化方式先固定下来：式 (1) 按 response token 数取平均，这是 TRL 的默认（§6）。若改成按序列求和，长回答的逐 token 梯度被摊薄。归约位置会改变目标语义，与 3.1 §1 的 mean 归约注记同一道理。本章后面的监督密度与 packing 计算，都用这同一组均值归一。
 
 ## 2. Chat template：把消息列表写成 token 序列
 
@@ -43,7 +43,7 @@ Qwen2.5 系（ChatML 格式）：
 
 模板机制带出两条训练纪律。第一条是 **EOS 进 loss**：assistant 轮末尾的 `<|eot_id|>` / `<|im_end|>` 必须被 $m_s = 1$ 覆盖，否则模型从未学过「说完就停」，推理时只能靠 max_tokens 截断。
 
-TRL 对此有一条显式检查链（`trl/trainer/sft_trainer.py`，2026-11-18 核实）：`assistant_only_loss` 开启时先经 `get_training_chat_template` 自动换成带 `{% generation %}` 标记的训练模板；若换用后终止 token 仍落在生成区之外，初始化只发 `logger.warning`——训练照常继续，warning 原文点明该问题通常到推理期才暴露（模型学不会停）；模板完全缺标记且自动修补无效（assistant mask 全零）时，才在数据准备期抛 RuntimeError。
+TRL 对此有一条显式检查链（`trl/trainer/sft_trainer.py`，2026-11-18 核实）。`assistant_only_loss` 开启时，先经 `get_training_chat_template` 自动换成带 `{% generation %}` 标记的训练模板。若换用后终止 token 仍落在生成区之外，初始化只发 `logger.warning`，训练照常继续；warning 原文点明该问题通常到推理期才暴露——模型学不会停。模板完全缺标记且自动修补无效（assistant mask 全零）时，才在数据准备期抛 RuntimeError。
 
 第二条是 **BOS 单份**：模板自身已注入 `<|begin_of_text|>`，tokenizer 侧再注入就成双份——TRL 的 VLM collator 在三处 tokenizer/processor 调用点都带 `add_special_tokens=False` 并附注释（同文件，§6）。
 
@@ -97,11 +97,11 @@ $$
 
 结论原文值得照录其形：alignment 的 scaling 不是数量的函数，而是「保持高回答质量前提下的 prompt 多样性」的函数。
 
-数量一极的工业对照同样有出处：InstructGPT 的 SFT 集约 13k 训练 prompt（API 收集 + 标注员撰写，[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]，§3.2）；Llama-3 的 SFT 混合里通用英语占 52.66%、代码 14.89%、推理与工具 21.19%（Table 7，按样本数），且相当部分是模型自产的合成数据（仅代码一项就超过 2.7M 条——其 §4.3.1；拒绝采样产线见 9.4）。两条路线不矛盾：LIMA 回答的是「打通指令格式的下限在哪」，工业配方回答的是「全能力面的覆盖面要多大」——下限由质量决定，覆盖面由数量补齐。
+数量一极的工业对照同样有出处。InstructGPT 的 SFT 集约 13k 训练 prompt，来自 API 收集与标注员撰写（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]，§3.2）。Llama-3 的 SFT 混合里通用英语占 52.66%、代码 14.89%、推理与工具 21.19%（Table 7，按样本数），且相当部分是模型自产的合成数据——仅代码一项就超过 2.7M 条（其 §4.3.1；拒绝采样产线见 9.4）。两条路线不矛盾：LIMA 回答的是「打通指令格式的下限在哪」，工业配方回答的是「全能力面的覆盖面要多大」。下限由质量决定，覆盖面由数量补齐。
 
 ## 4. 配方：LR、epoch 与 packing 的取舍
 
-SFT 的学习率远低于预训练，epoch 数却远高于「一遍数据」的直觉。先把四家的真实配方摆上桌（全部一手出处；预训练峰值 lr 见 7.2 的对照表）：
+SFT 的学习率远低于预训练，epoch 数却远高于「一遍数据」的直觉。先把四家的真实配方摆上桌（全部一手出处，配方数字逐家给原始出处、不作横向换算；预训练峰值 lr 见 7.2 的对照表）：
 
 | 出处 | SFT lr | epoch | batch | schedule 与其他 |
 | --- | --- | --- | --- | --- |
@@ -120,7 +120,7 @@ SFT 的学习率远低于预训练，epoch 数却远高于「一遍数据」的�
 
 对照组在 reward model 一侧：RM 训 1 个 epoch 之后 validation loss 即明显恶化（InstructGPT App. C 与 Llama-2 §3.2.2 结论相同），判别式目标的过拟合反而能在 loss 上直接读出。生成式与判别式目标的过拟合可观测性不对称——排进监控面板时要用两套判据。
 
-**packing vs padding**。SFT 语料的回答普遍偏短（Llama-3 SFT 数据平均每条 846 token，Table 7），padding 到定长 $T$ 的浪费比预训练更甚——7.1 §6 的效率计算原样平移：不 pack 的有效 token 占比 $\eta_{\mathrm{pad}} = \mathbb{E}[L] / T$ ，顺序拼接 pack 约 $1 - \mathbb{E}[L]/(2T)$ 。SFT 侧只多两条注记。
+**packing vs padding**。SFT 语料的回答普遍偏短（Llama-3 SFT 数据平均每条 846 token，Table 7），padding 到定长 $T$ 的浪费比预训练更甚。本章的算例一律落在 Llama-3 SFT 的 Table 7 统计上，7.1 §6 的效率计算原样平移：不 pack 的有效 token 占比 $\eta_{\mathrm{pad}} = \mathbb{E}[L] / T$ ，顺序拼接 pack 约 $1 - \mathbb{E}[L]/(2T)$ 。SFT 侧只多两条注记。
 
 (i) packing 把多条独立样本拼进同一序列后，跨样本 attention 的处置与预训练同族——块对角 mask + position_ids 重置的 FA varlen 路线（7.1 §6），TRL 的 BFD packing 产出 `seq_lengths` 键并自动切到 padding-free 展平形态（§6）。
 
@@ -150,7 +150,7 @@ $$
 
 上面这些机制在 TRL 里落在具体的代码上。TRL 的 `SFTTrainer`（huggingface/trl repo，`trl/trainer/sft_trainer.py` 与 `sft_config.py`，教学参照 + 官方实现；行级事实 2026-11-18 于 main 核实）对纯文本与多模态数据走两条不同的掩码生产线，先把这条分工说清楚再分头讲解。
 
-**文本数据的掩码在数据准备期一次性生成**。`_prepare_dataset` 里的 `tokenize_fn`（同文件 L1290 / L1376 附近）按字段三分流：`text` 字段是纯语言建模（不 mask，退化为继续预训练形态）；`prompt` / `completion` 分栏样本分别 tokenize prompt 与 prompt+completion，以 `common_prefix_length` 定分界、生成 `completion_mask`（prompt 段 0、completion 段 1）；`messages` 对话样本调 `apply_chat_template(..., return_assistant_tokens_mask=...)` 取 `assistant_masks`。
+**文本数据的掩码在数据准备期一次性生成**。`_prepare_dataset` 里的 `tokenize_fn`（同文件 L1290 / L1376 附近）按字段分成三条通路。`text` 字段是纯语言建模，不 mask，退化为继续预训练形态。`prompt` / `completion` 分栏样本分别 tokenize prompt 与 prompt+completion，以 `common_prefix_length` 定分界、生成 `completion_mask`（prompt 段 0、completion 段 1）。`messages` 对话样本调 `apply_chat_template(..., return_assistant_tokens_mask=...)` 取 `assistant_masks`。
 
 labels 的 −100 折叠也在准备期完成——运行时 collator `DataCollatorForLanguageModeling`（同文件 L89）的 docstring 把分工写明：「不应计入 loss 的 token 应已在 labels 里置 −100，SFTTrainer 在 dataset preparation 处理」，collator 本体只对齐 padding（padding-free / BFD packing 时改出 `position_ids` 与 `cu_seq_lens`）。
 
@@ -162,7 +162,7 @@ labels 的 −100 折叠也在准备期完成——运行时 collator `DataColla
 - `assistant_masks` 依赖模板里的 `{% generation %}...{% endgeneration %}` 标记圈出每段 assistant 内容——全轮监督（§3）由此实现；标记缺失时的警告/报错链见 §2。
 - 文本准备期有一个值得知道的边界处理：分界不按「prompt 长度」而按 `common_prefix_length`。若模板把 prompt 单独渲染与接续渲染得不一致（或边界处 token 合并），则 prompt 尾部被留在训练序列之外、并发一次性警告（`tokenize_fn` 内 `logger.warning_once`）——这是 chat template 与分词不复合时的标准处置。
 
-**吞吐开关**：`packing=True` 默认走 `"bfd"`（best-fit decreasing：样本按长度降序、贪心填入剩余空间最小的箱子，溢出截断；另有 `"bfd_split"` 与 `"wrapped"` 两档——`sft_config.py` 字段 docstring），产出 `seq_lengths` 键后自动进入 padding-free 形态——batch 内样本展平为单条长序列、以 position ids 与 FA varlen 边界分隔（7.1 §6 的块对角处置同族），padding 开销归零（即 padding 位置占用的前向/反向计算与显存）。`max_length` 默认 1024、`truncation_mode` 固定 `"keep_start"`（§4 的截断注记）。
+**吞吐开关**：`packing=True` 默认走 `"bfd"`（best-fit decreasing）。样本按长度降序、贪心填入剩余空间最小的箱子，溢出截断；另有 `"bfd_split"` 与 `"wrapped"` 两档（`sft_config.py` 字段 docstring）。产出 `seq_lengths` 键后自动进入 padding-free 形态：batch 内样本展平为单条长序列，以 position ids 与 FA varlen 边界分隔（7.1 §6 的块对角处置同族）。padding 开销归零——即 padding 位置占用的前向/反向计算与显存不再发生。`max_length` 默认 1024、`truncation_mode` 固定 `"keep_start"`（§4 的截断注记）。
 
 教学骨架（教学用，非优化实现）把两条通路的 labels 语义合并成最小实现：
 

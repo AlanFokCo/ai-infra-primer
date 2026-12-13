@@ -1,8 +1,6 @@
 # 9.5 RLVR 与推理模型的训练（RLVR and the Training of Reasoning Models）
 
-> 本章回答一个问题：不训练 reward model，RL 的奖励信号从哪里来？答案是可验证奖励（RLVR）——用规则程序直接判对错，同时划清它的防 hacking 边界。围绕它拆三条已公开配方：DeepSeek-R1 的四阶段训练链（含 R1-Zero 对照支线，逐阶段的依赖与目的）、Kimi K1.5 的 online mirror descent 变体、长度惩罚与 long2short、Qwen3 的 thinking 模式训练；最后收束到长 CoT 训练动力学（response 长度增长的两种归因、entropy 塌缩）与 test-time scaling 的训练侧含义、蒸馏成本 | 前置：8.4（GRPO/Dr.GRPO/DAPO 的目标与失效模式，本章直接复用其式 (1)(2)）、9.1（SFT 工程语义）、9.4（拒绝采样的截断分布视角）、3.2（在线/离线分界）；推理侧成本指针 models 4.8 §5 | 锚点：DeepSeek-R1（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]）、Kimi K1.5（[Kimi Team, 2025](../references.md)，arXiv:2501.12599，[A]）、Qwen3（[Qwen Team, 2025](../references.md)，arXiv:2505.09388，[A]）、Understanding R1-Zero / Dr.GRPO（[Liu et al., 2025](../references.md)，arXiv:2503.20783，[A]）、DAPO（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）；实现锚点：verl `verl/utils/reward_score/math_verify.py`（[A]，HybridFlow 官方栈，2026-11-18 核实）、sail-sg/understand-r1-zero `train_zero_math.py`（Dr.GRPO 官方代码，2026-11-18 核实）
-
-本章约定一句：章内数字全部是所引论文的原始报告，不做跨论文换算；模型规模随配方走（R1 链的基座是 DeepSeek-V3-Base，Kimi 那条线未公开参数量，Qwen3 的标尺落在其旗舰 MoE 上）。各节数字当各家的实验记录读，不当同一杆秤上的比较。
+> 不训练 reward model，RL 的奖励信号从哪里来？RLVR 用规则程序直接判对错，把 RM 过优化通道结构性消除——但二值末端信号把瓶颈转移到 credit 分配与探索。本章拆三条公开配方与长 CoT 的训练动力学。| 前置：8.4（GRPO/Dr.GRPO/DAPO 的目标与失效模式，本章直接复用其式 (1)(2)）、9.1（SFT 工程语义）、9.4（拒绝采样的截断分布视角）、3.2（在线/离线分界）；推理侧成本指针 models 4.8 §5 | 锚点：DeepSeek-R1（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]）、Kimi K1.5（[Kimi Team, 2025](../references.md)，arXiv:2501.12599，[A]）、Qwen3（[Qwen Team, 2025](../references.md)，arXiv:2505.09388，[A]）、Understanding R1-Zero / Dr.GRPO（[Liu et al., 2025](../references.md)，arXiv:2503.20783，[A]）、DAPO（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）；实现锚点：verl `verl/utils/reward_score/math_verify.py`（[A]，HybridFlow 官方栈，2026-11-18 核实）、sail-sg/understand-r1-zero `train_zero_math.py`（Dr.GRPO 官方代码，2026-11-18 核实）
 
 ## 1. RLVR：reward 不学习，直接验证
 
@@ -44,7 +42,7 @@ R1-Zero 的配方只有一行：在 DeepSeek-V3-Base（基座，无 SFT）上直
 
 训练模板只做结构约束：先输出推理过程、再输出最终答案，用 think/answer 标签包裹。论文明确说不加任何内容偏置——不强制反思、不指定解题策略。目的恰恰是干净地观察 RL 之下模型的自然演化（其 §2.2.3）。
 
-这样训出来有三个观测，全部有图有数。
+这样训出来有三个观测，全部有图有数。章内数字全部是所引论文的原始报告，不做跨论文换算；模型规模随配方走（R1 链的基座是 DeepSeek-V3-Base，Kimi 那条线未公开参数量，Qwen3 的标尺落在其旗舰 MoE 上），各节数字当各家的实验记录读，不当同一杆秤上的比较。
 
 第一，能力曲线。AIME 2024 pass@1 从训练初的 15.6% 单调爬到 71.0%（其 Figure 2）；majority voting（cons@64）到 86.7%（其 Table 2）。
 
@@ -52,7 +50,7 @@ R1-Zero 的配方只有一行：在 DeepSeek-V3-Base（基座，无 SFT）上直
 
 第三，行为涌现。反思（中途 revisit 并重新评估先前步骤）与换路探索自发出现；论文给出「aha moment」实例：模型在中途插入 "Wait, wait. Wait." 并推翻重来（其 Table 3）。但这个证据的强度要先打个折——§6 会重审它，基座本身已带自反关键词。
 
-R1-Zero 的缺陷同样由论文点名（其 §2.2.4 末段）：可读性差、语言混杂（language mixing，即单条 CoT 里混用多种语言；「缺 markdown 结构、回答不适合阅读」的具体描述见其 §2.3.1 的 Readability 条）。
+R1-Zero 的缺陷同样由论文点名（其 §2.2.4 末段）：可读性差与语言混杂。语言混杂（language mixing）指单条 CoT 里混用多种语言；论文的具体描述是「缺 markdown 结构、回答不适合阅读」（其 §2.3.1 的 Readability 条）。
 
 R1 配方的动机按原文是两条：修这两个缺陷，并进一步增强推理性能（其摘要："To address these issues and further enhance reasoning performance"）。缺陷侧的本质是「产物不可用」：AIME 再高，混语且无结构的 CoT 交不到用户手里。下一节的多阶段链，逐阶段对着这两条来设计。
 
@@ -198,7 +196,7 @@ response 侧：用 QwQ-32B 每题采 $N$ 个候选，QwQ 持续失败的题人�
 
 **阶段 3，Thinking Mode Fusion**。在 Reasoning RL 模型上做持续 SFT，把 non-thinking 能力融进来。数据构造分两侧。thinking 侧：用阶段 2 模型对阶段 1 query 做拒绝采样生成，保证融合不损伤阶段 2 的推理能力。non-thinking 侧：覆盖代码、数学、指令遵循、多语、创作、问答、角色扮演，用自动 checklist 评质量，低资源语言特意上调翻译任务占比。
 
-chat template 引入 /think 与 /no_think 开关（写在 user query 或 system message）；non-thinking 样本保留空的 think 块，以维持格式一致；默认 thinking 模式；多轮对话随机插多个开关，以最后一个为准。
+chat template 引入 /think 与 /no_think 开关，写在 user query 或 system message。non-thinking 样本保留空的 think 块，以维持格式一致。默认是 thinking 模式；多轮对话随机插多个开关，以最后一个为准。
 
 thinking budget 的机制顺此长出：思维长度到用户阈值时人工截断、插入 stop-thinking 指令，模型基于已有推理直接给答案。论文强调该能力未经显式训练，是模式融合的副产物。评估侧配置（其评估设置）：thinking 模式采样 temperature 0.6、top-p 0.95、top-k 20。
 

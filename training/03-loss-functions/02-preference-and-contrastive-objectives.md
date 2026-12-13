@@ -1,10 +1,10 @@
 # 3.2 偏好与对比目标的接口（Interfaces of Preference and Contrastive Objectives）
 
-> 本章做一件事：把后训练全部目标的接口形态定义清楚。偏好数据 $(x, y_w, y_l)$ 配 Bradley-Terry 模型 $P(y_w \succ y_l \mid x) = \sigma(r_w - r_l)$，从随机效用公理完整推导；reward 的平移不可识别性，即 $r$ 与 $r + c(x)$ 的等价类——9.3 DPO 重参数化的伏笔；对比目标接口（InfoNCE 一句带过，链 models 6.2）；在线 / 离线目标的分界定义（第 8、9 章判据表的定义源）；最后是后训练目标一览表与 TRL DPOTrainer 的输入格式逐行讲解 | 前置：3.1（CE 训练侧约定、logsumexp 稳定形式）、models 1.1（NLL / CE）、models 6.2（InfoNCE 推导）| 锚点：TRL `dpo_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Bradley & Terry 1952 [B]（无 arXiv）、Christiano et al. [B]、DPO [A]
+> 后训练全部目标只用三种数据形态，数学上没有任何新算子；reward 甚至只确定到逐 prompt 平移——DPO 恰恰靠这个不确定性成立。本章把接口形状固定下来，再给在线/离线的判据。 | 前置：3.1（CE 训练侧约定、logsumexp 稳定形式）、models 1.1（NLL / CE）、models 6.2（InfoNCE 推导）| 锚点：TRL `dpo_trainer.py`（huggingface/trl repo，教学参照 + 官方实现）、Bradley & Terry 1952 [B]（无 arXiv）、Christiano et al. [B]、DPO [A]
 
 ## 1. 接口问题：后训练目标只用三种数据形态
 
-SFT → RM → PPO 的三段链与 DPO 家族加起来，数据接口只有三种形态。先固定记号：prompt $x$、response $y$、策略 $\pi_\theta(y \mid x)$、参考策略 $\pi_{\mathrm{ref}}$；优势、组大小等 RL 记号到 8.x 再引入。三种接口形态：
+SFT → RM → PPO 的三段链与 DPO 家族加起来，数据接口只有三种形态。设 prompt 为 $x$、response 为 $y$，策略为 $\pi_\theta(y \mid x)$、参考策略为 $\pi_{\mathrm{ref}}$；优势、组大小等 RL 记号到 8.x 再引入。三种接口形态：
 
 1. **示范** $(x, y^{\ast})$：给定 prompt 的标准回答——SFT 的输入，目标就是 3.1 的 CE；
 
@@ -66,7 +66,7 @@ $$
 
 式 (4) 还有一条结构注记：它是 pairwise 接口上能写出的最简判别目标。把式 (4) 与 3.1 式 (1) 并排看。CE 是「词表 $V$ 类的分类」，BT 是「每对候选上的二分类」；两者的 logits 都只是 reward（或 logit）的差，归一化都靠 softmax / sigmoid 家族，梯度同为「预测 − 目标」形态（1.2 式 (5)）。后训练在数学上没有任何新算子，全部复用前面章节已推导的机制；新的是接口（什么进 loss）与采样语义（§5）。这也是本章只讲这两件事的原因。
 
-统计性质记一句。式 (4) 是 BT 模型下的极大似然：模型正确设定时，它是 reward 差的一致估计。loss 曲线的地板由偏好噪声（标注不一致率）决定，不为零——与 3.1 §1 的 CE 地板是同一结构（数据本身的不可约随机性）。标注一致率的估计方法（重复标注、标注员间一致性）见 9.2 的数据节。
+统计性质上，式 (4) 是 BT 模型下的极大似然：模型正确设定时，它是 reward 差的一致估计。loss 曲线的地板由偏好噪声（标注不一致率）决定，不为零——与 3.1 §1 的 CE 地板是同一结构（数据本身的不可约随机性）。标注一致率的估计方法（重复标注、标注员间一致性）见 9.2 的数据节。
 
 ## 3. reward 的平移不可识别性
 
@@ -110,9 +110,9 @@ $$
 
 - **offline（离线）**：目标只依赖静态数据集 $D$； $\pi_\theta$ 可以出现在被求值的函数内部（如 $\log \pi_\theta(y \mid x)$ 对固定的 $y$ 求值），但没有任何一步从 $\pi_\theta$ 采样。
 
-注意，判据落在「采样」而非「求值」上。offline 目标照样把 $\pi_\theta$ 当作函数反复查询——DPO 每步都要算 $\log \pi_\theta(y_w \mid x)$——它免除的只是「从 $\pi_\theta$ 生成新样本」这一个动作。这一个动作的存废决定系统形态：on-policy 目标必须配 rollout 基础设施（推理引擎、权重同步、staleness 管理，计算见 8.5），offline 目标一台纯训练栈就够。
+注意，判据落在「采样」而非「求值」上。offline 目标照样把 $\pi_\theta$ 当作函数反复查询，DPO 每步都要算 $\log \pi_\theta(y_w \mid x)$；它免除的只是「从 $\pi_\theta$ 生成新样本」这一个动作。这一个动作的存废决定系统形态：on-policy 目标必须配 rollout 基础设施（推理引擎、权重同步、staleness 管理，计算见 8.5），offline 目标一台纯训练栈就够。
 
-三个实例把定义坐实。SFT： $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只在被求值位置——offline。DPO：期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的讲解）——offline。它不需要 rollout 引擎，这是它相对 PPO 省下的工程开销。PPO：surrogate 的期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理——落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
+三个实例把定义坐实。SFT 的目标是 $`\mathbb{E}_{(x, y^{\ast}) \sim D}[-\log \pi_\theta(y^{\ast} \mid x)]`$， $\pi_\theta$ 只出现在被求值位置，因此是 offline。DPO 的期望取自静态偏好集 $D$， $\pi_\theta$ 出现在 sigmoid 内部（§6 的讲解），也是 offline；它不需要 rollout 引擎，这是它相对 PPO 省下的工程开销。PPO 的 surrogate 期望取自刚采的 rollout 批 $\pi_{\theta_{\mathrm{old}}}$， $\theta_{\mathrm{old}}$ 与 $\theta$ 只差若干次更新，陈旧性由 clip 管理，因此落 on-policy（8.3 展开）；GRPO 的同 prompt 组采样同属此格（8.4）。
 
 一个边界情形值得留意：拒绝采样微调（RFT）每轮先用当前模型采样、筛分、再 SFT。单轮内部是 offline——数据采完即冻结，训练不再采样；跨轮看，数据分布随策略漂移，又带 on-policy 的味。按本章判据它落 offline：每一轮的目标函数里，没有以 $\pi_\theta$ 为采样分布的期望。
 
@@ -170,7 +170,7 @@ $$
 
 其二，序列级 logp 是对 completion 段**求和**而非求平均（源码 `sum(dim=1)`）。长回答的总 logp 天然更低，DPO 目标因此对长度有隐式偏置；把求和换成平均正是 SimPO 的平均 logp 隐式 reward 的出发点之一（见 9.3 的家族对照）。接口层的归约选择（sum vs mean）在这里又一次改变目标语义，与 3.1 §1 的 mean 归约注记同源。
 
-显存与吞吐的接口代价记一句：pairwise 接口让每个样本吃两次前向（chosen + rejected），ref 再计两次（或预计算摊掉）。batch 里 $B$ 个偏好对对应 $2B$ 条序列的前向，这是偏好目标相对 SFT 的固有代价（同等偏好对数下，前向序列数加倍）；RL 目标（PPO / GRPO）的四模型驻留代价更大，见 8.5，两项代价独立。
+再看显存与吞吐的接口代价：pairwise 接口让每个样本吃两次前向（chosen + rejected），ref 再计两次（或预计算摊掉）。batch 里 $B$ 个偏好对对应 $2B$ 条序列的前向，这是偏好目标相对 SFT 的固有代价（同等偏好对数下，前向序列数加倍）；RL 目标（PPO / GRPO）的四模型驻留代价更大，见 8.5，两项代价独立。
 
 本章各主题的深入去处：
 

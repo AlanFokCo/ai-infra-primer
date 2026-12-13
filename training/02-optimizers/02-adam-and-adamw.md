@@ -1,6 +1,6 @@
 # 2.2 Adam → AdamW 完整推导（Adam and AdamW: A Full Derivation）
 
-> Adam 加 AdamW 是 LLM 预训练事实上的标准优化器，本章把它从头推完。先讲为什么每个坐标要自己的步长，再推 bias correction 的几何级数来源与 ε 的位置；然后是两个反直觉的事实：Adam 有不收敛的反例（AMSGrad 修正），L2 与 weight decay 在 Adam 下是两回事（AdamW 解耦）。最后给 LLM 超参惯例的逐家对照、param groups 的 no-wd 名单与参数占比，并逐行讲解 `torch.optim.AdamW` 源码、与教学实现对拍 | 前置：2.1（SGD 与 momentum、梯度噪声 $\Sigma/B$ 的约定）、1.3（fp32 master weights）；models 1.2 式 (8)（优化器状态内存的计算）、models 2.7（LN Jacobian 引理，用于 §8）| 锚点：`torch.optim.AdamW`（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现）、DeepSeek-V3 技术报告 [A]、OLMo 2 [A]、Llama-2 [A]、Llama-3 herd [A]、GPT-3 [B]；Adam 原文 [B]、AdamW [A]、AMSGrad [B]
+> Adam 的逐坐标除法带来两个反直觉后果：原始形式存在不收敛的反例，L2 正则与 weight decay 也不再是同一回事。本章把这条除法从动机推到闭式，再逐行对到 torch 源码，看清 AdamW 的解耦为什么是数学必需。 | 前置：2.1（SGD 与 momentum、梯度噪声 $\Sigma/B$ 的约定）、1.3（fp32 master weights）；models 1.2 式 (8)（优化器状态内存的计算）、models 2.7（LN Jacobian 引理，用于 §8）| 锚点：`torch.optim.AdamW`（pytorch/pytorch repo，`torch/optim/adamw.py` 与 `torch/optim/adam.py`，教学参照 + 官方实现）、DeepSeek-V3 技术报告 [A]、OLMo 2 [A]、Llama-2 [A]、Llama-3 herd [A]、GPT-3 [B]；Adam 原文 [B]、AdamW [A]、AMSGrad [B]
 
 ## 1. 动机：为什么每个坐标要独立步长
 
@@ -15,8 +15,6 @@ $$
 **符号**： $\theta_i$：参数第 $i$ 个坐标； $g_i$：该坐标的 batch 梯度； $v_i$：坐标梯度二阶矩的在线估计； $\epsilon > 0$：数值下限项。效果很直观：梯度大的坐标步长自动缩小，梯度小的坐标相对放大。代一组整数看效果：某坐标历史尺度 v = 100、当前梯度 g = 10，取 $\eta$ = 1、ε 可忽略，步长 ≈ 10/10 = 1；另一个坐标 v = 1、g = 10，步长 ≈ 10。同一个 lr 下，大尺度坐标走得小、小尺度坐标走得大——这正是逐坐标自适应要的行为。
 
 **命题**（逐坐标缩放不变性， $\epsilon$ 可忽略时精确成立）：式 (1) 还有一个关键性质——把某坐标的梯度放大 $c$ 倍，步长不变。**验证**（一行）： $v_i$ 同步涨 $c^{2}$ 倍，开方后与分子的倍数恰好相约（分母的 $\epsilon$ 不随 $c$ 缩放，故精确成立需 $\sqrt{v_i} \gg \epsilon$； $\epsilon$ 主导时退回线性 regime，见 §4）。「各坐标梯度尺度不同」由此不再是优化的障碍。剩下三个问题： $v$ 怎么估（EMA 系数）、分子用什么（momentum）、估计偏差怎么修（bias correction）。这就是 Adam 的全部结构。
-
-本章参数占比统一用 8B 档模型（Llama-3.1-8B，逐项计算见 models 1.2）；动力学数字例只用原文默认与 LLM 惯例两组超参，取值随文给出；源码逐行讲解以 torch 2.8 为准（§9）。记号随原文： $\eta$ 与 $\alpha$ 同指 lr（Adam 原文写 $\eta$，§5 的 Reddi 反例与 §6 的 AdamW 原文写 $\alpha$）；式 (9) 的 $\eta_t$ 是 schedule 乘子、 $\alpha$ 为基础 lr，两者相乘才是当步 lr。
 
 ## 2. Adam 的完整形式
 
@@ -77,7 +75,9 @@ $$
 
 第一步是期望的线性性，第二步代入平稳假设和几何级数，命题得证。除以这个因子就得到无偏估计 $`\hat{m}_t`$。 $v_t$ 同理： $\mathbb{E}[v_t] = (1 - \beta_2^{t}) \thinspace \mathbb{E}[g^{2}]$， $`\hat{v}_t = v_t / (1 - \beta_2^{t})`$。 $t \to \infty$ 时校正因子趋于 1，所以校正只在早期有实质影响。
 
-「早期」是多久？可以直接算。 $\beta_1 = 0.9$ 时， $1 - \beta_1^{t}$ 在 $t$ = 1 / 10 / 50 处分别为 0.10 / 0.65 / 0.995——一阶矩的校正约 50 步内消化完。 $\beta_2 = 0.999$ 时，同样三点是 $10^{-3}$ / 0.010 / 0.049——二阶矩的低估要到 $t \approx 1000$（ $1 - 0.999^{1000} \approx 0.632$ ）才过六成； $\beta_2 = 0.95$ 时 $t$ = 50 即达 0.923。两个 $\beta$ 的校正时标差两个数量级，这就是式 (2) 里两个除数缺一不可的原因。非平稳情形（ $\mathbb{E}[g_i]$ 随 $i$ 漂移）下，式 (4) 会多一个残差项：原文写作 $\mathbb{E}[m_t] = \mathbb{E}[g_t](1 - \beta_1^{t}) + \zeta$，其中 $\zeta$ 由漂移量控制，漂移缓慢时是小量（练习 1）。
+「早期」是多久？可以直接算。 $\beta_1 = 0.9$ 时， $1 - \beta_1^{t}$ 在 $t$ = 1 / 10 / 50 处分别为 0.10 / 0.65 / 0.995——一阶矩的校正约 50 步内消化完。 $\beta_2 = 0.999$ 时，同样三点是 $10^{-3}$ / 0.010 / 0.049——二阶矩的低估要到 $t \approx 1000$（ $1 - 0.999^{1000} \approx 0.632$ ）才过六成； $\beta_2 = 0.95$ 时 $t$ = 50 即达 0.923。两个 $\beta$ 的校正时标差两个数量级，这就是式 (2) 里两个除数缺一不可的原因。
+
+非平稳情形（ $\mathbb{E}[g_i]$ 随 $i$ 漂移）下，式 (4) 会多一个残差项：原文写作 $\mathbb{E}[m_t] = \mathbb{E}[g_t](1 - \beta_1^{t}) + \zeta$，其中 $\zeta$ 由漂移量控制，漂移缓慢时是小量（练习 1）。
 
 校正缺失时，第一步会偏多少？也可以直接算。 $t = 1$ 时有 $m_1 = (1-\beta_1)\thinspace g_1$、 $v_1 = (1-\beta_2)\thinspace g_1^{2}$，未校正的更新量为
 
@@ -87,7 +87,11 @@ $$
 
 代入 $\beta_1 = 0.9$、 $\beta_2 = 0.999$：系数 $0.1 / \sqrt{0.001} \approx 3.16$，首步比校正后的 $\eta \cdot \mathrm{sign}(g_1)$ 大 3.16 倍。 $\beta_2$ 换成 LLM 惯例 0.95：系数 $0.1 / \sqrt{0.05} \approx 0.447$，首步反而偏小一半以上。bias correction 的作用是把首步固定在 $\eta \cdot g_1 / (|g_1| + \epsilon) \approx \eta \cdot \mathrm{sign}(g_1)$——一个与 $\beta_1$、 $\beta_2$ 无关的确定值。
 
-两个观察。第一，校正在最初几步承担了一部分隐式 warmup 的功能（ $\beta_2 = 0.999$ 时它把首步压低 3.16 倍），但它只修**均值**、不修方差；早期 $\hat{v}$ 的方差问题才是显式 warmup 的对象（2.3 §2）。第二，「每步位移被 $\eta$ 封顶」这个说法只在平稳态渐近成立。梯度平稳时 $\hat{m} \to \mu$、 $\hat{v} \to \mu^{2} + \sigma^{2}$，Jensen 不等式给出 $\hat{m}^{2} \le \hat{v}$（就是 §2 的 SNR 关系）。非平稳的瞬时步可以超过 $\eta$： $\hat{m}$ 与 $\hat{v}$ 用的是两组不同权重（ $\beta_1 \neq \beta_2$ ），Cauchy–Schwarz 不适用。一个算例： $\beta_1 = 0.9$、 $\beta_2 = 0.999$，前 90 步梯度为 0、第 91–100 步为 1，第 100 步得 $\hat{m} \approx 0.65$、 $\hat{v} \approx 0.10$，位移 $\approx 2.0\eta$。原文（§2.1）自己的说法就是近似有界：最稀疏情形（ $(1-\beta_1) \gt \sqrt{1-\beta_2}$ 时）上界为 $\eta(1-\beta_1)/\sqrt{1-\beta_2}$，默认 $\beta_1$=0.9、 $\beta_2$=0.999 下恰为上文算过的 3.16 $\eta$；非稀疏情形约 $\eta$ 量级。所以 $\eta$ 的语义是「典型步长量级」，不是严格上界。
+两个观察。第一，校正在最初几步承担了一部分隐式 warmup 的功能（ $\beta_2 = 0.999$ 时它把首步压低 3.16 倍），但它只修**均值**、不修方差；早期 $\hat{v}$ 的方差问题才是显式 warmup 的对象（2.3 §2）。
+
+第二，「每步位移被 $\eta$ 封顶」这个说法只在平稳态渐近成立。梯度平稳时 $\hat{m} \to \mu$、 $\hat{v} \to \mu^{2} + \sigma^{2}$，Jensen 不等式给出 $\hat{m}^{2} \le \hat{v}$（就是 §2 的 SNR 关系）。非平稳的瞬时步可以超过 $\eta$： $\hat{m}$ 与 $\hat{v}$ 用的是两组不同权重（ $\beta_1 \neq \beta_2$ ），Cauchy–Schwarz 不适用。一个算例： $\beta_1 = 0.9$、 $\beta_2 = 0.999$，前 90 步梯度为 0、第 91–100 步为 1，第 100 步得 $\hat{m} \approx 0.65$、 $\hat{v} \approx 0.10$，位移 $\approx 2.0\eta$。
+
+原文（§2.1）自己的说法就是近似有界：最稀疏情形（ $(1-\beta_1) \gt \sqrt{1-\beta_2}$ 时）上界为 $\eta(1-\beta_1)/\sqrt{1-\beta_2}$，默认 $\beta_1$=0.9、 $\beta_2$=0.999 下恰为上文算过的 3.16 $\eta$；非稀疏情形约 $\eta$ 量级。所以 $\eta$ 的语义是「典型步长量级」，不是严格上界。
 
 ## 4. $\epsilon$：位置与两种工作区
 
@@ -128,11 +132,15 @@ $$
 \hat{v}_t^{\max} = \max\left(\hat{v}_{t-1}^{\max},\ \hat{v}_t\right), \qquad \theta_t = \theta_{t-1} - \alpha_t \thinspace \frac{\hat{m}_t}{\sqrt{\hat{v}_t^{\max}}} \qquad (6)
 $$
 
-分母只增不减，于是逐坐标有效 lr 单调不增， $\Gamma_t \succeq 0$ 恢复，平均 regret 以 $O(1/\sqrt{T})$ 收敛（原文 Theorem 4 及推论）。这就是 AMSGrad。代回反例看： $\hat{v}^{\max}$ 被压在 8.1，两个小梯度步各只有 $+\alpha/\sqrt{8.1} \approx +0.35\alpha$，净漂移 $-1.05\alpha + 0.70\alpha \lt 0$，回归 $x^{\ast}$ 方向。式 (6) 与 lr schedule 还有一个关系值得记： $\alpha_t$ 单调衰减时 $\Gamma_t \succeq 0$ 更容易成立——AMSGrad 的本质是把「有效 lr 不增」从 schedule 层的近似性质，挪成算法层的逐坐标保证。PyTorch 的 Adam/AdamW 用 `amsgrad=True` 开关实现 AMSGrad（torch 为先 max 再校正变体，与式 (6) 的关系见 §9），但 LLM 预训练实践中没有人打开它： $\beta_2$ 接近 1、schedule 全程衰减，「有效 lr 不增」在实践轨迹上近似成立，反例又是刻意构造的对抗形态——此条为本书评注，无单一出处。
+分母只增不减，于是逐坐标有效 lr 单调不增， $\Gamma_t \succeq 0$ 恢复，平均 regret 以 $O(1/\sqrt{T})$ 收敛（原文 Theorem 4 及推论）。这就是 AMSGrad。代回反例看： $\hat{v}^{\max}$ 被压在 8.1，两个小梯度步各只有 $+\alpha/\sqrt{8.1} \approx +0.35\alpha$，净漂移 $-1.05\alpha + 0.70\alpha \lt 0$，回归 $x^{\ast}$ 方向。式 (6) 与 lr schedule 还有一个关系值得记： $\alpha_t$ 单调衰减时 $\Gamma_t \succeq 0$ 更容易成立——AMSGrad 的本质是把「有效 lr 不增」从 schedule 层的近似性质，挪成算法层的逐坐标保证。
+
+PyTorch 的 Adam/AdamW 用 `amsgrad=True` 开关实现 AMSGrad（torch 为先 max 再校正变体，与式 (6) 的关系见 §9），但 LLM 预训练实践中没有人打开它： $\beta_2$ 接近 1、schedule 全程衰减，「有效 lr 不增」在实践轨迹上近似成立，反例又是刻意构造的对抗形态——此条为本书评注，无单一出处。
 
 ## 6. L2 ≠ weight decay：AdamW 的解耦证明
 
 在 Adam 上加 L2 正则，和每步把参数乘一个小于 1 的因子，是一回事吗？SGD 下是，Adam 下不是。AdamW（[Loshchilov & Hutter, 2019](../references.md)，arXiv:1711.05101，[A]）就从这个分裂出发。
+
+记号随原文： $\eta$ 与 $\alpha$ 同指 lr（Adam 原文写 $\eta$，§5 的 Reddi 反例与 §6 的 AdamW 原文写 $\alpha$）；式 (9) 的 $\eta_t$ 是 schedule 乘子、 $\alpha$ 为基础 lr，两者相乘才是当步 lr。
 
 **SGD 情形：精确等价（原文 Prop 1）**。对损失加 $\frac{\lambda^{\prime}}{2} \lVert \theta \rVert^{2}$ 的 L2 项，梯度多出 $\lambda^{\prime} \theta$，朴素 SGD 的更新变成
 
@@ -208,7 +216,9 @@ $$
 - **decay 组**：参与矩阵乘的权重（各线性层的二维权重矩阵）；
 - **no-decay 组**：norm 增益（归一化层的可学习尺度参数）、偏置（bias）、以及（多家的）embedding。
 
-norm 增益与偏置不进 decay，理由有两层。其一，它们的参数占比极低（norm 合计约 0.003%，计算见下文），正则化收益可忽略。其二，归一化增益存在联合尺度冗余：RMSNorm 增益 $\gamma$ 放大 $c$ 倍、下游线性层权重缩小 $c$ 倍，函数不变，所以 decay $\gamma$ 主要推动的是这个冗余方向的参数化，而不是函数本身（本书分析）。embedding 不进 decay 则有一个记录在案的失败案例。OLMo 2 发现，对 embedding 施加标准 weight decay 会把 embedding 范数压得过头；而 LN 对输入 $x$ 的 Jacobian 正比于 $1/\lVert x \rVert$（models 2.7 §5.1 的引理），过小的 embedding 会在早期层制造大梯度。OLMo 2 的方案很直接：对 embedding 关 wd，之后 embedding 范数稳定在健康区间（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3.4.2；配置实证：OLMo-core `OLMo2-7B.py` 中 `OptimGroupOverride(params=["embeddings.weight"], opts=dict(weight_decay=0.0))`）。
+norm 增益与偏置不进 decay，理由有两层。其一，它们的参数占比极低（norm 合计约 0.003%，计算见下文），正则化收益可忽略。其二，归一化增益存在联合尺度冗余：RMSNorm 增益 $\gamma$ 放大 $c$ 倍、下游线性层权重缩小 $c$ 倍，函数不变，所以 decay $\gamma$ 主要推动的是这个冗余方向的参数化，而不是函数本身（本书分析）。
+
+embedding 不进 decay 则有一个记录在案的失败案例。OLMo 2 发现，对 embedding 施加标准 weight decay 会把 embedding 范数压得过头；而 LN 对输入 $x$ 的 Jacobian 正比于 $1/\lVert x \rVert$（models 2.7 §5.1 的引理），过小的 embedding 会在早期层制造大梯度。OLMo 2 的方案很直接：对 embedding 关 wd，之后 embedding 范数稳定在健康区间（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3.4.2；配置实证：OLMo-core `OLMo2-7B.py` 中 `OptimGroupOverride(params=["embeddings.weight"], opts=dict(weight_decay=0.0))`）。
 
 代码层面的形态如下（教学用，非优化实现；生产栈的等价机制是配置级的 group override，如上文 OLMo-core 一行）：
 
@@ -250,7 +260,11 @@ denom = (exp_avg_sq.sqrt() / bias_correction2**0.5).add_(eps)   # sqrt(v_hat) + 
 param.addcdiv_(exp_avg, denom, value=-step_size)         # theta <- theta - lr*m_hat/denom
 ```
 
-三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——AMSGrad 的 max 机制就是这两行（torch 的校正顺序与式 (6) 不同，见下）。一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正；同一 $t$ 内除以正标量与逐坐标 max 可交换，但跨步校正因子 $1/\sqrt{1-\beta_2^t}$ 随 $t$ 变化，故「先校正再 max」（式 (6)）与「先 max 再校正」（torch）一般不相等（前者 $\ge$ 后者）；两者中只式 (6) 的分母单调不降（论文不校正变体 raw max 亦单调不降），torch 变体的分母早期可随校正因子减小而下降——三变体（论文 Algorithm 2 不校正 / 式 (6) / torch）的单调性结论各自限定。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
+三点逐维对照。(i) wd 分岔的两行就是 §6 的证明对象：`grad.add(param)` 走式 (8)（污染 $m, v$），`param.mul_` 走式 (9)（不经过梯度通道）。(ii) 衰减在矩更新**之前**执行，用的都是 $\theta_{t-1}$，与式 (9) 数学相同。(iii) `denom` 把 $\sqrt{\hat{v}}$ 写成 $\sqrt{v} / \sqrt{1-\beta_2^{t}}$ 再 `add_(eps)`，配合 `step_size = lr/(1-\beta_1^{t})` 与 `value=-step_size`，代数恒等于 $-\mathrm{lr}\cdot\hat{m}/(\sqrt{\hat{v}}+\epsilon)$。amsgrad 分支在最后两行之前插入 `torch.maximum(max_exp_avg_sqs[i], exp_avg_sq, out=max_exp_avg_sqs[i])`，并改用 max 版做 `denom`——AMSGrad 的 max 机制就是这两行（torch 的校正顺序与式 (6) 不同，见下）。
+
+一个与原文的细节差异：torch 对 max 值同样施加 bias correction（分母为 $\sqrt{v^{\max}} / \sqrt{1-\beta_2^{t}}$），原文 Algorithm 2 不校正。同一 $t$ 内除以正标量与逐坐标 max 可交换，但跨步校正因子 $1/\sqrt{1-\beta_2^t}$ 随 $t$ 变化。因此「先校正再 max」（式 (6)）与「先 max 再校正」（torch）一般不相等（前者 $\ge$ 后者）。
+
+两者中只式 (6) 的分母单调不降（论文不校正变体 raw max 亦单调不降），torch 变体的分母早期可随校正因子减小而下降。三变体（论文 Algorithm 2 不校正 / 式 (6) / torch）的单调性结论各自限定。capturable 路径把 `step_size` 折进 `denom`（源码注释：把标量运算折进分母以避免一次额外的参数级读写），是等价改写，不是数学差异。
 
 **变体一句话**：`_multi_tensor_adam`（`foreach=True`）用 `torch._foreach_*` 族把逐元素运算按参数列表合并、摊薄 kernel launch；`_fused_adam`（`fused=True`）把整个 step 合成单个 CUDA kernel。两者的数学与 `_single_tensor_adam` 逐行相同，差别全在调度与访存。
 

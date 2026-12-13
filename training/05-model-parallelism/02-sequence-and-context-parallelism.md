@@ -1,22 +1,22 @@
 # 5.2 SP / CP：序列维的切分（Sequence and Context Parallelism）
 
-> 本章处理 5.1 留下的两个「切不动」。第一个是 TP 区段之间的复制区段：RMSNorm / dropout / 残差的激活在每卡冗余一份。它的答案是 sequence parallelism（SP）——把复制区段沿序列维切片，代价是把 TP 的 f/g 换成 all-gather / reduce-scatter 对；本章证明这次替换通信量恒等。第二个是 attention 的跨位置耦合：沿序列切分时，key 维收缩无处可切。它的答案是 context parallelism（CP），本章讲三件机制：Ring Attention 的 K/V 分块轮转加 online softmax 逐块累积（正确性见 models 4.1 的 online softmax 引理）；causal 负载均衡的两种修法（striped 取余条带、zigzag 首末配对）的推导；Ulysses 的 all-to-all 换维。最后给 SP / CP / TP 的通信量总表与适用边界 | 前置：5.1（f/g 算子、TP 通信量、复制区段冗余）、4.1（all-reduce = reduce-scatter + all-gather 的 ring 分解）、1.4（激活逐算子计算）；models 4.1（online softmax 引理——本章只复用结论，纯文字指引）、models 2.3（attention 公式） | 锚点：Megatron SP（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]）、Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）、Striped Attention（[Brandon et al., 2023](../references.md)，arXiv:2311.09431，[A]）、DeepSpeed Ulysses（[Jacobs et al., 2023](../references.md)，arXiv:2309.14509，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，[A]，CP16 @ 128K 配置）；实现对照 NVIDIA/Megatron-LM repo `mappings.py` 的 SP 算子族（核实于 2026-11-16）
+> 把 all-reduce 拆成 all-gather 加 reduce-scatter，通信量竟一分不涨：SP 用这次重摆回收 TP 每卡冗余的激活，CP 再让 K/V 环流把 attention 也沿序列切开。本章证明恒等，算清 Ring 与 Ulysses 的字节与边界。| 前置：5.1（f/g 算子、TP 通信量、复制区段冗余）、4.1（all-reduce = reduce-scatter + all-gather 的 ring 分解）、1.4（激活逐算子计算）；models 4.1（online softmax 引理——本章只复用结论，纯文字指引）、models 2.3（attention 公式） | 锚点：Megatron SP（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]）、Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）、Striped Attention（[Brandon et al., 2023](../references.md)，arXiv:2311.09431，[A]）、DeepSpeed Ulysses（[Jacobs et al., 2023](../references.md)，arXiv:2309.14509，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，[A]，CP16 @ 128K 配置）；实现对照 NVIDIA/Megatron-LM repo `mappings.py` 的 SP 算子族（核实于 2026-11-16）
 
 ## 1. 序列维上还剩什么
 
 先看 5.1 §9 留下的冗余：TP 之后，每层激活里还有系数为 10 的一份——两个 norm 的输入、dropout 掩码、残差流，完整 $[b, s, h]$ 在每卡各存一份。这些算子有一个共同点：逐位置（position-wise）。RMSNorm 对每个 token 的行内向量独立归一化（1.2 §5），dropout 逐元素，残差逐元素。逐位置算子对序列维没有任何耦合：第 $i$ 个位置的输出只依赖第 $i$ 个位置的输入。
 
-所以它们不仅可以沿宽度复制着算，也可以沿**序列**切开算——每张卡只持 $[b, s/t, h]$ 的一段，逐位置算子本地完成。sequence parallelism（SP）就是把逐位置区段的激活沿序列维切给 TP 组各卡的做法。这就是 SP 的全部动机。
+所以它们不仅可以沿宽度复制着算，也可以沿**序列**切开算：每张卡只持 $[b, s/t, h]$ 的一段，逐位置算子本地完成（ $b$、 $s$、 $h$、 $t$ 记号沿用 5.1，分别是每卡 micro-batch 序列数、序列长、hidden 宽度与 TP 度数）。sequence parallelism（SP）就是把逐位置区段的激活沿序列维切给 TP 组各卡的做法。这就是 SP 的全部动机。
 
 真正切不动的是 attention。softmax 的归一化沿 key 位置维收缩（models 2.3 式 (4)），第 $i$ 个 query 要看全部 $j \le i$ 的 K/V；沿序列切开后，任何一段的 attention 都需要其他段的 K/V。这条耦合把「沿序列切」分成两个子问题：逐位置区段的切分（SP，§2）与 attention 本体的切分（CP，§3-5）。
 
-至此并行维度的拼图也齐了：batch 维归 DP（4.1–4.4），宽度维归 TP（5.1），深度维归 PP（5.3）；序列维是激活内存里最后一根可切的轴，而它恰是长上下文时代涨得最快的一根。记号与 5.1 相同： $t$ = TP 度数、 $s$ = 序列长、 $b$ = 每卡 micro-batch 序列数、 $h$ = hidden；本章新增 $c$ = CP 度数（本书符号约定 §4.3）。本章设定：通信量以 bf16 激活消息为基准单位（消息量定义见上章）；数字实例集中在练习 3 的合成几何，正文其余数字均是被引论文说法的转述。
+至此并行维度的拼图也齐了：batch 维归 DP（4.1–4.4），宽度维归 TP（5.1），深度维归 PP（5.3）；序列维是激活内存里最后一根可切的轴，而它恰是长上下文时代涨得最快的一根。
 
 ## 2. SP：把 all-reduce 拆成 all-gather + reduce-scatter【关键推导】
 
 把复制区段沿序列切给各卡，进 TP 区段前要聚齐、出来要散回去——这两次搬运不会多付通信，本节给出证明。
 
-**机制**。SP 区段（norm、dropout、残差）的激活沿序列维切，每卡持 $[b, s/t, h]$。进入 TP 区段（QKV 列切）前，各卡需要完整 $[b, s, h]$，要把分片聚齐——沿 $s$ 做 all-gather。出 TP 区段（行切 + 归约）后，结果要落回序列分片形态——归约并沿 $s$ 散片。所以 5.1 的 f/g 换成一对 SP 变体：
+**机制**。SP 区段（norm、dropout、残差）的激活沿序列维切，每卡持 $[b, s/t, h]$。进入 TP 区段（QKV 列切）前，各卡需要完整 $[b, s, h]$，要把分片聚齐：沿 $s$ 做 all-gather。出 TP 区段（行切 + 归约）后，结果要落回序列分片形态：归约并沿 $s$ 散片。所以 5.1 的 f/g 换成一对 SP 变体：
 
 $$
 g: \quad \text{前向 all-gather（沿 } s \text{）}, \quad \text{反向 reduce-scatter}; \qquad \bar{g}: \quad \text{前向 reduce-scatter}, \quad \text{反向 all-gather（沿 } s \text{）} \qquad (1)
@@ -30,7 +30,7 @@ $$
 
 实现对照（NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/mappings.py`，核实于 2026-11-16）： `_GatherFromSequenceParallelRegion`（forward `_gather_along_first_dim` / backward `_reduce_scatter_along_first_dim`）即 $g$， `_ReduceScatterToSequenceParallelRegion`（forward reduce-scatter / backward all-gather）即 $\bar{g}$。
 
-**命题**（SP 通信恒等）：TP+SP 与 TP-only 每层每方向的每卡字节数严格相等。**证明路线**：把每次 all-reduce 按 ring 分解拆成两半，逐块逐方向核对——关键一步是上章已证的「all-reduce = reduce-scatter + all-gather」。下面逐块列出字节数。令 $M = 2bsh$ bytes 为完整激活的消息量（5.1 式 (9)）。4.1 §2.2 已经证明，按 ring 计 all-reduce = reduce-scatter + all-gather：一次 all-reduce 每卡收发 $2(t-1)/t \cdot M$；一次 all-gather 或 reduce-scatter 每卡各 $(t-1)/t \cdot M$。对照两种形态的一个块（attention 或 MLP）：
+**命题**（SP 通信恒等）：TP+SP 与 TP-only 每层每方向的每卡字节数严格相等。**证明路线**：把每次 all-reduce 按 ring 分解拆成两半，逐块逐方向核对——关键一步是上章已证的「all-reduce = reduce-scatter + all-gather」。下面逐块列出字节数。令 $M = 2bsh$ bytes 为完整激活的消息量（5.1 式 (9)；通信量以 bf16 激活消息为基准单位，消息量定义见上章）。4.1 §2.2 已经证明，按 ring 计 all-reduce = reduce-scatter + all-gather：一次 all-reduce 每卡收发 $2(t-1)/t \cdot M$；一次 all-gather 或 reduce-scatter 每卡各 $(t-1)/t \cdot M$。对照两种形态的一个块（attention 或 MLP）：
 
 - **TP-only**：前向 1 次 all-reduce（g），每卡 $2(t-1)/t \cdot M$；反向 1 次（f），同量。
 - **TP+SP**：前向 1 次 all-gather（ $g$ ）+ 1 次 reduce-scatter（ $\bar{g}$ ），每卡 $2 \times (t-1)/t \cdot M$；反向对称（ $\bar{g}$ 的 backward all-gather + $g$ 的 backward reduce-scatter），同量。
@@ -50,13 +50,15 @@ $$
 
 换来的是：复制区段的全部激活从 $[b, s, h]$ 缩到 $[b, s/t, h]$。落到 1.4 的逐算子计算上，就是系数 10 的那一份被除以 $t$：TP-only 的 $sbh(10 + 24/t + 5as/(ht))$ 变为 TP+SP 的 $sbh(34 + 5as/h)/t$（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]，Table 2）——定长项与 $s^{2}$ 项全部除 $t$。
 
-同一论文还有实测：selective 重算叠加 SP 后，重算开销（按 step 时间占比计）在 530B/1T 规模从 4% 降到 2%（1.4 §3 已引其 Figure 8）。代价写在机制里：SP 把「复制区段各卡内容一致」从隐式性质变成了显式通信——all-gather 的出口处，各卡必须拿到逐位一致的全量张量。5.1 §3 的 RNG 同步注记（TP 组内共享种子）在这里是同一条要求。
+同一论文还有实测：selective 重算叠加 SP 后，重算开销（按 step 时间占比计）在 530B/1T 规模从 4% 降到 2%（1.4 §3 已引其 Figure 8）。代价写在机制里：SP 把「复制区段各卡内容一致」从隐式性质变成了显式通信，all-gather 的出口处各卡必须拿到逐位一致的全量张量。5.1 §3 的 RNG 同步注记（TP 组内共享种子）在这里是同一条要求。
 
-一句边界：SP 与 TP 共用同一个进程组、同一个度数（沿 $s$ 切 $t$ 份）——它不是新的并行维度，而是 TP 在序列维上的激活回收。真正的新维度在下一节。
+一句边界：SP 与 TP 共用同一个进程组、同一个度数（沿 $s$ 切 $t$ 份），它不是新的并行维度，而是 TP 在序列维上的激活回收。真正的新维度在下一节。
 
 ## 3. CP 与 Ring Attention：让 attention 也沿序列切
 
-长序列会把 attention 推成显存大头：scores 类中间量随 $s^{2}$ 涨（1.4 式 (1) 的 $5as/h$ 项），而 SP 帮不了 attention——softmax 的 key 维收缩把每段 query 绑在全部 key 上。context parallelism（CP）开一个独立进程组（度数 $c$ ），把整层输入沿 $s$ 切给 $c$ 张卡。逐位置算子照旧本地（与 SP 结构相同）；attention 靠**轮转 K/V** 让每段 query 看完全部 key。这就是 Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）。
+长序列会把 attention 推成显存大头：scores 类中间量随 $s^{2}$ 涨（1.4 式 (1) 的 $5as/h$ 项），而 SP 帮不了 attention，因为 softmax 的 key 维收缩把每段 query 绑在全部 key 上。context parallelism（CP）开一个独立进程组（度数 $c$ ），把整层输入沿 $s$ 切给 $c$ 张卡。
+
+$c$ 是本章新增的 CP 度数记号（本书符号约定 §4.3）。逐位置算子照旧本地（与 SP 结构相同）；attention 靠**轮转 K/V** 让每段 query 看完全部 key。这就是 Ring Attention（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）。
 
 **机制**。序列切成 $c$ 个连续块；rank $r$ 常驻 query 块 $Q_r$（ $[b, s/c, \ldots]$ ）与初始的 $K_r, V_r$。各卡排成环，每步把当前持有的 K/V 块发给下一卡、从上一卡收一块； $c - 1$ 步轮转后，每段 query 见过全部 $c$ 个 K/V 块。
 
@@ -84,13 +86,15 @@ $$
 
 **符号**：系数 4 = 2 个张量（K、V）× 2 bytes（bf16）； $a_{kv}$：KV head 数。两个结构性质值得展开。
 
-其一，通信量与 $c$ 几乎无关（系数饱和到 1），而且是**点对点流水**而非阻塞集合通信：第 $i$ 步的收发可以与第 $i$ 步的块计算重叠。每步块计算量正比于 $(s/c)^{2}$、传输量正比于 $s/c$——块越大算术强度越高，长序列恰是 overlap 最友好的区间。
+其一，通信量与 $c$ 几乎无关（系数饱和到 1），而且是**点对点流水**而非阻塞集合通信：第 $i$ 步的收发可以与第 $i$ 步的块计算重叠。每步块计算量正比于 $(s/c)^{2}$、传输量正比于 $s/c$，块越大算术强度越高，长序列恰是 overlap 最友好的区间。
 
-其二，与 5.1 式 (10) 对照：MHA（ $a_{kv} = a$ ）下式 (2) 为 $4bsh(c-1)/c$，是 TP 每层前向通信（ $8bsh(t-1)/t$ ）的一半量级。换句话说，CP 用与 TP 同阶的通信换掉了 $s^{2}$ 项的显存。代入练习 3 的合成几何（hidden 8192、MHA、序列长 131072、单序列、度数 16）算一遍：每卡每层前向约 4 GB——这个符号式立刻有了尺寸感。
+其二，与 5.1 式 (10) 对照：MHA（ $a_{kv} = a$ ）下式 (2) 为 $4bsh(c-1)/c$，是 TP 每层前向通信（ $8bsh(t-1)/t$ ）的一半量级。换句话说，CP 用与 TP 同阶的通信换掉了 $s^{2}$ 项的显存。代入练习 3 的合成几何（hidden 8192、MHA、序列长 131072、单序列、度数 16）算一遍，每卡每层前向约 4 GB，这个符号式立刻有了尺寸感。
 
 反向补一句： $\mathrm{d}K, \mathrm{d}V$ 块需沿环反向再轮转一圈（各块的反向贡献来自全部 query 块）， $\mathrm{d}Q$ 本地累积，通信量对称翻倍。
 
-**显存与「近无限」的读法**。CP 每卡的 attention 常驻只有本段 Q 与当前轮到的 K/V 块，相关激活从 $O(s)$ 降到 $O(s/c)$ 加一块工作缓冲。scores 类 $s^{2}$ 中间量在 FlashAttention 内核下本就不物化（models 4.1）；CP 进一步把单块的算子内尺寸压到 $(s/c)^{2}$。论文标题里的 "near-infinite context" 说的就是这条线性：显存约束下，可训练的上下文长度随 $c$ 线性放大——每加一卡，序列就能再长一份 $s/c$。代价是式 (2) 的同阶通信与 ring 步进的同步开销。
+**显存与「近无限」的读法**。CP 每卡的 attention 常驻只有本段 Q 与当前轮到的 K/V 块，相关激活从 $O(s)$ 降到 $O(s/c)$ 加一块工作缓冲。scores 类 $s^{2}$ 中间量在 FlashAttention 内核下本就不物化（models 4.1）；CP 进一步把单块的算子内尺寸压到 $(s/c)^{2}$。
+
+论文标题里的 "near-infinite context" 说的就是这条线性：显存约束下，可训练的上下文长度随 $c$ 线性放大，每加一卡序列就能再长一份 $s/c$。代价是式 (2) 的同阶通信与 ring 步进的同步开销。
 
 > **说明**：工程落地——每个「Q 块 × 收到的 K/V 块」的部分 attention 由支持分块 K/V 摄入的 FlashAttention 族 kernel 完成；online softmax 状态的合并（重缩放与累加）在 kernel 边界显式进行。块调度与 SRAM 驻留的 kernel 细节见 gpu 6.3（通信调度 → 10.4）；训练栈侧的 CP 组配置在 6.2 逐段讲解。
 
@@ -120,13 +124,13 @@ $$
 
 结果与 $r$ 无关，倾斜比精确等于 1。直觉一行：早块算得少、晚块算得多，首末互补配对后，任何 $r$ 的两块之和恒等于 $2c + 1$。总量核对： $\sum_r w_r = c \thinspace (2c + 1) \thinspace u^{\prime}$，恰为 $c$ 个 rank 各分一份。
 
-参数化的要点在「 $2c$ 个半块」而不是「每 rank 持两个 $c$ 等分整块」——后者的驻留显存与式 (2) 的收发量都要翻倍。半块切法下，每 rank 驻留序列总量仍为 $s/c$，式 (2) 的通信量一字不改；奇数 $c$ 也不存在「中间块无人配对」的问题—— $2c$ 恒为偶数，配对 $(r, \thinspace 2c-1-r)$ 总成立。ring 的重叠结构逐字保留。
+参数化的要点在「 $2c$ 个半块」而不是「每 rank 持两个 $c$ 等分整块」，后者的驻留显存与式 (2) 的收发量都要翻倍。半块切法下，每 rank 驻留序列总量仍为 $s/c$，式 (2) 的通信量一字不改。奇数 $c$ 也不存在「中间块无人配对」的问题： $2c$ 恒为偶数，配对 $(r, \thinspace 2c-1-r)$ 总成立。ring 的重叠结构逐字保留。
 
 > **坑**：causal 下「整块跳过 ✗」看似省了 FLOPs，实际后果是 ring 的同步收发节奏垮掉——各 rank 轮转步数不一、收发错位，重叠结构随之失效。所以两种修法的共同点是都不动 ring 机制本身，只改序列位置到 rank 的静态映射。
 
 ## 5. Ulysses：all-to-all 换维
 
-DeepSpeed Ulysses（[Jacobs et al., 2023](../references.md)，arXiv:2309.14509，[A]）走另一条路：不轮转 K/V，而是在 attention 前后各做一次 all-to-all，把「沿序列切」换成「沿 head 切」，算完再换回。具体看形状。进入 attention 前，各卡持 $[b, s/c, a \cdot d_{\mathrm{head}}]$（序列分片、全 head）；all-to-all 之后，各卡持 $[b, s, (a/c) \cdot d_{\mathrm{head}}]$——完整序列、 $a/c$ 个 head。attention 在本地全序列上精确计算（依据与 5.1 §5 相同的 head 独立性）；出 attention 再做一次 all-to-all，换回 $[b, s/c, h]$，供行切投影与逐位置区段使用。
+DeepSpeed Ulysses（[Jacobs et al., 2023](../references.md)，arXiv:2309.14509，[A]）走另一条路：不轮转 K/V，而是在 attention 前后各做一次 all-to-all，把「沿序列切」换成「沿 head 切」，算完再换回。具体看形状。进入 attention 前，各卡持 $[b, s/c, a \cdot d_{\mathrm{head}}]$（序列分片、全 head）；all-to-all 之后，各卡持 $[b, s, (a/c) \cdot d_{\mathrm{head}}]$，即完整序列、 $a/c$ 个 head。attention 在本地全序列上精确计算（依据与 5.1 §5 相同的 head 独立性）；出 attention 再做一次 all-to-all，换回 $[b, s/c, h]$，供行切投影与逐位置区段使用。
 
 通信量：一次 all-to-all 各卡把本地张量的 $(c-1)/c$ 份发给其余 $c - 1$ 卡。Q、K、V 三个张量合算，每层前向每卡发送
 
@@ -136,9 +140,9 @@ $$
 
 **符号**：末步按 MHA 写 $h = a \cdot d_{\mathrm{head}}$。与式 (2) 对照，结构差异全在 $c$ 的指数上：Ring 每卡发送量饱和到常数 $4bsh$，Ulysses 随 $1/c$ **下降**。
 
-代价藏在消息粒度里：all-to-all 的单对消息是 $\Theta(bsh / c^{2})$， $c$ 翻倍单消息缩四倍，很快跌进延迟主导的区间（4.1 式 (3) 的 $\alpha$ 项）；而且 $c$ 不能超过 head 数 $a$——head 是换维的原子，GQA 下 KV 侧收紧到 $a_{kv}$（与 5.1 §8 相同的复制问题）。
+代价藏在消息粒度里。all-to-all 的单对消息是 $\Theta(bsh / c^{2})$， $c$ 翻倍单消息缩四倍，很快跌进延迟主导的区间（4.1 式 (3) 的 $\alpha$ 项）。而且 $c$ 不能超过 head 数 $a$：head 是换维的原子，GQA 下 KV 侧收紧到 $a_{kv}$（与 5.1 §8 相同的复制问题）。
 
-Ring 没有 head 约束：单步消息 $\Theta(bsh / c)$ 只随 $1/c$ 缩，块内计算 $\Theta((s/c)^{2})$ 保证长 $s$ 下始终压得住传输。所以两者的边界互补：Ulysses 适合 head 多、序列中长的区间（消息还没缩到延迟地板，度数不必超过 head 数）；Ring 服务超长上下文—— $c$ 可以开大到序列本身的极限，KV cache 形态与 head 结构都不挡路。用上面那组合成几何：Ulysses 每卡每层前向约 500 MB，约为 Ring 的 1/8。
+Ring 没有 head 约束：单步消息 $\Theta(bsh / c)$ 只随 $1/c$ 缩，块内计算 $\Theta((s/c)^{2})$ 保证长 $s$ 下始终压得住传输。所以两者的边界互补：Ulysses 适合 head 多、序列中长的区间（消息还没缩到延迟地板，度数不必超过 head 数）；Ring 服务超长上下文， $c$ 可以开大到序列本身的极限，KV cache 形态与 head 结构都不挡路。用上面那组合成几何：Ulysses 每卡每层前向约 500 MB，约为 Ring 的 1/8。
 
 GQA 注记：换维按 head 对齐时，共享同一组 KV 的 $g = a / a_{kv}$ 个 Q head 必须与该 KV head 落在同一 rank。也就是说，Ulysses 的切分原子是 KV head 族而非单 head： $c \le a_{kv}$ 时族内 Q head 随同搬迁； $c \gt a_{kv}$ 则只能复制 KV（与 5.1 §8 同一条边界），或退回 Ring。
 
@@ -159,9 +163,9 @@ GQA 注记：换维按 head 对齐时，共享同一组 KV 的 $g = a / a_{kv}$ 
 - **CP 服务超长上下文**：Llama-3 405B 的长上下文阶段把 CP 从 1 开到 16、序列从 8K 拉到 131072，配置 TP8 × CP16 × PP16 × DP8（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，Table 4；4.4 §5 已引该表）。在 16K 卡上，CP 是独立的乘性维度，与 TP 组正交。
 - **Ulysses 占 head 多的中长序列区间**：通信量随 $1/c$ 下降的优势要在 head 数允许的度数内才拿得到，超过后让位给 Ring。
 
-三者在一次 step 内的叠加总量（与 DP / PP 的字节相加）见 5.5。
+三者在一次 step 内的叠加总量（与 DP / PP 的字节相加）见 5.5。本章数字实例集中在练习 3 的合成几何，正文其余数字均是被引论文说法的转述。
 
-组合注记一句：SP 与 CP 同时开启时，逐位置区段的序列分片是复合的——TP 组沿 $s$ 切一次、CP 组沿 $s$ 再切一次，每卡持 $[b, s/(t \cdot c), h]$；attention 区段的 ring 轮转在 CP 组内进行，与 TP 的 f/g 边界正交。这些进程组的嵌套初始化（TP / CP / DP / PP group 树的 rank 映射）在 6.2 的 `parallel_state.py` 逐段讲解。
+组合注记一句：SP 与 CP 同时开启时，逐位置区段的序列分片是复合的，TP 组沿 $s$ 切一次、CP 组沿 $s$ 再切一次，每卡持 $[b, s/(t \cdot c), h]$；attention 区段的 ring 轮转在 CP 组内进行，与 TP 的 f/g 边界正交。这些进程组的嵌套初始化（TP / CP / DP / PP group 树的 rank 映射）在 6.2 的 `parallel_state.py` 逐段讲解。
 
 本章只管序列维的切分，其余内容的去处见下表：
 

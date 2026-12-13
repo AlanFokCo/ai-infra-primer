@@ -1,14 +1,12 @@
 # 2.3 LR Schedule、Warmup 与 Batch 联动（LR Schedules, Warmup, and Batch Coupling）
 
-> 本章回答 lr 的三个结构问题：开头为什么必须从小往上爬（warmup 的两个独立论证：models 2.7 的 Post-LN 梯度剖面 + RAdam 对 Adam 早期 $\hat{v}$ 方差的解析）、主体到收尾走什么曲线（constant / cosine / linear / WSD 梯形，含 MiniCPM 的 checkpoint 复用机制）、 $\eta$ 与 batch $B$ 怎么联动（linear scaling rule 的假设链、sqrt 规则、McCandlish 的 critical batch size 推导与测量）——全部落到 GPT-3 / Llama-3 / DeepSeek-V3 / OLMo 2 的真实日程上 | 前置：2.1（梯度噪声 $\Sigma/B$）、2.2（AdamW 更新式 (2)(9)、bias correction）；models 2.7 §5（Pre/Post-LN 梯度分析，纯文字指引） | 锚点：OLMo 2 [A]、Llama-3 herd [A]、MiniCPM [A]、DeepSeek-V3 [A]；McCandlish et al. [B]、Goyal et al. [B]、RAdam [A]
+> 高 lr 在早期 loss 一律更低，却会在 200B tokens 之后被低 lr 反超——用短训练扫 lr 会系统性选偏。warmup、收尾曲线与 batch 联动各有防炸或省预算的机制，本章推到闭式再对到四家真实日程。 | 前置：2.1（梯度噪声 $\Sigma/B$）、2.2（AdamW 更新式 (2)(9)、bias correction）；models 2.7 §5（Pre/Post-LN 梯度分析，纯文字指引） | 锚点：OLMo 2 [A]、Llama-3 herd [A]、MiniCPM [A]、DeepSeek-V3 [A]；McCandlish et al. [B]、Goyal et al. [B]、RAdam [A]
 
 ## 1. 问题设定： $\eta(t)$ 的三个自由度
 
 先看四个真实日程，问题的形状就清楚了。DeepSeek-V3：linear warmup 2000 步到 $2.2 \times 10^{-4}$，恒定到 10T tokens，cosine 衰减 4.3T tokens 到 $2.2 \times 10^{-5}$，最后 500B tokens 走两段常数（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§4.2）。Llama-3 405B：linear warmup 8000 步，cosine 从 $8 \times 10^{-5}$ 衰减到 $8 \times 10^{-7}$，全程 1,200,000 步（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.4.1）。OLMo 2 7B：linear warmup 2000 步到 $3 \times 10^{-4}$，cosine 计划 5T tokens、在 4T 处截断转入 mid-training（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§3.5）。GPT-3：linear warmup 覆盖前 375M tokens，cosine 在 260B tokens 内降到峰值的 10%，其后恒定（[Brown et al., 2020](../references.md)，arXiv:2005.14165，[B]，App. B）。
 
-四家没有一家用恒定学习率（learning rate, lr；下文统一写 lr），而且结构高度一致：warmup 段（千步级，占总步数 0.1%–1% 量级）+ 主体段（恒定或高平台）+ 收尾段（衰减到峰值的 1%–10% 量级）。把日程写成 $\eta_t = \eta_{\max} \cdot s(t)$，问题就拆成三个自由度： $s(t)$ 开头怎么爬（§2）、主体到收尾走什么曲线（§3）、 $\eta_{\max}$ 与 batch $B$ 怎么联动（§4、§5）。
-
-本章日程与 batch 的数字一律按 tokens 计；原文以序列数给出的，按序列数 × 上下文长度折算成 tokens 并列给出。
+四家没有一家用恒定学习率（learning rate, lr；下文统一写 lr），而且结构高度一致：warmup 段（千步级，占总步数 0.1%–1% 量级）+ 主体段（恒定或高平台）+ 收尾段（衰减到峰值的 1%–10% 量级）。把日程写成 $\eta_t = \eta_{\max} \cdot s(t)$，问题就拆成三个自由度： $s(t)$ 开头怎么爬（§2）、主体到收尾走什么曲线（§3）、 $\eta_{\max}$ 与 batch $B$ 怎么联动（§4、§5；日程与 batch 数字一律按 tokens 计，原文以序列数给出的按序列数 × 上下文长度折算并列）。
 
 ## 2. Warmup 的两个独立论证
 
@@ -92,7 +90,9 @@ Adam 类优化器上的常见做法是 sqrt 规则（ $\eta \propto \sqrt{B}$ �
 
 ## 5. Critical batch size：噪声尺度的推导与测量
 
-batch 多大算够？所谓临界 batch（critical batch size），粗略说是「再加 batch、效率折半」的那个量级；McCandlish et al.（[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]）把它变成一个可测量、可推导的量。路线五步：二阶展开取期望、对步长求极小、定义噪声尺度、按 batch 大小分两个工作区讨论、逐段积分成全程权衡——关键一步是二次项把噪声按 1/B 放进期望。设真梯度 $g$、真 Hessian $H$、逐样本梯度协方差 $\Sigma$。batch $B$ 的梯度估计 $G_{\mathrm{est}}$ 满足 $\mathbb{E}[G_{\mathrm{est}}] = g$、 $\mathrm{cov}(G_{\mathrm{est}}) = \Sigma / B$。顺着估计梯度走一步 $\theta - \epsilon G_{\mathrm{est}}$，对真损失做二阶展开并取期望：
+batch 多大算够？所谓临界 batch（critical batch size），粗略说是「再加 batch、效率折半」的那个量级；McCandlish et al.（[McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]）把它变成一个可测量、可推导的量。推导分五步：二阶展开取期望，对步长求极小，定义噪声尺度，按 batch 大小分两个工作区讨论，再逐段积分成全程权衡。关键一步是二次项把噪声按 1/B 放进期望。
+
+设真梯度 $g$、真 Hessian $H$、逐样本梯度协方差 $\Sigma$。batch $B$ 的梯度估计 $G_{\mathrm{est}}$ 满足 $\mathbb{E}[G_{\mathrm{est}}] = g$、 $\mathrm{cov}(G_{\mathrm{est}}) = \Sigma / B$。顺着估计梯度走一步 $\theta - \epsilon G_{\mathrm{est}}$，对真损失做二阶展开并取期望：
 
 $$
 \mathbb{E}\left[L(\theta - \epsilon \thinspace G_{\mathrm{est}})\right] = L(\theta) - \epsilon \thinspace \lVert g \rVert^{2} + \frac{\epsilon^{2}}{2}\left(g^{\top} H g + \frac{\mathrm{tr}(H\Sigma)}{B}\right) \qquad (6)
@@ -118,7 +118,9 @@ $$
 
 并预言 $`\mathcal{B}_{\mathrm{crit}} \approx \mathcal{B}_{\mathrm{noise}}`$（取训练全程的适当平均； $S_{\min}$、 $E_{\min}$ 为达到给定性能的最少步数与最少样本数）。多任务实测（图像、LM、RL）中，simple noise scale 确实预测了效率折半的 batch 量级（原文 Figure 4 与 Table 1）。
 
-这套推导的适用边界，由原文 §2.4 自列的六条 caveat 圈定，照录要点。(1) 短视界偏差：式 (7) 是单步局部最优，贪心的局部最优不保证全局最优，噪声本身可能有益（此时真正的临界 batch 更小）。(2) 病态条件：大曲率方向上的振荡使式 (7) 不再精确反映单步进展，但式 (9) 的权衡仍预测相对速度。(3) $`\mathcal{B}_{\mathrm{simple}}`$ 的精度以 $H$ 的病态程度为界，不同梯度分量的噪声尺度可以差很多。(4) 假设 lr 取到式 (7) 的最优：实践中 lr 调不到恰最优，且噪声尺度经「温度」依赖 lr（App. C）。(5) 二次近似：三阶项不可忽略时模型失真。(6) 只谈训练损失：泛化 gap（大 batch 训练 loss 好、测试 loss 差）不在框架内，原文引用后续工作称调好超参时未见该 gap。对 LLM 预训练，最要紧的是 (1)(4)：batch 决策被 token 预算与算力预算联合约束，单步的局部计算必须放到全程来看。
+这套推导的适用边界，由原文 §2.4 自列的六条 caveat 圈定，照录要点。(1) 短视界偏差：式 (7) 是单步局部最优，贪心的局部最优不保证全局最优，噪声本身可能有益（此时真正的临界 batch 更小）。(2) 病态条件：大曲率方向上的振荡使式 (7) 不再精确反映单步进展，但式 (9) 的权衡仍预测相对速度。(3) $`\mathcal{B}_{\mathrm{simple}}`$ 的精度以 $H$ 的病态程度为界，不同梯度分量的噪声尺度可以差很多。
+
+(4) 假设 lr 取到式 (7) 的最优：实践中 lr 调不到恰最优，且噪声尺度经「温度」依赖 lr（App. C）。(5) 二次近似：三阶项不可忽略时模型失真。(6) 只谈训练损失：泛化 gap（大 batch 训练 loss 好、测试 loss 差）不在框架内，原文引用后续工作称调好超参时未见该 gap。对 LLM 预训练，最要紧的是 (1)(4)：batch 决策被 token 预算与算力预算联合约束，单步的局部计算必须放到全程来看。
 
 **测量**只需要两次梯度范数计算。由 $\mathbb{E}\lVert G_B \rVert^{2} = \lVert g \rVert^{2} + \mathrm{tr}(\Sigma)/B$，在两个 batch 大小 $B_s \lt B_\ell$ 下各测一次梯度范数平方的期望，解二元线性方程组：
 
@@ -140,7 +142,9 @@ ramp 的位置也有共同规律：DSv3 的 ramp 占前 469B / 14.8T ≈ 3% toke
 
 ## 6. 配方规律：lr 随规模降、batch 随规模涨
 
-把 §1 的日程与 GPT-3 的缩放表放在一起，两条规律直接可读。GPT-3 Table 2.1（[B]）：从 125M 到 175B，峰值 lr 从 $6.0 \times 10^{-4}$ 单调降到 $0.6 \times 10^{-4}$，batch 从 0.5M tokens 升到 3.2M tokens——「lr 随规模降、batch 随规模涨」的最早系统披露。2024–2025 的数值落点同向：OLMo 2 7B 取 $3 \times 10^{-4}$ / 4M tokens，DeepSeek-V3（671B 总参、37B 激活）取 $2.2 \times 10^{-4}$ / 62.9M tokens，Llama-3 405B 取 $8 \times 10^{-5}$ / 16M tokens。机制上， §5 给了这两条规律一个统一读法：噪声尺度在同 loss 水平下与模型尺寸近似无关、随 loss 下降而涨；更大模型的训练推进到更低的 loss，工作点（working point）因此移向大 batch 区，而 $\epsilon_{\max}$ 受稳定性约束随规模收紧。逐字段的配方对照表（warmup 步数、decay 形状、batch ramp、 $\beta_2$ 、wd、clip、µP 缩放）连同 Qwen3 等更新配方见 7.2 展开。本章的三问——warmup 的必要性、schedule 的形状、 $\eta$ 与 $B$ 的联动——是读那张表的理论框架。
+把 §1 的日程与 GPT-3 的缩放表放在一起，两条规律直接可读。GPT-3 Table 2.1（[B]）：从 125M 到 175B，峰值 lr 从 $6.0 \times 10^{-4}$ 单调降到 $0.6 \times 10^{-4}$，batch 从 0.5M tokens 升到 3.2M tokens——「lr 随规模降、batch 随规模涨」的最早系统披露。2024–2025 的数值落点同向：OLMo 2 7B 取 $3 \times 10^{-4}$ / 4M tokens，DeepSeek-V3（671B 总参、37B 激活）取 $2.2 \times 10^{-4}$ / 62.9M tokens，Llama-3 405B 取 $8 \times 10^{-5}$ / 16M tokens。机制上， §5 给了这两条规律一个统一读法：噪声尺度在同 loss 水平下与模型尺寸近似无关、随 loss 下降而涨；更大模型的训练推进到更低的 loss，工作点（working point）因此移向大 batch 区，而 $\epsilon_{\max}$ 受稳定性约束随规模收紧。
+
+逐字段的配方对照表（warmup 步数、decay 形状、batch ramp、 $\beta_2$ 、wd、clip、µP 缩放）连同 Qwen3 等更新配方见 7.2 展开。本章的三问（warmup 的必要性、schedule 的形状、 $\eta$ 与 $B$ 的联动）是读那张表的理论框架。
 
 想深入的方向，按下表跳转：
 

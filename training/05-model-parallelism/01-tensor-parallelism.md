@@ -1,14 +1,12 @@
 # 5.1 TP：列切、行切与 all-reduce 位置（Tensor Parallelism: Column/Row Sharding and Where the All-Reduce Sits）
 
-> 本章回答一个问题：一层 transformer 的参数沿宽度劈到多张卡上，通信落在什么位置、付多少字节。内容分四步。第一， $Y = XA$ 的列切与行切两条通信规则（1.2 matmul 反向母式的直接应用）。第二，Megatron 的 f/g 共轭恒等算子——f 前向恒等、反向 all-reduce，g 恰好相反——本章推导它们，用 autograd Function 写出，并对照官方实现。第三，MLP 块与 attention 块的切法：逐位置算子为什么免通信、attention 为什么能按 head 切，各有一个论证。第四，通信量：每层 2 次前向 all-reduce 的位置图，消息量 $2bsh$ bytes，前向每层 $4bsh$、反向对称翻倍，全模型逐层叠加。最后讨论 TP 度数的两类上限（整除约束；通信-计算比随 $t$ 线性涨的 NVLink 边界论证），以及 GQA / MLA 下的变化与 DeepSeek-V3 不用 TP 的论文说法 | 前置：1.2（matmul 反向，式 (2)）、1.4（激活逐算子计算——TP 后冗余的结构）、4.1（ring all-reduce 通信量，式 (2)）、4.4（DP 家族决策树的边界）；models 2.3（attention 公式）、models 4.1（MLA 结构） | 锚点：Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]；NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/layers.py` 与 `mappings.py`，路径与类名核实于 2026-11-16）、Megatron SP 激活内存（[Korthikanti et al., 2022](../references.md)，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，[A]，405B 几何与 TP8 配置）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，[A]）；PyTorch autograd Function 机制（pytorch/pytorch repo，教学参照）
+> 单卡放不下一层时，把权重沿宽度劈开是唯一不加副本的切法——但劈开之后每层要在哪里补几次通信、付多少字节，决定了 TP 能开几路。本章从 matmul 反向母式推出这两条规则，再算清字节开销与度数上限。| 前置：1.2（matmul 反向，式 (2)）、1.4（激活逐算子计算——TP 后冗余的结构）、4.1（ring all-reduce 通信量，式 (2)）、4.4（DP 家族决策树的边界）；models 2.3（attention 公式）、models 4.1（MLA 结构） | 锚点：Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]；NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/layers.py` 与 `mappings.py`，路径与类名核实于 2026-11-16）、Megatron SP 激活内存（[Korthikanti et al., 2022](../references.md)，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，[A]，405B 几何与 TP8 配置）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，[A]）；PyTorch autograd Function 机制（pytorch/pytorch repo，教学参照）
 
 ## 1. 切分对象：DP 家族之外的那一维
 
 DP 家族的决策树（4.4）走到尽头时会撞两种墙。第一，单层参数本身就超过一张卡：三态切分再狠，也只是把状态摊到更多卡上，单算子的前向仍要在一张卡上算出来。第二，激活随 $B \cdot T$ 涨，涨到通信换显存也兜不住（1.4 算过的激活内存）。
 
-张量并行（TP）的回答是换一根切分轴：DP 沿 batch 维切数据，TP 沿**宽度维**切参数。同一层的权重矩阵被劈成 $t$ 份，每卡只持一份分片、只算自己那一份的乘加，层与层的连接处用集合通信把结果拼回去。
-
-**符号约定**（本章及 5.2–5.5 通用，与本书符号约定 §4.3 及 1.4 / 4.x 一致）： $t$：TP 度数； $b$：每卡 micro-batch 序列数； $s$：序列长度； $h$：hidden 宽度； $a$：attention head 数； $L$：层数； $N$：参数量；DP 度数恒记 $d$。激活默认 bf16（每元素 2 bytes，1.3 的配置）。本章设定：数字实例只用两组固定标尺——405B 训练配置与 8B 几何。
+张量并行（TP）的回答是换一根切分轴：DP 沿 batch 维切数据，TP 沿**宽度维**切参数。同一层的权重矩阵被劈成 $t$ 份， $t$ 就是 TP 度数，即参与宽度切分的卡数（记号与本书符号约定 §4.3 及 1.4 / 4.x 一致，本章及 5.2–5.5 通用）。每卡只持一份分片、只算自己那一份的乘加，层与层的连接处用集合通信把结果拼回去。
 
 先把 TP 与已见过的切法摆进同一张对照表，机制差异就清楚了：
 
@@ -18,15 +16,17 @@ DP 家族的决策树（4.4）走到尽头时会撞两种墙。第一，单层�
 | ZeRO-3 / FSDP | 三态全切片 | $16N/d$ | 每层参数取回（前向 + 反向） | $2L$ 次 all-gather + $L$ 次 reduce-scatter |
 | TP | 层内宽度维 | $16N/t$（优化器态随分片自然除 $t$） | 层内的激活归约 | 每层 4 次 all-reduce（§6） |
 
-TP 与 ZeRO-3 给出的数字相同——每卡只留 $1/\text{度数}$ 的参数——但通信的位置完全不同。ZeRO-3 搬的是**参数**：每层前向反向各做一次 all-gather，用完即弃。TP 搬的是**激活**：归约发生在层内，参数分片全程不动。这个差别决定了两者的度数经济学。ZeRO-3 的通信量正比于参数量 $N$、与度数无关，可以开到 $d = 1024$；TP 的通信消息量正比于激活 $bsh$、发生在每一层的计算中间，度数一大就顶到计算前面（推导见 §6-7）。TP 因此是「节点内的并行」：度数上限由节点内互联带宽决定。
+TP 与 ZeRO-3 给出的数字相同：每卡只留 $1/\text{度数}$ 的参数。但通信的位置完全不同。ZeRO-3 搬的是**参数**，每层前向反向各做一次 all-gather，用完即弃；TP 搬的是**激活**，归约发生在层内，参数分片全程不动。
+
+这个差别决定了两者的度数经济学。ZeRO-3 的通信量正比于参数量 $N$、与度数无关（DP 度数恒记 $d$），可以开到 $d = 1024$。TP 的通信消息量正比于激活 $bsh$，发生在每一层的计算中间，度数一大就顶到计算前面（推导见 §6-7）。TP 因此是「节点内的并行」：度数上限由节点内互联带宽决定。
 
 还有一层动机只在训练侧成立。TP 的每卡 $16N/t$ 里，**优化器状态与梯度不需要任何额外机制就除了 $t$**：每卡的参数分片是物理上不同的张量，梯度天然只落在本分片上，AdamW 的 $m, v$ 也只按分片实例化。ZeRO-3 做不到这一点——参数全量只是「暂态取回」，梯度还要 reduce-scatter 归并到 owner。TP 用代码侵入（改模型定义）换来了这层干净。
 
-FLOPs 侧同样干净：TP 不引入任何冗余计算，每卡算的是同一层的不同乘加分片，集群总 FLOPs 与单卡恒等。TP 的全部开销都在通信一侧——这里的「开销」指通信字节与其暴露时间，FLOPs 零增量（见上句）。这与 PP 的气泡（5.3）是两类不同的代价。
+FLOPs 侧同样干净：TP 不引入任何冗余计算，每卡算的是同一层的不同乘加分片，集群总 FLOPs 与单卡恒等。TP 的全部开销都在通信一侧，也就是通信字节与其暴露时间；计算量本身一分不涨。这与 PP 的气泡（5.3）是两类不同的代价。
 
 ## 2. 列切与行切：两条通信规则
 
-TP 的全部规则从一个 matmul 出来。设 $Y = XA$， $X \in \mathbb{R}^{m \times k}$， $A \in \mathbb{R}^{k \times n}$（token 按行堆叠， $m = b \cdot s$，即 1.2 §1 的折记号）。把 $A$ 分给 $t$ 张卡只有两种切法；通信落在什么位置，由 1.2 式 (2) 的 matmul 反向直接决定。
+TP 的全部规则从一个 matmul 出来。设 $Y = XA$， $X \in \mathbb{R}^{m \times k}$， $A \in \mathbb{R}^{k \times n}$（token 按行堆叠， $m = b \cdot s$： $b$ 是每卡 micro-batch 序列数， $s$ 是序列长度，即 1.2 §1 的折记号）。把 $A$ 分给 $t$ 张卡只有两种切法；通信落在什么位置，由 1.2 式 (2) 的 matmul 反向直接决定。
 
 **列切（column parallel）**： $A$ 按列分块 $A = [A_1 \mid A_2 \mid \cdots \mid A_t]$，每卡持 $A_p \in \mathbb{R}^{k \times (n/t)}$，各算
 
@@ -76,7 +76,9 @@ $$
 
 上面有一个反复出现的模式：无论哪种切法， $X$（列切的输入）或 $G$（行切的下游梯度）总有一方要在各卡复制。原因是结构性的——TP 只切参数与由参数定义的中间维，层的「边界张量」（块输入 $[m, k]$ 与块输出 $[m, n]$ ）始终是完整的。这条观察会在 §4 末与 §9 两次变成显存计算里的冗余项。
 
-还有一点值得记住：行切的前向通信与列切的反向通信，传的都**不是**参数或权重梯度，而是**激活或其梯度**—— $X_p A_p$ 部分和、 $\partial L / \partial X$ 部分和，尺寸都是 $[m, n]$ 或 $[m, k]$ 的逐 token 张量。这就是 §1 表里「TP 通信搬激活」的出处。Megatron 的 MLP / attention 切法只有一招：把一个列切层与一个行切层首尾相接，让列切的输出分片恰好是行切的输入分片，中间永不拼接（§4-5 展开）。两次通信一次在反向（列切）、一次在前向（行切）；下一节把它们封装成一对可复用的算子。
+还有一点值得记住：行切的前向通信与列切的反向通信，传的都**不是**参数或权重梯度，而是**激活或其梯度**。具体说，传的是 $X_p A_p$ 部分和与 $\partial L / \partial X$ 部分和，尺寸都是 $[m, n]$ 或 $[m, k]$ 的逐 token 张量。这就是 §1 表里「TP 通信搬激活」的出处。
+
+Megatron 的 MLP / attention 切法只有一招：把一个列切层与一个行切层首尾相接，让列切的输出分片恰好是行切的输入分片，中间永不拼接（§4-5 展开）。这样每块两次通信，一次在反向（列切），一次在前向（行切）。下一节把它们封装成一对可复用的算子。
 
 ## 3. f / g 共轭恒等算子【关键推导】
 
@@ -133,7 +135,9 @@ class ReduceFromTPRegion(torch.autograd.Function):
         return grad_out, None          # 反向恒等：归约后的 G 各卡一致（式 (4) 的前提）
 ```
 
-官方实现的逐行对照在 NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/mappings.py`。 `_CopyToModelParallelRegion` 的 forward 返回输入本身、backward 调 `_reduce` 做 `torch.distributed.all_reduce`——这就是式 (5)。 `_ReduceFromModelParallelRegion` 的 forward 调 `_reduce`、backward 原样回传——这就是式 (6)。两者与上面的教学版逐行结构相同（文件与类名核实于 2026-11-16；`layers.py` 侧的调用点在 6.1 逐段讲解）。对外的公开包装是 `copy_to_tensor_model_parallel_region` / `reduce_from_tensor_model_parallel_region` 两个函数。同文件还有对称的另一对：`_ScatterToModelParallelRegion`（前向沿末维切、反向 all-gather）与 `_GatherFromModelParallelRegion`（前向 all-gather、反向沿末维切）。它们是把「恒等 / all-reduce」换成「切 / 拼」得到的变体，用于 embedding 与可选的输出拼接路径；5.2 会看到它们沿序列维的 SP 版本。
+官方实现的逐行对照在 NVIDIA/Megatron-LM repo `megatron/core/tensor_parallel/mappings.py`。 `_CopyToModelParallelRegion` 的 forward 返回输入本身、backward 调 `_reduce` 做 `torch.distributed.all_reduce`——这就是式 (5)。 `_ReduceFromModelParallelRegion` 的 forward 调 `_reduce`、backward 原样回传——这就是式 (6)。两者与上面的教学版逐行结构相同（文件与类名核实于 2026-11-16；`layers.py` 侧的调用点在 6.1 逐段讲解）。
+
+对外的公开包装是 `copy_to_tensor_model_parallel_region` / `reduce_from_tensor_model_parallel_region` 两个函数。同文件还有对称的另一对：`_ScatterToModelParallelRegion`（前向沿末维切、反向 all-gather）与 `_GatherFromModelParallelRegion`（前向 all-gather、反向沿末维切）。它们是把「恒等 / all-reduce」换成「切 / 拼」得到的变体，用于 embedding 与可选的输出拼接路径；5.2 会看到它们沿序列维的 SP 版本。
 
 三处实现注记，逐条看。
 
@@ -145,7 +149,7 @@ class ReduceFromTPRegion(torch.autograd.Function):
 
 ## 4. MLP 块的 TP：列切接行切，中间不拼接
 
-先看 GPT 式 MLP 块： $Y = \varphi(X W_1)\thinspace W_2$， $W_1 \in \mathbb{R}^{h \times d_{\mathrm{ff}}}$， $W_2 \in \mathbb{R}^{d_{\mathrm{ff}} \times h}$， $\varphi$ 为逐位置激活（GeLU 或 SwiGLU 一族）。切法（Megatron 论文 §3.1）是两刀错开： $W_1$ 列切（每卡持 $[h, d_{\mathrm{ff}}/t]$ ）， $W_2$ 行切（每卡持 $[d_{\mathrm{ff}}/t, h]$ ）。中间维 $d_{\mathrm{ff}}$ 是两个切口的公共轴——对前者是拼接轴，对后者是收缩轴：
+先看 GPT 式 MLP 块： $Y = \varphi(X W_1)\thinspace W_2$， $W_1 \in \mathbb{R}^{h \times d_{\mathrm{ff}}}$， $W_2 \in \mathbb{R}^{d_{\mathrm{ff}} \times h}$（ $h$ 是 hidden 宽度）， $\varphi$ 为逐位置激活（GeLU 或 SwiGLU 一族）。切法（Megatron 论文 §3.1）是两刀错开： $W_1$ 列切（每卡持 $[h, d_{\mathrm{ff}}/t]$ ）， $W_2$ 行切（每卡持 $[d_{\mathrm{ff}}/t, h]$ ）。中间维 $d_{\mathrm{ff}}$ 是两个切口的公共轴，对前者是拼接轴，对后者是收缩轴：
 
 $$
 X \hspace{5mu}\xrightarrow{\hspace{5mu} f \hspace{5mu}}\hspace{5mu} X \hspace{5mu}\xrightarrow{\hspace{5mu} W_1^{(p)} \hspace{5mu}}\hspace{5mu} H_p = X W_1^{(p)} \hspace{5mu}\xrightarrow{\hspace{5mu} \varphi \hspace{5mu}}\hspace{5mu} \varphi(H_p) \hspace{5mu}\xrightarrow{\hspace{5mu} W_2^{(p)} \hspace{5mu}}\hspace{5mu} \varphi(H_p)\thinspace W_2^{(p)} \hspace{5mu}\xrightarrow{\hspace{5mu} g \hspace{5mu}}\hspace{5mu} Y \qquad (7)
@@ -159,7 +163,7 @@ $$
 
 反向沿同一条链走回去，每个节点的通信属性已在 §2-3 确定：g 反向恒等； $W_2$ 行切反向免通信（式 (4)）； $\varphi$ 逐元素反向本地； $W_1$ 列切的输入梯度是部分和，由 f 的反向 all-reduce 归并。全块通信量：前向 1 次 all-reduce（g）、反向 1 次（f），各搬一个 $[m, h]$ 消息。
 
-参数量：每卡 $(h \cdot d_{\mathrm{ff}} + d_{\mathrm{ff}} \cdot h)/t = 2h \thinspace d_{\mathrm{ff}}/t$， $d_{\mathrm{ff}} = 4h$ 时即 $8h^{2}/t$——连同梯度与 AdamW 两阶矩，优化器三态同步除 $t$。代入 8B 几何（hidden 4096、度数 8）：MLP 两块每卡约 1700 万个参数，恰是未切时的八分之一。
+参数量：每卡 $(h \cdot d_{\mathrm{ff}} + d_{\mathrm{ff}} \cdot h)/t = 2h \thinspace d_{\mathrm{ff}}/t$， $d_{\mathrm{ff}} = 4h$ 时即 $8h^{2}/t$，连同梯度与 AdamW 两阶矩，优化器三态同步除 $t$。本章的数字实例只用两组固定标尺：405B 训练配置与 8B 几何。代入 8B 几何（hidden 4096、度数 8）：MLP 两块每卡约 1700 万个参数，恰是未切时的八分之一。
 
 SwiGLU 三矩阵版本（1.2 §6）同理： $W_1, W_3$ 同取列切（门与值两支各持分片， $\mathrm{SiLU}(a_p) \odot b_p$ 仍逐位置）， $W_2$ 行切，通信次数不变。
 
@@ -167,7 +171,7 @@ SwiGLU 三矩阵版本（1.2 §6）同理： $W_1, W_3$ 同取列切（门与值
 
 ## 5. attention 块的 TP：按 head 切
 
-attention 块的两个线性层落在同一条规则上，中间的 attention core 靠另一条独立性免通信。记号按 MHA 写： $h = a \cdot d_{\mathrm{head}}$， $d_{\mathrm{head}}$ 为 head 维。head $j$ 的输出
+attention 块的两个线性层落在同一条规则上，中间的 attention core 靠另一条独立性免通信。记号按 MHA 写： $h = a \cdot d_{\mathrm{head}}$，其中 $a$ 是 attention head 数， $d_{\mathrm{head}}$ 为 head 维。head $j$ 的输出
 
 $$
 O_j = \mathrm{softmax}\left( \frac{Q_j K_j^{\top}}{\sqrt{d_{\mathrm{head}}}} \right) V_j \qquad (8)
@@ -199,7 +203,7 @@ $$
      前向通信：g × 2；反向通信：f × 2 —— 每层 4 次 all-reduce，消息同为 [b, s, h]
 ```
 
-**通信量**的计算路线：先定单次消息量，再数每层次数，最后乘 ring 系数与层数。被归约的张量是完整 hidden 激活 $[b, s, h]$，bf16 下消息量
+**通信量**的计算路线：先定单次消息量，再数每层次数，最后乘 ring 系数与层数。被归约的张量是完整 hidden 激活 $[b, s, h]$。激活默认 bf16，每元素 2 bytes（1.3 的配置），于是消息量
 
 $$
 M_{\mathrm{msg}} = 2 \thinspace b \thinspace s \thinspace h \quad \text{bytes} \qquad (9)
@@ -211,9 +215,9 @@ $$
 C_{\mathrm{rank}} = 8 \thinspace b \thinspace s \thinspace h \thinspace L \cdot 2\thinspace \frac{t-1}{t} \quad \xrightarrow{\hspace{5mu} t \to \infty \hspace{5mu}} \quad 16 \thinspace b \thinspace s \thinspace h \thinspace L \quad \text{bytes / micro-batch} \qquad (10)
 $$
 
-两个读数。其一，每卡通信量**与 $t$ 几乎无关**——系数从 $t = 2$ 的 1 饱和到 2。TP 加卡不省通信，省的是每卡计算。其二，消息的全部体量由激活 $bsh$ 与层数决定，与参数量 $N$ 无直接关系。这与 DP 侧「通信 $\approx 4N$ 与 $d$ 无关」（4.4 §4）是结构相同的另一极。
+两个读数。其一，每卡通信量**与 $t$ 几乎无关**：系数从 $t = 2$ 的 1 饱和到 2，TP 加卡不省通信，省的是每卡计算。其二，消息的全部体量由激活 $bsh$ 与层数决定，与参数量 $N$ 无直接关系。这与 DP 侧「通信 $\approx 4N$ 与 $d$ 无关」（4.4 §4）是结构相同的另一极。
 
-代入真实标尺算一遍。Llama-3 405B 的几何： $L = 126$、 $h = 16384$、 $a = 128$（herd 论文 Table 3）；训练配置 TP8 × CP1 × PP16 × DP64（herd 论文 Table 4，[Grattafiori et al., 2024](../references.md)，[A]）。取单卡视角的一个 micro-batch（ $b = 1$、 $s = 8192$ ）： $M_{\mathrm{msg}} = 2 \times 8192 \times 16384 \approx 268$ MB。PP16 下每卡约 8 层，式 (10) 给出每 micro-batch 每卡 TP 通信 $\approx 1.88$ GB/层 $\times 8 \approx 15$ GB。
+代入真实标尺算一遍。Llama-3 405B 的几何（层数记 $L$）： $L = 126$、 $h = 16384$、 $a = 128$（herd 论文 Table 3）；训练配置 TP8 × CP1 × PP16 × DP64（herd 论文 Table 4，[Grattafiori et al., 2024](../references.md)，[A]）。取单卡视角的一个 micro-batch（ $b = 1$、 $s = 8192$ ）： $M_{\mathrm{msg}} = 2 \times 8192 \times 16384 \approx 268$ MB。PP16 下每卡约 8 层，式 (10) 给出每 micro-batch 每卡 TP 通信 $\approx 1.88$ GB/层 $\times 8 \approx 15$ GB。
 
 再看时间轴。该 micro-batch 的计算量是 $6 \times (405 \times 10^{9} / 128) \times 8192 \approx 1.56 \times 10^{14}$ FLOPs，按 herd Table 4 的 430 TFLOPS/GPU 折算约 360 ms。通信的带宽下界：节点内 NVLink 单向 450 GB/s（H100 公开规格 900 GB/s 为双向总和；发送字节按单向计，方向设定见 gpu 7.2），算出约 33 ms——占计算约一成，仍落在可藏区间。
 
@@ -227,9 +231,9 @@ $$
 
 通信-计算比 $\propto (t-1)$：度数翻一倍，通信相对计算的权重就近似翻一倍；再叠加 4.1 式 (3) 的延迟项 $2(t-1)\alpha$ 同步线性涨。这就是 TP 的扩展曲线总是在 $t = 8$（一个 NVLink 节点的卡数）附近停下的原因——再往上，通信先吃掉 NVLink 的余量，然后撞上 IB 的量级差。
 
-与 ZeRO-3 的对照把这条取舍收拢。两者都把每卡三态降到 $1/\text{度数}$：ZeRO-3 付 $3N$ 元素/step 的参数与梯度通信（4.2 式 (3)），TP 付式 (10) 的激活通信。差别在时序上——TP 的归约卡在两段 GEMM 之间的关键路径上，难 overlap；ZeRO-3 的通信在层边界，可与计算重叠。这个交换决定了 TP 的正确用法：小度数、节点内、吃最快的互联。跨家族的摆位组合见 5.5。
+与 ZeRO-3 的对照把这条取舍收拢。两者都把每卡三态降到 $1/\text{度数}$：ZeRO-3 付 $3N$ 元素/step 的参数与梯度通信（4.2 式 (3)），TP 付式 (10) 的激活通信。差别在时序上：TP 的归约卡在两段 GEMM 之间的关键路径上，难 overlap；ZeRO-3 的通信在层边界，可与计算重叠。这个交换决定了 TP 的正确用法：小度数、节点内、吃最快的互联。跨家族的摆位组合见 5.5。
 
-**与 gradient accumulation 的交互：TP 通信不摊薄**。1.5 / 4.1 的 `no_sync` 能把 step 边界的梯度归约摊薄到 $1/m$，但同样的招在 TP 这里不成立——4.2 §4.4 的注记恰好成立在反面。式 (10) 的激活 all-reduce 发生在**每个 micro-batch 的每一层中间**， $m$ 个 micro-batch 恒付 $m$ 份，没有任何机制能把它们推迟到累加边界合并。这是「层内通信」与「step 边界通信」的结构性差别，与 ZeRO-3 参数取回不摊薄（4.2 §4.4）结构相同。
+**与 gradient accumulation 的交互：TP 通信不摊薄**。1.5 / 4.1 的 `no_sync` 能把 step 边界的梯度归约摊薄到 $1/m$，但同样的招在 TP 这里不成立，4.2 §4.4 的注记在这里恰好反过来。式 (10) 的激活 all-reduce 发生在**每个 micro-batch 的每一层中间**， $m$ 个 micro-batch 恒付 $m$ 份，没有任何机制能把它们推迟到累加边界合并。这是「层内通信」与「step 边界通信」的结构性差别，与 ZeRO-3 参数取回不摊薄（4.2 §4.4）结构相同。
 
 字节数降不下来，工程能动的就只剩暴露比例：Megatron 把反向 f 的 all-reduce 挂成异步、与同层权重梯度 GEMM 重叠（`layers.py` 的 `LinearWithGradAccumulationAndAsyncCommunication`，逐段讲解见 6.1），前向 g 的归约则按输出分块与 GEMM 流水化。这些手段不改变式 (10) 的字节数，只决定其中多少落在关键路径上。
 
@@ -243,7 +247,7 @@ $$
 | MLP $W_1$ / $W_2$ | $t$ 整除 $d_{\mathrm{ff}}$ | §4 |
 | embedding / 输出头 | $t$ 整除词表 $V$（否则 padding 补齐） | §9 |
 
-代实例看一遍。Llama-3.1-8B： $a = 32$、GQA 8 KV head（herd 论文设定）—— $t \in \lbrace 1, 2, 4, 8 \rbrace$ 时 Q 与 KV 两侧都整除， $t = 16$ 起 KV 侧破缺（§8 展开）。405B： $a = 128$， $t = 8$ 很富裕。GPT-3： $a = 96$，支持到 $t = 32$。这些约束全是结构性事实，没有调参空间。
+代实例看一遍。Llama-3.1-8B： $a = 32$、GQA 8 KV head（herd 论文设定）， $t \in \lbrace 1, 2, 4, 8 \rbrace$ 时 Q 与 KV 两侧都整除， $t = 16$ 起 KV 侧破缺（§8 展开）。405B： $a = 128$， $t = 8$ 很富裕。GPT-3： $a = 96$，支持到 $t = 32$。这些约束全是结构性事实，没有调参空间。
 
 Megatron 论文的规模实测给了这套约束下的可行性锚点：8.3B 模型、8 路 TP × 64 路 DP、512 张 V100，全程 15.1 PFLOPS、76% 扩展效率（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]，摘要说法；512 卡 = 32 台 DGX-2H，8 路 TP 组收在单台 16 卡的 NVSwitch 全互连域内，每机装两个 TP 组）。论文的设计论述同时明确：model parallel 组收在节点内，跨节点交给 data parallel。也就是说，§6 的计算在 2019 年的硬件上（节点内 NVLink 对节点间 IB 的量级差）已经成立。
 
@@ -251,31 +255,31 @@ Megatron 论文的规模实测给了这套约束下的可行性锚点：8.3B 模
 
 **GQA：KV head 数成为新约束**。GQA 把 KV head 数压到 $a_{kv} \lt a$（ $g = a / a_{kv}$ 个 Q head 共享一组 KV，结构推导见 models 4.1）。TP 按 head 切分时，整除约束从 $a$ 一处收紧到两侧：Q 侧切 $a/t$，KV 侧切 $a_{kv}/t$。当 $a_{kv} \lt t$（比如 8 KV head 对 $t = 16$ ），KV 侧无 head 可切，工程上只剩两条路。
 
-第一条是**复制**：每个 rank 持完整的 KV 投影权重与 KV 激活，参数与激活计算的对应项不再除 $t$；Q 侧照常分片，attention core 在每卡用自己的 Q head 与共享 KV 算。第二条是**通信**：需要时把 KV all-gather 进各卡。主流实现取前者——Megatron 的 GQA 支持按「每 rank 至少一个 KV head」处理，不足则复制；后者把 KV 通信引进 attention core 内部，破掉 §5 的免通信结构。
+第一条是**复制**：每个 rank 持完整的 KV 投影权重与 KV 激活，参数与激活计算的对应项不再除 $t$；Q 侧照常分片，attention core 在每卡用自己的 Q head 与共享 KV 算。第二条是**通信**：需要时把 KV all-gather 进各卡。主流实现取前者。Megatron 的 GQA 支持按「每 rank 至少一个 KV head」处理，不足则复制；后者把 KV 通信引进 attention core 内部，破掉 §5 的免通信结构。
 
-复制的代价有界：KV 投影参数占比 $2 \thinspace a_{kv} \thinspace d_{\mathrm{head}} \thinspace h / (4h^{2}) = a_{kv} / (2a)$，8B 几何下为 1/8，复制 16 份也只把 attention 块的参数量抬回约 1/8 的权重——但度数的整齐性没了。激活侧同理：每卡要为全部 $a_{kv}$ 个 KV head 存 $K, V$ 激活（而非 $a_{kv}/t$ 个），TP 对 attention core 激活的除法在 KV 侧失效、只在 Q 侧成立。这不该意外：GQA 本来就是为压 KV 侧而生的结构（models 4.1），TP 在它身上能再切的东西，按设计就已经不多了。
+复制的代价有界。KV 投影参数占比 $2 \thinspace a_{kv} \thinspace d_{\mathrm{head}} \thinspace h / (4h^{2}) = a_{kv} / (2a)$，8B 几何下为 1/8；复制 16 份也只把 attention 块的参数量抬回约 1/8 的权重，但度数的整齐性没了。激活侧同理：每卡要为全部 $a_{kv}$ 个 KV head 存 $K, V$ 激活（而非 $a_{kv}/t$ 个），TP 对 attention core 激活的除法在 KV 侧失效、只在 Q 侧成立。这不该意外：GQA 本来就是为压 KV 侧而生的结构（models 4.1），TP 在它身上能再切的东西，按设计就已经不多了。
 
 **MLA：低秩结构让「按 head 切」的覆盖面进一步缩小**。MLA（结构推导与维度表见 models 4.1 / models 5.2，此处只取结构事实）没有逐 head 的独立 K/V：全部 head 共享一个低秩 latent（V3 config 设定 $d_c = 512$，远小于 $h = 7168$ ），外加 decoupled RoPE 分量；各 head 的 K/V 经共享 latent 的 up-projection（或吸收进 Q 侧权重）重建。
 
-对 TP 的直接后果是：latent 投影（ $h \to d_c$ 一带）被全部 head 使用，必须在每个 rank 复制——它不是「某个 head 的参数」，无处可切。可按 head 切的只剩 Q 侧与 per-head 的吸收矩阵。所以 attention 块内 TP 能除 $t$ 的参数占比比 MHA/GQA 更低，而被复制的 latent 激活还随 $s$ 线性涨。
+对 TP 的直接后果是：latent 投影（ $h \to d_c$ 一带）被全部 head 使用，必须在每个 rank 复制。它不是「某个 head 的参数」，无处可切。可按 head 切的只剩 Q 侧与 per-head 的吸收矩阵。所以 attention 块内 TP 能除 $t$ 的参数占比比 MHA/GQA 更低，而被复制的 latent 激活还随 $s$ 线性涨。
 
 **DeepSeek-V3 不用 TP**。论文的训练并行配置是 16 路 PP、64 路 EP、ZeRO-1 DP，明确不用 TP，原文措辞 "without using costly tensor parallelism"（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，训练框架一节的说法）。论文把这一选择放在显存工程的语境里：MLA 把 KV 侧显存压下去，选择性重算压激活（1.4 的机制），EP 把专家参数（V3 的参数大头在 671B 中的 expert 侧）切到 64 路。非专家参数与激活在单卡预算内已可安置，TP 的逐层激活 all-reduce（式 (10) 的量级）就没有可换的对象了。以上是论文说法的转述。
 
-把上两段（MLA 低秩结构对 TP 收益的压缩）与论文说法接起来读：「V3 不用 TP」不是孤立的工程口味，而是三条的合流——MLA 的 attention 侧可切份额小、参数大头已被 EP 切走、通信成本按式 (11) 随 $t$ 线性涨。这段合流读法是本书补充分析，非论文原文论断。
+把上两段（MLA 低秩结构对 TP 收益的压缩）与论文说法接起来读：「V3 不用 TP」不是孤立的工程口味，而是三条的合流。其一，MLA 的 attention 侧可切份额小；其二，参数大头已被 EP 切走；其三，通信成本按式 (11) 随 $t$ 线性涨。这段合流读法是本书补充分析，非论文原文论断。
 
 ## 9. 显存计算与遗留的冗余
 
-TP 的三态很干净：参数、梯度、AdamW 两阶矩全部按物理分片除 $t$，每卡 $16N/t$ bytes（参考配置设定，models 1.2 式 (8) 的 $16N$ 分解）。比 ZeRO-3 还省一步：没有暂态取回、没有梯度归并，分片是常量。
+TP 的三态很干净：参数、梯度、AdamW 两阶矩全部按物理分片除 $t$，每卡 $16N/t$ bytes（ $N$ 为参数量；参考配置设定，models 1.2 式 (8) 的 $16N$ 分解）。比 ZeRO-3 还省一步：没有暂态取回、没有梯度归并，分片是常量。
 
 激活内存不干净，这正是 5.2 的入口。TP 区段内（QKV / attention / out proj、MLP 两线性加激活函数）的中间激活按分片除 $t$。但区段之间的**复制区段**不一样：残差流、RMSNorm、dropout 的输入输出是完整 $[b, s, h]$ 张量，在每卡各存一份。1.4 的逐算子计算把这件事量化成了系数（[Korthikanti et al., 2022](../references.md)，arXiv:2205.05198，[A]）：无并行时每层 $sbh(34 + 5as/h)$ bytes，TP 后成为 $sbh(10 + 24/t + 5as/(ht))$。
 
-拆开看： $24/t$ 与 $5as/(ht)$ 两项被 TP 切走； $10$ 那一份——两个 norm 的输入 $4sbh$、三处 dropout 掩码与残差侧的逐位置张量——冗余地留在每张卡上。
+拆开看： $24/t$ 与 $5as/(ht)$ 两项被 TP 切走。剩下的 $10$ 那一份冗余地留在每张卡上，它包括两个 norm 的输入 $4sbh$、三处 dropout 掩码，以及残差侧的逐位置张量。
 
 消掉这 $10$ 的办法是把复制区段沿序列维切给各卡，这就是 sequence parallelism；5.2 的通信恒等推导会证明，这次搬家通信量一分不涨。
 
-输入输出两端各补一句。embedding 查表层按词表维切： `VocabParallelEmbedding` 让各卡持 $V/t$ 行，命中区间外的 token 本地查零、输出置零，再做一次 all-reduce 求和出完整 embedding——掩码置零加全归约的组合与式 (3) 的行切结构相同（repo `megatron/core/tensor_parallel/layers.py`，核实于 2026-11-16）。这一步前向多 1 次 $[b, s, h]$ 的 all-reduce，反向走它的转置。
+输入输出两端各补一句。embedding 查表层按词表维切： `VocabParallelEmbedding` 让各卡持 $V/t$ 行，命中区间外的 token 本地查零、输出置零，再做一次 all-reduce 求和出完整 embedding。这种掩码置零加全归约的组合与式 (3) 的行切结构相同（repo `megatron/core/tensor_parallel/layers.py`，核实于 2026-11-16）。这一步前向多 1 次 $[b, s, h]$ 的 all-reduce，反向走它的转置。
 
-输出头与 embedding tied 时，logit 沿词表维列切、各卡只持 $V/t$ 列，CE 在词表分片上分布式完成（与 1.2 §10 的 chunked CE 同族：logits 永不全量物化）。t 整除不了词表时，用 padding 补齐到 t 的倍数再切，要补几列一行就能算出。
+输出头与 embedding tied 时，logit 沿词表维列切、各卡只持 $V/t$ 列，CE 在词表分片上分布式完成（与 1.2 §10 的 chunked CE 同族：logits 永不全量物化）。度数整除不了词表时，用 padding 补齐到度数的倍数再切，要补几列，一行算式就能得出。
 
 本章只讲宽度维的切分与通信位置，其余内容的去处见下表：
 

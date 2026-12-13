@@ -1,6 +1,6 @@
 # 8.1 MDP、策略梯度定理与 REINFORCE（MDP, the Policy Gradient Theorem, and REINFORCE）
 
-> LLM 后训练的 reward 对参数不可微，本章从这个硬约束出发搭 RL 的数学地基。先把生成过程写成 MDP（state = prompt + 已生成前缀、action = 下一 token、reward 集中在末端的退化结构），再逐步推出策略梯度定理（log-derivative trick、轨迹形式与状态分布形式两种）。然后回答两个方差问题：baseline 为什么可以随便减（无偏性证明）、减哪个最好（最优 baseline 的方差最小化推导）。REINFORCE 算法是这些推导的最小实现。最后两节算清两项成本：方差（噪声地板随 T 线性增长；末端奖励下 reward-to-go 空转、baseline 成为唯一杠杆）与样本效率——on-policy 约束与 rollout 成本正是 8.3 importance sampling 与 PPO 的动机 | 前置：2.2（AdamW）、3.2 §5（在线 / 离线分界定义）、models 1.1（语言建模的链式分解）、1.1（vjp 与 autograd 机制） | 锚点：Williams 1992 [B]（REINFORCE 原始出处，无 arXiv）、Sutton et al. 1999 [B]（函数逼近策略梯度定理，无 arXiv）、Sutton & Barto 教材第 13 章 [B]、Christiano et al. 2017 [B]（RLHF 语境一句）
+> reward 对参数不可微，梯度却必须穿过采样分布——log-derivative trick 把「对分布求导」换成「在分布下求期望」，这是 RL 能用样本估梯度的支点。本章由此推出策略梯度定理与 baseline 的合法性，再算清噪声地板为什么随序列长度线性涨。 | 前置：2.2（AdamW）、3.2 §5（在线 / 离线分界定义）、models 1.1（语言建模的链式分解）、1.1（vjp 与 autograd 机制） | 锚点：Williams 1992 [B]（REINFORCE 原始出处，无 arXiv）、Sutton et al. 1999 [B]（函数逼近策略梯度定理，无 arXiv）、Sutton & Barto 教材第 13 章 [B]、Christiano et al. 2017 [B]（RLHF 语境一句）
 
 ## 1. 动机：reward 不可微，只有样本可用
 
@@ -11,8 +11,6 @@ $$
 $$
 
 注意这个结构的特殊性：期望号下的采样分布依赖 $\theta$ ，被期望的函数 $R$ 却只能前向求值。RM 是另一个网络，verifier 是符号判定，两者都不提供 $\partial R / \partial \theta$ 。「分布含参数、函数只求值」的优化问题有一个通用解法：score function estimator（对数导数技巧）。它就是策略梯度的全部内容。
-
-本章的数值约定：LLM 场景一律无折扣（γ 恒为 1）、reward 只在末端；数值例全部用合成小例（三动作算例与 Bernoulli 奖励玩具模型），不引外部模型规模。
 
 ## 2. MDP 形式化与 LLM 的退化结构
 
@@ -41,7 +39,7 @@ $$
 
 ### 2.2 LLM 映射：全部随机性都在策略里
 
-把 LLM 生成装进 MDP 框架，五元组逐项落地：
+把 LLM 生成装进 MDP 框架。LLM 场景一律无折扣（γ 恒为 1）、reward 只在末端，五元组逐项落地：
 
 | MDP 件 | LLM 对应 |
 | --- | --- |
@@ -60,7 +58,11 @@ s_0 = x ──a_0=y_1──► s_1=(x,y_1) ──a_1=y_2──► s_2=(x,y_1,y_2
   └─ π_θ(·|s_t) = LM 在位置 t 的 softmax 输出        ↑ reward model 或 verifier（不可微黑盒）
 ```
 
-这个映射有三个结构注记。第一，**转移完全已知且确定**。环境没有未知动力学：轨迹分布式 (1) 里的 $P$ 与 $p_0$ 都已知（一个是拼接规则，一个是 prompt 分布），MDP 的全部随机性由 $\pi_\theta$ 自己携带。所谓「探索」，在这里就是采样温度下的 token 抽样。第二，**奖励集中在末端**。中间步骤没有任何即时奖励信号，token-level MDP 是退化结构；§7 会看到这让因果引理变成空操作。第三，**同一个对象有两种粒度**。sequence-level 视角把整个回答 $y$ 当作一个动作（contextual bandit，prompt 为 context）；token-level 视角把每个 token 当作一步。两种粒度严格等价，原因是语言建模的链式分解
+这个映射有三个结构注记。第一，**转移完全已知且确定**。环境没有未知动力学：轨迹分布式 (1) 里的 $P$ 与 $p_0$ 都已知（一个是拼接规则，一个是 prompt 分布），MDP 的全部随机性由 $\pi_\theta$ 自己携带。所谓「探索」，在这里就是采样温度下的 token 抽样。
+
+第二，**奖励集中在末端**。中间步骤没有任何即时奖励信号，token-level MDP 是退化结构；§7 会看到这让因果引理变成空操作。
+
+第三，**同一个对象有两种粒度**。sequence-level 视角把整个回答 $y$ 当作一个动作（contextual bandit，prompt 为 context）；token-level 视角把每个 token 当作一步。两种粒度严格等价，原因是语言建模的链式分解
 
 $$
 \log \pi_\theta(y|x) = \sum_{t=1}^{T} \log \pi_\theta(y_t|x, y_{\lt t})
@@ -70,7 +72,9 @@ $$
 
 reward 的来源交代一句。RLHF 路线里， $R$ 来自人类偏好数据训出的 reward model（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]；RM 训练归 9.2）。RLVR 路线里，它来自规则验证器，如数学等价判定、代码单测（归 9.5）。本章只需要一条性质： $R(x, y)$ 是只能前向求值的标量黑盒。
 
-终止的形式化：EOS 之后让状态进入吸收态（absorbing state）：转移回自身、奖励恒零。有限回合由此嵌入无穷视界的记号里， $\gamma = 1$ 下各级数因 $T$ 有界而收敛，没有发散问题。长度上限 $T_{\max}$ 造成的截断样本要单独注意。截断的意思是：轨迹在生成完成前被强行终止。它的 $R$ 仍是良定义的（RM 对截断文本照样打分），但样本已经不再代表「策略想生成的完整回答」。截断样本进不进 batch、以什么权重进，是 8.4 才处理的工程决策（DAPO 的 overlong 处理）。本章只需记住：截断 ≠ 正常终止。
+终止的形式化：EOS 之后让状态进入吸收态（absorbing state）：转移回自身、奖励恒零。有限回合由此嵌入无穷视界的记号里， $\gamma = 1$ 下各级数因 $T$ 有界而收敛，没有发散问题。长度上限 $T_{\max}$ 造成的截断样本要单独注意。截断的意思是：轨迹在生成完成前被强行终止。它的 $R$ 仍是良定义的（RM 对截断文本照样打分），但样本已经不再代表「策略想生成的完整回答」。
+
+截断样本进不进 batch、以什么权重进，是 8.4 才处理的工程决策（DAPO 的 overlong 处理）。本章只需记住：截断 ≠ 正常终止。
 
 ## 3. 目标函数与 log-derivative trick
 
@@ -222,7 +226,11 @@ $$
 \nabla_\theta J_\gamma = \sum_{t=0}^{\infty} \gamma^{t} \thinspace \mathbb{E}_{s_t, a_t}\left[ \nabla_\theta \log \pi_\theta(a_t|s_t) \thinspace Q^{\pi,\gamma}(s_t, a_t) \right] = \sum_x d^{\gamma}(x) \sum_a \nabla_\theta \pi_\theta(a|x) \thinspace Q^{\pi,\gamma}(x, a) \qquad (19)
 $$
 
-三条注记把式 (19) 读全。第一，它是**恒等式**，没有比例常数。把 $d^{\gamma}$ 归一化为 $\mu = d^{\gamma} / Z$（持续任务下 $Z = \sum_x d^{\gamma}(x) = 1/(1-\gamma)$ ，episodic 下 $Z$ 为期望回合长度），就得到教材中常见的比例形式 $\nabla J \propto \sum_s \mu(s) \sum_a \nabla \pi \thinspace q_{\pi}$ ——比例系数被吸收进学习率（[Sutton & Barto, 2018](../references.md)，[B]，§13.2）。第二， $\gamma^{t}$ 的权重落在**状态**上：折扣目标的梯度更看重早期状态的策略改进。实践中一个广泛使用的变体把 $\gamma$ 只折进回报、丢掉状态的 $\gamma^{t}$ 权重（估计器写成 $\sum_t \nabla \log \pi_t \thinspace \Psi_t$ ， $\Psi_t$ 内部含 $\gamma$ ）；8.2 会看到 GAE 论文正是采用这个约定，并明确标注它相对无折扣目标已引入偏差。第三，LLM 场景 $\gamma = 1$ 时式 (19) 退化回式 (13) 的未折扣形态， $d^{\gamma}$ 的发散问题随有限 $T$ 消失。
+三条注记把式 (19) 读全。第一，它是**恒等式**，没有比例常数。把 $d^{\gamma}$ 归一化为 $\mu = d^{\gamma} / Z$ ，就得到教材中常见的比例形式 $\nabla J \propto \sum_s \mu(s) \sum_a \nabla \pi \thinspace q_{\pi}$ 。比例系数被吸收进学习率（[Sutton & Barto, 2018](../references.md)，[B]，§13.2）。归一化常数按任务类型取值：持续任务下 $Z = \sum_x d^{\gamma}(x) = 1/(1-\gamma)$ ，episodic 下 $Z$ 为期望回合长度。
+
+第二， $\gamma^{t}$ 的权重落在**状态**上：折扣目标的梯度更看重早期状态的策略改进。实践中一个广泛使用的变体把 $\gamma$ 只折进回报、丢掉状态的 $\gamma^{t}$ 权重，估计器写成 $\sum_t \nabla \log \pi_t \thinspace \Psi_t$ ，其中 $\Psi_t$ 内部含 $\gamma$ 。8.2 会看到 GAE 论文正是采用这个约定，并明确标注它相对无折扣目标已引入偏差。
+
+第三，LLM 场景 $\gamma = 1$ 时式 (19) 退化回式 (13) 的未折扣形态， $d^{\gamma}$ 的发散问题随有限 $T$ 消失。
 
 ## 5. Baseline：无偏性证明与最优 baseline
 
@@ -258,7 +266,7 @@ $$
 
 **最优 baseline = 以 score 范数平方为权的 Q 加权平均**。两个极端情形帮助理解。当 $\Vert g \Vert^2$ 与 $Q$ 近似无关（各动作 score 幅度相近）时， $`b^{\ast}(s) \approx \mathbb{E}_a[Q(s, a)] = V^{\pi}(s)`$ ——价值函数是近似最优 baseline，这就是 8.2 专门学一个 $V$ 网络的动机源头。当 score 幅度在动作间不均时， $b^{\ast} \neq V$ 是系统性差异而非噪声（下面算例会演出来）。这个方差最小化推导的标准出处是 Greensmith et al. 2004（[Greensmith et al., 2004](../references.md)，JMLR 5:1471-1530，无 arXiv，[B]）；Sutton-Barto §13.4 给出无偏性与定性讨论。
 
-**算例**（数值构造，本书）。单状态、三动作： $\pi = (0.5, 0.25, 0.25)$ ， $Q = (3, 1, 0)$ ，取标量 score $g = (1, 0, -2)$ 。先验证它合法： $\sum_i \pi_i g_i = 0.5 - 0 - 0.5 = 0$ ，即式 (8) 的离散形态。价值 $V^{\pi} = 0.5 \times 3 + 0.25 \times 1 = 1.75$ 。逐个 baseline 算估计器 $X = g_i (Q_i - b)$ 的方差（自检锚点： $\mathbb{E}[X] = \mathbb{E}[gQ] = 1.5$ ，与 $b$ 无关）：
+**算例**（数值构造，本书）。全章数值例都用这样的合成小例，不引外部模型规模。单状态、三动作： $\pi = (0.5, 0.25, 0.25)$ ， $Q = (3, 1, 0)$ ，取标量 score $g = (1, 0, -2)$ 。先验证它合法： $\sum_i \pi_i g_i = 0.5 - 0 - 0.5 = 0$ ，即式 (8) 的离散形态。价值 $V^{\pi} = 0.5 \times 3 + 0.25 \times 1 = 1.75$ 。逐个 baseline 算估计器 $X = g_i (Q_i - b)$ 的方差（自检锚点： $\mathbb{E}[X] = \mathbb{E}[gQ] = 1.5$ ，与 $b$ 无关）：
 
 - $b = 0$ ： $\mathbb{E}[X^2] = 0.5 \times 9 + 0 + 0 = 4.5$ ， $\mathrm{Var} = 4.5 - 1.5^2 = 2.25$ ；
 - $b^{\ast} = \mathbb{E}[g^2 Q] / \mathbb{E}[g^2] = (0.5 \times 1 \times 3 + 0 + 0) / (0.5 + 0 + 0.25 \times 4) = 1.5 / 1.5 = 1$ ： $\mathbb{E}[X^2] = 0.5 \times 4 + 0 + 0.25 \times 4 \times 1 = 3$ ， $\mathrm{Var} = 3 - 2.25 = 0.75$ ；
@@ -329,13 +337,13 @@ def reinforce_step(model, opt, prompts, reward_fn, max_len=64):
     return loss.item(), R.mean().item()
 ```
 
-这段代码与生产实现的差距有四点，逐点对应后文：采一批用一次（样本效率，§8）；baseline 只是 batch 均值，不是前缀条件的 $V$（8.2）；对单步更新幅度没有任何信任域约束（8.3 的 clip）；采样引擎与训练引擎未拆分（8.5）。
+这段代码与生产实现的差距有四点，逐点对应后文。采一批用一次，样本效率是 §8 的主题。baseline 只是 batch 均值，不是前缀条件的 $V$，学出这个价值函数是 8.2 的内容。单步更新幅度没有任何信任域约束，8.3 的 clip 补上这一条。采样引擎与训练引擎未拆分，8.5 专讲这项系统成本。
 
 ## 7. 方差分析：长序列、退化奖励与粒度
 
 ### 7.1 单样本噪声地板：随 $T$ 线性增长
 
-要看清 REINFORCE 的方差从哪来、又被什么压低，用一个显式假设的玩具模型算一遍（本书分析；假设逐条列出——它不预测真实方差，只给结构）。设：
+要看清 REINFORCE 的方差从哪来、又被什么压低，用一个显式假设的 Bernoulli 奖励玩具模型算一遍（本书分析；假设逐条列出——它不预测真实方差，只给结构）。设：
 
 - on-policy 采样 ⇒ 每个 token 的 score 零均值（式 (8)），且跨步不相关： $\mathbb{E}[g_t] = 0$ ， $\mathbb{E}[g_t g_{t'}^{\top}] = \sigma^{2} I \cdot [t = t']$ ；
 - 末端奖励 $R$ 与 score 的噪声分量独立， $\mathbb{E}[R] = \mu_R$ ， $\mathrm{Var}(R) = \sigma_R^{2}$ 。
@@ -348,7 +356,9 @@ $$
 \mathrm{Var}(\hat{g}) = T \thinspace \sigma^{2} \thinspace (\sigma_R^{2} + \mu_R^{2}) \qquad (27)
 $$
 
-两个读法。其一，**噪声地板随序列长度线性涨**。机制是： $T$ 个零均值 score 各携一份方差，共享的同一个 $R$ 把它们同相放大。长链推理（ $T$ 上千）的 REINFORCE 单样本估计天然更吵——这是结构性结论，不是实现问题。其二，** $\mu_R^{2}$ 与 $\sigma_R^{2}$ 分家**。常数 baseline $b = \mu_R$ 恰好杀掉 $\mu_R^{2}$ 项，使 $\mathrm{Var} = T \sigma^{2} \sigma_R^{2}$ 。代入二值奖励的数字感受一下（答对率 $p = 0.9$ ： $\mu_R^{2} = 0.81$ 、 $\sigma_R^{2} = 0.09$ ）：加 baseline 前后，噪声系数 0.90 → 0.09，差一个数量级。剩下的 $\sigma_R^{2}$ 项只有两个去处：一是状态依赖 baseline，把「从 $s_t$ 就能预言的那部分 $R$ 」减掉（即 8.2 的 $V(s_t)$ ）；二是加大 batch， $N_{\mathrm{traj}}$ 条独立轨迹平均、方差整除 $N_{\mathrm{traj}}$ 。
+两个读法。其一，**噪声地板随序列长度线性涨**。机制是： $T$ 个零均值 score 各携一份方差，共享的同一个 $R$ 把它们同相放大。长链推理（ $T$ 上千）的 REINFORCE 单样本估计天然更吵——这是结构性结论，不是实现问题。
+
+其二，** $\mu_R^{2}$ 与 $\sigma_R^{2}$ 分家**。常数 baseline $b = \mu_R$ 恰好杀掉 $\mu_R^{2}$ 项，使 $\mathrm{Var} = T \sigma^{2} \sigma_R^{2}$ 。代入二值奖励的数字感受一下：答对率 $p = 0.9$ 时 $\mu_R^{2} = 0.81$ 、 $\sigma_R^{2} = 0.09$ ，加 baseline 前后噪声系数从 0.90 降到 0.09，差一个数量级。剩下的 $\sigma_R^{2}$ 项只有两个去处：一是状态依赖 baseline，把「从 $s_t$ 就能预言的那部分 $R$ 」减掉（即 8.2 的 $V(s_t)$ ）；二是加大 batch， $N_{\mathrm{traj}}$ 条独立轨迹平均、方差整除 $N_{\mathrm{traj}}$ 。
 
 ### 7.2 末端奖励的退化：reward-to-go 是空操作
 

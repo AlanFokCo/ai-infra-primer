@@ -1,6 +1,6 @@
 # 8.5 LLM-RL 的系统实现（Systems for LLM-RL: Four Models, Two Engines, and Weight Sync）
 
-> 8.1-8.4 讲的是算法：策略梯度、GAE、PPO clip、GRPO 组基线。把其中任何一个跑上 70B 模型，就会遇到三项系统成本：第一，四个模型要同时驻留显存；第二，训练与推理要拆成两套引擎；第三，每轮迭代都要把新权重同步回 rollout 侧。本章逐项算清这三项成本，以 veRL 为主要逐行讲解对象（HybridFlow 论文的 hybrid 控制模型与 3D-HybridEngine resharding），对照 OpenRLHF | 前置：8.3（PPO 目标与 clip）、8.4（GRPO / DAPO / GSPO）、4.2（ZeRO 显存计算）、6.2（Megatron 运行时）、6.3（训练栈定位） | 锚点：veRL / HybridFlow 论文 + verl-project/verl repo（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）、OpenRLHF 论文 + OpenRLHF/OpenRLHF repo（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、FSDP（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]）、TRL（[HuggingFace, huggingface/trl repo](../references.md)，教学参照）
+> 生成阶段占掉 PPO 训练时间的 80%——把 RL 跑上 70B，瓶颈不在算法而在系统：四模型同驻显存、两套引擎、每轮一次的权重 resharding。本章以 veRL 为对象逐项算清这三项成本。 | 前置：8.3（PPO 目标与 clip）、8.4（GRPO / DAPO / GSPO）、4.2（ZeRO 显存计算）、6.2（Megatron 运行时）、6.3（训练栈定位） | 锚点：veRL / HybridFlow 论文 + verl-project/verl repo（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）、OpenRLHF 论文 + OpenRLHF/OpenRLHF repo（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、Megatron-LM（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、FSDP（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]）、TRL（[HuggingFace, huggingface/trl repo](../references.md)，教学参照）
 
 ## 1. 一次 RL iteration 的数据流：为什么这是系统问题
 
@@ -23,11 +23,9 @@ OpenRLHF 论文给过一个 profile（LLaMA2-7B + A100，其 §3.2）：PPO 的�
 
 五个环节里只有 ④ 是常规训练（其并行与显存计算归 4.x/5.x/6.x）；①⑤ 涉及的第二套引擎、②③ 的多模型编排、以及它们之间的数据搬运，是前七章没有的新成本。
 
-本章的数值约定：模型规模一律按四模型同尺寸处理，代入数字只用 7B 与 70B 两档；带宽只用 HybridFlow 测试床的两档（节点内 600 GB/s、节点间约 25 GB/s）；8 卡例为论文 Figure 8 的原设定。唯一例外是共享存储一段的 PCIe 链路数字，随文注明来源。章内不引入第三套设定。
-
 ## 2. 四模型同驻显存成本
 
-PPO 训练时显存里要同时放四个模型，各占多少字节可以算清。8.3 的 PPO 需要四个模型同时在场：actor、reference、reward、critic。各自的常驻字节数如下。训练态模型按 bf16 参数 + bf16 梯度 + fp32 master + fp32 两阶矩计，即 $16N$ 的约定（分解推导归 models 1.2 式 (8) 与 4.2，此处只引用结论）；纯推理模型只需 bf16 权重 $2N$ ，外加推理侧的 KV cache：
+PPO 训练时显存里要同时放四个模型：actor、reference、reward、critic（8.3）。各占多少字节可以算清。模型规模按四模型同尺寸处理，代入数字只用 7B 与 70B 两档。训练态模型按 bf16 参数 + bf16 梯度 + fp32 master + fp32 两阶矩计，即 $16N$ 的约定（分解推导归 models 1.2 式 (8) 与 4.2，此处只引用结论）；纯推理模型只需 bf16 权重 $2N$ ，外加推理侧的 KV cache：
 
 | 模型 | 状态性质 | 常驻 bytes |
 | --- | --- | --- |
@@ -45,7 +43,9 @@ $$
 
 **符号**： $N_a$：actor 参数量； $N_c$：critic 参数量； $N_r$：reward 模型参数量； $\mathrm{KV}$：rollout 引擎的 KV cache（随并发序列数与长度线性涨，归 inference 2.1 的计算）。四模型同尺寸 $N$ 时式 (1) 简化为 $38N + \mathrm{KV}$ 。代入数字：全 7B 配置下 $N = 7 \times 10^{9}$ ，模型状态合计 $38 \times 7 = 266$ GB。单卡 80 GB 连一个训练态 actor（ $16 \times 7 = 112$ GB）都装不下，所以切分不是优化选项，而是前提。全 70B 时总量 $2.66$ TB，对照 HybridFlow 论文测试床的 128 × 80 GB（约 10 TB 总量）放得下了，但每张卡放谁、何时用谁，仍是放置问题（§3）。
 
-两条标准的省显存手段都能直接改式 (1) 的系数。第一条，训练态两个模型上 ZeRO-1（4.2）：优化器状态除以 $d$ ，每模型从 $16N$ 降到 $4N + 12N/d$ ； $d = 64$ 时 actor 一侧从 $16N_a$ 降到约 $4.2 N_a$ 。第二条，GRPO（8.4）去掉 critic：式 (1) 直接减 $16 N_c$ ；RLVR 场景再把 reward 换成规则验证器（9.5 的设定），又减 $2 N_r$ ——全部同尺寸时从 $38N$ 降到 $20N$ ，省 47%。代价不在显存，在 rollout：GRPO 每个 prompt 采 $G$ 条，生成 token 数与 KV cache 同步乘 $G$ ，式 (1) 省下的预算被搬到 $\mathrm{KV}$ 项与 ① 的时长里。这就是 8.4 组基线「免 critic」在系统侧的价格。
+两条标准的省显存手段都能直接改式 (1) 的系数。第一条，训练态两个模型上 ZeRO-1（4.2）：优化器状态除以 $d$ ，每模型从 $16N$ 降到 $4N + 12N/d$ ； $d = 64$ 时 actor 一侧从 $16N_a$ 降到约 $4.2 N_a$ 。
+
+第二条，GRPO（8.4）去掉 critic：式 (1) 直接减 $16 N_c$ ；RLVR 场景再把 reward 换成规则验证器（9.5 的设定），又减 $2 N_r$ ——全部同尺寸时从 $38N$ 降到 $20N$ ，省 47%。代价不在显存，在 rollout：GRPO 每个 prompt 采 $G$ 条，生成 token 数与 KV cache 同步乘 $G$ ，式 (1) 省下的预算被搬到 $\mathrm{KV}$ 项与 ① 的时长里。这就是 8.4 组基线「免 critic」在系统侧的价格。
 
 ## 3. rollout / train 引擎拆分
 
@@ -74,11 +74,15 @@ $$
    ③ advantage 聚合在编排侧完成（GAE 归 8.2；组基线归 8.4）
 ```
 
-③ 拆分之后多出两个子问题。其一是**并行布局不一致**：训练侧按 $(t, p, d)$ 分片，rollout 侧按自己的 $(t_g, p_g)$ 分片，同一份权重在两侧的分片方案不同。所以权重同步不是一次简单的广播，而是 resharding——所谓 resharding（权重重分片），是指同一份权重在两种并行布局之间更换切分方案的过程，这项成本在 §4 算。其二是**放置**：四个模型和两套引擎怎么映射到物理卡上。基本模式有两种。**共卡时分复用**（colocate）：rollout 与训练交替占同一批卡，空闲期把对方的权重 offload 到 CPU。**分卡专用**（separate）：rollout 引擎常驻一批卡，训练常驻另一批。HybridFlow 支持多种放置，方案由 Auto device mapping 搜索（其论文 Table 1 与 §6 的设定）；共卡形态下，训练期把生成用的权重卸载到 CPU（其论文 §7 的实现设定）。OpenRLHF 对 70B 以上模型默认四模型分卡放置，另提供 colocate 开关（其论文 §3.1 与 CLI 设定，后文展开）。共卡省卡数，分卡省切换，选哪种由模型尺寸与集群规模决定（练习 4）。
+③ 拆分之后多出两个子问题。其一是**并行布局不一致**：训练侧按 $(t, p, d)$ 分片，rollout 侧按自己的 $(t_g, p_g)$ 分片，同一份权重在两侧的分片方案不同。所以权重同步不是一次简单的广播，而是 resharding——所谓 resharding（权重重分片），是指同一份权重在两种并行布局之间更换切分方案的过程，这项成本在 §4 算。
+
+其二是**放置**：四个模型和两套引擎怎么映射到物理卡上。基本模式有两种。**共卡时分复用**（colocate）：rollout 与训练交替占同一批卡，空闲期把对方的权重 offload 到 CPU。**分卡专用**（separate）：rollout 引擎常驻一批卡，训练常驻另一批。
+
+HybridFlow 支持多种放置，方案由 Auto device mapping 搜索（其论文 Table 1 与 §6 的设定）；共卡形态下，训练期把生成用的权重卸载到 CPU（其论文 §7 的实现设定）。OpenRLHF 对 70B 以上模型默认四模型分卡放置，另提供 colocate 开关（其论文 §3.1 与 CLI 设定，后文展开）。共卡省卡数，分卡省切换，选哪种由模型尺寸与集群规模决定（练习 4）。
 
 ## 4. 权重同步：每轮一次的 resharding 与广播
 
-训练引擎每轮产出新权重，rollout 引擎怎么拿到它、要等多久？on-policy 语义要求 ① 用的 $\pi_{\theta_{\mathrm{old}}}$ 尽量接近当前的 $\pi_\theta$ ，所以每轮 ④ 结束后都要把新权重推回 rollout 引擎。要同步的字节数就是 actor 权重本体 $2 N_a$（bf16）。同步时间的带宽下界随之确定：
+训练引擎每轮产出新权重，rollout 引擎怎么拿到它、要等多久？on-policy 语义要求 ① 用的 $\pi_{\theta_{\mathrm{old}}}$ 尽量接近当前的 $\pi_\theta$ ，所以每轮 ④ 结束后都要把新权重推回 rollout 引擎。要同步的字节数就是 actor 权重本体 $2 N_a$（bf16）。带宽按 HybridFlow 测试床的两档计（节点内 600 GB/s、节点间约 25 GB/s）。同步时间的带宽下界随之确定：
 
 $$
 t_{\mathrm{sync}} \ge \frac{2 N_a}{B} \qquad (2)
@@ -97,7 +101,9 @@ $$
 
 第三条路径是**共享存储**：训练侧把 checkpoint 写到 CPU 内存或磁盘，rollout 侧再加载，走 PCIe / 存储栈（单卡 GPU↔CPU 链路约 10-12 GB/s，设定归 4.2 §5）。70B 一次要十几秒级，只有两个引擎不在同一 NCCL 域（跨集群、异构）时才值得。
 
-**3D-HybridEngine：把 resharding 的通信与冗余同时降下来**。路线：先算朴素转换每卡要搬多少数据，再看 HybridFlow 如何靠重排分组把 all-gather 圈进小组，最后代入一个 8 卡例对数。HybridFlow 论文的核心系统贡献就落在权重转换这一步（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]，§5）。先看问题：训练布局 $(t, p, d)$ 下每卡持有 $M / (tp)$ ，生成布局 $(t_g, p_g)$ 下每卡需要 $M / (t_g p_g)$ ， $M$ 为 actor 权重 bytes。朴素做法（论文称 DeepSpeed-Chat 形态）是全 $N_g = t p d$ 卡做一次 all-gather；HybridFlow-V 改成在训练 TP×PP 组内 all-gather；HybridFlow 更进一步，重排生成分组——生成 TP/PP 组按 $t/t_g$ 、 $p/p_g$ 为间隔取 rank，再把沿生成 TP/PP 维相邻的 rank 顺次编成 **micro-DP 组**，组大小
+**3D-HybridEngine：把 resharding 的通信与冗余同时降下来**。路线：先算朴素转换每卡要搬多少数据，再看 HybridFlow 如何靠重排分组把 all-gather 圈进小组，最后代入一个 8 卡例对数。HybridFlow 论文的核心系统贡献就落在权重转换这一步（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]，§5）。
+
+先看问题：训练布局 $(t, p, d)$ 下每卡持有 $M / (tp)$ ，生成布局 $(t_g, p_g)$ 下每卡需要 $M / (t_g p_g)$ ， $M$ 为 actor 权重 bytes。朴素做法（论文称 DeepSpeed-Chat 形态）是全 $N_g = t p d$ 卡做一次 all-gather；HybridFlow-V 改成在训练 TP×PP 组内 all-gather；HybridFlow 更进一步，重排生成分组——生成 TP/PP 组按 $t/t_g$ 、 $p/p_g$ 为间隔取 rank，再把沿生成 TP/PP 维相邻的 rank 顺次编成 **micro-DP 组**，组大小
 
 $$
 d_g = \frac{t p}{t_g p_g} \qquad (3)
@@ -147,7 +153,9 @@ $$
 
 staleness 之外还有第二个更隐蔽的 off-policy 来源：**同一份权重、两套引擎的数值差**。rollout 引擎与训练引擎的 kernel、batching、精度路径都不同，同一个 $(s_t, a_t)$ 在两边算出的 logp 可以有可观差异。即使权重零时差，ratio 也带噪声。这不是理论担忧：veRL 的 `verl/trainer/ppo/rollout_corr_helper.py` 在模块 docstring 里把三类来源并列写明——"Policy mismatch between rollout and training implementations (e.g., vLLM BFloat16 vs FSDP FP32)"（引擎实现差）、"Model update staleness"（版本错位）、泛化的分布漂移。该模块提供 token 级与序列级 IS 权重、按散度过滤的拒采样（rejection sampling）掩码、以及 KL / PPL / χ² / ESS 等 off-policy 诊断指标，在 `trainer_base.py` 与 actor worker 两侧接入（均 2026-11-17 核实）。
 
-工程上先消掉能消的部分。veRL 的 `verl/trainer/ppo/v1/trainer_base.py` 里，`_compute_old_log_prob` 提供两种模式（其 docstring 的说明）。bypass 模式直接用 rollout 引擎返回的 `rollout_log_probs` 当 $\pi_{\theta_{\mathrm{old}}}$ ，即两策略设定： $\pi_{\mathrm{rollout}}$ 与 $\pi_\theta$ 。decoupled 模式由训练引擎对 rollout 产出的 token 重算一遍 old logp，作为 PPO 更新的近端锚点，即三策略设定： $\pi_{\mathrm{rollout}}$ 、 $\pi_{\mathrm{old}}$ 、 $\pi_\theta$ ；`rollout_log_probs` 仍保留给 rollout 校正用。重算的好处是让 PPO ratio 的分子分母出自同一套 kernel，引擎数值差从主更新的 ratio 里消掉；剩下的真实采样分布与重算锚点之间的差，交给截断 IS / 拒采样处理。序列级 ratio 的粒度选择（token 级 vs 序列级的方差对照）归 8.4 的 GSPO，本节只说明系统侧的接入点。
+工程上先消掉能消的部分。veRL 的 `verl/trainer/ppo/v1/trainer_base.py` 里，`_compute_old_log_prob` 提供两种模式（其 docstring 的说明）。bypass 模式直接用 rollout 引擎返回的 `rollout_log_probs` 当 $\pi_{\theta_{\mathrm{old}}}$ ，即两策略设定： $\pi_{\mathrm{rollout}}$ 与 $\pi_\theta$ 。decoupled 模式由训练引擎对 rollout 产出的 token 重算一遍 old logp，作为 PPO 更新的近端锚点，即三策略设定： $\pi_{\mathrm{rollout}}$ 、 $\pi_{\mathrm{old}}$ 、 $\pi_\theta$ ；`rollout_log_probs` 仍保留给 rollout 校正用。
+
+重算的好处是让 PPO ratio 的分子分母出自同一套 kernel，引擎数值差从主更新的 ratio 里消掉；剩下的真实采样分布与重算锚点之间的差，交给截断 IS / 拒采样处理。序列级 ratio 的粒度选择（token 级 vs 序列级的方差对照）归 8.4 的 GSPO，本节只说明系统侧的接入点。
 
 ## 6. veRL 代码讲解：hybrid 控制模型与文件地图
 
@@ -168,7 +176,11 @@ repo 现状（组织已由 volcengine/verl 更名 verl-project/verl；下列路�
 
 ## 7. OpenRLHF 对照
 
-OpenRLHF 的设计取舍与 veRL 几乎逐项对偶（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）。论文（§1、§3.1）的立场是：既有框架把四个模型共置同卡（TRL / ColossalChat / DeepSpeed-Chat 靠 ZeRO 才放得下），70B 以上放不下了。OpenRLHF 反过来**默认分卡**：actor / critic / reward / ref 各占一组 GPU，用 Ray 做放置与编排；训练侧用 DeepSpeed（ZeRO），rollout 侧用 vLLM 引擎组（`vllm_num_engines` 与 `vllm_tensor_parallel_size` 独立配置）；同时保留合并开关（`--colocate_actor_ref` / `--colocate_critic_reward` / `ref_reward_offload`）供小模型省卡。两栈的性能重点也不同：veRL 重在 resharding 与控制开销，OpenRLHF 重在 rollout 吞吐（§1 的 80% profile 出自其 §3.2）与代码可改性；摘要给出的加速比为 1.22–1.68 倍（对同代框架）。repo 代码位置（2026-11-17 核实）：入口 `openrlhf/cli/train_ppo_ray.py`；训练逻辑 `openrlhf/trainer/ppo_trainer.py`；Ray 侧 `openrlhf/trainer/ray/` 下 `ppo_actor.py`（含 §4 的 `broadcast_to_vllm`）、`ppo_critic.py`、`vllm_engine.py`（`update_weight` / `update_weight_cuda_ipc` 两个权重接收入口）、`launcher.py`。
+OpenRLHF 的设计取舍与 veRL 几乎逐项对偶（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）。论文（§1、§3.1）的立场是：既有框架把四个模型共置同卡（TRL / ColossalChat / DeepSpeed-Chat 靠 ZeRO 才放得下），70B 以上放不下了。OpenRLHF 反过来**默认分卡**：actor / critic / reward / ref 各占一组 GPU，用 Ray 做放置与编排；训练侧用 DeepSpeed（ZeRO），rollout 侧用 vLLM 引擎组（`vllm_num_engines` 与 `vllm_tensor_parallel_size` 独立配置）；同时保留合并开关（`--colocate_actor_ref` / `--colocate_critic_reward` / `ref_reward_offload`）供小模型省卡。
+
+两栈的性能重点也不同：veRL 重在 resharding 与控制开销，OpenRLHF 重在 rollout 吞吐（§1 的 80% profile 出自其 §3.2）与代码可改性；摘要给出的加速比为 1.22–1.68 倍（对同代框架）。
+
+repo 代码位置（2026-11-17 核实）：入口 `openrlhf/cli/train_ppo_ray.py`；训练逻辑 `openrlhf/trainer/ppo_trainer.py`；Ray 侧 `openrlhf/trainer/ray/` 下 `ppo_actor.py`（含 §4 的 `broadcast_to_vllm`）、`ppo_critic.py`、`vllm_engine.py`（`update_weight` / `update_weight_cuda_ipc` 两个权重接收入口）、`launcher.py`。
 
 两栈的分歧对照如下：
 
@@ -189,9 +201,13 @@ OpenRLHF 的设计取舍与 veRL 几乎逐项对偶（[Hu et al., 2024](../refer
 
 > **坑**：k3 估计含 exp 项，logp 差稍大就溢出——现象是 KL 监控曲线突然出现 NaN。规避：veRL 对中间量做 ±20 / ±10 clamp，自实现时这层保护不能省。
 
-注入位置分两路。**reward 侧**逐 token 扣分在 `verl/trainer/ppo/trainer_utils.py` 的 `apply_kl_penalty`：`token_level_rewards = token_level_scores − β · kld`，β 来自 `kl_ctrl`（adaptive 档按目标 KL 与 horizon 自适应，8.3 的实现细节清单同族）。**loss 侧**在 `verl/workers/utils/losses.py` 的 `ppo_loss`：`use_kl_loss` 开启时把 `kl_loss × kl_loss_coef` 加进 policy loss。两路的梯度语义差异（逐 token 惩罚进 advantage vs 直接进目标）归 8.3/8.4 的算法分析。系统侧的要点是：ref 前向与 kld 计算都按逐 token 逐样本走， $2 N_a$ 的 ref 常驻（式 (1)）与一次额外前向，就是这两个注入点共同的价格。
+注入位置分两路。**reward 侧**逐 token 扣分在 `verl/trainer/ppo/trainer_utils.py` 的 `apply_kl_penalty`：`token_level_rewards = token_level_scores − β · kld`，β 来自 `kl_ctrl`（adaptive 档按目标 KL 与 horizon 自适应，8.3 的实现细节清单同族）。**loss 侧**在 `verl/workers/utils/losses.py` 的 `ppo_loss`：`use_kl_loss` 开启时把 `kl_loss × kl_loss_coef` 加进 policy loss。
 
-**长 CoT 把式 (1) 的 KV 项与 ① 的时长一起拉大**。DeepSeek-R1 论文记录了其 RL 训练中平均 response 长度持续增长（self-evolution 分析结果，[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]；算法侧归 9.5）。系统后果有三条。第一，rollout 时长由 batch 内最长序列决定，长度漂移意味着 ① 的时间预算随训练进程单调恶化。第二，KV cache 随长度线性上涨；共卡模式下，它与训练显存的错峰（§4 的 sleep/wake）从可选变成必需。第三，`max_len` 截断会切断 EOS：规则验证器对截断样本判不了对错，奖励信号与梯度语义同时受损。overlong 处理与 dynamic sampling 的算法对策归 8.4（DAPO 细节包，[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）；系统侧的配套是把长度预算、截断率与有效样本率纳入每轮监控，并允许 `max_len` 随训练阶段调整。
+两路的梯度语义差异（逐 token 惩罚进 advantage vs 直接进目标）归 8.3/8.4 的算法分析。系统侧的要点是：ref 前向与 kld 计算都按逐 token 逐样本走， $2 N_a$ 的 ref 常驻（式 (1)）与一次额外前向，就是这两个注入点共同的价格。
+
+**长 CoT 把式 (1) 的 KV 项与 ① 的时长一起拉大**。DeepSeek-R1 论文记录了其 RL 训练中平均 response 长度持续增长（self-evolution 分析结果，[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]；算法侧归 9.5）。系统后果有三条。第一，rollout 时长由 batch 内最长序列决定，长度漂移意味着 ① 的时间预算随训练进程单调恶化。第二，KV cache 随长度线性上涨；共卡模式下，它与训练显存的错峰（§4 的 sleep/wake）从可选变成必需。第三，`max_len` 截断会切断 EOS：规则验证器对截断样本判不了对错，奖励信号与梯度语义同时受损。
+
+overlong 处理与 dynamic sampling 的算法对策归 8.4（DAPO 细节包，[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）；系统侧的配套是把长度预算、截断率与有效样本率纳入每轮监控，并允许 `max_len` 随训练阶段调整。
 
 ## 总结
 

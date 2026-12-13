@@ -1,10 +1,10 @@
 # 9.3 DPO 家族：直接偏好优化（The DPO Family: Direct Preference Optimization）
 
-> 本章讲一族「不训显式 reward model、直接在偏好数据上优化策略」的方法。主线是 DPO 的完整推导链：KL 约束 RLHF 目标有闭式最优解；把最优解反解成 reward 的表达式，代入 Bradley-Terry 模型后配分函数 $Z(x)$ 自行消去——这一步正是 3.2 §3 平移不可识别性起作用的地方；由此得到直接优化策略的 DPO 目标。随后分析 DPO 与 PPO 何时等价、何时偏离，再逐家拆四个修正：IPO（ ΨPO 框架与过拟合分析）、KTO（Kahneman-Tversky 价值函数、单边数据）、SimPO（reference-free 平均 log prob 隐式 reward + margin）、ORPO（SFT + odds ratio 单阶段），最后给家族对照总表与 TRL 实现逐行讲解 | 前置：3.2（偏好接口、Bradley-Terry 模型、平移不可识别性、在线/离线分界定义）、9.2（RM 训练与 PPO 管线）、8.3（PPO 目标与 clip）、3.1（CE 训练侧数值纪律） | 锚点：DPO（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]，论文 + eric-mitchell/direct-preference-optimization 官方 repo）、IPO（[Azar et al., 2023](../references.md)，arXiv:2310.12036，[B]）、KTO（[Ethayarajh et al., 2024](../references.md)，arXiv:2402.01306，[A]）、SimPO（[Meng et al., 2024](../references.md)，arXiv:2405.14734，[A]）、ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）、Bradley-Terry 1952 [B]、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
+> RLHF 要训一个 RM 再跑 PPO，多付训练循环与显存两份成本。DPO 把两步折叠成一个监督式损失：配分函数在偏好差分里自行消去，语言模型自己就是隐式 reward model。本章逐环推出这条链，再讲四个后继工作各修哪一环。| 前置：3.2（偏好接口、Bradley-Terry 模型、平移不可识别性、在线/离线分界定义）、9.2（RM 训练与 PPO 管线）、8.3（PPO 目标与 clip）、3.1（CE 训练侧数值纪律） | 锚点：DPO（[Rafailov et al., 2023](../references.md)，arXiv:2305.18290，[A]，论文 + eric-mitchell/direct-preference-optimization 官方 repo）、IPO（[Azar et al., 2023](../references.md)，arXiv:2310.12036，[B]）、KTO（[Ethayarajh et al., 2024](../references.md)，arXiv:2402.01306，[A]）、SimPO（[Meng et al., 2024](../references.md)，arXiv:2405.14734，[A]）、ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）、Bradley-Terry 1952 [B]、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
 
 ## 1. 问题：能不能把 RLHF 的两个模型合成一个
 
-「训 RM + 用 RL 优化 RM」这两步，能折叠成一个直接作用在策略上的监督式目标。如果最终要的只是「策略对偏好的拟合」，折叠的动机就写在 9.2 的 RLHF 管线的三项明确成本里。第一，训一个独立的 reward model，多一份训练循环、多一份显存。第二，跑 PPO，需要 rollout 引擎、四个模型同时驻留，开销分析见 8.5。第三，两个模型各自引入误差：RM 有分布外校准误差，RL 有采样方差。DPO 的出发问题正是这个折叠是否可行。
+「训 RM + 用 RL 优化 RM」这两步，能折叠成一个直接作用在策略上的监督式目标。如果最终要的只是「策略对偏好的拟合」，折叠的动机就是 9.2 的 RLHF 管线的三项明确成本。训一个独立的 reward model，多一份训练循环、多一份显存；跑 PPO，需要 rollout 引擎、四个模型同时驻留（开销分析见 8.5）。两个模型还各自引入误差：RM 有分布外校准误差，RL 有采样方差。DPO 的出发问题正是这个折叠是否可行。
 
 答案是肯定的，而且折叠的每一步都是严格的代数恒等变形，没有任何一步是近似。链条全貌（本章 §2-§4 的顺序）：
 
@@ -29,8 +29,6 @@ DPO 目标（式 6）
 ```
 
 走完这条链，RM 与 RL 同时消失：偏好数据直接约束策略，训练循环退化为一个带冻结参考模型的监督式分类损失。下面几节逐环推一遍这条链，§5 讨论它在哪些环节会偏离理想情形，§6-§9 讲四个后继工作各自修哪一环。
-
-本章约定一句话：超参与实证数字一律随各家论文原文引用，不做跨论文换算。尤其各家的 β 同名异物、量纲不同——DPO 与 SimPO 的 β 差一个数量级——跨方法搬数值是无效操作，换算理由在 SimPO 节给出。
 
 ## 2. KL 约束目标的闭式最优解
 
@@ -142,7 +140,7 @@ DPO 与 PPO 在目标层是同一个解，实践中却在几个环节分道扬�
 
 **KL 约束的作用位置**。PPO 式 RLHF 把 KL 逐 token 折进 reward，作为逐 token 惩罚项贯穿每个 rollout 步（8.3、9.2）。DPO 的 $\beta$ 只在 sigmoid 里出现一次，约束的全部效力都走「梯度随排序正确而衰减」这条间接通道——偏好一旦排对，把 $\pi_\theta$ 拉回 $\pi_{\mathrm{ref}}$ 的力也随之消失。这不是 bug：式 (6) 在目标层与式 (1) 同解。但它意味着 DPO 对 $\beta$ 的响应形态与 PPO 的 KL 系数不同——PPO 的 KL 是持续的拉回，DPO 的 $\beta$ 是 margin 的缩放常数。
 
-**实证对照**。DPO 论文的可控实验（IMDb 情感转向，真 reward 可取）显示：DPO 的 reward-KL 前沿严格优于 PPO，包括能用真 reward 的 PPO-GT 变体；TL;DR 摘要任务上，DPO 在 temperature 0 下对参考摘要的胜率约 61%，PPO 约 57%（同 SFT 起点，[Rafailov et al., 2023](../references.md)，[A]，§6）。工业侧的选型记录是 Llama-3：他们试训过 PPO，结论是 DPO「在大模型上所需算力更少、表现更好，尤其 IFEval 类指令遵循基准」（[Grattafiori et al., 2024](../references.md)，[A]，§4.1.4）；配置为 lr $10^{-5}$、 $\beta = 0.1$，外加两条稳定化改造——屏蔽格式化 token（防止对比目标在公共特殊 token 上自相矛盾），以及 chosen 序列上加系数 0.2 的 NLL 正则（防止 chosen 似然绝对值下滑）。
+**实证对照**。DPO 论文的可控实验（IMDb 情感转向，真 reward 可取）显示：DPO 的 reward-KL 前沿严格优于 PPO，包括能用真 reward 的 PPO-GT 变体；TL;DR 摘要任务上，DPO 在 temperature 0 下对参考摘要的胜率约 61%，PPO 约 57%（同 SFT 起点，[Rafailov et al., 2023](../references.md)，[A]，§6）。工业侧的选型记录是 Llama-3：他们试训过 PPO，结论是 DPO「在大模型上所需算力更少、表现更好，尤其 IFEval 类指令遵循基准」（[Grattafiori et al., 2024](../references.md)，[A]，§4.1.4）。配置为 lr $10^{-5}$、 $\beta = 0.1$（超参与实证数字一律随各家论文原文引用，不做跨论文换算），外加两条稳定化改造：屏蔽格式化 token，防止对比目标在公共特殊 token 上自相矛盾；chosen 序列上加系数 0.2 的 NLL 正则，防止 chosen 似然绝对值下滑。
 
 组件成本的另一面：DPO 只需策略加冻结参考两份权重，PPO-RLHF 需四份（actor/critic/RM/ref）——8.5 的显存构成。
 
@@ -162,7 +160,7 @@ $$
 
 **过拟合诊断（其 §4.2）**。logit 映射在 $q \to 1$ 时发散到 $+\infty$。取确定性偏好的极端情形： $p^{\ast}(y \succ y') = 1$，BT 模型要表达它就必须让 $r(y) - r(y') \to +\infty$；代入闭式解式 (3)，得 $\pi^{\ast}(y') / \pi^{\ast}(y) = 0$。也就是说，无论 $\tau$ 多大， $y'$ 的概率都被压成零，KL 正则形同虚设。有限数据让问题更尖锐：真实偏好哪怕是 0.8，少量样本的估计也完全可能是 $\hat{p} = 1$，经验最优同样把 $y'$ 清零。根因有两层： $\Psi$ 无界，加上没有显式 RM 提供欠拟合正则（§5 已述）。
 
-**IPO = $\Psi$ 取恒等**。路线五步：恒等映射代入变分问题、解出最优对数比的有界靶值、把「达到靶值」改写成最小二乘、换成样本示性函数、对称合并降方差——关键一步是「平方损失把无界的分类目标换成有界回归」。
+**IPO = $\Psi$ 取恒等**。路线分五步：先把恒等映射代入变分问题，解出最优对数比的有界靶值；再把「达到靶值」改写成最小二乘，并换成样本示性函数；最后对称合并降方差。关键一步是平方损失把无界的分类目标换成有界回归。
 
 有界的 $\Psi$ 让 KL 项在确定性偏好下仍然有效；最自然的选择是 $\Psi(q) = q$，目标变成「直接最大化对 $\mu$ 的总偏好」 $`\max_\pi p^{\ast}_{\rho}(\pi \succ \mu) - \tau D_{\mathrm{KL}}(\pi \Vert \pi_{\mathrm{ref}})`$。与 §2 同样的变分给出最优解 $\pi^{\ast}(y) \propto \pi_{\mathrm{ref}}(y) \exp(\tau^{-1} g(y))$、 $`g(y) = \mathbb{E}_{y' \sim \mu}[p^{\ast}(y \succ y')]`$；取对数比后，最优策略满足
 
@@ -196,7 +194,7 @@ $$
 
 **符号**： $z_0$：参考点（reference point）——人对「得与失」的感知都相对于参考点而非绝对量； $\alpha < 1$：收益区凹（边际效用递减）； $\lambda > 1$：损失区更陡（损失厌恶）。
 
-KTO 论文先把现有偏好目标统一成 HALO（human-aware loss）框架——价值函数形如 $`v(r_\theta(x, y) - \mathbb{E}_{Q}[r_\theta(x, y')])`$、 $v$ 非减且在收益区凹——并证明 DPO 与 PPO-Clip 都是 HALO（其 Theorem 3.5）——这是两个正例；边界反例是收益区取凸形的价值函数（如平方），它不满足凹性要求，被 HALO 排除在外。然后它把式 (11) 实例化到 LLM 对齐：幂函数换成数值上更稳的 sigmoid（同为收益凹、损失凸），参考点取「策略整体的漂移量」：
+KTO 论文先把现有偏好目标统一成 HALO（human-aware loss）框架：价值函数形如 $`v(r_\theta(x, y) - \mathbb{E}_{Q}[r_\theta(x, y')])`$，其中 $v$ 非减且在收益区凹。它证明 DPO 与 PPO-Clip 都是 HALO（其 Theorem 3.5），这是两个正例。边界反例是收益区取凸形的价值函数（如平方），它不满足凹性要求，被 HALO 排除在外。然后它把式 (11) 实例化到 LLM 对齐：幂函数换成数值上更稳的 sigmoid（同为收益凹、损失凸），参考点取「策略整体的漂移量」：
 
 $$
 \mathcal{L}_{\mathrm{KTO}}(\pi_\theta, \pi_{\mathrm{ref}}) = \mathbb{E}_{(x, y) \sim D}\left[ \lambda_y - v_{\mathrm{KTO}}(x, y) \right] \qquad (12)
@@ -266,7 +264,7 @@ $$
 
 ## 9. ORPO：把偏好惩罚折进 SFT 的 odds ratio
 
-只对 chosen 做最大似然的 SFT，给 rejected 回答留的是「无任何约束」——ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）的起点正是这个观察。其 §3 的实证（OPT-350M 在 HH-RLHF 上微调，Figure 3）：尽管监督只打在 chosen 上，chosen 与 rejected 两支的 log 概率**同时上升**，rejected 有时甚至高于 chosen——域内适配的代价是 rejected 风格被一并抬升；而后置的偏好对齐阶段（DPO 等）才是纠偏环节。ORPO 的主张：纠偏不需要独立阶段——在 SFT 的 NLL 上加一个拉开两支差距的小惩罚即可，单阶段、无 reference 模型。
+只对 chosen 做最大似然的 SFT，给 rejected 回答留的是「无任何约束」。ORPO（[Hong et al., 2024](../references.md)，arXiv:2403.07691，[A]）的起点正是这个观察。其 §3 的实证（OPT-350M 在 HH-RLHF 上微调，Figure 3）：尽管监督只打在 chosen 上，chosen 与 rejected 两支的 log 概率**同时上升**，rejected 有时甚至高于 chosen。域内适配的代价是 rejected 风格被一并抬升，后置的偏好对齐阶段（DPO 等）才是纠偏环节。ORPO 的主张：纠偏不需要独立阶段，在 SFT 的 NLL 上加一个拉开两支差距的小惩罚即可，单阶段、无 reference 模型。
 
 惩罚的构造用 odds ratio。对序列级「概率」 $P_\theta(y \mid x)$（论文式 (3) 的定义：其 log 取逐 token 平均 log 似然，即几何平均意义上的序列得分）定义 odds：
 

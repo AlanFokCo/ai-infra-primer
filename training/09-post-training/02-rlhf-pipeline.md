@@ -1,10 +1,10 @@
 # 9.2 RLHF 全链：Reward Model → PPO（The RLHF Pipeline: Reward Modeling to PPO）
 
-> 本章把 RLHF 三段链拆到公式与配方两级。先看偏好数据：标注协议怎么设计，72.6% 的标注员间一致率怎样成为整条链的精度地板。再推导 reward model 的完整训练目标（全 pair 枚举、margin 变体、逐 completion 梯度语义），配上结构、初始化与 epoch 配方。然后回答 reward hacking：Goodhart 形式化 outline（代理奖励与真实偏好的 gap 随 KL 预算增长）加三个实证形态。最后走 PPO 阶段全链路：InstructGPT 目标式、逐 token KL 进 reward、β 自适应两套方案、流程伪码与四模型显存构成；实证收益与局限（帮助性 / 无害性拆分、现代变体对照）收尾 | 前置：3.2（Bradley-Terry 模型式 (3)(4)、平移不可识别性、在线/离线分界）、8.2（GAE）、8.3（PPO clip、自适应 β 出处）、8.4 §3（k3 KL 估计器）、8.5（四模型显存式 (1)、KL 注入点、权重同步） | 锚点：InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]——有 paper、代码未开放）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、Christiano et al.（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、veRL（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）
+> RLHF 的天花板不在模型而在标注：72.6% 的标注员间一致率是整条链的精度地板，RM 精度就贴着它的下沿。本章把 SFT → RM → PPO 三段链拆到公式与配方两级，算清地板从哪来、又怎样被优化器放大。| 前置：3.2（Bradley-Terry 模型式 (3)(4)、平移不可识别性、在线/离线分界）、8.2（GAE）、8.3（PPO clip、自适应 β 出处）、8.4 §3（k3 KL 估计器）、8.5（四模型显存式 (1)、KL 注入点、权重同步） | 锚点：InstructGPT（[Ouyang et al., 2022](../references.md)，arXiv:2203.02155，[B]——有 paper、代码未开放）、Llama-2（[Touvron et al., 2023](../references.md)，arXiv:2307.09288，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、Christiano et al.（[Christiano et al., 2017](../references.md)，arXiv:1706.03741，[B]）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、veRL（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）
 
 ## 1. 三通路全景
 
-RLHF 链跑三段——SFT、RM、PPO，每段消费上一段的产物（InstructGPT Figure 2 的数据流，[Ouyang et al., 2022](../references.md)，[B]，§2）：
+RLHF 链跑三段——SFT、RM、PPO，每段消费上一段的产物。本章以 InstructGPT 的原始配方为主轴，下图就是它的数据流（InstructGPT Figure 2，[Ouyang et al., 2022](../references.md)，[B]，§2）：
 
 ```
 阶段一 SFT                  阶段二 RM                    阶段三 PPO
@@ -25,15 +25,13 @@ RLHF 链跑三段——SFT、RM、PPO，每段消费上一段的产物（Instruc
 
 先看两个规模事实。第一是数据量：13k / 33k / 31k 是 InstructGPT 三段的 prompt 数（其 §3.2 与 Table 6）。对照同模型预训练的数千亿 token，后训练三段的全部人工数据装不满一块硬盘——后训练改的是分布形状，不是知识存量（LIMA 的 Superficial Alignment Hypothesis 给了同一读法的 SFT 侧证据，9.1 §3）。第二是模型规模：InstructGPT 全程只用一个 6B RM 服务 1.3B 到 175B 的全部 policy 档（其 App. C：175B RM 训练不稳定、且算力代价高）；critic 同为 6B、从 RM 初始化。「打分与估值用小模型、被优化对象随便大」，是这条链的原始形态。
 
-本章约定：以 InstructGPT 的原始配方为主轴——三段的 prompt 数、RM 规模、排序条数均见上图与上文；Llama-2 与 Llama-3 的数字只作对照，不做横向换算。
-
 ## 2. 偏好数据：标注协议与一致性上限
 
 偏好数据的质量上限由标注协议与标注员间一致率决定。先看协议，再看一致率。
 
 **标注协议**。为摊薄标注成本，标注员一次看到同一 prompt 的 $K$ 条回答并排排序， $K$ 取 4 到 9（[Ouyang et al., 2022](../references.md)，[B]，§3.5 的 Reward modeling 段）。一次排序任务产出至多 $\binom{K}{2}$ 个成对判断（平局是否进入训练，见 §3.3 的 RM 侧处理）。这个协议有个副产品：pair 之间强相关——同一批回答两两组合，标注误差在同一次任务内共享。
 
-Llama-2 的协议多一档信息：标注按四档偏好强度（significantly better 等）记录而非纯二值，这一档后来直接进了 margin 损失（§3.2）。规模上，Llama-2 累积的偏好数据超过 100 万条二元比较（其 §3.2.1 的 Meta reward modeling data 统计），约为 InstructGPT 33k prompt 的 30 倍（比较条数对 prompt 数）——偏好数据的扩张与预训练语料的扩张是同一模式。
+Llama-2 的协议多一档信息：标注按四档偏好强度（significantly better 等）记录而非纯二值，这一档后来直接进了 margin 损失（§3.2）。规模上，Llama-2 累积的偏好数据超过 100 万条二元比较（其 §3.2.1 的 Meta reward modeling data 统计），约为 InstructGPT 33k prompt 的 30 倍（比较条数对 prompt 数）——偏好数据的扩张与预训练语料的扩张是同一模式。Llama-2 与 Llama-3 的数字在本章只作对照，不做横向换算。
 
 Llama-3 又加了一列：标注员可直接编辑部分 prompt 的 chosen 回答，得到第三条「edited response」，排序变成 edited ≻ chosen ≻ rejected 的三元组（其 §4.1.2）。标注从「判优劣」扩展到「顺带修正答案」，同一次人工接触产出更密的监督。
 
@@ -101,7 +99,7 @@ Llama-3 对 RM 训练循环还做了第二处工程改动，值得与式 (1) 对
 
 > **坑**：右 pad 的 batch 上直接取末位 hidden state 当得分——触发条件是跳过 eos_indices、直接取序列最后一列；后果是得分来自 pad 位置的表示，pair accuracy 塌到随机附近。规避即上文的「先求末非 pad 位置再 gather」。
 
-**初始化与配方**（InstructGPT App. C 逐项）。RM 从一个在公开 NLP 数据集（ARC / BoolQ / CoQA / DROP / MultiNLI / OpenBookQA / QuAC / RACE / Winogrande）上微调过的 6B GPT-3 出发——作者注明这主要是历史原因，从 GPT-3 或 SFT 模型初始化效果相近。训练只跑 1 个 epoch：多 epoch 迅速过拟合、validation loss 明显恶化。lr $9 \times 10^{-6}$ 、cosine 降至 10%、batch 64 个 prompt（每 prompt 至多 $\binom{K}{2}$ 对——平局在 RM 训练侧丢弃，App. C.2 的处理；单 batch 至多 2304 对）。lr 与 schedule 不敏感（50% 变动无感），epoch 数敏感。
+**初始化与配方**（InstructGPT App. C 逐项）。RM 从一个在公开 NLP 数据集（ARC / BoolQ / CoQA / DROP / MultiNLI / OpenBookQA / QuAC / RACE / Winogrande）上微调过的 6B GPT-3 出发——作者注明这主要是历史原因，从 GPT-3 或 SFT 模型初始化效果相近。训练只跑 1 个 epoch：多 epoch 迅速过拟合、validation loss 明显恶化。lr 取 $9 \times 10^{-6}$ ，schedule 用 cosine 降至 10%，batch 为 64 个 prompt（每 prompt 至多 $\binom{K}{2}$ 对——平局在 RM 训练侧丢弃，App. C.2 的处理；单 batch 至多 2304 对）。lr 与 schedule 不敏感（50% 变动无感），敏感的是 epoch 数。
 
 Llama-2 设定相同：RM 训 1 epoch，70B 档最大 lr $5 \times 10^{-6}$ 、其余 $1 \times 10^{-5}$（[Touvron et al., 2023](../references.md)，[A]，§3.2.2）。规模的取法前面已立：单一 6B RM 服务全部 policy 档，175B RM「训练不稳定、不宜作 RL 的 value function 初值」（其 App. C）。
 
@@ -117,7 +115,9 @@ Llama-2 设定相同：RM 训 1 epoch，70B 档最大 lr $5 \times 10^{-6}$ 、�
 
 ## 4. Reward hacking：Goodhart 的形式化 outline
 
-把 RM 的分当奖励一路优化下去，会出现 reward hacking。Llama-2 论文给了它的工作定义：「利用 RM 的弱点人为抬高得分、实际表现反而更差」（"taking advantage of some weaknesses of our reward, and so artificially inflating the score despite performing less well"，[Touvron et al., 2023](../references.md)，[A]，§3.2.2）。把这个现象写成式子只需一组记号（本书推导 outline）。设真实偏好强度为 $r^{\ast}(x, y)$ （理想标注总体下的 BT log-odds），RM 学到的是 $\hat{r} = r^{\ast} + \varepsilon$ 。误差项 $\varepsilon(x, y)$ 在 RM 训练分布上被数据约束住（期望小），分布之外不受任何约束。PPO 阶段的优化目标是代理奖励（式 (5) 展开）。策略相对 $\pi_{\mathrm{ref}}$ 移动 KL 距离 $d$ 后，代理收益与真实收益的差为
+把 RM 的分当奖励一路优化下去，会出现 reward hacking。Llama-2 论文给了它的工作定义：「利用 RM 的弱点人为抬高得分、实际表现反而更差」（原文 "taking advantage of some weaknesses of our reward, and so artificially inflating the score despite performing less well"，[Touvron et al., 2023](../references.md)，[A]，§3.2.2）。
+
+把这个现象写成式子只需一组记号（本书推导 outline）。设真实偏好强度为 $r^{\ast}(x, y)$ （理想标注总体下的 BT log-odds），RM 学到的是 $\hat{r} = r^{\ast} + \varepsilon$ 。误差项 $\varepsilon(x, y)$ 在 RM 训练分布上被数据约束住（期望小），分布之外不受任何约束。PPO 阶段的优化目标是代理奖励（式 (5) 展开）。策略相对 $\pi_{\mathrm{ref}}$ 移动 KL 距离 $d$ 后，代理收益与真实收益的差为
 
 $$
 \widehat{G}(\pi) - G(\pi) = \mathbb{E}_{y \sim \pi(\cdot \mid x)}\left[ \varepsilon(x, y) \right] - \mathbb{E}_{y \sim \pi_{\mathrm{ref}}(\cdot \mid x)}\left[ \varepsilon(x, y) \right] \qquad (4)
@@ -129,7 +129,7 @@ $$
 
 两个边界读法。(i) $d \to 0$ 时 gap 归零：KL 锚的全部意义就是把策略按在 RM 可信的流形附近，这是式 (5) 里 $\beta$ 项的存在理由。(ii) gap 增长不代表 $G$ 立即下降——真实收益先升后平的驼峰形态由此而来（代理收益继续涨、真实收益持平再回落）。定量的 hump 曲线拟合超出本书证据范围，此处只给机制 outline（本书注记）。
 
-三个实证形态各配出处。**过度对冲（hedging）**：InstructGPT 记录了完整的反馈环：标注指南要求奖励「认知谦逊」，标注员倾向给打太极的回答高分，RM 学到这个相关，最终模型对直问直答的问题也给多解搪塞（[Ouyang et al., 2022](../references.md)，[B]，§4.3：原文把该行为部分归因于标注指令经 RM 的放大路径）。这是式 (4) 的人因版本—— $\varepsilon$ 不是随机噪声，而是标注协议系统性注入的偏置，优化器忠实地把它放大。
+三个实证形态各配出处。**过度对冲（hedging）**：InstructGPT 记录了完整的反馈环。标注指南要求奖励「认知谦逊」，标注员倾向给打太极的回答高分，RM 学到这个相关。最终模型对直问直答的问题也给多解搪塞（[Ouyang et al., 2022](../references.md)，[B]，§4.3：原文把该行为部分归因于标注指令经 RM 的放大路径）。这是式 (4) 的人因版本—— $\varepsilon$ 不是随机噪声，而是标注协议系统性注入的偏置，优化器忠实地把它放大。
 
 **长度通胀**：若 RM 训练数据里「更长」与「更好」存在相关，则长度就进了 $\varepsilon$ 。工程侧的直接证据是 RL 栈需要专门的长度对策：DAPO 的 overlong 处理与 dynamic sampling 正是为长度失控设计的组件（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]；算法侧见 8.4 §6）；长 CoT 场景下 response 长度随训练持续增长，也有 RLVR 语境的直接记录（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]；9.5 展开）。
 
@@ -147,7 +147,7 @@ $$
 
 **符号**： $`\pi^{\mathrm{RL}}_{\phi}`$：被优化的策略； $r_\theta$：冻结的 RM； $`\pi^{\mathrm{SFT}}`$：SFT 模型，兼作 KL 锚（即全书约定的 $\pi_{\mathrm{ref}}$ ）； $D_{\mathrm{pretrain}}$：预训练数据分布； $\beta$：KL 奖励系数，原文取 0.02（KL 的计算方式原文注明沿用 Stiennon et al. 2020，控制器细节未展开）； $\gamma$：预训练混合系数—— $\gamma = 0$ 是纯 PPO， $\gamma = 27.8$ 是论文默认的 PPO-ptx。注意第一项期望号下的分布： $(x, y)$ 采自**当前策略自己**。这是 on-policy（3.2 §5 判据）——每轮更新后必须重采，rollout 引擎由此成为基础设施（开销分析见 8.5）。
 
-三项各管一件事。RM 项是目标本体。KL 项把策略按在 $\pi_{\mathrm{SFT}}$ 附近——除了 §4 的防 hacking 语义，它同时保住文本的基座连贯性（RM 只在「像人话的回答」分布上训过）。预训练项直接对抗 forgetting（9.1 §5 的 replay 在 RL 侧的对应物：原文记录 SQuADv2 / DROP 回退由该项修复，而把 β 加大 100 倍修不回——其 §4.2 与 App. E.6 的 Figure 34）。 $\gamma = 27.8$ 配 8 倍于 RL episode 的预训练数据量（App. C.4），代价是训练时间约翻倍（App. E.11）。
+三项各管一件事。RM 项是目标本体。KL 项把策略按在 $\pi_{\mathrm{SFT}}$ 附近——除了 §4 的防 hacking 语义，它同时保住文本的基座连贯性（RM 只在「像人话的回答」分布上训过）。预训练项直接对抗 forgetting，它是 9.1 §5 的 replay 在 RL 侧的对应物。原文记录 SQuADv2 / DROP 回退由该项修复，而把 β 加大 100 倍修不回（其 §4.2 与 App. E.6 的 Figure 34）。 $\gamma = 27.8$ 配 8 倍于 RL episode 的预训练数据量（App. C.4），代价是训练时间约翻倍（App. E.11）。
 
 ### 5.2 逐 token 落地：RM 分在末端，KL 逐 token
 
@@ -167,7 +167,7 @@ $$
 
 β 的取值本身有直接的消融证据：InstructGPT 在带预训练混合的 PPO 上扫 KL 系数，人评 Likert 分在 β = 0 与 β = 2 两端都显著变差，最优区间在 0.01–0.02（[Ouyang et al., 2022](../references.md)，[B]，App. E.7 的 Figure 36）。β = 0 是撤掉锚，β 过大是锚死，最优值卡在中间一个窄带——这正是它被选作 0.02 的出处。
 
-但固定的 β 无法贯穿训练：策略离锚渐远时，同一 β 的约束力在变化。两套有出处的自适应方案。**PPO 论文版**：每轮更新后量 $`\hat{d} = \hat{\mathbb{E}}_t[D_{\mathrm{KL}}]`$ ， $\hat{d} \lt d_{\mathrm{targ}} / 1.5$ 则 β 减半、 $\hat{d} \gt 1.5 \thinspace d_{\mathrm{targ}}$ 则 β 加倍（[Schulman et al., 2017](../references.md)，arXiv:1707.06347，[B]，§4——8.3 §4.2 已介绍；该论文自己的消融里 clip 变体总分手压过自适应 β 变体，故 LLM 栈里它更多是监控兜底而非主力）。**veRL 版**（`verl/trainer/ppo/core_algos.py` 的 `AdaptiveKLController`，2026-11-18 核实）：比例控制
+但固定的 β 无法贯穿训练：策略离锚渐远时，同一 β 的约束力在变化。两套有出处的自适应方案。**PPO 论文版**：每轮更新后量 $`\hat{d} = \hat{\mathbb{E}}_t[D_{\mathrm{KL}}]`$ ， $\hat{d} \lt d_{\mathrm{targ}} / 1.5$ 则 β 减半、 $\hat{d} \gt 1.5 \thinspace d_{\mathrm{targ}}$ 则 β 加倍（[Schulman et al., 2017](../references.md)，arXiv:1707.06347，[B]，§4；8.3 §4.2 已介绍）。该论文自己的消融里 clip 变体总分手压过自适应 β 变体，故 LLM 栈里它更多是监控兜底而非主力。**veRL 版**（`verl/trainer/ppo/core_algos.py` 的 `AdaptiveKLController`，2026-11-18 核实）：比例控制
 
 $$
 \beta \leftarrow \beta \cdot \left( 1 + \frac{n_{\mathrm{steps}}}{H} \cdot \mathrm{clip}\left( \frac{\widehat{\mathrm{KL}}}{d_{\mathrm{targ}}} - 1, \thinspace -0.2, \thinspace 0.2 \right) \right) \qquad (7)
@@ -214,7 +214,7 @@ Llama-3 的路线选择是这个差异的直接后果：其 post-training 明确
 
 **局限**。偏见基准（Winogender、CrowS-Pairs）无显著改善；「被指示保持尊重」的毒性优势在不加该提示时消失，且被显式要求生成有毒内容时比 GPT-3 更有毒；§4 的 hedging 与「顺着错误前提走」两类残余失败模式直接进案例分析。
 
-**对齐税**（alignment tax）同样出自这篇论文：不带预训练混合的 PPO 在 SQuADv2 / DROP 等公开 NLP 基准上回退，γ 项（式 (5)）把它拉回但「不能完全消除回退」（其 §5.4）；把 RL 训练从 256k episodes 加倍到 512k，回退随训练进程继续加深（App. E.6 的 Figure 35）。偏好收益与通用能力之间存在真实的交换面，预训练项是缓冲不是消除。对齐对象的边界论文自己划清：偏好来自约 40 名标注员（Upwork / Scale AI 渠道、以英语为主），「对齐到特定人群的偏好」不等于对齐到任何更广义的「人类价值」（其 §5.2 原话）。
+**对齐税**（alignment tax）同样出自这篇论文：不带预训练混合的 PPO 在 SQuADv2 / DROP 等公开 NLP 基准上回退，γ 项（式 (5)）把它拉回但「不能完全消除回退」（其 §5.4）。把 RL 训练从 256k episodes 加倍到 512k，回退随训练进程继续加深（App. E.6 的 Figure 35）。偏好收益与通用能力之间存在真实的交换面，预训练项是缓冲不是消除。对齐对象的边界论文自己划清：偏好来自约 40 名标注员（Upwork / Scale AI 渠道、以英语为主），「对齐到特定人群的偏好」不等于对齐到任何更广义的「人类价值」（其 §5.2 原话）。
 
 **帮助性与无害性的拆分**是下一阶段的标准做法：两个目标存在此消彼长（trade-off 现象经 [Touvron et al., 2023](../references.md)，[A]，§3.2.2 转引确认），单一 RM 难以兼顾，Llama-2 因此分训 Helpfulness RM 与 Safety RM 两个头。这条拆分还值得一句语义注记：两个 RM 的分歧本身就是「人类偏好不可一维化」的证据——式 (1) 的标量假设在大尺度上开始崩，多目标 RLHF 的入口在这里。
 

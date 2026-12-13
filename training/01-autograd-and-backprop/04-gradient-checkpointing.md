@@ -1,6 +1,6 @@
 # 1.4 激活内存与 Gradient Checkpointing（Activation Memory and Gradient Checkpointing）
 
-> 本章回答「激活显存从哪来、怎么用算力换回去」。先把激活从「一项随 $B \cdot T$ 增长的成本」精确化到逐算子字节清单（Megatron 的 $sbh(34 + 5as/h)$ 公式逐项拆解）；再推重计算换内存的完整数学： $L$ 层分 $k$ 段、内存 $M(k) = a(k + L/k)$ 、最优 $k = \sqrt{L}$ 、代价一次额外前向（+33% step 时间）；然后是 full vs selective recompute 的对照（GPT-3 省 70% 激活只付 2.7% FLOPs）；最后逐段讲解 `torch.utils.checkpoint` 的实现（RNG 态保存/恢复、dropout 掩码一致性、`use_reentrant` 两模式语义差异）并给策略决策表 | 前置：1.1（vjp 链式执行、`ctx.save_for_backward` 语义）、1.2（算子 vjp 总表——每个算子反向需要前向留什么）、models 1.2（激活预算初版： $BTL(65536 + 16T) \times 2$ bytes） | 锚点：`torch/utils/checkpoint.py`（教学参照 + 官方实现）、[Korthikanti et al., 2022] [A]；[Chen et al., 2016] [B]
+> 占激活大头的算子恰好重算便宜——GPT-3 只重算 attention 核心就省 70% 激活，只付 2.7% FLOPs。本章把激活清单算到字节，推出重计算的分段最优与 selective 的取舍，再落到 torch.utils.checkpoint 的实现。 | 前置：1.1（vjp 链式执行、`ctx.save_for_backward` 语义）、1.2（算子 vjp 总表——每个算子反向需要前向留什么）、models 1.2（激活预算初版： $BTL(65536 + 16T) \times 2$ bytes） | 锚点：`torch/utils/checkpoint.py`（教学参照 + 官方实现）、[Korthikanti et al., 2022] [A]；[Chen et al., 2016] [B]
 
 ## 1. 激活内存精确化：反向时哪些张量必须还在
 
@@ -30,17 +30,23 @@ $$
 
 **符号**：定长项 34 来自全部随 $s$ 线性的张量（含 $QK^{\top}$ 存下的 Q、K）； $5as/h$ 项来自 attention 核心的三处 $T^{2}$ 级保存量——softmax 输出（系数 2）、softmax dropout 掩码（系数 1）、 $PV$ 的 dropout 输出（系数 2），合计 5。式 (1) 是论文 Equation 1（无并行设定）；论文的 Equation 5 再把 pipeline、embedding、输出头等修正项补齐，并注明那些项相对式 (1) 可忽略（22B 模型上小于 0.01%）。
 
-读式 (1) 的方式与 models 1.2 的激活预算相同：定长项随 $B \cdot T$ 线性， $5as^{2}b$ 项随 $T^{2}$ 二次。models 1.2 的「 $65536 + 16T$ 」结构与这里「 $34 + 5as/h$ 」是同一件事的两种实现清单——SwiGLU 三矩阵对 GeLU 双矩阵、causal 平均对全量 $T^{2}$ 、存的张量清单不同，结构项不变。代入 GPT-3 175B（ $a = 96$ 、 $s = 2048$ 、 $h = 12288$ ）： $5as/h = 80$ ，定长项 34， $T^{2}$ 张量占全层激活的 70%。这个比例是第 3 节 selective recompute 的全部动机。
+读式 (1) 的方式与 models 1.2 的激活预算相同：定长项随 $B \cdot T$ 线性， $5as^{2}b$ 项随 $T^{2}$ 二次。models 1.2 的「 $65536 + 16T$ 」结构与这里「 $34 + 5as/h$ 」是同一件事的两种实现清单。差别在 SwiGLU 三矩阵对 GeLU 双矩阵、causal 平均对全量 $T^{2}$ ，以及存的张量清单不同；结构项不变。代入 GPT-3 175B（ $a = 96$ 、 $s = 2048$ 、 $h = 12288$ ）： $5as/h = 80$ ，定长项 34， $T^{2}$ 张量占全层激活的 70%。这个比例是第 3 节 selective recompute 的全部动机。
 
-存与不存的判据可以逐行对回 1.2 的 vjp 总表，两条规则覆盖全表。其一，matmul 类算子的两个梯度各要一个操作数： $Y = XW$ 的 $\partial \mathcal{L} / \partial W = X^{\top} G$ 要 $X$ ， $\partial \mathcal{L} / \partial X = G W^{\top}$ 要 $W$（ $W$ 是参数、常驻显存，不进激活清单）。所以表中每个 matmul 行存的都是「输入」。其二，逐元素算子的反向是「输出梯度 = 导函数值 × 上游梯度」：导函数若能用输出闭式表达就存输出——softmax 反向 $p \odot (g - \langle p, g \rangle)$ 只用输出 $P$ （推导见 1.2）；必须由输入求值就存输入—— $\mathrm{GeLU}'$ 无输出的闭式表达，存输入 $8sbh$ 。dropout 两行特殊：掩码是 1 字节布尔，而它的「存」在重计算实现里直接转化为 RNG 态问题——第 4 节会看到，checkpoint 实现通过保存/恢复 RNG 态让掩码被逐位重建，等效于存掩码。
+存与不存的判据可以逐行对回 1.2 的 vjp 总表，两条规则覆盖全表。
+
+其一，matmul 类算子的两个梯度各要一个操作数： $Y = XW$ 的 $\partial \mathcal{L} / \partial W = X^{\top} G$ 要 $X$ ， $\partial \mathcal{L} / \partial X = G W^{\top}$ 要 $W$（ $W$ 是参数、常驻显存，不进激活清单）。所以表中每个 matmul 行存的都是「输入」。
+
+其二，逐元素算子的反向是「输出梯度 = 导函数值 × 上游梯度」。导函数若能用输出闭式表达就存输出：softmax 反向 $p \odot (g - \langle p, g \rangle)$ 只用输出 $P$ （推导见 1.2）。必须由输入求值就存输入： $\mathrm{GeLU}'$ 无输出的闭式表达，存输入 $8sbh$ 。
+
+dropout 两行特殊：掩码是 1 字节布尔，而它的「存」在重计算实现里直接转化为 RNG 态问题。第 4 节会看到，checkpoint 实现通过保存/恢复 RNG 态让掩码被逐位重建，等效于存掩码。
 
 代入一组现代训练设定的数字（ $h = 4096$ 、 $a = 32$ 、 $s = 4096$ 、 $b = 1$ ，近 Llama-3.1-8B 的几何）。每 token 每层 $34h + 5as \approx 7.9 \times 10^{5}$ 字节 ≈ 776 KB；32 层累计约 24 MB/token；一个 $B \cdot T = 32768$ token 的 step 全存约 800 GB。80 GB 级单卡无望，「重计算与并行切分至少启用其一」由此从经验变成算术。models 1.2 对同规模模型给出约 256 GiB 的估算，与本段相差约 3 倍，差异来自所存张量清单的精简程度与 causal 平均的取法；两份清单同阶同结构：定长项 $\propto BTLh$ ， $T^{2}$ 项 $\propto BLaT^{2}$ 。
 
-本章设定：字节数按激活 2 字节、掩码 1 字节计；GPT-3 175B 与 MT-NLG 530B 两组实例按 Megatron 论文报告值引用，另一组现代设定（h = 4096、a = 32、s = 4096）为本书自选。
+以上数字实例的字节数按激活 2 字节、掩码 1 字节计。GPT-3 175B 与 MT-NLG 530B 两组实例按 Megatron 论文报告值引用；现代设定（h = 4096、a = 32、s = 4096）为本书自选。
 
 ## 2. 重计算换内存： $\sqrt{L}$ 分段最优
 
-先回答一个更基本的问题：能不能只存一部分激活、其余用时再算？Chen et al. 的方案把这个问题压成一行优化（[Chen et al., 2016](../references.md)，arXiv:1604.06174，[B]，§4.3）。路线：先把峰值内存写成段数的函数，再对段数求极值——关键一步是认清峰值只有两项：全程驻留的 checkpoint，与反向经过时的单段重算。
+先回答一个更基本的问题：能不能只存一部分激活、其余用时再算？Chen et al. 的方案把这个问题压成一行优化（[Chen et al., 2016](../references.md)，arXiv:1604.06174，[B]，§4.3）。下面先把峰值内存写成段数的函数，再对段数求极值。关键一步是认清峰值只有两项：全程驻留的 checkpoint，与反向经过时的单段重算。
 
 设 $L$ 层链式网络、每层激活 $a$ 字节（均匀假设；非均匀情形的贪心分配见论文 Alg. 3）。把 $L$ 层切成 $k$ 段，只存 $k$ 个段边界激活——所谓 checkpoint（检查点），是指这些供反向重建段内其余激活的边界张量。像游戏只存关卡入口：回打某一关时从入口重跑这一段，打完即弃。反向进入第 $i$ 段时，从段入口的 checkpoint 重新前向该段，即时重建段内 $(L/k)$ 层的激活供 vjp 消费，用完即释放。峰值内存两项相加：
 
@@ -74,9 +80,9 @@ Megatron 的实测与此一致：full recomputation 的执行时间开销 30–4
 
 ## 3. full vs selective：Megatron 的选择
 
-式 (3) 的段取到最细（每段一层）就是 full activation recomputation：只存层输入，每层 $2sbh$ 字节、全模型 $2sbhL$ ，激活从式 (1) 的 $(34 + 5as/h)$ 倍压到 2 倍；代价即第 2 节的一次额外前向，30–40% 时间开销。介于「全存」与「full」之间的粗粒度折中——只 checkpoint 一部分层、其余层全存——在 PP 下经常失效：层已按 stage 切薄，可调的层数所剩无几（MT-NLG 每设备只有 3 层，论文 §5）。
+式 (3) 的段取到最细（每段一层）就是 full activation recomputation：只存层输入，每层 $2sbh$ 字节、全模型 $2sbhL$ ，激活从式 (1) 的 $(34 + 5as/h)$ 倍压到 2 倍；代价即第 2 节的一次额外前向，30–40% 时间开销。介于「全存」与「full」之间的粗粒度折中（只 checkpoint 一部分层、其余层全存）在 PP 下经常失效：层已按 stage 切薄，可调的层数所剩无几（MT-NLG 每设备只有 3 层，论文 §5）。
 
-Megatron 论文的观察是，这项交易可以拆细：**不是所有激活都同样难算**（[Korthikanti et al., 2022](../references.md)，[A]，§5）。式 (1) 里 $5as^{2}b$ 那部分——softmax 输出、softmax dropout 掩码、 $PV$ 的 dropout 输出三处保存量（重算范围连同 $QK^{\top}$ 共四个算子）——字节数占全层大头但每元素 FLOPs 极低（softmax、dropout 是逐元素算子；两个 matmul 的收缩维只有 head 维 $h/a$ ）；其余 34 项对应的投影与 MLP matmul 才是算力大头。selective activation recomputation 据此只重算 attention 核心、保留其余全部激活：字节大头消失，重算的 FLOPs 只是零头。
+Megatron 论文的观察是，这项交易可以拆细：**不是所有激活都同样难算**（[Korthikanti et al., 2022](../references.md)，[A]，§5）。式 (1) 里 $5as^{2}b$ 那部分字节数占全层大头，但每元素 FLOPs 极低。它包括 softmax 输出、softmax dropout 掩码、 $PV$ 的 dropout 输出三处保存量（重算范围连同 $QK^{\top}$ 共四个算子）：softmax、dropout 是逐元素算子，两个 matmul 的收缩维只有 head 维 $h/a$ 。其余 34 项对应的投影与 MLP matmul 才是算力大头。selective activation recomputation 据此只重算 attention 核心、保留其余全部激活：字节大头消失，重算的 FLOPs 只是零头。
 
 论文的两个实例（§5）：GPT-3 175B（ $5as/h = 80$ ）省 70% 激活内存、重算仅引入 2.7% FLOPs 开销；MT-NLG 530B（ $5as/h = 64$ ）省 65%、1.6%。这两个 FLOPs 数可以独立复核。重算内容是 $QK^{\top}$ 与 $PV$ 两个 matmul（softmax / dropout 的逐元素开销相对低一个 head 维因子）：每序列每层 $4 s^{2} h$ FLOPs。朴素实现先算满 $s \times s$ 矩阵再 mask，causal 不减这项计算（models 1.2 式 (6) 的减半是 causal 感知实现的取法）。对照层前向 matmul 总量 $24 s h^{2}$（QKV 投影 $6sh^{2}$ 、输出投影 $2sh^{2}$ 、MLP $16sh^{2}$ ）：
 
@@ -111,9 +117,9 @@ PyTorch 的官方实现在 pytorch/pytorch repo 的 `torch/utils/checkpoint.py`�
 
 **重入版（`use_reentrant=True` ，类 `CheckpointFunction`）**——一个自定义 `torch.autograd.Function` ：
 
-- 前向：`torch.no_grad()` 下运行 `function` ——不建 autograd 图，段内中间激活随算随弃；`ctx.save_for_backward` 只存输入张量。`preserve_rng_state`（默认 True）时 stash 前向 RNG 态：CPU 侧 `torch.get_rng_state()` ，设备侧 `get_device_states(*args)` 逐设备存；autocast 状态（`_get_autocast_kwargs` ）同样记录。
-- 反向：`torch.random.fork_rng` 上下文里把 RNG 态恢复到前向时刻（`torch.set_rng_state(ctx.fwd_cpu_state)` + `set_device_states` ），`torch.enable_grad()` 下整段重跑 `function` ——这次建图；然后对重算输出调 `torch.autograd.backward` ，把输入梯度取回并沿图继续上传。
-- 限制（源码注释与文档说明）：与 `torch.autograd.grad` 的 `inputs` 参数不兼容；至少一个输入与一个输出 `requires_grad=True` ，否则段内无梯度；段内含 `detach()` 或嵌套结构（list/dict 里的张量）不参与 autograd——这些在非重入版都支持。
+- 前向：`torch.no_grad()` 下运行 `function`，不建 autograd 图，段内中间激活随算随弃；`ctx.save_for_backward` 只存输入张量。`preserve_rng_state`（默认 True）时 stash 前向 RNG 态：CPU 侧 `torch.get_rng_state()` ，设备侧 `get_device_states(*args)` 逐设备存；autocast 状态（`_get_autocast_kwargs` ）同样记录。
+- 反向：`torch.random.fork_rng` 上下文里把 RNG 态恢复到前向时刻（`torch.set_rng_state(ctx.fwd_cpu_state)` + `set_device_states` ），`torch.enable_grad()` 下整段重跑 `function`，这次建图；然后对重算输出调 `torch.autograd.backward` ，把输入梯度取回并沿图继续上传。
+- 限制（源码注释与文档说明）：与 `torch.autograd.grad` 的 `inputs` 参数不兼容；至少一个输入与一个输出 `requires_grad=True` ，否则段内无梯度；段内含 `detach()` 或嵌套结构（list/dict 里的张量）不参与 autograd；这些在非重入版都支持。
 
 **非重入版（`use_reentrant=False` ，`_checkpoint_without_reentrant_generator`）**——不包 Function，改用 `torch.autograd.graph.saved_tensors_hooks` 拦截「保存」动作：
 
@@ -156,7 +162,9 @@ loss.backward()                        # 反向逐段：取输入 → 恢复 RNG
 
 **TP 交互**。TP 把 attention 与 MLP 块内的激活按度数 $t$ 切分，但 LayerNorm、dropout 等逐位置算子的激活在各 rank 冗余。式 (1) 拆成论文 Equation 2 的 $10 + 24/t + 5as/(ht)$ 正是这种结构的清单： $24/t$ 项是块内被切分的部分， $10$ 项是冗余不动的部分（消掉它是 sequence parallelism 的事，归 5.2）。代入 GPT-3 几何与 $t = 8$ ：TP 后每层 $10 + 3 + 10 = 23$ 个 $sbh$ 单位，再叠 selective 压到 13，约为无并行设定 114 的九分之一。checkpoint 段与 TP 通信算子正交：段内该 all-reduce 照常 all-reduce，重算时原样重放同样的通信；TP 组内各 rank 必须重算出同一份激活，RNG 态因此按 DP rank 区分种子、TP 组内共享（实现细节归 5.1 / 6.2）。
 
-**PP 交互**。PP 按层分 stage，每个 stage 只持有自己那几层：checkpoint 策略逐 stage 独立决定，互不影响。真正与激活峰值耦合的是流水线调度：GPipe 式调度下同一时刻有 $m$ 份 micro-batch 的激活在飞（已进入流水线、尚未释放），1F1B 压到至多 $p$ 份（ $p$ 为 stage 数；气泡与在飞份数的推导归 5.3）。stage 峰值 = 单份激活 × 在飞份数——本章式 (1)(2) 决定「一份多大」，schedule 决定「同时几份」，两轴正交相乘。还有一个粒度后果：一个 stage 内层数少时（MT-NLG 每设备只有 3 层，论文 §5 原话），「只 checkpoint 其中几层」这种粗粒度折中直接不可用，只剩 full 或 selective 二选一——这是 selective 存在的另一个理由。
+**PP 交互**。PP 按层分 stage，每个 stage 只持有自己那几层：checkpoint 策略逐 stage 独立决定，互不影响。真正与激活峰值耦合的是流水线调度：GPipe 式调度下同一时刻有 $m$ 份 micro-batch 的激活在飞（已进入流水线、尚未释放），1F1B 压到至多 $p$ 份（ $p$ 为 stage 数；气泡与在飞份数的推导归 5.3）。stage 峰值 = 单份激活 × 在飞份数。本章式 (1)(2) 决定「一份多大」，schedule 决定「同时几份」，两轴正交相乘。
+
+还有一个粒度后果：一个 stage 内层数少时（MT-NLG 每设备只有 3 层，论文 §5 原话），「只 checkpoint 其中几层」这种粗粒度折中直接不可用，只剩 full 或 selective 二选一。这是 selective 存在的另一个理由。
 
 **决策表**。给定单卡显存 $M_{\mathrm{budget}}$ 与可接受的 step 时间膨胀上限，选择顺序：
 
@@ -168,7 +176,11 @@ loss.backward()                        # 反向逐段：取输入 → 恢复 RNG
 | 还不够 | full + 缩小 micro-batch（梯度累加补回批量，归 1.5） | 时间 + 通信成本另算 |
 | 算力有余量、想换批量 | 反向用省下的显存放大 micro-batch | 重算开销换吞吐 |
 
-把表读一遍的具体情形：设权重三态与通信 buffer 已由并行方案安置（激活预算与三态预算合成统一预算归 4.4），单卡剩 20 GiB 给激活；模型取 $h = 4096$ 、 $a = 32$ 、 $s = 4096$ 、 $L = 32$ 、 $B \cdot T = 8192$ token。此几何下 $5as/h = 160$ ，式 (1) 的系数为 $34 + 160 = 194$ ，全存激活约 194 GiB（794624 字节 × 32 层 × 8192 token），缺口近 10 倍。逐档换算：只上 selective 剩 $34 / 194$ 即 34 GiB，仍超预算；TP 8 路加 selective 为 $194 \times (10 + 3) / 194 = 13$ GiB，已满足 20 GiB 预算、只付 2–7% 时间；再叠 SP 压到 $34 / (8 \times 194)$ 即 4.25 GiB，属进一步压缩（SP 的通信与时间成本归 5.2）；full checkpoint 压到 $194 \times 2 / 194 = 2$ GiB，但付 30–40% 时间——算力余量不够时这笔交易不成立。决策的读法：先算「激活缺口倍数」，再从表内自上而下取第一个满足预算的策略。
+把表读一遍的具体情形：设权重三态与通信 buffer 已由并行方案安置（激活预算与三态预算合成统一预算归 4.4），单卡剩 20 GiB 给激活；模型取 $h = 4096$ 、 $a = 32$ 、 $s = 4096$ 、 $L = 32$ 、 $B \cdot T = 8192$ token。此几何下 $5as/h = 160$ ，式 (1) 的系数为 $34 + 160 = 194$ ，全存激活约 194 GiB（794624 字节 × 32 层 × 8192 token），缺口近 10 倍。
+
+逐档换算：只上 selective 剩 $34 / 194$ 即 34 GiB，仍超预算；TP 8 路加 selective 为 $194 \times (10 + 3) / 194 = 13$ GiB，已满足 20 GiB 预算、只付 2–7% 时间；再叠 SP 压到 $34 / (8 \times 194)$ 即 4.25 GiB，属进一步压缩（SP 的通信与时间成本归 5.2）；full checkpoint 压到 $194 \times 2 / 194 = 2$ GiB，但付 30–40% 时间。算力余量不够时这笔交易不成立。
+
+决策的读法：先算「激活缺口倍数」，再从表内自上而下取第一个满足预算的策略。
 
 判断式 (5) 的两端代入即知： $a = 32$ 、 $s = 4096$ 、 $h = 4096$ 时 $5as/h = 160 > 34$ ，selective 划算；短序列小模型 $5as/h$ 只有个位数时，selective 省不下多少，要么不 checkpoint 要么直接 full。
 

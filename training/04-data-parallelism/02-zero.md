@@ -1,16 +1,14 @@
 # 4.2 ZeRO：优化器状态、梯度、参数的逐阶切分（ZeRO: Stage-wise Partitioning of Optimizer States, Gradients, and Parameters）
 
-> 4.1 结尾留下一个事实：DDP 每 rank 复制全量模型状态 $16N$ bytes，卡越多浪费越大。ZeRO 的回答是把三类状态按 DP 域逐阶切片：先切优化器状态（ZeRO-1），再切梯度（ZeRO-2），最后切参数（ZeRO-3）。本章逐阶推导各自省什么、付什么——ZeRO-1/2 与 DP 通信量严格相等的论证、ZeRO-3 参数取回时序与通信 ×1.5 的推导；再看 ZeRO-Offload / Infinity 怎样把状态搬去 CPU/NVMe（PCIe 下界与聚合带宽的计算），ZeRO++ 怎样把跨节点通信 $3M$ 压到 $0.75M$ ；最后解析 DeepSpeed 官方实现（`deepspeed/runtime/zero/` 的文件级结构），并给一张各阶 × 模型规模 × 卡数的配置决策表 | 前置：4.1（ring all-reduce 通信量、DDP 冗余）、1.3（混合精度三件套）、1.4（激活显存——本章不碰）、models 1.2（ $16N$ 三态分解，式 (8)） | 锚点：ZeRO 论文（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）、ZeRO-Offload（[Ren et al., 2021](../references.md)，arXiv:2101.06840，[A]）、ZeRO-Infinity（[Rajbhandari et al., 2021](../references.md)，arXiv:2104.07857，[A]）、ZeRO++（[Wang et al., 2023](../references.md)，arXiv:2306.10209，[A]）、deepspeedai/DeepSpeed repo（[A]，机制级解析）
-
-本章统一记参数量为 N、DP 度数为 d，优化器取 Adam 混合精度（论文记 K = 12）；通信量以 bf16 元素计，显存以字节计；基准数字与论文 Table 1 同行同值，练习与决策表换更大规模仅为外推核对。
+> DDP 每卡复制全量 $16N$ bytes 状态，卡越多越浪费。ZeRO 把三类状态逐阶切开，前两阶通信与 DP 严格相等、一字节不涨；ZeRO-3 用 1.5 倍通信换线性显存下降。本章逐阶推导各自省什么、付什么，再算 Offload 与 ZeRO++ 的通信边界。 | 前置：4.1（ring all-reduce 通信量、DDP 冗余）、1.3（混合精度三件套）、1.4（激活显存——本章不碰）、models 1.2（ $16N$ 三态分解，式 (8)） | 锚点：ZeRO 论文（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]）、ZeRO-Offload（[Ren et al., 2021](../references.md)，arXiv:2101.06840，[A]）、ZeRO-Infinity（[Rajbhandari et al., 2021](../references.md)，arXiv:2104.07857，[A]）、ZeRO++（[Wang et al., 2023](../references.md)，arXiv:2306.10209，[A]）、deepspeedai/DeepSpeed repo（[A]，机制级解析）
 
 ## 1. 冗余在哪：DP 的三态全量复制
 
-bf16 混合精度 + AdamW 下，一个 rank 要常驻的模型状态有四项：bf16 工作参数 $2N$ 、bf16 梯度 $2N$ 、fp32 master 参数 $4N$ 、fp32 一阶/二阶矩估计 $8N$ ，合计 $16N$ bytes。这个分解与逐项核对表已在 models 1.2 式 (8) 给出，这里只引用结论，不重复推导；激活是另一项独立占用（随 $B \cdot T$ 线性），见 1.4。
+bf16 混合精度 + AdamW（本章统一用的优化器设定，论文记 K = 12）下，一个 rank 要常驻的模型状态有四项：bf16 工作参数 $2N$ 、bf16 梯度 $2N$ 、fp32 master 参数 $4N$ 、fp32 一阶/二阶矩估计 $8N$ ，合计 $16N$ bytes，其中 N 为参数量。这个分解与逐项核对表已在 models 1.2 式 (8) 给出，这里只引用结论，不重复推导；激活是另一项独立占用（随 $B \cdot T$ 线性），见 1.4。
 
-先对齐记号。ZeRO 论文用 $\Psi$ 记参数量、用 $K$ 记优化器状态的字节乘数：Adam 混合精度下 $K = 12$ （fp32 master 4 + 矩估计 4 + 4），模型状态总量写成 $(4 + K)\Psi = 16\Psi$ bytes。这与本书记号的 $16N$ 是同一件事（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]，§3；论文假设 fp16 + fp32 master，bf16 字节数相同）。
+ZeRO 论文的记号与本书不同：它用 $\Psi$ 记参数量、用 $K$ 记优化器状态的字节乘数。Adam 混合精度下 $K = 12$ （fp32 master 4 + 矩估计 4 + 4），模型状态总量写成 $(4 + K)\Psi = 16\Psi$ bytes，与本书的 $16N$ 是同一件事（[Rajbhandari et al., 2020](../references.md)，arXiv:1910.02054，[A]，§3；论文假设 fp16 + fp32 master，bf16 字节数相同）。
 
-DP（4.1）对这 $16N$ 一字节不省： $d$ 个 rank 各自复制全量，集群总显存 $d \times 16N$ 只装一份模型状态。ZeRO 的切入角度是：冗余不在「数据并行」这个概念里，而在状态的**存放方式**——三类状态的可切性与切分代价各不相同，于是切成三阶（论文记号 $P_{os}$ / $P_g$ / $P_p$ ，累进开启）：
+DP（4.1）对这 $16N$ 一字节不省： $d$ （DP 度数）个 rank 各自复制全量，集群总显存 $d \times 16N$ 只装一份模型状态。ZeRO 的切入角度是：冗余不在「数据并行」这个概念里，而在状态的**存放方式**——三类状态的可切性与切分代价各不相同，于是切成三阶（论文记号 $P_{os}$ / $P_g$ / $P_p$ ，累进开启）：
 
 | 方案 | 每 rank 模型状态 | 通信量 vs DP | 渐近（ $d$ 大） |
 | --- | --- | --- | --- |
@@ -19,7 +17,7 @@ DP（4.1）对这 $16N$ 一字节不省： $d$ 个 rank 各自复制全量，集
 | ZeRO-2（+ $P_g$ ） | $2N + 14N/d$ | 相同 | $\approx 2N$ |
 | ZeRO-3（+ $P_p$ ） | $16N/d$ | ×1.5 上限 | $16N/d$ 线性 |
 
-三阶各自的推导在下面四节展开。先给论文 Table 1 的基准数字（ $K = 12$ 、以 32 GB V100 为基准）感受一下量级：7.5B 模型在 $d = 64$ 下，DP 需 120 GB，ZeRO-1 降到 31.4 GB、ZeRO-2 16.6 GB、ZeRO-3 1.88 GB；1T 模型在 $d = 1024$ 下，ZeRO-3 每 rank 只要 15.6 GB——万亿参数在千卡上可训练。练习会复核这些数字。
+上表通信量以 bf16 元素计，显存以字节计。三阶各自的推导在下面四节展开。先给论文 Table 1 的基准数字（ $K = 12$ 、以 32 GB V100 为基准）感受一下量级：7.5B 模型在 $d = 64$ 下，DP 需 120 GB，ZeRO-1 降到 31.4 GB、ZeRO-2 16.6 GB、ZeRO-3 1.88 GB；1T 模型在 $d = 1024$ 下，ZeRO-3 每 rank 只要 15.6 GB——万亿参数在千卡上可训练。练习会复核这些数字；基准数字与论文 Table 1 同行同值，练习与决策表换更大规模仅为外推核对。
 
 ZeRO 论文还有 ZeRO-R 一支：激活切片（ $P_a$ ）、临时缓冲定容（ $P_b$ ）、显存碎片治理（ $M_D$ ）。激活侧主线在本书 1.4（gradient checkpointing 与 selective recompute）， $P_a$ 相对模型并行的通信量分析在论文 §8，本章不展开。
 
@@ -62,7 +60,7 @@ ZeRO-1: 本地 ─────► reduce-scatter ────► 1/d 分区更�
         通信量：两者每 rank 各 2N 元素，严格相等
 ```
 
-补一个实现注记。第 2 步若不用 reduce-scatter，改用「梯度全量 all-reduce 后各取自己那片」，每个 step 反而多付一次 $N$ 元素。原因：all-reduce 本身是 RS+AG 两段共 $2N$ ，而参数 all-gather 仍不可免——各 rank 只更新了自己的 fp32 分片，下一 step 前向必须拿到全量新参数——合计 $3N$ ，比 RS 变体的 $2N$ 贵 1.5 倍。这正是 DeepSpeed stage 1/2 默认走 reduce-scatter 的原因（`deepspeed/runtime/zero/stage_1_and_2.py` 构造参数 `reduce_scatter=True` 为默认，§6）。省不省梯度显存是 ZeRO-2 的事，与这里的通信选择无关。
+补一个实现注记。第 2 步若不用 reduce-scatter，改用「梯度全量 all-reduce 后各取自己那片」，每个 step 反而多付一次 $N$ 元素。原因：all-reduce 本身是 RS+AG 两段共 $2N$ ，而参数 all-gather 仍不可免（各 rank 只更新了自己的 fp32 分片，下一 step 前向必须拿到全量新参数），合计 $3N$ ，比 RS 变体的 $2N$ 贵 1.5 倍。这正是 DeepSpeed stage 1/2 默认走 reduce-scatter 的原因（`deepspeed/runtime/zero/stage_1_and_2.py` 构造参数 `reduce_scatter=True` 为默认，§6）。省不省梯度显存是 ZeRO-2 的事，与这里的通信选择无关。
 
 ## 3. ZeRO-2（+ $P_g$ ）：再切梯度
 
@@ -74,7 +72,7 @@ $$
 
 $d$ 大时 $\approx 2N$ ，相对 DP 省 8 倍（论文 §5.2 的 8x）；代入数字：7.5B @ $d = 64$ 时， $15 + 14 \times 7.5/64 = 15 + 1.64 = 16.6$ GB（Table 1 一致）。通信量与 ZeRO-1 逐项相同：reduce-scatter 照发、参数 all-gather 照发。变的只是非己梯度块的**驻留时间**，从整个 step 缩到 bucket 粒度。
 
-论文把这一步的桶化与 AMP 优化器的梯度桶化做了对照：两者都在 bucket 粒度上 overlap 通信与计算；ZeRO-2 更进一步，在分区边界上做的是归约（reduce-scatter）而非 all-reduce，归约完即释放，overlap 与省显存一举两得。另有一条精度设定要说明：梯度以 bf16 还是 fp32 参与归约是另一个轴（DeepSpeed 的 `communication_data_type` 可调）；本章按 bf16 梯度 $2N$ 计算，与 1.3 的混合精度配置一致。
+论文把这一步的桶化与 AMP 优化器的梯度桶化做了对照：两者都在 bucket 粒度上 overlap 通信与计算；ZeRO-2 更进一步，在分区边界上做的是归约（reduce-scatter）而非 all-reduce，归约完即释放，overlap 与省显存一举两得。梯度以 bf16 还是 fp32 参与归约是另一个轴（DeepSpeed 的 `communication_data_type` 可调）；本章按 bf16 梯度 $2N$ 计算，与 1.3 的混合精度配置一致。
 
 ZeRO-1 与 ZeRO-2 合起来，回答了「为什么前两阶通信免费」（即与 DP 相比未新增一字节通信，显存省在驻留时间）。原因在于：DP 的一次 all-reduce 本来就可以拆成 reduce-scatter + all-gather 两次各 $N$ 元素的通信。ZeRO 做的只是让这两段通信分别落在「梯度归约」与「参数同步」两个本来就需要的事件上，并把第二段的内容换成更新后的参数。通信模式一字未改，显存已经从 $16N$ 降到 $\approx 2N$ 。
 
@@ -149,7 +147,11 @@ ZeRO-2/3 的**保住梯度省显存效果的配置**（DeepSpeed stage3 形态�
 
 ### 5.1 ZeRO-Offload：唯一最优卸载策略与 PCIe 下界
 
-切分再狠， $d$ 张卡的总显存还是 GPU 显存。ZeRO-Offload（[Ren et al., 2021](../references.md)，arXiv:2101.06840，[A]）把状态搬到 CPU 内存上；它的推导框架值得完整展开。先把一步训练画成数据流图（论文 §3.1）：圆形节点是五类模型状态——fp16 参数、fp16 梯度、fp32 master、fp32 $m$ 、fp32 $v$ ；方形节点是三类计算——前向、反向、参数更新。边权是该边一个 step 流过的字节数：fp16 源 $2N$ bytes、fp32 源 $4N$ bytes（论文记参数量为 $M$ 、边权写 $2M$ / $4M$ ，本章统一用 $N$ ）。一种 offload 策略就是这个图在 GPU/CPU 之间的一个二划分；跨切边的边权之和，就是每 step 的 CPU↔GPU 通信量。三条第一性约束依次收紧（论文 §3.2-3.4）：
+切分再狠， $d$ 张卡的总显存还是 GPU 显存。ZeRO-Offload（[Ren et al., 2021](../references.md)，arXiv:2101.06840，[A]）把状态搬到 CPU 内存上；它的推导框架值得完整展开。
+
+先把一步训练画成数据流图（论文 §3.1）。圆形节点是五类模型状态：fp16 参数、fp16 梯度、fp32 master、fp32 $m$ 、fp32 $v$ 。方形节点是三类计算：前向、反向、参数更新。边权是该边一个 step 流过的字节数：fp16 源 $2N$ bytes、fp32 源 $4N$ bytes（论文记参数量为 $M$ 、边权写 $2M$ / $4M$ ，本章统一用 $N$ ）。一种 offload 策略就是这个图在 GPU/CPU 之间的一个二划分；跨切边的边权之和，就是每 step 的 CPU↔GPU 通信量。
+
+三条第一性约束依次收紧（论文 §3.2-3.4）：
 
 1. **CPU 算力约束**：前向反向的计算复杂度是 $O(N \cdot B)$ （ $B$ 为等效 batch），参数更新是 $O(N)$ ——CPU 吞吐差 GPU 多个量级，只有 $O(N)$ 的计算可以下放。前向反向合并成 FWD-BWD 超节点，固定在 GPU 侧。
 
@@ -174,7 +176,7 @@ CPU 更新在小 batch 下追不上 GPU 时，对策是**一步延迟参数更�
 
 瓶颈就是 PCIe 这一条窄管。论文测试平台（DGX-2）的 GPU↔CPU 双向带宽是 32 GB/s（其 Table 2）。ZeRO-Infinity 论文给了更细的分解（[Rajbhandari et al., 2021](../references.md)，arXiv:2104.07857，[A]，§4 及其脚注）：CPU 内存带宽约 100 GB/s、NVMe 约 25 GB/s，都不慢；慢在每块 GPU 到 CPU/NVMe 之间的可用 PCIe 带宽，只有约 10-12 GB/s。每 step $4N$ bytes 的搬运量除以这条带宽，就是 offload 的时间地板。代入数字：10B 模型为 $4 \times 10^{10}$ bytes ≈ 1.25 s（按 32 GB/s 计）。只有单 step 计算时间足够长（batch 足够大），这次搬运才藏得住；练习有这个下界的数值演算。
 
-论文的实测结果：单卡 V100 训 10B 模型跑到 40 TFLOPS；对照组是 PyTorch 单卡不 offload 的最大模型——贡献清单写 1.2B、摘要写 1.4B——跑 30 TFLOPS。单 GPU 可训规模超 13B（约 10 倍）；与 Megatron 式模型并行叠加后，单 DGX-2 节点超 70B（4 倍于单独 MP）；多卡到 128 GPU 近似线性扩展（摘要与 §6 的设定）。多卡形态是 ZeRO-Offload 与 ZeRO 数据并行的组合：梯度先跨卡归约，各卡只下传自己分区的梯度（其 §4.2）。
+论文的实测结果：单卡 V100 训 10B 模型跑到 40 TFLOPS；对照组是 PyTorch 单卡不 offload 的最大模型（贡献清单写 1.2B、摘要写 1.4B），跑 30 TFLOPS。单 GPU 可训规模超 13B（约 10 倍）；与 Megatron 式模型并行叠加后，单 DGX-2 节点超 70B（4 倍于单独 MP）；多卡到 128 GPU 近似线性扩展（摘要与 §6 的设定）。多卡形态是 ZeRO-Offload 与 ZeRO 数据并行的组合：梯度先跨卡归约，各卡只下传自己分区的梯度（其 §4.2）。
 
 ### 5.2 ZeRO-Infinity：NVMe 与聚合带宽
 

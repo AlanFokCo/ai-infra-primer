@@ -1,10 +1,10 @@
 # 9.4 拒绝采样与 RFT：采样-筛选-回灌（Rejection Sampling and RFT）
 
-> 本章讲「当前模型采 $n$ 个 → 验证器或 RM 打分 → 选 best → SFT 回灌」这条循环。先给 RFT 的流程定义，再把筛选后的数据写成截断-再归一化的分布（本章的关键形式化），软加权版本正好对接 9.3 的闭式解。随后划清 RFT 与 RL 的分界（无梯度回传、只改数据分布），讲 STaR 的 self-improvement 循环——原文诊断的问题是「解不出新题 ⇒ 无训练信号 ⇒ 停滞」，修正是 rationalization——以及 Llama-3 的 RFT 工程细节。最后从 verifiable 任务过渡到 9.5 的 RLVR，并给出在线 / 离线分界判据表（按 3.2 §5 的定义归类） | 前置：9.1（SFT）、9.2（RM 与 RLHF 管线）、9.3（DPO 与闭式解式 (3)）、3.2（在线 / 离线分界定义）、8.3-8.4（PPO / GRPO） | 锚点：STaR（[Zelikman et al., 2022](../references.md)，arXiv:2203.14465，[B]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、Christiano et al.（[B]，偏好 RL 源头）、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
+> 不碰梯度、只筛数据也能把模型改好——RFT 跑「采样-筛选-回灌」循环，特异性全在数据生产侧。但支撑集只缩不涨：它发明不了当前策略采不出来的行为，解不出新题时信号就断了。本章把循环写成截断分布，并划清它与 RL 的分界。| 前置：9.1（SFT）、9.2（RM 与 RLHF 管线）、9.3（DPO 与闭式解式 (3)）、3.2（在线 / 离线分界定义）、8.3-8.4（PPO / GRPO） | 锚点：STaR（[Zelikman et al., 2022](../references.md)，arXiv:2203.14465，[B]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、Christiano et al.（[B]，偏好 RL 源头）、huggingface/trl（教学参照 + 官方实现，main 分支 2026-11-18 核实）
 
 ## 1. RFT 的流程定义
 
-不碰梯度、只筛数据，也能把模型改好——RFT 的回答是「采样-筛选-回灌」这条循环。拒绝采样微调（rejection sampling fine-tuning, RFT）的单轮流程分四步：
+不碰梯度、只筛数据，也能把模型改好——RFT 的回答是「采样-筛选-回灌」这条循环。拒绝采样微调（rejection sampling fine-tuning, RFT）的单轮流程分四步；「一轮」指一次完整的采样-筛选-回灌循环，是本章的基本时间单位：
 
 1. **采样**：对每个 prompt $x$，从当前策略 $\pi_\theta(\cdot \mid x)$ 独立采 $n$ 条回答 $y_1, \ldots, y_n$；
 2. **打分**：验证器（verifier，规则判对错）或 reward model 给每条回答打标量分 $s_i$；
@@ -21,9 +21,7 @@
         数据在采样后冻结；训练阶段不再访问 π_θ 的采样分布
 ```
 
-两个结构性事实先从这张图里读出。第一，训练阶段（第 4 步）的输入是**冻结数据集** $D^{+}$，与 9.1 的 SFT 没有任何形式差别——RFT 的全部特异性都在数据生产侧。第二，跨轮看， $D^{+}$ 的分布随策略漂移（第 $t+1$ 轮采自 $\pi_\theta^{(t+1)}$），所以 RFT 是「离线目标 + 滚动数据源」的复合体；这条性质在 §3 与 §7 分别展开。
-
-本章约定一句话：超参与实证数字一律随原文引用——STaR 侧是 GPT-J 6B 基座的 CommonsenseQA 结果，Llama-3 侧是其 herd 论文的工程细节；「一轮」指一次完整的采样-筛选-回灌循环，是本章的基本时间单位。
+两个结构性事实先从这张图里读出。训练阶段（第 4 步）的输入是**冻结数据集** $D^{+}$，与 9.1 的 SFT 没有任何形式差别：RFT 的全部特异性都在数据生产侧。跨轮看， $D^{+}$ 的分布随策略漂移（第 $t+1$ 轮采自 $\pi_\theta^{(t+1)}$），所以 RFT 是「离线目标 + 滚动数据源」的复合体；这条性质在 §3 与 §7 分别展开。
 
 > **坑**：去 TRL 稳定分支找现成的 RFT trainer 会扑空——它没有专用实现（main 分支 trainer 目录的主要 trainer 族：dpo / grpo / kto / sft / reward / rloo / distillation，2026-11-18 核实）；RFT 由「推理栈采样 + 筛选脚本 + `sft_trainer.py`」拼装而成，这正是它「数据侧算法」身份的工程证据。
 
@@ -80,15 +78,15 @@ $$
 
 ## 4. STaR 循环：停滞问题与 rationalization
 
-模型解不出新题时，self-improvement 的信号就断了——STaR（RFT 在推理任务上的原型）的补救是 rationalization，先把循环本身立起来。STaR（[Zelikman et al., 2022](../references.md)，arXiv:2203.14465，[B]）的数据集只有问题与答案 $D = \lbrace (x_i, y_i) \rbrace$，没有中间推理。做法是：用少量带 rationale 的 few-shot 例子（约 10 个， $P \ll D$ ） prompting 当前模型，对每道题生成 rationale + 答案；只保留答案正确的（rationale, answer）对；用保留集微调，再采下一轮。
+模型解不出新题时，self-improvement 的信号就断了——STaR（RFT 在推理任务上的原型）的补救是 rationalization，先把循环本身立起来。STaR（[Zelikman et al., 2022](../references.md)，arXiv:2203.14465，[B]）的数据集只有问题与答案 $D = \lbrace (x_i, y_i) \rbrace$，没有中间推理。做法是：用少量带 rationale 的 few-shot 例子（约 10 个， $P \ll D$ ） prompting 当前模型，对每道题生成 rationale + 答案。只保留答案正确的（rationale, answer）对，用保留集微调，再采下一轮。
 
-两个原文设计决定值得逐字摘录。其一，**每轮从原始预训练模型重新微调**，而非在上一轮模型上续训——原文理由是避免过拟合（"once we collect a new dataset, we train from the original pre-trained model instead of continually training one model to avoid overfitting"）。其二，循环终止条件是性能 plateau。
+两个原文设计决定值得逐字摘录。**每轮从原始预训练模型重新微调**，而非在上一轮模型上续训；原文理由是避免过拟合（"once we collect a new dataset, we train from the original pre-trained model instead of continually training one model to avoid overfitting"）。循环终止条件是性能 plateau。
 
 **停滞的诊断（原文 §3.2，逐字引用其逻辑）**：「模型只在它答对的样本上训练，所以当模型无法解出训练集中的新题时，改进就终止了——根本原因是算法从失败样本里拿不到任何训练信号。」（"improvement ends when the model fails to solve new problems in the training set. This is fundamentally due to the fact that the algorithm cannot obtain any training signal from failed examples."）用 §2 的语言复述：对难度超过当前策略的 $x$， $p_A(x) \approx 0$，截断分布为空，式 (2) 对这些 $x$ 零贡献——self-improvement 的信号供给被当前能力上限钳住了。
 
 **rationalization 修正**：对解不出的题，把标准答案作为提示（hint）喂给模型，让它反向生成通往该答案的 rationale，再把**去掉 hint 的**（问题, rationale, 答案）加入训练集（原文 Figure 2 的 hint 模板与「as if the model had come up with the rationale without the hint」的拼接方式）。机制读法：hint 把搜索问题从「在整个 rationale 空间里找一条通往正确答案的链」降为「解释一条已知存在的链」——保留质量从 $p_A(x) \approx 0$ 被人为拉高，信号供给恢复。代价同样可以定位：rationalization 样本的 rationale 质量没有正确性背书（hint 保证结论对、不保证推理对），它是拿信号的数量换信号的质量。
 
-实证锚点（原文摘要）：CommonsenseQA 上 STaR（GPT-J 6B 基座）达 72.5%，比直接答案微调（direct fine-tuning，60.0%）高 12.5 个百分点，比 few-shot 基线高 35.9 个百分点，与 30 倍大的微调 GPT-3（73.0%）持平。
+超参与实证数字一律随原文引用——STaR 侧是 GPT-J 6B 基座的 CommonsenseQA 结果，Llama-3 侧是其 herd 论文的工程细节。实证锚点（原文摘要）：CommonsenseQA 上 STaR（GPT-J 6B 基座）达 72.5%，比直接答案微调（direct fine-tuning，60.0%）高 12.5 个百分点，比 few-shot 基线高 35.9 个百分点，与 30 倍大的微调 GPT-3（73.0%）持平。
 
 ## 5. Llama-3 的 RFT 用法
 
@@ -113,7 +111,7 @@ Llama-3 把 RFT 做成后训练的标准组件之一（[Grattafiori et al., 2024
 
 ## 7. 在线 / 离线判据表
 
-一张表把目前讲过的训练方法全部归类，判据只有一个：目标的期望从谁采样。这正是 3.2 §5 的定义（判据落在「目标的期望从谁采样」而非「数据来自谁」）落到策略训练方法上的归类表：
+一张表把目前讲过的训练方法全部归类，判据只有一个：目标的期望从谁采样。这是 3.2 §5 的定义（判据落在「目标的期望从谁采样」而非「数据来自谁」）落到策略训练方法上的归类表：
 
 | 方法 | 数据来源 | 目标期望取自 | 训练中是否采样 | 判据格 | 定义章 |
 | --- | --- | --- | --- | --- | --- |

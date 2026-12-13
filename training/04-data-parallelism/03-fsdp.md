@@ -1,12 +1,12 @@
 # 4.3 FSDP / FSDP2：PyTorch 原生的全分片（FSDP and FSDP2: PyTorch-Native Full Sharding）
 
-> 本章讲 PyTorch 原生的全分片方案 FSDP 与 FSDP2。先对齐语义：FSDP 就是 ZeRO-3 的 PyTorch 实现，差异全在工程。然后拆三个机制——FSDP1 把一组参数揉成一个 FlatParameter（padding 上界 $F-1$）的做法与代价；每个 step 里参数何时取回、何时释放（峰值显存公式由此推出）；FSDP2 改成逐参数 DTensor 分片的动机与收益。最后看混合精度、CPU offload、与 DDP 的兼容面，并解析 `torch/distributed/fsdp/_fully_shard/` 与 TorchTitan 的并行接线 | 前置：4.1（DDP 的 all-reduce 与 bucket overlap）、4.2（ZeRO 三阶切分与通信量推导）、1.3（混合精度三件套）、1.5（梯度累加）；models 1.2 式 (8)（ $16N$ 三态分解） | 锚点：[Zhao et al., 2023]（FSDP 论文，[A]，覆盖 FSDP1 语义）、pytorch/pytorch repo 的 FSDP2 实现（`torch/distributed/fsdp/_fully_shard/`，教学参照 + 官方实现——FSDP2 无独立论文，设定以官方实现与设计文档为准）、pytorch/torchtitan repo（教学参照 + 官方实现）
+> FSDP 就是 ZeRO-3 的 PyTorch 实现，语义同源、差异全在工程。分片省得掉常驻显存，省不掉正在计算的那份全量副本——粒度与预取深度才是峰值显存的旋钮。本章推出峰值公式，再对照 FSDP1 与 FSDP2 两代设计。 | 前置：4.1（DDP 的 all-reduce 与 bucket overlap）、4.2（ZeRO 三阶切分与通信量推导）、1.3（混合精度三件套）、1.5（梯度累加）；models 1.2 式 (8)（ $16N$ 三态分解） | 锚点：[Zhao et al., 2023]（FSDP 论文，[A]，覆盖 FSDP1 语义）、pytorch/pytorch repo 的 FSDP2 实现（`torch/distributed/fsdp/_fully_shard/`，教学参照 + 官方实现——FSDP2 无独立论文，设定以官方实现与设计文档为准）、pytorch/torchtitan repo（教学参照 + 官方实现）
 
 ## 1. 语义对齐：FSDP = ZeRO-3 的 PyTorch 实现
 
 FSDP 就是 ZeRO-3 的 PyTorch 实现。FSDP 论文（[Zhao et al., 2023](../references.md)，arXiv:2304.11277，[A]）§3.2.1 自己给出了对照：full sharding 策略在 ring 算法下的通信量是 DDP 的 1.5 倍。4.2 从 ZeRO-3 的取回时序推出的是同一个 ×1.5：前向 all-gather 一次、反向再 all-gather 一次、反向结束前 reduce-scatter 一次，共三次 $M$ 级通信（M 按参数量计），对应 DDP 的两次。两套系统实现同一算法：参数、梯度、optimizer state 三态都分片；前向用完即释放；反向重新取回再归约。
 
-差异全部在工程侧——分片粒度、通信调度、内存管理与 API 形态，本章讲的就是这些工程差异。本章数字实例统一取 7B 模型、bf16 参数与梯度；用到其他设定时随文声明。
+差异全部在工程侧——分片粒度、通信调度、内存管理与 API 形态，本章拆的就是这些工程差异。
 
 语义对齐可以精确到配置项：FSDP1 用 `ShardingStrategy` 枚举表达切分深度；FSDP2 把它折叠成 `fully_shard` 的一个参数 `reshard_after_forward`；DeepSpeed 侧的对应物是 ZeRO 的阶。映射表如下（出自 TorchTitan 仓库的 FSDP 迁移文档 `torchtitan/distributed/FSDP.md`，[PyTorch, pytorch/torchtitan repo](../references.md)，教学参照 + 官方实现）：
 
@@ -60,7 +60,7 @@ FlatParameter 的代价在 §5 展开，这里先记两条。第一，单个参�
                  │ reduce-scatter(ℓ)：梯度归约并分片 → 释放全量参数与全量梯度
 ```
 
-峰值显存由这条时序唯一确定。先定符号：参数量 $N$；DP 度数 $d$；每个 unit 的参数量 $P_u$（逐 block 包装时 $P_u \approx N/L$， $L$ 为层数）；前向允许在飞的预取 unit 数 $n_{\mathrm{pf}}$（prefetch 深度）。参数与梯度按 bf16（2 字节）计：
+峰值显存由这条时序唯一确定。记参数量 $N$、DP 度数 $d$、每个 unit 的参数量 $P_u$（逐 block 包装时 $P_u \approx N/L$， $L$ 为层数）、前向允许在飞的预取 unit 数 $n_{\mathrm{pf}}$（prefetch 深度）。本章数字实例统一取 7B 模型，参数与梯度按 bf16（2 字节）计，其他设定随文声明：
 
 $$
 M_{\mathrm{peak}} = \underbrace{\frac{2N + 2N + 12N}{d}}_{\text{三态分片常驻}} + \underbrace{2 P_u \thinspace (2 + n_{\mathrm{pf}})}_{\text{unshard 暂态}} + M_{\mathrm{act}} + M_{\mathrm{buf}} \qquad (2)
@@ -70,7 +70,7 @@ $$
 
 $M_{\mathrm{act}}$ 是激活占用，全部内容在 1.4：全存时每层 $sbh(34 + 5as/h)$，full checkpoint 压到每层 $2sbh$。 $M_{\mathrm{buf}}$ 是通信与框架 buffer（all-gather 输出缓冲、NCCL workspace、allocator 碎片）。式 (2) 把它列为一项，但它由实现决定、给不出计算式；下面的数值代入只算常驻与暂态，这一项留作 GiB 级余量。
 
-代入一组数字看各项的比例：7B 模型， $d = 8$，逐 block 包装（ $L = 32$）， $n_{\mathrm{pf}} = 1$。常驻项 $16N/d = 14 \times 10^{9}$ bytes ≈ 13.0 GiB。暂态项： $P_u = N/L = 2.2 \times 10^{8}$，代入得 $2 P_u (2 + 1) = 1.3 \times 10^{9}$ bytes ≈ 1.2 GiB，只有常驻的 9%——「全分片 ≈ 显存除以 $d$」的近似在逐 block 粒度下成立。
+代入一组数字看各项的比例：7B 模型（bf16）， $d = 8$，逐 block 包装（ $L = 32$）， $n_{\mathrm{pf}} = 1$。常驻项 $16N/d = 14 \times 10^{9}$ bytes ≈ 13.0 GiB。暂态项： $P_u = N/L = 2.2 \times 10^{8}$，代入得 $2 P_u (2 + 1) = 1.3 \times 10^{9}$ bytes ≈ 1.2 GiB，只有常驻的 9%——「全分片 ≈ 显存除以 $d$」的近似在逐 block 粒度下成立。
 
 另一个极端是把整个模型包成一个 unit（ $P_u = N$ ）：暂态变成 $2N \times 3 = 4.2 \times 10^{10}$ bytes ≈ 39.1 GiB，比常驻还大。粒度旋钮的两端就是这样，auto_wrap 必须存在的原因也在这里。
 
@@ -110,7 +110,7 @@ FSDP2 把 FlatParameter 拆掉重写，动机官方写在 pytorch/torchtitan rep
 
 - **混合精度**：`mp_policy=MixedPrecisionPolicy(param_dtype=..., reduce_dtype=..., output_dtype=..., cast_forward_inputs=...)`。dtype 的流向是：分片参数以原 dtype 存储；all-gather 与计算用 `param_dtype`；梯度 reduce-scatter 用 `reduce_dtype`——bf16 省通信，fp32 保归约精度，这个选择直接改写 4.4 通信量计算里梯度项的字节系数。相对 FSDP1 的 `mixed_precision`，删去了 `buffer_dtype`，新增 `output_dtype`。
 
-- **梯度累加**：`no_sync` 语义改名为 `set_requires_gradient_sync`。FSDP 论文 §3.3.4 把累积分成两个变体。with communication：每个 micro-batch 照常归约，各 rank 保存分片梯度。without communication：通信推迟到累加边界，各 rank 在循环内累加的是**未分片**梯度，显存为此多驻留一份全量梯度缓冲（bf16 即 $2N$ bytes）。通信量的结论分两条。第一句：梯度归约项从每 micro-batch 一次摊到每个 optimizer step 一次，即 ÷ $m$，代价就是这份缓冲。第二句：参数取回（前向、反向各一次 all-gather）逐 micro-batch 发生，任何配置下都不摊薄。hybrid（HSDP）形态下，复制组的 all-reduce 用 `set_requires_all_reduce` 单独控制。
+- **梯度累加**：`no_sync` 语义改名为 `set_requires_gradient_sync`。FSDP 论文 §3.3.4 把累积分成两个变体。with communication：每个 micro-batch 照常归约，各 rank 保存分片梯度。without communication：通信推迟到累加边界，各 rank 在循环内累加的是**未分片**梯度，显存为此多驻留一份全量梯度缓冲（bf16 即 $2N$ bytes）。通信量结论有两条：梯度归约项从每 micro-batch 一次摊到每个 optimizer step 一次（÷ $m$），代价就是这份缓冲；参数取回（前向、反向各一次 all-gather）逐 micro-batch 发生，任何配置下都不摊薄。hybrid（HSDP）形态下，复制组的 all-reduce 用 `set_requires_all_reduce` 单独控制。
 
 「更细粒度」的收益具体是两条。第一，per-param 分片让取回、释放、dtype 转换、冻结都以单参数为粒度表达；unshard 的调度与显存管理不再需要照顾一个揉合了多个参数的大块。第二，通信侧按通信组把同组参数复制进连续缓冲，合并成一次大集合通信再发出去——FlatParameter 当年靠「揉大」拿到的通信粒度，用这种方式补了回来（实现见 §7 的 `_fsdp_collectives.py`）。
 

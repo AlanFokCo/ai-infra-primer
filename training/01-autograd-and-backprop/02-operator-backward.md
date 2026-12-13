@@ -1,16 +1,14 @@
 # 1.2 训练算子的反向推导（Backward Derivations of Training Operators）
 
-> 本章把 1.1 的 vjp 框架落到 LLM 训练的每个算子上，逐个推出反向闭式并对照实现。推导主线是 matmul 反向（ $\partial L / \partial A = G B^{\top}$ 与 $\partial L / \partial B = A^{\top} G$ 的逐元素推导）、softmax 与 softmax-CE 融合反向（ $p - e_y$ 的全链化简）、RMSNorm / LayerNorm 反向、GELU / SiLU / SwiGLU 反向；随后是三个机制型算子：embedding 反向 = scatter-add、dropout 反向的 mask 复用与 RNG 语义、FlashAttention 反向的重算策略与 IO 成本；最后是 fused / chunked cross-entropy 的显存成本与 Liger 机制，以一张算子 vjp 总表（前向公式 / 反向公式 / save 什么 / FLOPs 比）汇总 | 前置：1.1（vjp 链式执行、save_for_backward 语义）、models 2.3（softmax Jacobian，其式 (8)）、models 2.7（LN Jacobian 引理）、models 4.1（FlashAttention 前向）| 锚点：FlashAttention 论文（[A]）、linkedin/Liger-Kernel（[A]）、PyTorch ATen `tools/autograd/derivatives.yaml`（教学参照）
+> 反向公式需要什么，前向就得存什么——每个训练算子的反向闭式同时写出激活内存的清单。本章从 matmul 母式逐个推导并对照实现，算清每个算子的 FLOPs 比与 save 代价。 | 前置：1.1（vjp 链式执行、save_for_backward 语义）、models 2.3（softmax Jacobian，其式 (8)）、models 2.7（LN Jacobian 引理）、models 4.1（FlashAttention 前向）| 锚点：FlashAttention 论文（[A]）、linkedin/Liger-Kernel（[A]）、PyTorch ATen `tools/autograd/derivatives.yaml`（教学参照）
 
 ## 1. 记号与总纲
-
-本章设定一句话：词表取 128256、宽度取 4096、FFN 宽度取 14336（8B 锚点模型的 config 数值，与 models 的计算章同款）；token 行数分两档——单序列 4096 与全 batch 的 32768，随文标注。
 
 全章记号先固定。算子输出 $y$ 的上游梯度记 $G := \partial L / \partial y$（与 models 1.2 §4 一致）；损失 $L$ 是标量。shape 沿用 models 2.1 的 $[B, T, H, D]$ 记法；本章频繁把 $[B, T, \ldots]$ 折成 $[M, \ldots]$，其中 $M = B \cdot T$ 是 token 行数——逐位置算子对每行独立作用，共享参数的梯度对行求和（§2 推论 1）。
 
 每个算子的推导走同一条三步套路：把前向写成逐元素形式；选定上游 $G$；对单个输入变量收拢链式求和、认出矩阵形。读完前两个算子（§2、§3），这个套路会固化为固定流程，后面每个算子只是它的再实例化。
 
-每条推导写完后，用同一份四件套自查：(a) 形状核对——梯度必与参数形状相同（§2 演示）；(b) 标量特例手算——取一维输入把通式退化到口算可验；(c) 极端输入存活检查—— $p_y \to 0$、 $x \to 0$ 这类边界代入公式看是否发散（§4 的 $1 / p_y$ 就是这么被揪出来的）；(d) gradcheck 数值证伪（§4、§10 的代码模板）。
+每条推导写完后，用同一份四件套自查：(a) 形状核对，梯度必与参数形状相同（§2 演示）；(b) 标量特例手算，取一维输入把通式退化到口算可验；(c) 极端输入存活检查，把 $p_y \to 0$、 $x \to 0$ 这类边界代入公式看是否发散（§4 的 $1 / p_y$ 就是这么被揪出来的）；(d) gradcheck 数值证伪（§4、§10 的代码模板）。
 
 读每个算子时只问四件事：**前向公式、反向 vjp、反向要 save 什么、反向/前向 FLOPs 比**。save 清单决定激活内存（1.1 §6.2 的内存语义在此逐项兑现），FLOPs 比决定 1.1 §5「反向 ≈ 2× 前向」的成立范围。验证纪律一句话：本章每条闭式都能被 `torch.autograd.gradcheck` 数值证伪；教学代码在 §4 与 §10 给出模板，凡是与官方实现并列处，差异点写到文件与函数级。
 
@@ -39,11 +37,15 @@ shape 逐项核对与 FLOPs：
 
 **FLOPs 比 = 2 的精确出处**就在这里：两个 vjp 各是一次同样形状的 matmul，各 $2mnk$（models 1.2 式 (1) 的 $2mnk$ 计数方式），合计恰为前向两倍——1.1 §5 的一般论证在这里落地。
 
-代入一组真实尺度。Llama-3.1-8B 的 FFN down 投影（ $m$ = 4096 token、 $k$ = 14336、 $n$ = 4096 ）：前向 $2 \times 4096 \times 14336 \times 4096 \approx 4.8 \times 10^{11}$ FLOPs，反向两次同样形状的 matmul 合计约 $9.6 \times 10^{11}$。逐层逐算子都是这个 1:2。
+代入一组真实尺度。本章数字实例统一取 8B 锚点模型的 config（与 models 的计算章同款）：词表 128256、宽度 4096、FFN 宽度 14336；token 行数分两档——单序列 4096 与全 batch 的 32768，随文标注。Llama-3.1-8B 的 FFN down 投影（ $m$ = 4096 token、 $k$ = 14336、 $n$ = 4096 ）：前向 $2 \times 4096 \times 14336 \times 4096 \approx 4.8 \times 10^{11}$ FLOPs，反向两次同样形状的 matmul 合计约 $9.6 \times 10^{11}$。逐层逐算子都是这个 1:2。
 
 每条反向推导写完，先做形状断言检查： $\partial L / \partial A$ 必须与 $A$ 形状相同—— $G B^{\top}$ 是 $[m, n] \times [n, k] = [m, k]$，对； $\partial L / \partial B$ 是 $[k, m] \times [m, n] = [k, n]$，对。形状对不上的反向公式必错；形状对得上的，再交给 gradcheck（§4）。
 
-这里有两条直接推论。**推论 1（共享权重跨 token 求和）**：逐位置线性层 $y_t = x_t W$ 对 $M$ 个 token 共享 $W$。把 token 堆成 $X \in \mathbb{R}^{M \times k}$、上游梯度堆成 $G \in \mathbb{R}^{M \times n}$，则 $\partial L / \partial W = X^{\top} G = \sum_t x_t^{\top} G_t$——与 models 1.2 式 (3) 的 $\sum_b x_b^{\top} G_b$ 逐项一致。而输入梯度 $\partial L / \partial x_t = G_t W^{\top}$ 逐行独立。「权重梯度跨 token 求和、输入梯度逐 token 独立」是同一条式 (2) 的两半，也是梯度累积（1.5）与数据并行梯度平均（4.1）的合法性的算子级根据。**推论 2（batched matmul）**： $Y^{(b)} = A^{(b)} B^{(b)}$ 的式 (2) 逐 batch 成立——attention 的 $QK^{\top}$ 与 $PV$（§9）就靠它。
+这里有两条直接推论。
+
+**推论 1（共享权重跨 token 求和）**：逐位置线性层 $y_t = x_t W$ 对 $M$ 个 token 共享 $W$。把 token 堆成 $X \in \mathbb{R}^{M \times k}$、上游梯度堆成 $G \in \mathbb{R}^{M \times n}$，则 $\partial L / \partial W = X^{\top} G = \sum_t x_t^{\top} G_t$，与 models 1.2 式 (3) 的 $\sum_b x_b^{\top} G_b$ 逐项一致。输入梯度 $\partial L / \partial x_t = G_t W^{\top}$ 则逐行独立。权重梯度跨 token 求和、输入梯度逐 token 独立，这是同一条式 (2) 的两半。它们也是梯度累积（1.5）与数据并行梯度平均（4.1）的合法性的算子级根据。
+
+**推论 2（batched matmul）**： $Y^{(b)} = A^{(b)} B^{(b)}$ 的式 (2) 逐 batch 成立。attention 的 $QK^{\top}$ 与 $PV$（§9）就靠它。
 
 实现对照：ATen 的 `mm` 在 `tools/autograd/derivatives.yaml`（pytorch/pytorch repo，教学参照）里的条目正是这两个 vjp——`self: mm_mat1_backward(grad, mat2, ...)` 与 `mat2: mm_mat2_backward(grad, self, ...)`，即「grad 乘另一输入的转置」各一次，外加 stride / layout / 共轭的边界处理；带 batch 与广播的 `matmul` 走 `matmul_backward`，语义同式 (2)，只在广播维上多做一次归约。手写公式与生产实现的差别在工程边界，不在数学。硬件侧补一句：两个 vjp 与前向同为 GEMM，同一 kernel 家族、同量级的算术强度——「反向不慢于 2×」在带宽侧也没有隐藏代价。这正是 6ND 敢于把反向按 2× 计入的底层理由（kernel 层归 gpu 5.2）。
 
@@ -79,7 +81,9 @@ $$
 
 **符号**： $\delta_{j y_t}$：Kronecker delta。向量形： $\partial L_t / \partial z_t = p_t - e_{y_t}$， $e_{y}$ 为第 $y$ 个 one-hot 向量。全链就一步：softmax 的概率减目标的 one-hot。
 
-这条化简值得单列一节：它是「分步反向会数值爆炸」的经典案例，也是融合算子存在的数学理由。假如按计算图分两步走——先经 $\partial L / \partial p_i = -\delta_{i y} / p_y$（对数的导数），再乘 softmax Jacobian 式 (3)。代数上这是恒等的：代入 $g_i = -\delta_{iy} / p_y$，内积 $\langle p, g \rangle = -1$，于是 $p_j (g_j - \langle p, g \rangle) = p_j (-\delta_{jy} / p_y + 1) = p_j - \delta_{jy}$。但数值上完全是另一回事。中间量 $-1 / p_y$ 在 $p_y \to 0$ 时发散：bf16 的最大可表示值约 $3.4 \times 10^{38}$， $p_y$ 低于约 $3 \times 10^{-39}$ 时 $-1 / p_y$ 直接溢出为 $-\infty$。再往下的次正规区（最小正规数约 $1.2 \times 10^{-38}$、最小次正规数约 $9.2 \times 10^{-41}$）里， $p_y$ 本身的尾数逐位丢失，梯度精度同步劣化。
+这条化简值得单列一节：它是「分步反向会数值爆炸」的经典案例，也是融合算子存在的数学理由。假如按计算图分两步走：先经 $\partial L / \partial p_i = -\delta_{i y} / p_y$（对数的导数），再乘 softmax Jacobian 式 (3)。代数上这是恒等的。代入 $g_i = -\delta_{iy} / p_y$，内积 $\langle p, g \rangle = -1$，于是 $p_j (g_j - \langle p, g \rangle) = p_j (-\delta_{jy} / p_y + 1) = p_j - \delta_{jy}$。
+
+但数值上完全是另一回事。中间量 $-1 / p_y$ 在 $p_y \to 0$ 时发散。bf16 的最大可表示值约 $3.4 \times 10^{38}$； $p_y$ 低于约 $3 \times 10^{-39}$ 时， $-1 / p_y$ 直接溢出为 $-\infty$。再往下的次正规区里， $p_y$ 本身的尾数逐位丢失，梯度精度同步劣化。最小正规数约 $1.2 \times 10^{-38}$，最小次正规数约 $9.2 \times 10^{-41}$。
 
 **命题**（融合梯度有界）：融合式 $p - e_y$ 的每个分量恒在 $[-1, 1]$ 里，奇点根本不存在。**证明**（要点）：概率向量的每个分量在 0 到 1 之间，one-hot 只在一个分量上取 1，逐分量相减必落在该闭区间；分步路径要显式构造目标概率的倒数，融合路径从不构造它。
 
@@ -209,11 +213,15 @@ $$
 \frac{\partial L}{\partial x} = g \odot m / (1 - q) \qquad (14)
 $$
 
-关键在「同一张 $m$ 」：反向必须复用前向采样的 mask。重抽一张等于换了一个算子——梯度不再对应当次前向实际计算的函数；期望上仍无偏，但逐样本的正确性定义失效，梯度检查器的数值对照会直接失败。复用有两条实现路。(a) 存 mask：1 字节 / 元素（bool），是 bf16 tensor 的一半，save 清单上 dropout 因此只花半价。(b) 存 RNG 状态、反向重抽同一张 mask：PyTorch 的设备 RNG 是计数器型（CUDA 上为 Philox），保存「进入前向时的状态」再重放，即可逐位复现整段随机流。`torch.utils.checkpoint` 重算前向时靠的正是这个保存 / 恢复（`torch/utils/checkpoint.py`，教学参照；机制归 1.4），FlashAttention 反向对 attention 内 dropout 的处理同此（§9 的论文做法：不存 $O(N^{2})$ mask，存 RNG 状态重抽）。FLOPs 比 ≈ 1：反向与前向同为一次逐元素乘。
+关键在「同一张 $m$ 」：反向必须复用前向采样的 mask。重抽一张等于换了一个算子。梯度不再对应当次前向实际计算的函数；期望上仍无偏，但逐样本的正确性定义失效，梯度检查器的数值对照会直接失败。
+
+复用有两条实现路。路 (a) 存 mask：每元素 1 字节（bool），是 bf16 tensor 的一半，save 清单上 dropout 因此只花半价。路 (b) 存 RNG 状态、反向重抽同一张 mask。
+
+PyTorch 的设备 RNG 是计数器型（CUDA 上为 Philox）；保存「进入前向时的状态」再重放，即可逐位复现整段随机流。`torch.utils.checkpoint` 重算前向时靠的正是这个保存 / 恢复（`torch/utils/checkpoint.py`，教学参照；机制归 1.4）。FlashAttention 反向对 attention 内 dropout 的处理同此：§9 的论文做法不存 $O(N^{2})$ 的 mask，而是存 RNG 状态重抽。FLOPs 比 ≈ 1：反向与前向同为一次逐元素乘。
 
 ## 9. FlashAttention 反向的重算策略
 
-前向数学（分块 tiling + online softmax 逐块归一化累加）已在 models 4.1 推出，本节只做训练侧三件事：反向算什么、存什么、成本是多少。记号约定（仅本节）：沿用论文记号， $N$ = 序列长（即 shape 记法的 $T$ ）、 $d$ = head 维、 $M_{\mathrm{sram}}$ = SRAM 容量；与本章其余各节的 $M$（token 行数）不相混。
+前向数学（分块 tiling + online softmax 逐块归一化累加）已在 models 4.1 推出，本节只做训练侧三件事：反向算什么、存什么、成本是多少。本节沿用论文记号： $N$ = 序列长（即 shape 记法的 $T$ ）、 $d$ = head 维、 $M_{\mathrm{sram}}$ = SRAM 容量。它们与本章其余各节的 $M$（token 行数）不相混。
 
 **反向算什么**。attention 的反向在数学上是五条闭式（§2 推论 2 与式 (3) 的直接组合；[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]，附录 B 同此）： $\mathrm{d}V = P^{\top} \thinspace \mathrm{d}O$、 $\mathrm{d}P = \mathrm{d}O \thinspace V^{\top}$、 $\mathrm{d}S_{ij} = P_{ij} ( \mathrm{d}P_{ij} - \sum_l P_{il} \thinspace \mathrm{d}P_{il} )$（式 (3) 的逐行形）、 $\mathrm{d}Q = \mathrm{d}S \thinspace K$、 $\mathrm{d}K = \mathrm{d}S^{\top} \thinspace Q$（ $1 / \sqrt{d}$ 缩放随同 $S$ 进出）。标准实现存下前向的 $P \in \mathbb{R}^{N \times N}$ 供反向查用—— $O(N^{2})$ 内存加 $O(N^{2})$ 的 HBM 读写。
 
@@ -261,7 +269,9 @@ H_c [M_c, d] ──片上投影──► Z_c = H_c Wᵀ [M_c, V]（临时 buffer
 
 把这项成本放回全模型：同配置（ $B$ = 8、 $T$ = 4096）下 models 1.2 第二项的层激活合计约 256 GiB，logits 链的约 24 GiB 占其中约 9%。比例不起眼，但它有三条特殊性质：每 step 必付、与层数 $L$ 无关、随 $V$ 线性。更关键的是它**不能被 gradient checkpointing 省掉**——logits 不是某层的中间值，而是损失的直接输入，重算它必须重算输出头 matmul（ $2MdV$ 不再廉价）。这正是 fused CE 不可被 1.4 的手段替代、必须单独计算的根据。
 
-**实现层两个路径**（`src/liger_kernel/ops/fused_linear_cross_entropy.py`，函数 `LigerFusedLinearCrossEntropyFunction`，repo 已核实）。默认路径利用「CE 是末端算子、上游梯度恒为 1」，把上图的反向三步直接在 forward 里做完——官方 docstring 原文：「Since Cross Entropy Loss is the last layer, we can compute the gradient at the forward pass」——从而连 $H$ 都不必为反向保存，backward 只剩乘标量。`reduction='none'` 等需要逐 token 上游梯度的路径，则在 backward 里重入同一分块函数重算。两种形态是同一原则：**logits 永不全量物化，梯度在分块粒度上就地产生**。论文报告的平均收益：吞吐 +20%、显存 −60%（论文摘要中对照 HuggingFace 实现的报告值）。谱系上，重算换显存的思想源头是 gradient checkpointing（[Chen et al., 2016](../references.md)，arXiv:1604.06174，[B]）——§9 的 FA 反向与本节的 chunked CE 都是它在算子内部的内化；层粒度的版本归 1.4。
+**实现层两个路径**（`src/liger_kernel/ops/fused_linear_cross_entropy.py`，函数 `LigerFusedLinearCrossEntropyFunction`，repo 已核实）。默认路径利用「CE 是末端算子、上游梯度恒为 1」，把上图的反向三步直接在 forward 里做完。官方 docstring 原文：「Since Cross Entropy Loss is the last layer, we can compute the gradient at the forward pass」。因此连 $H$ 都不必为反向保存，backward 只剩乘标量。`reduction='none'` 等需要逐 token 上游梯度的路径，则在 backward 里重入同一分块函数重算。两种形态是同一原则：**logits 永不全量物化，梯度在分块粒度上就地产生**。
+
+论文报告的平均收益：吞吐 +20%、显存 −60%（论文摘要中对照 HuggingFace 实现的报告值）。谱系上，重算换显存的思想源头是 gradient checkpointing（[Chen et al., 2016](../references.md)，arXiv:1604.06174，[B]）；§9 的 FA 反向与本节的 chunked CE 都是它在算子内部的内化，层粒度的版本归 1.4。
 
 教学代码（教学用，非优化实现）——在 §4 的融合 CE 上加一层分块，反向逐块重算 logits：
 

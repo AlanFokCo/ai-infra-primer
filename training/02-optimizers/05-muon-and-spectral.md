@@ -1,10 +1,12 @@
 # 2.5 Muon 与谱方法（Muon and Spectral Methods）
 
-> 本章把 Muon 拆成三层推导，每层完整给出：谱范数约束下的最速下降，其解是正交化方向 $\mathrm{msign}(G) = U V^{\top}$；Newton-Schulz 五次迭代如何不算 SVD 而逼近它，含系数 $(3.4445, -4.7750, 2.0315)$ 的出处与调参准则；Moonlight 把 Muon 推到 16B 规模的完整更新式（momentum → 正交化 → $0.2 \cdot \sqrt{\max(A, B)}$ 尺度匹配 + weight decay，逐式回原文）。后半章回答四个工程问题：哪些参数给 Muon、哪些留给 AdamW，约 $2\times$ 计算效率说法的精确含义，Kimi K2 的 MuonClip 怎么工作，谱假设何时失效 | 前置：2.2（AdamW 更新形式与超参）、2.4 §6（稳定原语 placement 总图）、models 2.3（attention 记号）、models 1.2（FLOPs 计算约定） | 锚点：KellerJordan/Muon repo `muon.py`（教学参照+官方实现）、Muon 原始博客（教学参照）、Moonlight [A]（arXiv:2502.16982 + MoonshotAI/Moonlight repo `examples/toy_train.py`）、Kimi K2 [A]（arXiv:2507.20534）
+> Muon 把更新矩阵的奇异值压平到同一幅度，放大被主方向垄断的稀有方向——Moonlight 称约 52% FLOPs 追平 AdamW，Kimi K2 用它训完 15.5T token 零 spike。本章从谱约束最速下降推到 Newton-Schulz 逼近与完整更新式。 | 前置：2.2（AdamW 更新形式与超参）、2.4 §6（稳定原语 placement 总图）、models 2.3（attention 记号）、models 1.2（FLOPs 计算约定） | 锚点：KellerJordan/Muon repo `muon.py`（教学参照+官方实现）、Muon 原始博客（教学参照）、Moonlight [A]（arXiv:2502.16982 + MoonshotAI/Moonlight repo `examples/toy_train.py`）、Kimi K2 [A]（arXiv:2507.20534）
 
 ## 1. 矩阵参数与向量参数的几何分野
 
-哪些参数能用谱方法、哪些不能？答案取决于参数在前向里扮演什么角色。一个 decoder-only Transformer 的参数清单按形状分成两类。第一类是矩阵：attention 的 Q/K/V/O 投影、FFN 的 up/gate/down、MoE 的 expert 矩阵。它们在前向里充当**算子**： $y = Wx$，把输入空间的向量映到输出空间。第二类是向量与标量：RMSNorm 的 gain、bias、按行走查表的 embedding。它们不充当空间之间的映射。这个二分有几何上的理由：对算子而言，「参数动了一步，模型功能变了多少」的自然度量是诱导范数。
+哪些参数能用谱方法、哪些不能？答案取决于参数在前向里扮演什么角色。一个 decoder-only Transformer 的参数清单按形状分成两类。第一类是矩阵：attention 的 Q/K/V/O 投影、FFN 的 up/gate/down、MoE 的 expert 矩阵。它们在前向里充当**算子**： $y = Wx$，把输入空间的向量映到输出空间。
+
+第二类是向量与标量：RMSNorm 的 gain、bias、按行走查表的 embedding。它们不充当空间之间的映射。这个二分有几何上的理由：对算子而言，「参数动了一步，模型功能变了多少」的自然度量是诱导范数。
 
 设权重 $W \in \mathbb{R}^{n \times m}$ 收到扰动 $\Delta$。该层输出的扰动满足
 
@@ -14,9 +16,11 @@ $$
 
 **符号**： $\lVert \Delta \rVert_2 = \max_i \sigma_i(\Delta)$：谱范数（spectral norm），即最大奇异值； $x \in \mathbb{R}^{m}$：该层输入。
 
-式 (1) 的界是紧的：取 $x$ 为 $\Delta$ 最大奇异值对应的右奇异向量即取等。代一组整数看：扰动只有两列，分别为 (3, 0) 与 (0, 1)；谱范数是 3，任意单位输入下输出最多被移动 3 个单位，输入取第一列方向时恰好取等。所以 $\lVert \Delta \rVert_2$ 精确等于「单位输入下该层功能的最坏扰动」。对照之下，Frobenius 范数 $\lVert \Delta \rVert_F = \sqrt{\sum_{ij} \Delta_{ij}^2}$ 只量逐元素能量，与功能扰动之间隔着条件数。隐藏层的激活空间（局部）近似欧氏——这一观察由 Moonlight 论文 §2.1 归于 Cesista 的讨论（[Liu et al., 2025](../references.md)，arXiv:2502.16982，[A]）。于是「控制每层功能每步的最坏变化」翻译成数学就是：**对矩阵参数的更新步加谱范数约束**。向量参数没有算子结构，谱框架对它们无定义。embedding 与 lm_head 虽是 2D 张量，但一个是查表、一个是读出，实证上也必须排除在 Muon 之外（§5）。本章的谱方法只覆盖隐藏层矩阵参数这一类对象。
+式 (1) 的界是紧的：取 $x$ 为 $\Delta$ 最大奇异值对应的右奇异向量即取等。代一组整数看：扰动只有两列，分别为 (3, 0) 与 (0, 1)；谱范数是 3，任意单位输入下输出最多被移动 3 个单位，输入取第一列方向时恰好取等。所以 $\lVert \Delta \rVert_2$ 精确等于「单位输入下该层功能的最坏扰动」。对照之下，Frobenius 范数 $\lVert \Delta \rVert_F = \sqrt{\sum_{ij} \Delta_{ij}^2}$ 只量逐元素能量，与功能扰动之间隔着条件数。
 
-本章谱方法只作用于隐藏层矩阵参数，embedding 与输出头除外（理由见 §5 分工）；效率数字例取论文与官方实现给出的规模档，取值随文给出。
+隐藏层的激活空间（局部）近似欧氏——这一观察由 Moonlight 论文 §2.1 归于 Cesista 的讨论（[Liu et al., 2025](../references.md)，arXiv:2502.16982，[A]）。于是「控制每层功能每步的最坏变化」翻译成数学就是：**对矩阵参数的更新步加谱范数约束**。向量参数没有算子结构，谱框架对它们无定义。
+
+embedding 与 lm_head 虽是 2D 张量，但一个是查表、一个是读出，实证上也必须排除在 Muon 之外（§5）。本章的谱方法只覆盖隐藏层矩阵参数这一类对象。
 
 ## 2. 谱范数约束下的最速下降 = msign（完整推导）
 
@@ -145,7 +149,7 @@ X_k [m, n] ──► A = X_k X_kᵀ [m, m]          2 m² n FLOPs
 
 ## 4. Muon 更新规则完整形式（按 Moonlight 原文逐式给出）
 
-Muon 的完整一步分四段：momentum、NS 正交化、尺度匹配、weight decay。以下逐段给出 Moonlight 论文的原始公式（[Liu et al., 2025](../references.md)，arXiv:2502.16982，[A]，§2.1-2.2）与实现对照。
+Muon 的一步更新比 AdamW 多了哪些环节？完整一步分四段：momentum、NS 正交化、尺度匹配、weight decay。以下逐段给出 Moonlight 论文的原始公式（[Liu et al., 2025](../references.md)，arXiv:2502.16982，[A]，§2.1-2.2）与实现对照。
 
 **第一段：momentum。** 论文式 (1) + 脚注 1 的 Nesterov 变体：
 
@@ -171,7 +175,9 @@ $$
 
 **符号**： $O_{ij} = \sum_k U_{ik} V_{jk}$；交叉项 $k \neq k'$ 对 $i$ 求和时因 $U$ 列正交 $\sum_i U_{ik} U_{ik'} = \delta_{k k'}$ 而消失， $V$ 同理——这是原文排版省略的一步。满秩 $r = m$ 时 $\mathrm{RMS}(O) = \sqrt{1/n} = \sqrt{1/\max(A, B)}$。证毕。
 
-引理 1 的后果（论文原文两条）：宽矩阵（如 $[H, 4H]$ 的 MLP）更新幅度被多压 $\sqrt{4} = 2$ 倍，模型容量受限；把 GQA / MLA 的每个 KV head 当独立小矩阵时 $\max(A, B)$ 过小、更新过大，训练不稳。修复方法：把每个矩阵的更新按 $\sqrt{\max(A, B)}$ 放大，让 RMS 回到与形状无关的常数。固定到多少？对齐 AdamW。Adam/AdamW 的理论更新 RMS 约为 1——机制读法：无噪声极限下 $\hat{m}/\sqrt{\hat{v}} = \mathrm{sign}(g)$，逐坐标模长 1； $\beta_1 \lt \beta_2$ 与 $\epsilon \gt 0$ 把实际值压到 1 以下（论文脚注的说法）——经验观察落在 $0.2\text{–}0.4$ 区间。附录 A 的扫描实验 $\lbrace 0.05, 0.1, 0.2, 0.4, 0.8 \rbrace$ 显示 0.2 与 0.4 明显优于其余设置且彼此接近，于是取 0.2。最终更新式（论文式 (4)）：
+引理 1 的后果（论文原文两条）：宽矩阵（如 $[H, 4H]$ 的 MLP）更新幅度被多压 $\sqrt{4} = 2$ 倍，模型容量受限；把 GQA / MLA 的每个 KV head 当独立小矩阵时 $\max(A, B)$ 过小、更新过大，训练不稳。修复方法：把每个矩阵的更新按 $\sqrt{\max(A, B)}$ 放大，让 RMS 回到与形状无关的常数。固定到多少？对齐 AdamW。
+
+Adam/AdamW 的理论更新 RMS 约为 1。机制读法：无噪声极限下 $\hat{m}/\sqrt{\hat{v}} = \mathrm{sign}(g)$，逐坐标模长 1； $\beta_1 \lt \beta_2$ 与 $\epsilon \gt 0$ 把实际值压到 1 以下（论文脚注的说法）。经验观察落在 $0.2\text{–}0.4$ 区间。附录 A 的扫描实验 $\lbrace 0.05, 0.1, 0.2, 0.4, 0.8 \rbrace$ 显示 0.2 与 0.4 明显优于其余设置且彼此接近，于是取 0.2。最终更新式（论文式 (4)）：
 
 $$
 W_t = W_{t-1} - \eta_t \left( 0.2 \cdot O_t \cdot \sqrt{\max(A, B)} + \lambda \thinspace W_{t-1} \right) \qquad (12)
@@ -222,7 +228,9 @@ Moonlight 摘要的核心 claim：「Muon achieves $\sim 2\times$ computational 
 
 规模化证据。Moonlight 本体是 deepseek-v3-small 架构的 MoE： $2.24 \times 10^{9}$ 激活 / $15.29 \times 10^{9}$ 总参数（含 embedding 计 3B/16B），5.7T token 全程以 Muon 训练（式 (12)），在同等 token 量下超过同架构公开模型，推进了性能-FLOPs 的 Pareto 前沿（论文表 4/5、图 1b）。Kimi K2 把同一优化器（加 MuonClip，§7）推到 $1.04 \times 10^{12}$ 总参数 / $32 \times 10^{9}$ 激活、15.5T token（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]）。两个数量级的跨度上都有公开 checkpoint 背书。
 
-成本侧有两项。其一，NS 迭代本身：§3 已算， $\le T m / B$，两个尺度均低于 1% FLOPs。其二，分布式。Muon 需要**完整**梯度矩阵做正交化，与 ZeRO-1 的逐元素分片语义冲突。Moonlight §2.3 的 Distributed Muon 沿用 ZeRO-1 的 DP 分片优化器态，新增两项操作：一次 DP gather 集合通信（把分片梯度聚成完整梯度矩阵），加一次全矩阵 NS 计算（算出完整更新后只保留本地分片对应块）。实现内存最优且数学性质不变。通信开销的展开见并行框架部分（ZeRO 与集合通信），这里只给结论：分布式化不改变式 (10)-(12) 的数学。
+成本侧有两项。其一，NS 迭代本身：§3 已算， $\le T m / B$，两个尺度均低于 1% FLOPs。其二，分布式。Muon 需要**完整**梯度矩阵做正交化，与 ZeRO-1 的逐元素分片语义冲突。
+
+Moonlight §2.3 的 Distributed Muon 沿用 ZeRO-1 的 DP 分片优化器态，新增两项操作：一次 DP gather 集合通信（把分片梯度聚成完整梯度矩阵），加一次全矩阵 NS 计算（算出完整更新后只保留本地分片对应块）。实现内存最优且数学性质不变。通信开销的展开见并行框架部分（ZeRO 与集合通信），这里只给结论：分布式化不改变式 (10)-(12) 的数学。
 
 ## 7. MuonClip：Kimi K2 的权重端稳定原语
 
@@ -248,7 +256,11 @@ $$
 
 效果一行可验：logit $\propto Q^h K^{h \top} = X W_q^h (W_k^h)^{\top} X^{\top}$，两侧分别缩 $\gamma_h^{\alpha}$ 与 $\gamma_h^{1-\alpha}$ 后 logit 整体缩 $\gamma_h^{\alpha} \cdot \gamma_h^{1-\alpha} = \gamma_h$——下一行前向的最大 logit 即被压回 $\tau$（近似：缩放后其他 head 与后续层不变）。MLA 下的分量规则（K2 原文）：head 私有的 $q^C$、 $k^C$ 各乘 $\sqrt{\gamma_h}$；head 私有 rotary 分量 $q^R$ 乘 $\gamma_h$；head 间共享的 $k^R$ 不动（避免跨 head 串扰）。
 
-从训练动力学看，还有三点值得说清。第一，QK-Clip 是 **post-update** 操作：它在 optimizer step 完成之后、下一步前向之前作用于权重，不进计算图、不改当前步的前向/反向。梯度统计（ $m$、 $v$、momentum buffer）完全不受影响——这与 2.4 §4 的梯度端裁剪形成截面差异（对应 2.4 §6 总图里「更新之后、参数之上」那一格）。第二，它本质是一个 per-head 的控制回路：监控量 $S_{\max}^h$，执行器为权重缩放，目标是约束权重增长的**速率**而非方向。 $\gamma_h$ 逐 head 计算、仅少数 head 被触发（K2 原文：实践中只有少数 head 的 logit 爆炸，per-head 版本把干预最小化）。第三，与 soft-cap 的分工：soft-cap 改前向非线性、每步都生效；QK-clip 只在超阈时生效，作用在权重漂移的慢时间尺度上。两者不互斥，但 MLA 架构下只有后者可用。
+从训练动力学看，还有三点值得说清。第一，QK-Clip 是 **post-update** 操作：它在 optimizer step 完成之后、下一步前向之前作用于权重，不进计算图、不改当前步的前向/反向。梯度统计（ $m$、 $v$、momentum buffer）完全不受影响——这与 2.4 §4 的梯度端裁剪形成截面差异（对应 2.4 §6 总图里「更新之后、参数之上」那一格）。
+
+第二，它本质是一个 per-head 的控制回路：监控量 $S_{\max}^h$，执行器为权重缩放，目标是约束权重增长的**速率**而非方向。 $\gamma_h$ 逐 head 计算、仅少数 head 被触发（K2 原文：实践中只有少数 head 的 logit 爆炸，per-head 版本把干预最小化）。
+
+第三，与 soft-cap 的分工：soft-cap 改前向非线性、每步都生效；QK-clip 只在超阈时生效，作用在权重漂移的慢时间尺度上。两者不互斥，但 MLA 架构下只有后者可用。
 
 结果：K2 以 MuonClip（ = Muon + wd + RMS 匹配 + QK-Clip，K2 论文 Algorithm 1 的组合体）、 $\tau = 100$、WSD schedule（2.3 的梯形族）预训练 15.5T token，**零 loss spike**；max logit 初期被封顶在 100，约 30% 训练步后自行衰减回稳定区间、 $\tau$ 全程无需调整（[Kimi Team, 2025](../references.md)，[A]，§2.1 与图 2-3）。模型侧的 MLA 公式与 QK-clip 的结构细节纯文字指引 models 5.5。
 

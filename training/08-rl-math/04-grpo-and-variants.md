@@ -1,12 +1,10 @@
 # 8.4 GRPO 与 LLM-RL 变体（GRPO and LLM-RL Variants）
 
-> 本章从 PPO 目标出发推导 GRPO 及其 2025 年变体族：去 critic 的动机与组内归一化 advantage；组基线的 $(G-1)/G$ 偏差完整推导与 leave-one-out 无偏版；KL 项的两个位置与 k1/k2/k3 估计器谱系；token 级 vs 序列级 importance ratio 的粒度差异。之后是三个变体：Dr.GRPO 的两处归一化偏置分析、DAPO 工业四件套、GSPO 序列级 ratio，最后用一张变体对照总表收尾 | 前置：8.3（PPO clip 目标、陈旧偏差分析）、8.1（baseline 无偏性定理）；R1 训练配方归 9.5、系统实现归 8.5 | 锚点：DeepSeekMath（[Shao et al., 2024](../references.md)，arXiv:2402.03300，[A]，GRPO 出处）、DeepSeek-R1（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]）、Understanding R1-Zero（[Liu et al., 2025](../references.md)，arXiv:2503.20783，[A]，Dr.GRPO）、DAPO（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）、GSPO（[Zheng et al., 2025](../references.md)，arXiv:2507.18071，[A]）、Schulman KL 博客（教学参照）、TRL `grpo_trainer.py`（教学参照）
+> GRPO 用同组样本的相对表现替掉一整个 critic 网络，但组统计自带偏差：含己均值把梯度缩成常数倍，std 归一化按题目难度扭曲权重。变体族各修一处偏置，本章推清它们的来源与修法。 | 前置：8.3（PPO clip 目标、陈旧偏差分析）、8.1（baseline 无偏性定理）；R1 训练配方归 9.5、系统实现归 8.5 | 锚点：DeepSeekMath（[Shao et al., 2024](../references.md)，arXiv:2402.03300，[A]，GRPO 出处）、DeepSeek-R1（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]）、Understanding R1-Zero（[Liu et al., 2025](../references.md)，arXiv:2503.20783，[A]，Dr.GRPO）、DAPO（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）、GSPO（[Zheng et al., 2025](../references.md)，arXiv:2507.18071，[A]）、Schulman KL 博客（教学参照）、TRL `grpo_trainer.py`（教学参照）
 
 ## 1. 从 PPO 到 GRPO：去掉 critic
 
 GRPO 的直接动机来自 8.2 结尾留下的困境。LLM 场景的 reward 只在序列末端给出（outcome reward），critic 却要逐 token 输出 $V(s_t)$：监督信号是一个标量，学习目标是整段前缀的函数，这样的 critic 在长 CoT 上很难训准。同时 critic 通常与 actor 同规模（DeepSeekMath 原文表述：another model of comparable size），显存与算力直接翻倍——四模型驻留的完整计算归 8.5。
-
-本章的数值约定：组大小、clip 半径与配置数字以各变体论文的实验节为准、逐处带来源；算例统一用短序列玩具尺度（百 token 量级以内）。
 
 GRPO（Group Relative Policy Optimization，[Shao et al., 2024](../references.md)，arXiv:2402.03300，[A]，其 §4.1）的回答是：baseline 不需要学出来。对同一个 prompt 采一组回答，组内 reward 的均值就是 baseline 的蒙特卡洛估计。形式化一下：对每个问题 $q$，旧策略 $\pi_{\theta_{\mathrm{old}}}$ 采 $G$ 条回答 $\lbrace o_i \rbrace_{i=1}^{G}$，奖励模型（或规则验证器）打分得 $\mathbf{r} = \lbrace r_1, \ldots, r_G \rbrace$，组内归一化给出 advantage：
 
@@ -55,7 +53,9 @@ $$
 
 原文为组均值 baseline 还给了一条动机性论证（其 §4.1.1）：reward model 本身就训在「同一问题的回答两两比较」的数据上，组内相对比较与 RM 的比较本性对齐——绝对打分有校准漂移，相对比较在同一 prompt 内自校准。这条论证同时也标出了组方法的适用边界：reward 必须能在同题多答之间可比；在开放式生成里（无验证器、RM 校准差），组均值基线的噪声会直接进入 advantage。
 
-实证配置（其 §4.2，DeepSeekMath-RL 7B）： $G = 64$、 $\beta = 0.04$、策略 lr $10^{-6}$、最大生成长度 1024、训练批 1024、每个 exploration 阶段只更新一次（ $\mu = 1$ ）。迭代结构见其 Algorithm 1：Iterative GRPO 把训练包成「外层刷新 $\pi_{\mathrm{ref}} \leftarrow \pi_\theta$、内层多步更新」的嵌套循环。外层刷新意味着 KL 锚点随策略前进——锚定的是「当前的自己」而非「出发时的 SFT」；reward model 也随之用新采样数据续训（混入 10% 历史 replay）。这与一次后训练里锚定固定 SFT 模型的做法（9.2 的 RLHF 设定）是两种正则语义：前者防单步漂移，后者防累计漂移。
+实证配置（其 §4.2，DeepSeekMath-RL 7B）： $G = 64$、 $\beta = 0.04$、策略 lr $10^{-6}$、最大生成长度 1024、训练批 1024、每个 exploration 阶段只更新一次（ $\mu = 1$ ）。
+
+迭代结构见其 Algorithm 1：Iterative GRPO 把训练包成「外层刷新 $\pi_{\mathrm{ref}} \leftarrow \pi_\theta$、内层多步更新」的嵌套循环。外层刷新意味着 KL 锚点随策略前进——锚定的是「当前的自己」而非「出发时的 SFT」；reward model 也随之用新采样数据续训（混入 10% 历史 replay）。这与一次后训练里锚定固定 SFT 模型的做法（9.2 的 RLHF 设定）是两种正则语义：前者防单步漂移，后者防累计漂移。
 
 教学实现对照：TRL 的 `trl/trainer/grpo_trainer.py`（教学参照，2026-11-17 核实路径）把 advantage 写成 `advantages = rewards - mean_grouped_rewards`，再按 `scale_rewards` 配置除以 `std_rewards + 1e-4`。这是式 (1) 的直接落地，分母上的 $10^{-4}$ 是防全同组的数值护栏。
 
@@ -63,7 +63,9 @@ $$
 
 ## 2. 组基线的偏差-方差分析
 
-组基线有没有偏、方差缩了多少，是本节要回答的两个问题。组基线既是方差缩减装置（baseline 的本职），又是偏差的潜在来源（含己均值与 std 归一化）。先把三个结论摆出来。第一，含己均值的期望梯度是 $\nabla J$ 的 $(G-1)/G$ 倍——严格有偏，但只是常数缩放。第二，std 归一化引入逐问题的权重扭曲——这是真偏置。第三，leave-one-out 版精确无偏。下面逐一推导：含己均值与它的 leave-one-out 修正是一对，先算；std 归一化的权重扭曲随后单独算。
+组基线有没有偏、方差缩了多少，是本节要回答的两个问题。组基线既是方差缩减装置（baseline 的本职），又是偏差的潜在来源（含己均值与 std 归一化）。
+
+先把三个结论摆出来。第一，含己均值的期望梯度是 $\nabla J$ 的 $(G-1)/G$ 倍——严格有偏，但只是常数缩放。第二，std 归一化引入逐问题的权重扭曲——这是真偏置。第三，leave-one-out 版精确无偏。下面逐一推导：含己均值与它的 leave-one-out 修正是一对，先算；std 归一化的权重扭曲随后单独算。
 
 式 (1) 的分子里， $\mathrm{mean}(\mathbf{r})$ 包含了 $r_i$ 自己。8.1 的 baseline 无偏性定理要求 baseline 与当前动作条件独立，组均值违反了这一条。偏差可以精确算出来（本节为本书推导）。
 
@@ -95,7 +97,7 @@ $$
 
 $`E[\hat{g}_{\mathrm{LOO}}] = \nabla J_q`$ 精确成立（ $b_i$ 只依赖 $q$ 与其他样本，满足 8.1 的合法形态）。GRPO 选含己均值换实现上的单行简洁；RLOO（REINFORCE Leave-One-Out）一族算法选的正是式 (7) 的形态。
 
-一个 $G = 4$ 的算例把式 (6) 落到实处。设二值 reward（对 1 错 0），当前策略对该题的通过率为 $p$。真梯度（log-导数形式）是「正确回答被提概率、错误回答被压概率」的净效应。含己均值版在 $G = 4$ 下把这股力统一缩到 $3/4$：每个样本的贡献里，有 $1/G$ 的份额被「自己进入基线」的那部分抵消掉了。leave-one-out 版逐样本用其余三条的均值作基线： $R_i = 1$ 时基线是其余样本的正确率， $R_i = 0$ 时同理——期望恰好抵消，式 (7) 的零恒等逐样本可见。
+一个 $G = 4$ 的算例把式 (6) 落到实处（算例统一用短序列玩具尺度，百 token 量级以内）。设二值 reward（对 1 错 0），当前策略对该题的通过率为 $p$。真梯度（log-导数形式）是「正确回答被提概率、错误回答被压概率」的净效应。含己均值版在 $G = 4$ 下把这股力统一缩到 $3/4$：每个样本的贡献里，有 $1/G$ 的份额被「自己进入基线」的那部分抵消掉了。leave-one-out 版逐样本用其余三条的均值作基线： $R_i = 1$ 时基线是其余样本的正确率， $R_i = 0$ 时同理——期望恰好抵消，式 (7) 的零恒等逐样本可见。
 
 再记方差侧。组均值是 8.1 最优常数 baseline（ $\mathbb{E}[R|q]$ ）的样本估计，其自身的采样方差约为 $`\sigma_R^{2}/G`$。所以 $G$ 同时是方差旋钮与偏差旋钮： $G$ 越大，baseline 越稳、 $(G-1)/G$ 越接近 1； $G$ 太小，baseline 噪声与 reward 噪声同阶，组归一化反而注入方差。DeepSeekMath 取 $G = 64$（其 §4.2）、DAPO 取 $G = 16$（其 §4.1），都是在这个旋钮上的取值。
 
@@ -105,7 +107,9 @@ $`E[\hat{g}_{\mathrm{LOO}}] = \nabla J_q`$ 精确成立（ $b_i$ 只依赖 $q$ �
 
 式 (2) 与式 (3) 给出 KL 的两个落位，后果不同。进 reward 时，KL 参与 advantage 计算——组基线把 KL 项一并归一化，任务信号与锚定信号混在同一个 $`\hat{A}`$ 里。进 loss 时，advantage 是纯任务信号，KL 只负责「别把策略拉离 $\pi_{\mathrm{ref}}$ 太远」。DeepSeek-R1 沿用 GRPO 的写法（[DeepSeek-AI, 2025](../references.md)，arXiv:2501.12948，[A]，其 §2.2.1）：ratio 与 KL 都写成序列级简写形式，估计器与 DeepSeekMath 相同。
 
-两个位置的实际后果各说一条。进 reward 时，KL 惩罚被折进每个 token 的即时奖励，优势估计（GAE 或组基线）把「任务做得好不好」与「离参考有多远」学进同一个 $`\hat{A}`$： $\beta$ 稍大，advantage 的符号就可能被 KL 项翻转。好处是惩罚沿序列逐 token 起作用，位置感强。进 loss 时，advantage 是纯任务信号，KL 只出现在目标末端、梯度直接作用在 log 概率比上——位置感弱，但语义干净，而且估计器可以自由换成低方差形式（下文的 k3）。DeepSeekMath 的表述正是后者：「avoiding complicating the calculation of $`\hat{A}_{i,t}`$」（其 §4.1 原文表述）。
+两个位置的实际后果各说一条。进 reward 时，KL 惩罚被折进每个 token 的即时奖励，优势估计（GAE 或组基线）把「任务做得好不好」与「离参考有多远」学进同一个 $`\hat{A}`$： $\beta$ 稍大，advantage 的符号就可能被 KL 项翻转。好处是惩罚沿序列逐 token 起作用，位置感强。
+
+进 loss 时，advantage 是纯任务信号，KL 只出现在目标末端、梯度直接作用在 log 概率比上——位置感弱，但语义干净，而且估计器可以自由换成低方差形式（下文的 k3）。DeepSeekMath 的表述正是后者：「avoiding complicating the calculation of $`\hat{A}_{i,t}`$」（其 §4.1 原文表述）。
 
 KL 期望本身也要估计：样本是逐 token 采的， $D_{\mathrm{KL}}(\pi_\theta \Vert \pi_{\mathrm{ref}})$ 没有闭式解。Schulman 2020 年的博客（[Schulman, 2020](../references.md)，教学参照）给出三个估计器的完整谱系。记 $x \sim q$、 $r = p(x)/q(x)$，要估计的是 $`D_{\mathrm{KL}}(q \Vert p) = \mathbb{E}_q[-\log r]`$：
 
@@ -157,9 +161,15 @@ Understanding R1-Zero（[Liu et al., 2025](../references.md)，arXiv:2503.20783�
 
 DAPO（[Yu et al., 2025](../references.md)，arXiv:2503.14476，[A]）是在 veRL 上构建并完全开源的大规模 RL 系统：Qwen2.5-32B 基座 → AIME 2024 得 50 分，超过 DeepSeek-R1-Zero-Qwen-32B 的 47 分，且只用 50% 训练步数（其摘要与 §1 的设定）。算法层是 GRPO 加四件工业修补：其完整目标（其式 (10)）在 GRPO 骨架上同时改了 clip 半径、聚合方式与采样约束，迭代结构沿用「采样 → 组内 advantage → 内层 $\mu$ 次更新」的 GRPO 循环（其 Algorithm 1）。下面逐条拆开（均对照原文 §3 核实；其目标式里 advantage 仍用式 (1) 的 std 归一化版，未采纳 §5 的修正）。
 
-**(1) Clip-Higher（解耦截断）**。动机是 entropy 塌缩：朴素 PPO/GRPO 下，策略熵随训练快速下降、组内样本趋同（其 Figure 2(b) 的设定）。机制藏在 clip 的不对称算术里： $`\hat{A} \gt 0`$ 时，上界把概率提升限制在 $\pi_{\mathrm{old}} \cdot (1+\varepsilon)$。原文算例： $\pi_{\mathrm{old}} = 0.01$ 的「探索」token 最多提到 0.012，而 $\pi_{\mathrm{old}} = 0.9$ 的「利用」token 可提到 1.08；其统计还显示，被上截断的 token 平均概率低于 0.2——上界 clip 约束的恰是低概率探索。修法是上下界解耦（其式 (10) 的高亮项），实验取 $\varepsilon_{\mathrm{low}} = 0.2$、 $\varepsilon_{\mathrm{high}} = 0.28$（其 §4.1）。下界不加宽的理由：放宽 $\varepsilon_{\mathrm{low}}$ 会把低概率 token 压向 0、采样空间塌缩（原文表述）。失效模式对照：上下界同步加宽（如 $\varepsilon = 0.3$）会让负 advantage 样本被过度压低——低概率 token 直接趋零、回答多样性反而下降；只留默认对称 0.2 则回到熵塌缩路径。clip-higher 的全部内容，就是承认「提高好 token」与「压低坏 token」是两种不同的操作，该用两个半径。
+**(1) Clip-Higher（解耦截断）**。动机是 entropy 塌缩：朴素 PPO/GRPO 下，策略熵随训练快速下降、组内样本趋同（其 Figure 2(b) 的设定）。机制藏在 clip 的不对称算术里： $`\hat{A} \gt 0`$ 时，上界把概率提升限制在 $\pi_{\mathrm{old}} \cdot (1+\varepsilon)$。原文算例： $\pi_{\mathrm{old}} = 0.01$ 的「探索」token 最多提到 0.012，而 $\pi_{\mathrm{old}} = 0.9$ 的「利用」token 可提到 1.08；其统计还显示，被上截断的 token 平均概率低于 0.2——上界 clip 约束的恰是低概率探索。
 
-**(2) Dynamic Sampling（动态采样）**。全对/全错的组 advantage 恒零（§2），无梯度贡献；随训练推进，全对组占比持续上升（其 Figure 3(b)），有效 prompt 数缩水、批梯度方差上升。修法是过采样加过滤：目标批只保留 $0 \lt |\lbrace o_i : o_i \text{ 与答案等价} \rbrace| \lt G$ 的 prompt，持续采样直到填满（其式 (11) 的约束条件）。效率注记：同步 rollout 下，生成时间本由长尾样本决定，过滤不必拖慢吞吐（原文表述）。失效模式对照：不过滤时，后期训练的批梯度被越来越多的零 advantage 组稀释——批内有效样本比例下降，等价于 lr 被随机下调且方差上升。过滤的代价是采样量变成动态（难题通过率低的阶段要过采样更多），预算核算需按「有效 prompt 数」而非「采样 prompt 数」记。
+修法是上下界解耦（其式 (10) 的高亮项），实验取 $\varepsilon_{\mathrm{low}} = 0.2$、 $\varepsilon_{\mathrm{high}} = 0.28$（其 §4.1）。下界不加宽的理由：放宽 $\varepsilon_{\mathrm{low}}$ 会把低概率 token 压向 0、采样空间塌缩（原文表述）。
+
+失效模式对照：上下界同步加宽（如 $\varepsilon = 0.3$）会让负 advantage 样本被过度压低——低概率 token 直接趋零、回答多样性反而下降；只留默认对称 0.2 则回到熵塌缩路径。clip-higher 的全部内容，就是承认「提高好 token」与「压低坏 token」是两种不同的操作，该用两个半径。
+
+**(2) Dynamic Sampling（动态采样）**。全对/全错的组 advantage 恒零（§2），无梯度贡献；随训练推进，全对组占比持续上升（其 Figure 3(b)），有效 prompt 数缩水、批梯度方差上升。修法是过采样加过滤：目标批只保留 $0 \lt |\lbrace o_i : o_i \text{ 与答案等价} \rbrace| \lt G$ 的 prompt，持续采样直到填满（其式 (11) 的约束条件）。效率注记：同步 rollout 下，生成时间本由长尾样本决定，过滤不必拖慢吞吐（原文表述）。
+
+失效模式对照：不过滤时，后期训练的批梯度被越来越多的零 advantage 组稀释——批内有效样本比例下降，等价于 lr 被随机下调且方差上升。过滤的代价是采样量变成动态（难题通过率低的阶段要过采样更多），预算核算需按「有效 prompt 数」而非「采样 prompt 数」记。
 
 **(3) Token-level policy gradient loss（token 级损失聚合）**。把式 (2) 的「先按序列取均值、再按组取均值」改成按全批 token 总数归一（其式 (12)）：
 
@@ -220,7 +230,11 @@ clip 半径差一个量级的机制可以算出来。对策略的同一处扰动
 
 表注：「per-response 均值」一行指损失聚合方式，Dr.GRPO §3.1 对开源 PPO 实现的批判同样适用；KL 列的「同 GRPO」指按 DeepSeekMath 的 loss 内 k3 形式；DAPO 的移除是显式设计决定（长 CoT 下策略本就大幅偏离初始模型，其 §2.3 的设定），GSPO 的略去是行文简化而非设计主张（其 §2 的设定）；各开源实现另有取舍（8.5）。
 
-按行读这张表，可以得到三条选型逻辑。其一，**baseline 来源**决定组件成本：critic 一列从「学习」换成「组内统计」，省掉的是一个与 actor 同规模的模型及其训练循环（8.5 的显存计算），换来的是式 (6) 的 $(G-1)/G$ 常数偏差与 §2 的方差旋钮。其二，**ratio 粒度**决定校正的可信范围：token 级细但方差沿长度累积，序列级稳但把整条的取舍压成一个开关——GSPO-token 的 sg 技巧说明两者可以在同一实现里互换外壳。其三，**长度处理**是 2025 年变体的共同战场：Dr.GRPO 的常数归一与 DAPO 的 token 级聚合同为「反对 per-response 均值」的两种方向，GSPO 则把长度吸收进 ratio 定义本身。目前没有任何一家给出跨任务的一致性消融，选型只能按失效模式对号入座：错误回答膨胀选 Dr.GRPO 设定，熵塌缩与全对组稀释选 DAPO，长序列 MoE 训练不稳选 GSPO（各论文的实证场景设定，本书不给出超出来源的排序）。
+按行读这张表，可以得到三条选型逻辑。其一，**baseline 来源**决定组件成本：critic 一列从「学习」换成「组内统计」，省掉的是一个与 actor 同规模的模型及其训练循环（8.5 的显存计算），换来的是式 (6) 的 $(G-1)/G$ 常数偏差与 §2 的方差旋钮。
+
+其二，**ratio 粒度**决定校正的可信范围：token 级细但方差沿长度累积，序列级稳但把整条的取舍压成一个开关——GSPO-token 的 sg 技巧说明两者可以在同一实现里互换外壳。
+
+其三，**长度处理**是 2025 年变体的共同战场：Dr.GRPO 的常数归一与 DAPO 的 token 级聚合同为「反对 per-response 均值」的两种方向，GSPO 则把长度吸收进 ratio 定义本身。目前没有任何一家给出跨任务的一致性消融，选型只能按失效模式对号入座：错误回答膨胀选 Dr.GRPO 设定，熵塌缩与全对组稀释选 DAPO，长序列 MoE 训练不稳选 GSPO（各论文的实证场景设定，本书不给出超出来源的排序）。
 
 ## 总结
 

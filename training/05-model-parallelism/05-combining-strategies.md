@@ -1,16 +1,12 @@
 # 5.5 组合策略总览（Combining Strategies Overview）
 
-> 前四章把每种并行单独讲完了（到 5.4 为止）；本章把它们装进同一个集群：world size 固定时， $t, c, p, e, d$ 五个度数各取多少、谁放节点内、谁跨节点。论证分四步。先用 405B 实例算出 TP 与 PP 的通信强度差约一个数量级、且只有 TP 压在关键路径上。再给出 GPU 数乘积约束与 Megatron 的 group 树（rank 怎么分组）。然后对照 Llama-3 405B、DeepSeek-V3、Kimi K2、OLMo 2 四家的真实配置。最后把各维通信叠加成一次 step 的总量，落成一张吞吐-显存-通信三元权衡的决策流程图 | 前置：4.1（ring all-reduce 通信量）、4.2-4.4（ZeRO/FSDP 与统一计算）、5.1-5.4（TP/SP/CP/PP/EP 各维推导）、models 4.5 §7（EP 每 token 通信上界） | 锚点：Megatron-LM `parallel_state.py`（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、Kimi K2（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]）、OLMo 2 + OLMo-core repo（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]）
+> 五个并行度数怎么分、谁进节点谁跨节点，不是口味问题：TP 与 PP 的通信强度差约一个数量级，且只有 TP 压在关键路径上。本章用 405B 实数算出放置规则，对照四家真实配置，落成一张吞吐-显存-通信的决策图。| 前置：4.1（ring all-reduce 通信量）、4.2-4.4（ZeRO/FSDP 与统一计算）、5.1-5.4（TP/SP/CP/PP/EP 各维推导）、models 4.5 §7（EP 每 token 通信上界） | 锚点：Megatron-LM `parallel_state.py`（[Shoeybi et al., 2019](../references.md)，arXiv:1909.08053，[A]）、Llama-3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、Kimi K2（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]）、OLMo 2 + OLMo-core repo（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]）
 
 ## 1. 组合问题：五个度数，一个 world size
 
-纯数据并行有它的尽头。4.4 的决策树给出的答案是：ZeRO-3 / FSDP 把三态压到 $16N/d$，度数越大每卡越省，没有地板——单看显存，DP 家族够到 1T。但还有两堵墙是 DP 拆不动的。第一，激活随每 GPU 的 token 数线性上涨（1.4 的逐算子计算），DP 只切模型状态、不切激活。第二，度数扩大后每 GPU 的计算量反比下降，梯度通信量却不降（4.4 §4 的论证），扩到一定程度，通信必然顶到计算前面。
+纯数据并行有它的尽头。4.4 的决策树给出的答案是：ZeRO-3 / FSDP 把三态压到 $16N/d$，度数越大每卡越省，没有地板，单看显存 DP 家族够到 1T。但还有两堵墙是 DP 拆不动的。第一，激活随每 GPU 的 token 数线性上涨（1.4 的逐算子计算），DP 只切模型状态、不切激活。第二，度数扩大后每 GPU 的计算量反比下降，梯度通信量却不降（4.4 §4 的论证），扩到一定程度，通信必然顶到计算前面。
 
-5.1–5.4 的四个维度就是对着这两堵墙来的：TP 沿宽度切权重与激活（5.1）；SP/CP 沿序列维切激活（5.2）；PP 沿深度切层（5.3）；EP 沿 expert 维切 MoE 权重（5.4）。组合问题由此成形：world size 固定时，五个度数各取多少、各自落在网络拓扑的哪一层。
-
-本章符号（全书约定）：并行度数 $t$（TP）、 $c$（CP）、 $p$（PP）、 $e$（EP）、 $d$（DP）； $b$ = micro-batch 条数， $s$ = 序列长， $h$ = hidden size， $L$ = 层数， $m$ = 每 optimizer step 的 micro-batch 数， $N$ = 参数量。另记 $\tau$ = 每 GPU 每 step 处理的 token 数（全局 tokens/batch 除以 $d$）， $L_p$ = 每个 PP stage 持有的层数（均匀划分下 $L/p$）——下文所有 per-step 公式都用这两个量写。
-
-本章设定：计算实例统一用 Llama-3 405B 的 8192 GPU 配置（Table 4 第一行），其余系统的配置数字见 §4 对照表；五个度数的一组正例就是该配置——TP 8、CP 1、PP 16、EP 未开、DP 64。
+5.1–5.4 的四个维度就是对着这两堵墙来的：TP 沿宽度切权重与激活（度数 $t$，5.1）；SP/CP 沿序列维切激活（ $c$，5.2）；PP 沿深度切层（ $p$，5.3）；EP 沿 expert 维切 MoE 权重（ $e$，5.4）；DP 沿 batch 切数据（ $d$）。组合问题由此成形：world size 固定时，五个度数各取多少、各自落在网络拓扑的哪一层。
 
 ## 2. 拓扑-带宽匹配：谁进节点，谁出节点
 
@@ -28,9 +24,11 @@
 
 ### 2.1 通信强度算例：Llama-3 405B 配置下 TP 与 PP 的对比
 
-TP 和 PP 各要多少带宽，拿真实配置算一遍就清楚了。取 herd 论文 Table 4 第一行（[A]）：8192 GPU、 $t = 8$、 $c = 1$、 $p = 16$、 $d = 64$、tokens/batch = 16M；模型几何 $L = 126$、 $h = 16384$（同论文 Table 3，4.4 练习 1 已引）。该配置下 step 时间约 11.6 s，由 MFU 设定反推（4.4 §5 的数字链）。
+TP 和 PP 各要多少带宽，拿真实配置算一遍就清楚了。本章计算实例统一用 Llama-3 405B 的 8192 GPU 配置（herd 论文 Table 4 第一行，[A]），其余系统的配置数字见 §4 对照表；这组正例的五个度数是 $t = 8$、 $c = 1$、 $p = 16$、 $d = 64$（EP 未开），tokens/batch = 16M。记 $b$ 为 micro-batch 条数、 $s$ 为序列长、 $h$ 为 hidden size、 $L$ 为层数、 $m$ 为每 optimizer step 的 micro-batch 数、 $N$ 为参数量（全书约定）。模型几何 $L = 126$、 $h = 16384$（同论文 Table 3，4.4 练习 1 已引）。该配置下 step 时间约 11.6 s，由 MFU 设定反推（4.4 §5 的数字链）。
 
-路线只有一步叠加：把每层的通信结论乘上本 stage 的层数与每 GPU 的 token 数，再折成带宽。先看 TP。它的通信推导见 5.1，这里只把结果代进来：每层前向有 2 次 all-reduce，分别在 attention 输出投影之后、MLP 第二投影之后；每次的消息体是 $[b, s, h]$ 的 bf16 激活，折合每 token 每次 $2h$ bytes。反向对称，再计 2 次。合计每 token 每层 $8h$ bytes。一个 GPU 只持有本 stage 的 $L_p \approx 126/16 \approx 8$ 层，所以每 GPU 每 step 的 TP 消息体总量为
+路线只有一步叠加：把每层的通信结论乘上本 stage 的层数与每 GPU 的 token 数，再折成带宽。先看 TP。它的通信推导见 5.1，这里只把结果代进来：每层前向有 2 次 all-reduce，分别在 attention 输出投影之后、MLP 第二投影之后；每次的消息体是 $[b, s, h]$ 的 bf16 激活，折合每 token 每次 $2h$ bytes。反向对称，再计 2 次。合计每 token 每层 $8h$ bytes。
+
+另记 $\tau$ 为每 GPU 每 step 处理的 token 数（全局 tokens/batch 除以 $d$）， $L_p$ 为每个 PP stage 持有的层数（均匀划分下 $L/p$）；下文所有 per-step 公式都用这两个量写。一个 GPU 只持有本 stage 的 $L_p \approx 126/16 \approx 8$ 层，所以每 GPU 每 step 的 TP 消息体总量为
 
 $$
 C_{\mathrm{TP}} = 8h \thinspace L_p \thinspace \tau = 8 \times 16384 \times 8 \times 262144 \approx 2.75 \times 10^{11}\ \text{bytes} \qquad (1)
@@ -40,7 +38,7 @@ $$
 
 折成带宽看：按消息体计是 $2.75 \times 10^{11}$ bytes / 11.6 s ≈ 24 GB/s；按 ring all-reduce 的每 rank 实际搬运量再乘 $2(t-1)/t \approx 1.75$（4.1 式 (2)， $t = 8$），约 41 GB/s。
 
-这个数字放到两条链路上读。放 50 GB/s 的跨节点链路：独占八成以上，DP/PP/CP 的通信无处安放。放节点内 NVLink（单向 450 GB/s）：只占约 9%。还有第二层问题：TP 的 all-reduce 逐层串行、夹在相邻算子之间，没有跨层 overlap 的余地，跨节点时每次还要多吃网络延迟。两层合起来的结论是：TP 必须留在节点内， $t$ 的上界就是节点内 GPU 数（8）。
+这个数字放到两条链路上读。放到 50 GB/s 的跨节点链路，它独占八成以上，DP/PP/CP 的通信无处安放；放到节点内 NVLink（单向 450 GB/s），只占约 9%。还有第二层问题：TP 的 all-reduce 逐层串行、夹在相邻算子之间，没有跨层 overlap 的余地，跨节点时每次还要多吃网络延迟。两层合起来的结论是：TP 必须留在节点内， $t$ 的上界就是节点内 GPU 数（8）。
 
 再看 PP（推导见 5.3）。每个 stage 边界上，每个 micro-batch 前向传一份激活 $[b, s, h]$（bf16， $2bsh$ bytes），反向传一份梯度，同量；内部 stage 一进一出两个边界，首末 stage 减半。于是每 GPU 每 step：
 
@@ -48,15 +46,15 @@ $$
 C_{\mathrm{PP}} = 8h \thinspace \tau = 8 \times 16384 \times 262144 \approx 3.4 \times 10^{10}\ \text{bytes} \qquad (2)
 $$
 
-折成带宽约 3.0 GB/s，只占 50 GB/s 跨节点链路的 6%。**命题**（PP 通信量与 p 无关）：式 (2) 里不含 $p$。**证明**（要点）：每个 stage 只与相邻两个 stage 通信；stage 数翻倍时，每个 GPU 仍然只接触自己的两个边界，所以通信量与切多深无关。对照式 (1)：TP 与 PP 的通信强度之比恰好是 $L_p$（本例约 8 倍），这还没算关键路径的差别——TP 的每字节都堵在前向反向的串行链上，PP 的字节可以被流水调度掩盖（5.3）。
+折成带宽约 3.0 GB/s，只占 50 GB/s 跨节点链路的 6%。**命题**（PP 通信量与 p 无关）：式 (2) 里不含 $p$。**证明**（要点）：每个 stage 只与相邻两个 stage 通信；stage 数翻倍时，每个 GPU 仍然只接触自己的两个边界，所以通信量与切多深无关。对照式 (1)：TP 与 PP 的通信强度之比恰好是 $L_p$（本例约 8 倍），这还没算关键路径的差别：TP 的每字节都堵在前向反向的串行链上，PP 的字节可以被流水调度掩盖（5.3）。
 
 DP 侧只看量级。Llama-3 的 FSDP 用法是「切 optimizer 状态与梯度、前向后不再切参数」这一档——herd 论文 §3.3.2 原话是 "for model shards we do not reshard after forward computation"，即 ZeRO-2 同族。每 step 每 GPU 约 $4N$ bytes（4.4 §4 表）；405B 下约 $1.6 \times 10^{12}$ bytes。
 
-这个数字值得停一下：若全部平铺到 50 GB/s 的跨机链路，需要约 32 s，而实测 step ≈ 11.6 s（43% MFU）——数字对不上。论文没有披露其集合通信的拓扑组织方式；工程上的标准出路有两条，一是把 DP 集合通信做成分层、拓扑感知的形式（4.3 式 (1) 的 hybrid 机制是同族：跨机字节除以节点内度数），二是让梯度归约藏进反向（4.1 的 bucket overlap）。DP 放在最外层，靠的正是这个调度自由度：它的通信对延迟不敏感，又可以被层级化压缩。
+这个数字值得停一下：若全部平铺到 50 GB/s 的跨机链路，需要约 32 s，而实测 step ≈ 11.6 s（43% MFU），数字对不上。论文没有披露其集合通信的拓扑组织方式；工程上的标准出路有两条，一是把 DP 集合通信做成分层、拓扑感知的形式（4.3 式 (1) 的 hybrid 机制是同族：跨机字节除以节点内度数），二是让梯度归约藏进反向（4.1 的 bucket overlap）。DP 放在最外层，靠的正是这个调度自由度：它的通信对延迟不敏感，又可以被层级化压缩。
 
 ### 2.2 放置规则
 
-TP 必须进节点、PP 可以跨节点，上面算例的两个数——一个 41 GB/s、一个 3 GB/s——已经是答案的骨架。把四个维度按通信强度与延迟敏感性排序，逐条看：
+TP 必须进节点、PP 可以跨节点，上面算例的两个数（一个 41 GB/s、一个 3 GB/s）已经是答案的骨架。把四个维度按通信强度与延迟敏感性排序，逐条看：
 
 - **TP 进节点内**。通信强度 $8h L_p \tau$ / step，且逐层串行压在关键路径上。 $t$ ≤ 节点内 GPU 数因此是硬约束——herd 的 $t = 8$ 恰等于每节点 8 卡。
 - **PP 随便跨节点**。通信强度 $8h\tau$ / step，还能被调度掩盖；它的代价不在字节，在气泡（§5 表的结构成本列）。
@@ -78,7 +76,7 @@ $$
 \mathrm{world} = t' \cdot p \cdot e \cdot d_e, \qquad t \cdot c \cdot d = t' \cdot e \cdot d_e \qquad (4)
 $$
 
-第二式是两个网格共享同一个 world 的相容条件； $c = 1$ 且 $t' = t$ 时它退化为 $d = e \cdot d_e$——DP 域恰好是 EP × 剩余 DP。代码侧的情况（`megatron/core/parallel_state.py`，[A]，行级事实核实于 2026-11-17）：`initialize_model_parallel` 先算 `data_parallel_size = world_size // (tp × pp × cp)`，不能整除直接报错；再算 `expert_data_parallel_size = world_size // (etp × ep × pp)`；并断言两个生成器产出的 PP 组必须一致。式 (4) 的相容条件，在代码里就是这条断言。代入一组真实数字：2048 张卡、16 路 PP 的 MoE 配置下，dense 网格给出 2048 = 16 × 128，expert 网格给出 2048 = 16 × 64 × 2，两式相容。
+第二式是两个网格共享同一个 world 的相容条件； $c = 1$ 且 $t' = t$ 时它退化为 $d = e \cdot d_e$，即 DP 域恰好是 EP × 剩余 DP。代码侧的情况（`megatron/core/parallel_state.py`，[A]，行级事实核实于 2026-11-17）：`initialize_model_parallel` 先算 `data_parallel_size = world_size // (tp × pp × cp)`，不能整除直接报错；再算 `expert_data_parallel_size = world_size // (etp × ep × pp)`；并断言两个生成器产出的 PP 组必须一致。式 (4) 的相容条件，在代码里就是这条断言。代入一组真实数字：2048 张卡、16 路 PP 的 MoE 配置下，dense 网格给出 2048 = 16 × 128，expert 网格给出 2048 = 16 × 64 × 2，两式相容。
 
 度数定了，rank 的摆放还没定。同一个 $t = 8$，把 8 个连续 rank 编进一个 TP 组（同一节点内），和把 stride 为 512 的 8 个 rank 编进一组（跨 64 个节点），通信成本天差地别。Megatron 的摆放规则是混合进制分解：把 rank 号写成各维度坐标的变进制展开。给定从内到外的维度顺序 $\sigma = (\nu_1, \nu_2, \ldots, \nu_k)$ 与各维度数 $n_1, \ldots, n_k$，
 
@@ -124,27 +122,27 @@ herd Figure 5 原文实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、
 | Kimi K2 | 节点数为 32 的倍数（每节点 8×H800） | 未提及 | — | 16（virtual stages） | 16 | ZeRO-1 | RoCE 8×400 Gb/s/节点 |
 | OLMo 2（7B/13B/32B 发布配置） | ≤1024 H100 | 1 | 1 | 1 | 1 | HSDP | Jupiter：每节点 8×400 Gb/s IB |
 
-**Llama-3 405B**（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，Table 4 与 §3.3）。三个阶段用同一组 $t = 8$、 $p = 16$：一个 model replica 占 $8 \times 16 = 128$ 卡，即 16 个节点，TP 组恰好就是一台 8 卡机（Grand Teton 平台，节点内 NVLink）。变化全在 $c$ 和 $d$ 上。阶段二把 $d$ 从 64 开到 128；为了保住 tokens/batch = 16M 不变，batch/DP 从 32 降到 16——这是 MFU 从 43% 掉到 41% 的归因（论文原文说法）。
+**Llama-3 405B**（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，Table 4 与 §3.3）。三个阶段用同一组 $t = 8$、 $p = 16$：一个 model replica 占 $8 \times 16 = 128$ 卡，即 16 个节点，TP 组恰好就是一台 8 卡机（Grand Teton 平台，节点内 NVLink）。变化全在 $c$ 和 $d$ 上。阶段二把 $d$ 从 64 开到 128；为了保住 tokens/batch = 16M 不变，batch/DP 从 32 降到 16，这是 MFU 从 43% 掉到 41% 的归因（论文原文说法）。
 
 阶段三序列从 8192 拉到 131072： $c$ 开到 16（2 个节点）来顶住 KV 与激活， $d$ 收到 8，MFU 再到 38%——这一段的 CP 归因是本书分析（4.4 §5 同设定）。FSDP 用法的档位（切 optimizer 状态与梯度、不前向后再切参数）就是 4.4 §4 表里的 ZeRO-2 同族行，通信约 $4N$ / step。
 
 **DeepSeek-V3**（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§3.1-3.2）。2048 H800，即 256 节点； $p = 16$、 $e = 64$（EP 域跨 8 个节点）、ZeRO-1 数据并行——论文只给这三个度数。按式 (3)(4) 可以反推：dense 路径 $d = 2048/16 = 128$，expert 网格 $d_e = 2048/(16 \times 64) = 2$，相容条件 $d = e \cdot d_e$ 成立（本书换算，论文未直接给 DP 度数）。
 
-两个结构性选择值得对照。其一，不用 TP。论文理由是显存工程：「without using costly tensor parallelism」，配套 MLA 低秩结构与 FP8 存储（见 1.3 与 5.1）。硬件侧另有一条注脚：H800 节点内 NVLink 只有 160 GB/s，只是 IB 的 3.2 倍——TP 留在节点内的带宽红利，比 H100 代的 9 倍薄得多（本书分析）。其二，EP 跨节点的压力由路由侧吸收：node-limited routing 把每 token 的目标节点数压到 ≤4、平均每节点 3.2 个 expert（§3.2.2）；all-to-all 的调度重叠见 DualPipe（5.3）与定制通信 kernel（5.4）。
+两个结构性选择值得对照。其一，不用 TP。论文理由是显存工程：「without using costly tensor parallelism」，配套 MLA 低秩结构与 FP8 存储（见 1.3 与 5.1）。硬件侧另有一条注脚：H800 节点内 NVLink 只有 160 GB/s，只是 IB 的 3.2 倍，TP 留在节点内的带宽红利比 H100 代的 9 倍薄得多（本书分析）。其二，EP 跨节点的压力由路由侧吸收：node-limited routing 把每 token 的目标节点数压到 ≤4、平均每节点 3.2 个 expert（§3.2.2）；all-to-all 的调度重叠见 DualPipe（5.3）与定制通信 kernel（5.4）。
 
 **Kimi K2**（[Kimi Team, 2025](../references.md)，arXiv:2507.20534，[A]，§2.4.1-2.4.2）。模型是 1.04T 总参、32.6B 激活、384 expert、top-8、61 层的 MoE。并行配置： $p = 16$ 带 virtual stages（interleaved，5.3）、 $e = 16$、ZeRO-1 数据并行；论文未提及 TP 与 CP。model-parallel group 是 $16 \times 16 = 256$ 卡，即 32 节点。
 
-整套配置可以在任意「32 的倍数」个节点上复用——这是论文明说的设计目标：资源动态变化时不改并行方案。节点多，optimizer 状态按 DP 域摊开；节点少（如 32 节点），把部分 optimizer 状态 offload 到 CPU。显存计算（论文数字）：BF16 参数加 FP32 梯度累加缓冲约 6 TB，摊在 256 卡上；再加分布式 optimizer 状态，每卡全部状态约 30 GB，其余显存留给激活（其 §2.4.3）。
+整套配置可以在任意「32 的倍数」个节点上复用，这是论文明说的设计目标：资源动态变化时不改并行方案。节点多时，optimizer 状态按 DP 域摊开；节点少时（如 32 节点），把部分 optimizer 状态 offload 到 CPU。显存计算（论文数字）：BF16 参数加 FP32 梯度累加缓冲约 6 TB，摊在 256 卡上；再加分布式 optimizer 状态，每卡全部状态约 30 GB，其余显存留给激活（其 §2.4.3）。
 
-调度侧的两个选择与 5.3/5.4 呼应。第一，拒绝 DualPipe——它把参数与梯度显存翻倍，1T 规模下要再加并行度来补偿，太贵（论文理由）。第二，改用 interleaved 1F1B 并增加 warmup micro-batch 数，把 EP all-to-all 藏进计算；另把 weight-grad 计算从反向中解耦、与 PP 通信并行——这与 zero-bubble 的反向拆分同族（5.3）。
+调度侧的两个选择与 5.3/5.4 呼应。第一，拒绝 DualPipe：它把参数与梯度显存翻倍，1T 规模下要再加并行度来补偿，太贵（论文理由）。第二，改用 interleaved 1F1B 并增加 warmup micro-batch 数，把 EP all-to-all 藏进计算；另把 weight-grad 计算从反向中解耦、与 PP 通信并行，这与 zero-bubble 的反向拆分同族（5.3）。
 
 **OLMo 2**（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A] + OLMo-core repo [A]）。这是另一个极端：发布配置是纯 DP 家族。OLMo-core 的 7B 训练脚本（`src/scripts/train/OLMo2/OLMo2-7B.py`）只有一项并行配置：`dp_config = HSDP`（bf16 参数、fp32 归约、按 block 包装）；32B 脚本（`OLMo2-32B.py`）同样是 HSDP，普通 FSDP 留作注释掉的备选——TP/PP/CP/EP 均未启用（两个配置文件核实于 2026-11-17）。一处注记：OLMo 2 论文正文不出现 FSDP 字样，并行配置以 repo 发布配置为一手来源。
 
-这组配置的含义是：32B 以下、序列 ≤4096 的尺度上，4.4 的 DP 家族决策树已经够用——模型并行是 100B+ 或长上下文才被迫支付的成本。OLMo-core 的 `src/olmo_core/distributed/parallel/` 下另有 data / tensor / pipeline / context / expert 五套并行实现（目录核实于 2026-11-17）。栈里有全套原语，与配方实际用了哪个，是两件事。
+这组配置的含义是：32B 以下、序列 ≤4096 的尺度上，4.4 的 DP 家族决策树已经够用，模型并行是 100B+ 或长上下文才被迫支付的成本。OLMo-core 的 `src/olmo_core/distributed/parallel/` 下另有 data / tensor / pipeline / context / expert 五套并行实现（目录核实于 2026-11-17）。栈里有全套原语，与配方实际用了哪个，是两件事。
 
 ## 5. 总通信量叠加表
 
-一次 step 里一张 GPU 总共要发多少字节，答案是把各维的通信叠到一次 optimizer step、一张 GPU 上相加。先声明三条计数规则。第一，字节数按消息体计、bf16（2 bytes/元素）；ring/all-to-all 的每 rank 实际搬运量要再乘 4.1 式 (2) 的 $2(\nu-1)/\nu$ 类因子，结论方向不变。第二， $b$、 $s$ 取该 rank 的本地值——开 CP 时 $s$ 已经是 $s/c$。第三，各维作用在不同张量上、在不同 group 内发生，总量按加法叠加：同一根链路上的各维字节数相加，除以有效带宽，与该配置的单步计算时间比大小——这就是 4.4 §4 的通信-时间换算。
+一次 step 里一张 GPU 总共要发多少字节，答案是把各维的通信叠到一次 optimizer step、一张 GPU 上相加。先声明三条计数规则。第一，字节数按消息体计、bf16（2 bytes/元素）；ring/all-to-all 的每 rank 实际搬运量要再乘 4.1 式 (2) 的 $2(\nu-1)/\nu$ 类因子，结论方向不变。第二， $b$、 $s$ 取该 rank 的本地值，开 CP 时 $s$ 已经是 $s/c$。第三，各维作用在不同张量上、在不同 group 内发生，总量按加法叠加：同一根链路上的各维字节数相加，除以有效带宽，与该配置的单步计算时间比大小，这就是 4.4 §4 的通信-时间换算。
 
 | 维度 | 每 GPU 每 step 字节数（按消息体计） | 结构成本 | 推导 |
 | --- | --- | --- | --- |
@@ -186,11 +184,11 @@ herd Figure 5 原文实例：GPU0 与 GPU1 同 TP 组、与 GPU2 同 CP 组、
 └─ 任一校验失败：回到对应步骤换档，或判定 world size / 硬件不满足
 ```
 
-这张流程的形状由两股力夹出来：显存把度数往大推（每开一维都在除显存），通信把度数往小拉（除式 (5) 的乘积约束外，每开一维都在关键路径或链路上多加一行字节）。§4 四家的真实配置全落在这个夹缝里：405B dense 全开四维，671B MoE 用 EP 换 TP，1T MoE 把 EP 收小保重叠，32B 以下纯 DP——没有一家为「先进」而多开一个维度。
+这张流程的形状由两股力夹出来：显存把度数往大推（每开一维都在除显存），通信把度数往小拉（除式 (5) 的乘积约束外，每开一维都在关键路径或链路上多加一行字节）。§4 四家的真实配置全落在这个夹缝里：405B dense 全开四维，671B MoE 用 EP 换 TP，1T MoE 把 EP 收小保重叠，32B 以下纯 DP，没有一家为「先进」而多开一个维度。
 
 ## 7. 容错与弹性的并行含义
 
-world size 翻倍，故障率跟着涨。组合度越高，单点故障的爆炸半径越大：TP/CP/PP 组内任何一张卡挂掉，整组停摆——组内是同步的串行依赖。world size 越大，单位时间内出故障的期望次数也越高。量级上可以参考 Llama-3 405B：54 天的训练快照记录了 466 次作业中断（47 次计划内维护、419 次意外），靠自动检出与快速恢复把有效训练时间占比做到 90% 以上（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.4）。checkpoint 的并行度无关保存与弹性续训，见 7.4。
+world size 翻倍，故障率跟着涨。组合度越高，单点故障的爆炸半径越大：TP/CP/PP 组内任何一张卡挂掉，整组停摆，因为组内是同步的串行依赖。world size 越大，单位时间内出故障的期望次数也越高。量级上可以参考 Llama-3 405B：54 天的训练快照记录了 466 次作业中断（47 次计划内维护、419 次意外），靠自动检出与快速恢复把有效训练时间占比做到 90% 以上（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.4）。checkpoint 的并行度无关保存与弹性续训，见 7.4。
 
 本章讲组合与摆位，其余内容的去处见下表：
 

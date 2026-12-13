@@ -1,10 +1,8 @@
 # 7.3 训练稳定性：Loss Spike、监控与干预（Training Stability: Loss Spikes, Monitoring, and Intervention）
 
-> 训练为什么会炸、怎么提前看见、炸了怎么办——本章依次回答这三个问题：loss spike 的四类触发机制（数据 / 优化器 / 数值 / 硬件，即 2.4 §5 预告的分类学）、以 grad norm 与 update ratio 为核心的监控指标（含 spike 检测判据与正常区间的推导）、带适用判据的四档干预手册。各家记录全部回原文核实：GLM-130B 的 spike 日志与 EGS、OLMo 2 的八项干预与 spike score、DeepSeek-V3 的零不可恢复 spike 记录、Llama-3 的 466 次中断统计、Kimi K2 的 MuonClip | 前置：2.4（梯度裁剪、稳定原语 placement 总图、GLM-130B 案例）、2.5 §7（MuonClip）、2.2（AdamW 的 $m$ / $v$ 动力学与 $\epsilon$ regime）、2.3（warmup 论证）、3.1 §5（z-loss 梯度与 injection point 对照表）| 锚点：GLM-130B [A]（arXiv:2210.02414 §3）、OLMo 2 [A]（arXiv:2501.00656 §3）、DeepSeek-V3 [A]（arXiv:2412.19437）、Llama-3 herd [A]（arXiv:2407.21783 §3.3.4）、Kimi K2 [A]（arXiv:2507.20534 §2.1）
+> 训练崩溃之前，grad norm 已经提前数步突刺——检测器架在梯度端，就能买到数步的干预窗口。本章用各家一手记录讲清四类触发通道，推导监控指标的正常区间，再给出按代价排序的四档干预手册。 | 前置：2.4（梯度裁剪、稳定原语 placement 总图、GLM-130B 案例）、2.5 §7（MuonClip）、2.2（AdamW 的 $m$ / $v$ 动力学与 $\epsilon$ regime）、2.3（warmup 论证）、3.1 §5（z-loss 梯度与 injection point 对照表）| 锚点：GLM-130B [A]（arXiv:2210.02414 §3）、OLMo 2 [A]（arXiv:2501.00656 §3）、DeepSeek-V3 [A]（arXiv:2412.19437）、Llama-3 herd [A]（arXiv:2407.21783 §3.3.4）、Kimi K2 [A]（arXiv:2507.20534 §2.1）
 
 ## 1. spike 的可观测形态：grad norm 先行，loss 后到
-
-本章的监控与干预算例统一按 Llama-3 405B、16384 卡一档计算；各家稳定性记录按其自身设定给出，不跨模型混用数字。
 
 训练崩溃之前，机器先发出了警告。GLM-130B 的训练日志里有一条少见的带逐步记录的实证：「a training collapse usually lags behind a 'spike' in gradient norm by a few training steps」（[Zeng et al., 2022](../references.md)，arXiv:2210.02414，[A]，§3）。翻译过来：梯度范数先突刺，数步之后 loss 才崩溃。grad norm 突刺是先行指标，不是崩溃的同义词。
 
@@ -56,7 +54,7 @@ GLM-130B 的数值侧记录（§3，[A]）是 fp16 混合精度训练中公开�
 
 论文点名了两个随规模放大的数值问题。第一，Pre-LN 下主支数值在深层可以极大——对策是换成 DeepNorm 型 Post-LN（其 §2.1；LN 变体的梯度分析见 models 2.7）。第二，attention score 大到超出 FP16 动态范围（fp16 的 softmax 溢出计算见 models 2.3 §4：logit 约 11 即溢出）。
 
-被排除的选项同样有信息量：CogView 的 PB-Relax（去 bias 加极值扣除）在 GLM-130B 上不能避免发散；BLOOM-176B 的 BF16 方案在 GLM 的平台上要多耗约 $15\text{％}$ 显存（梯度累加转 FP32），且不支持 V100；BLOOM 的 embedding norm 被其作者报告损害 zero-shot 能力（以上均为 GLM-130B §3 的转述记录）。
+被排除的选项同样有信息量。CogView 的 PB-Relax（去 bias 加极值扣除）在 GLM-130B 上不能避免发散。BLOOM-176B 的 BF16 方案在 GLM 的平台上要多耗约 $15\text{％}$ 显存（梯度累加转 FP32），且不支持 V100。BLOOM 的 embedding norm 被其作者报告损害 zero-shot 能力。以上均为 GLM-130B §3 的转述记录。
 
 attention logit 爆炸的稳定原语全部在模型侧，本章只给指针：QK-norm（结构性封顶）与 soft-capping（tanh 软钳）的公式解析见 models 2.7 §7-8；z-loss 有两个作用点——router 侧（models 4.5 式 (12)，ST-MoE 谱系）与输出侧（models 8.5 式 (7)，Chameleon）；训练侧的梯度推导与三者 injection point 对照表已在 3.1 §5 给出。这类手段在分类学里的位置：把数值触发通道在**前向内部**封死，让 §1 的检测器根本看不到 spike。OLMo 2 给了一条同层的实证：把 RMSNorm 移到子层输出侧（reordered norm）并叠加 QK-norm，梯度 spike score 从 0.108 降到 0.069（其 §3.3.2，[A]）——架构摆放本身就是稳定性手段。
 
@@ -114,7 +112,7 @@ $$
 r_\ell \approx \eta \thinspace \sqrt{\left( \frac{\mathrm{RMS}(u_\ell)}{\mathrm{RMS}(\theta_\ell)} \right)^{2} + \lambda^{2}} \qquad (3)
 $$
 
-三角不等式另给出逐项对齐的最坏上界 $\eta \thinspace \mathrm{RMS}(u_\ell) / \mathrm{RMS}(\theta_\ell) + \eta \lambda$。 $\mathrm{RMS}(u)$ 的实证区间为 $0.2\text{–}0.4$（Moonlight §2.2 正文数字，2.5 §4 已核）。代入具体数字：Llama-3 405B 的峰值 LR 是 $\eta = 8 \times 10^{-5}$（herd Table 3），初始化设定下 $\mathrm{RMS}(\theta) \approx 0.02$，主项比值 $10$ 到 $20$，于是 $r \approx 8 \times 10^{-5} \times (10 \text{–} 20)$，即约 $8 \times 10^{-4}$ 到 $1.6 \times 10^{-3}$ 每步；wd 项进根号的份额为 $\lambda^{2} / 15^{2} \approx 4 \times 10^{-5}$，对 $r$ 的贡献可忽略。
+三角不等式另给出逐项对齐的最坏上界 $\eta \thinspace \mathrm{RMS}(u_\ell) / \mathrm{RMS}(\theta_\ell) + \eta \lambda$。 $\mathrm{RMS}(u)$ 的实证区间为 $0.2\text{–}0.4$（Moonlight §2.2 正文数字，2.5 §4 已核）。本章的监控与干预算例统一按 Llama-3 405B、16384 卡一档计算。代入具体数字：Llama-3 405B 的峰值 LR 是 $\eta = 8 \times 10^{-5}$（herd Table 3），初始化设定下 $\mathrm{RMS}(\theta) \approx 0.02$，主项比值 $10$ 到 $20$，于是 $r \approx 8 \times 10^{-5} \times (10 \text{–} 20)$，即约 $8 \times 10^{-4}$ 到 $1.6 \times 10^{-3}$ 每步；wd 项进根号的份额为 $\lambda^{2} / 15^{2} \approx 4 \times 10^{-5}$，对 $r$ 的贡献可忽略。
 
 **正常区间的结构由此而来**（本书推算，输入假设如上）：量级 $10^{-3}$ 每步，逐层同档，形状跟随 LR schedule。三种异常各有指向： $r$ 无 LR 变化而跳升，分子出 spike（梯度端病灶）； $r$ 趋零，分母爆炸或 $u$ 被压死（宿醉或 $\epsilon$ regime 错配）；某层 $r$ 系统性偏离全场，该层即病灶（GLM-130B 的 embedding 异常就是这种指纹）。
 
@@ -180,7 +178,7 @@ logit max       S_max > τ（Muon 栈，τ=100）       MuonClip 自动收缩（
 
 ## 6. 各家稳定性记录：四份一手记录
 
-各家在真实规模上的遭遇与收场，有四份一手记录。
+各家在真实规模上的遭遇与收场，有四份一手记录。各家记录按其自身设定给出，不跨模型混用数字。
 
 - **GLM-130B**（[Zeng et al., 2022](../references.md)，arXiv:2210.02414，[A]，§2-3）：FP16 Apex O2，早期频繁 spike 且随训练加剧。spike 分两类形态：无因自恢复、grad norm 先行后崩溃至 NaN。根因定位到三处：embedding 异常梯度（早期比其他层高几个数量级）、Pre-LN 深层无界、attention score 超 FP16 范围。
 

@@ -1,6 +1,6 @@
 # 7.5 长上下文扩展与中后期训练（Long-Context Extension and Mid-Training）
 
-> 预训练尾段有两项专项预算：第一项把窗口从几千 token 扩到十万级（staged extension，分几段逐级抬窗而不是一步到目标窗），第二项把数据配比推向数学 / 代码 / 长文档——GLM-4.5 TR 把后者命名为 mid-training。staged extension 的配方本体已在 models 4.6 §4 给出（Llama-3.1 六阶段 8K→128K 约 800B tokens、DeepSeek-V3 两阶段 + YaRN），本章不重复；本章补三件事：mid-training 与 post-training 的分界判据、扩窗的 training 侧成本计算（tokens 预算 / 位置分布 / CP 启用时机）、「训练长度 ≠ 推理外推长度」的两列区分 | 前置：5.2（CP 通信计算与 causal 负载均衡）、7.1（数据配比、packing 与课程）、2.3（LR schedule 形态）；models 4.6（长上下文四堵墙与配方——纯文字指引） | 锚点：DeepSeek-V3 TR（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、Llama-3 herd paper（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、GLM-4.5 TR（[GLM Team, 2025](../references.md)，arXiv:2508.06471，[A]）、Qwen2.5-1M TR（[Qwen Team, 2025](../references.md)，arXiv:2501.15383，[A]）、YaRN（[Peng et al., 2023](../references.md)，arXiv:2309.00071，[A]）
+> DeepSeek-V3 的扩窗只用 0.8% 的 tokens 却吃掉 4.3% 的卡时——长窗 token 单价约为短窗的 5 倍。本章算清扩窗的 training 侧成本，给出 mid-training 与 post-training 的分界判据，并把训练长度与推理外推长度分成两列。 | 前置：5.2（CP 通信计算与 causal 负载均衡）、7.1（数据配比、packing 与课程）、2.3（LR schedule 形态）；models 4.6（长上下文四堵墙与配方——纯文字指引） | 锚点：DeepSeek-V3 TR（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、Llama-3 herd paper（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）、GLM-4.5 TR（[GLM Team, 2025](../references.md)，arXiv:2508.06471，[A]）、Qwen2.5-1M TR（[Qwen Team, 2025](../references.md)，arXiv:2501.15383，[A]）、YaRN（[Peng et al., 2023](../references.md)，arXiv:2309.00071，[A]）
 
 ## 1. 尾段预算的量级：两个实测数
 
@@ -8,7 +8,7 @@ DeepSeek-V3 的 Table 1 把长上下文扩展单列成一行。预训练 14.8T t
 
 各家都把长序列训练压到预训练末尾，herd 原文给出理由："we do not train on long sequences earlier because the compute in self-attention layers grows quadratically in the sequence length"。这项成本在 §3 展开成公式。
 
-这两项尾段预算，各家叫法不同：Llama-3 把它们并入预训练日程的收尾段（final stages），GLM-4.5 单独命名为 mid-training。本章先给命名与分界（§2），再给计算（成本与对照表两节）。本章的设定一句话：计算用通用符号推，数字实例只用两组——四家 TR 的公开配方（逐处标节号）与 models 4.6 §1.1 的 8B 参照形态，除此之外不另设设定。
+这两项尾段预算，各家叫法不同：Llama-3 把它们并入预训练日程的收尾段（final stages），GLM-4.5 单独命名为 mid-training。§2 给命名与分界，随后两节给成本计算与对照表。数字实例只用两组：四家 TR 的公开配方（逐处标节号）与 models 4.6 §1.1 的 8B 参照形态；计算本身用通用符号推。
 
 ## 2. mid-training：预训练与后训练之间的第三带
 
@@ -87,7 +87,7 @@ herd 的描述是 CP "enable training on extremely long sequences up to 128K in 
 
 > **说明**：表里三格「未披露」本身也是信息。窗长路径与 RoPE base 阶梯可以公开——它们定义产品能力；扩窗花了多少 tokens、用什么并行切分则接近成本结构，恰是各家最不透明的一段。读这类报告时，「披露到什么粒度」与数字一样值得对照（Qwen3 TR 连超参数数值都不披露的先例见 7.2）。
 
-> **坑**：把推理外推长度当训练长度填表，是长上下文章最容易踩的错误。触发条件：模型卡只给一个窗口数字——Qwen2.5-1M 的 config 写 1,010,000——而真实训练窗长埋在报告的训练章节里（262,144）。后果：tokens 预算与并行计算全部对错数字。规避：训练长度只认训练章节的表格，外推长度只认推理章节——本章上面的表即按此分两列。
+> **坑**：把推理外推长度当训练长度填表，是长上下文章最容易踩的错误。触发条件：模型卡只给一个窗口数字（Qwen2.5-1M 的 config 写 1,010,000），而真实训练窗长埋在报告的训练章节里（262,144）。后果：tokens 预算与并行计算全部对错数字。规避：训练长度只认训练章节的表格，外推长度只认推理章节——本章上面的表即按此分两列。
 
 外推侧只立纪律、不展开（机制见 models 4.6 §2.5）。DCA 把相对位置重编号进训练见过的值域，YaRN attention scaling 给 attention logits 补温度，两者合用，把 256K 训练的模型推到 1M 推理。TR 自己的消融即实例：只在 32K 上训练过的 Qwen2.5-7B/14B-Instruct 加 DCA 后，passkey retrieval 在 1M tokens 上仍超 80% 准确率（§5.1）。训练长度与推理外推长度是两个独立变量，混排即事实错误（触发条件与规避见上方坑注）。反方向的依赖 TR 也记录了："training on longer sequences (up to 256k tokens) substantially improves the model's ability to extrapolate"——训练窗决定外推质量的上限。两列独立，但不无关。
 

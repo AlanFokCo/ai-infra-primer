@@ -1,10 +1,10 @@
 # 4.4 显存与通信的统一核算（The Unified Memory and Communication Ledger）
 
-> 本章把前三章的计算合成一张总表。先给单卡显存的五项分解公式：参数分片、梯度分片、optimizer 分片、激活、通信 buffer。然后填真实数字——7B / 70B / 405B / 1T 四个规模配上 DP / ZeRO / FSDP 各档，在 H100 80 GiB / H200 141 GiB / B200 192 GiB 三档卡上逐格判定装不装得下（含一个算到临界值的例子）。接着算每 step 的通信总量并换算成时间。最后是 MFU 的定义与三家披露方式对照（Llama-3 直报、DeepSeek-V3 由 GPU-hours 反推、OLMo 2 不报），以及 DP/ZeRO/FSDP 家族内部的策略决策树 | 前置：4.1（DP all-reduce 通信量）、4.2（ZeRO 三阶切分推导）、4.3（FSDP 峰值公式与策略映射）、1.4（激活占用与 checkpointing）；models 1.2 式 (5)(8)（ $6ND$ 与 $16N$ 分解） | 锚点：[Grattafiori et al., 2024]（Llama-3 herd，[A]）、[DeepSeek-AI, 2024]（[A]）、[Team OLMo et al., 2025]（[A]）、[Rajbhandari et al., 2020]（ZeRO，[A]）、[Zhao et al., 2023]（FSDP，[A]）
+> 70B ZeRO-3 在 8 卡上合计 140.3 GiB，H200 标称 141 GiB——数字上成立，工程上按放不下处理。本章把前三章的显存与通信计算合成一张可判定的总表，逐格判定装不装得下，再算清通信总量与 MFU 的设定开关。 | 前置：4.1（DP all-reduce 通信量）、4.2（ZeRO 三阶切分推导）、4.3（FSDP 峰值公式与策略映射）、1.4（激活占用与 checkpointing）；models 1.2 式 (5)(8)（ $6ND$ 与 $16N$ 分解） | 锚点：[Grattafiori et al., 2024]（Llama-3 herd，[A]）、[DeepSeek-AI, 2024]（[A]）、[Team OLMo et al., 2025]（[A]）、[Rajbhandari et al., 2020]（ZeRO，[A]）、[Zhao et al., 2023]（FSDP，[A]）
 
 ## 1. 总表：单卡显存的五项分解
 
-单卡峰值显存花在五处。前三章各算了其中一个切片：4.1 给出「全量复制 + all-reduce」的基线，4.2 把三态逐阶切分，4.3 给出 unshard 暂态。把它们合起来，单卡峰值显存是五项之和。本章显存数字统一按 GiB（2^30 bytes）读，模型规模取 7B / 70B / 405B / 1T 四档，精度取 bf16 参数与梯度加 fp32 master 与矩估计；例外处随文声明。五项之和为：
+单卡峰值显存花在五处。前三章各算了其中一个切片：4.1 给出「全量复制 + all-reduce」的基线，4.2 把三态逐阶切分，4.3 给出 unshard 暂态。把它们合起来，单卡峰值显存是五项之和，覆盖 7B / 70B / 405B / 1T 四档规模。五项之和为：
 
 $$
 M_{\mathrm{gpu}} = \underbrace{M_{\mathrm{param}} + M_{\mathrm{grad}} + M_{\mathrm{opt}}}_{\text{三态，切分深度的函数}} + \underbrace{M_{\mathrm{act}}(\kappa)}_{\text{checkpointing 策略的函数}} + M_{\mathrm{buf}} \qquad (1)
@@ -16,7 +16,7 @@ $$
 
 $M_{\mathrm{buf}}$ 在式 (1) 里占一项，但给不出计算式——它由实现决定：DDP 的梯度 bucket（默认按 25 MiB 分桶，见 4.1）、FSDP 的 all-gather 输出缓冲（已计入暂态项）、NCCL 每个 communicator 的固定 workspace、allocator 圆整与碎片都在其中。所以数值代入时不给它具体数字，工程上按 GiB 级安全余量对待；临界判定时它决定成败（§3 的算例）。
 
-代入一个数：7B 模型在 DDP 基线下三态合计约 104 GiB，单张 H100 已经装不下——分片存在的理由就在这里，逐项字节数在下一节展开。
+代入一个数：7B 模型在 DDP 基线下三态合计约 104 GiB（GiB = 2^30 bytes，本章显存数字统一按此读），单张 H100 已经装不下——分片存在的理由就在这里，逐项字节数在下一节展开。
 
 | 策略 | $M_{\mathrm{param}}$ | $M_{\mathrm{grad}}$ | $M_{\mathrm{opt}}$ | 三态合计 | 暂态 |
 | --- | --- | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ $M_{\mathrm{buf}}$ 在式 (1) 里占一项，但给不出计算式——它由�
 
 ## 2. 三态静态表：规模 × 策略 × 度数
 
-把 $N$ 取 7B / 70B / 405B / 1T 四档， $d$ 取 8（单节点）/ 64 / 512 三档，代入上表。三态合计的单卡字节数如下（统一换算 GiB， $2^{30}$ bytes； $16N$ 一列即 DP 基线）：
+把 $N$ 取 7B / 70B / 405B / 1T 四档， $d$ 取 8（单节点）/ 64 / 512 三档，代入上表（精度取 bf16 参数与梯度加 fp32 master 与矩估计，例外随文声明）。三态合计的单卡字节数如下（统一换算 GiB， $2^{30}$ bytes； $16N$ 一列即 DP 基线）：
 
 | 模型 | $16N$（DP 基线） | ZeRO-1 @ $d$=8 | ZeRO-2 @ $d$=8 | ZeRO-3 @ $d$=8 | ZeRO-3 @ $d$=64 | ZeRO-3 @ $d$=512 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -50,7 +50,7 @@ $M_{\mathrm{buf}}$ 在式 (1) 里占一项，但给不出计算式——它由�
 
 ## 3. 装得下判定：三张卡与临界算例
 
-GPU 侧先定单位：H100 SXM 标称 80 GB HBM3，H200 141 GB HBM3e，B200 192 GB HBM3e（厂商公开规格；标称容量按 GiB = $2^{30}$ bytes 读，与上表同单位）。判定规则：三态 + 暂态 + 激活预算 $\le$ 标称容量，并为 buffer 与碎片留余量。只看三态静态数字的初判如下：
+H100 SXM 标称 80 GB HBM3，H200 141 GB HBM3e，B200 192 GB HBM3e（厂商公开规格；标称容量按 GiB = $2^{30}$ bytes 读，与上表同单位）。判定规则：三态 + 暂态 + 激活预算 $\le$ 标称容量，并为 buffer 与碎片留余量。只看三态静态数字的初判如下：
 
 > **坑**：把标称的 80 GB 当十进制 GB（10^9 bytes）读，会凭空多出约 7% 的余量——临界判定直接翻转。本章统一按 GiB 读。
 
@@ -106,7 +106,7 @@ selective recompute 把每层激活从系数 $34 + 5as/h = 194$ 压到 34（1.4 
 
 - $d$=8 单节点内：NVLink 单向 450 GB/s（H100 节点内公开规格 900 GB/s 为双向总和；发送字节按单向计，方向设定见 gpu 7.2），通信下界约 62 ms。该 $d$ 下每 GPU 分到 50 万 token，每步计算 $6N \times 5 \times 10^{5} \approx 2.1 \times 10^{16}$ FLOPs，按 400 TFLOPS 有效吞吐（指实测可持续的单卡 FLOPS，不是峰值）约 52 s。通信只占计算的 0.12%，overlap 毫无压力。
 
-- $d$=512（64 节点）：每 GPU 约 7800 token，计算时间缩到约 0.82 s。通信量不变（ $28 \times 10^{9}$ bytes）。跨节点 IB 按每 GPU 400 Gb/s = 50 GB/s 计——OLMo 2 的 Jupiter 集群就是每 8 卡节点配 8 张 400 Gb/s 网卡（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§6.1）——通信约 0.56 s。藏不住的话，占 step 的 68%。
+- $d$=512（64 节点）：每 GPU 约 7800 token，计算时间缩到约 0.82 s。通信量不变（ $28 \times 10^{9}$ bytes）。跨节点 IB 按每 GPU 400 Gb/s = 50 GB/s 计（OLMo 2 的 Jupiter 集群就是每 8 卡节点配 8 张 400 Gb/s 网卡，[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]，§6.1），通信约 0.56 s。藏不住的话，占 step 的 68%。
 
 **命题**（通信显性化）：全局 batch 固定时，DP 家族的每 GPU 通信量与 $d$ 无关，每 GPU 计算量随 $d$ 反比下降；所以存在一个度数，越过它通信时间就顶到计算前面。**证明**（要点）：通信量公式不含该度数（上表）；计算量等于全局 token 数乘每 token FLOPs、再除以 $d$；两式相除即见交点存在。
 

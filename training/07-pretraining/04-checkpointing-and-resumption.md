@@ -1,10 +1,8 @@
 # 7.4 Checkpoint 与续训（Checkpointing and Resumption）
 
-> 大规模训练怎么存档、怎么读档？本章依次回答：一份能精确续训的 checkpoint 必须装下哪五个分量（参数 / 优化器态 / 三路 RNG / 数据游标 / schedule 相位）；它的字节数怎么算（ $14N$ 分解，与 herd 论文「每 GPU 1MB-4GB」核对）；保存与加载的并行度如何解耦（resharding：torch.distributed.checkpoint 与 Megatron dist-ckpt）；异步写盘如何把 GPU 停顿压到 staging 的一次拷贝；干净恢复为什么不需要重新 warmup；最后用 Llama-3 的 466 次中断统计推出 checkpoint 最优间隔 | 前置：2.2（AdamW 状态与 bias correction）、2.3（warmup 的双重论证）、4.2（ $16N$ 三态分解）、4.3（FSDP 分片语义）、6.2 §5（Megatron dist-ckpt 机制）、7.3 §2.4（中断分类统计）| 锚点：`torch.distributed.checkpoint`（pytorch/pytorch repo `torch/distributed/checkpoint/`，教学参照+官方实现，无独立论文）、Megatron-LM dist-ckpt [A]（arXiv:1909.08053 repo）、Llama-3 herd [A]（arXiv:2407.21783 §3.3.1 / §3.3.4）、FSDP [A]（arXiv:2304.11277）
+> 能精确续训的 checkpoint 必须装下五个分量，少一个，轨迹就会从恢复点悄悄分叉。本章算清字节数与写盘停顿，讲清保存与加载的并行度解耦，再用 Llama-3 的 466 次中断记录推出最优存档间隔。 | 前置：2.2（AdamW 状态与 bias correction）、2.3（warmup 的双重论证）、4.2（ $16N$ 三态分解）、4.3（FSDP 分片语义）、6.2 §5（Megatron dist-ckpt 机制）、7.3 §2.4（中断分类统计）| 锚点：`torch.distributed.checkpoint`（pytorch/pytorch repo `torch/distributed/checkpoint/`，教学参照+官方实现，无独立论文）、Megatron-LM dist-ckpt [A]（arXiv:1909.08053 repo）、Llama-3 herd [A]（arXiv:2407.21783 §3.3.1 / §3.3.4）、FSDP [A]（arXiv:2304.11277）
 
 ## 1. checkpoint 里有什么：精确可恢复性的五个分量
-
-本章的字节数与停顿时间统一按 Llama-3 405B、16384 卡一档计算（bf16 混合精度 + AdamW）；中断统计取自同一窗口的公开记录。
 
 从 checkpoint 续训，「接上了」的精确语义是：续训后的轨迹与「从未中断」的反事实轨迹逐步一致。注意这个一致是**状态级**的——CUDA kernel 的归约顺序等因素使逐位（bitwise）一致在非确定实现下本就不保证。工程上追求的是状态精确、数值近似一致（本书设定注记）。
 
@@ -18,7 +16,7 @@
 | dataloader 游标 | 全局已消费样本数（consumed samples 计数） | 数据被重复消费或跳过，exactly-once 断裂 |
 | schedule 相位 | 全局 step、LR schedule 相位、batch ramp 进度 | LR 从错的相位继续（等价于一次无意的 LR 跳变，7.3 §3 的 LR 监控行会立刻报警） |
 
-RNG 单列三处的原因在实现层。`torch.get_rng_state()` 只拿 CPU generator；CUDA 侧每张卡有独立 generator（`torch.cuda.get_rng_state_all()` 返回逐卡列表）；python `random`（以及用了它的话还有 numpy）是第三条独立序列。哪路随机性挂在哪条序列上随实现而变——CUDA 上的 dropout 用 CUDA generator，数据 shuffle 常用 CPU / python 侧序列——所以用前要审计自己的栈。共同点是：少存任何一路，续训后的随机性就从「同一序列的继续」变成「另一条序列」。
+RNG 单列三处的原因在实现层。`torch.get_rng_state()` 只拿 CPU generator；CUDA 侧每张卡有独立 generator（`torch.cuda.get_rng_state_all()` 返回逐卡列表）；python `random`（以及用了它的话还有 numpy）是第三条独立序列。哪路随机性挂在哪条序列上随实现而变：CUDA 上的 dropout 用 CUDA generator，数据 shuffle 常用 CPU / python 侧序列。所以用前要审计自己的栈。共同点是：少存任何一路，续训后的随机性就从「同一序列的继续」变成「另一条序列」。
 
 > **坑**：只存 CPU 的 generator、漏掉逐卡 CUDA 状态——续训后 dropout mask 换成另一条序列，轨迹从恢复点悄悄分叉且 loss 照常下降。规避：三路 RNG 全存（上表第 3 行）。
 
@@ -50,13 +48,13 @@ $$
 
 **符号**： $N$：参数量。
 
-代入 405B 计算： $14 \times 405 \times 10^{9} \approx 5.7 \times 10^{12}$ bytes（SI 单位约 5.7 TB）。分片保存时（FSDP / ZeRO 家族每 rank 只持自己那片，4.3 / 4.2），16384 卡下每卡写 $5.7 \times 10^{12} / 16384 \approx 3.5 \times 10^{8}$ bytes ≈ 0.35 GB；8192 卡下约 0.69 GB。这组数落在 herd 论文「每 GPU 的模型状态 1MB 到 4GB」的范围内（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.3.1）；该带同时覆盖 8B 到 405B 的模型族与不同分片度，本书的核对数值与其相容。
+本章的字节数与停顿时间统一按 Llama-3 405B、16384 卡一档计算（bf16 混合精度 + AdamW）。代入 405B 计算： $14 \times 405 \times 10^{9} \approx 5.7 \times 10^{12}$ bytes（SI 单位约 5.7 TB）。分片保存时（FSDP / ZeRO 家族每 rank 只持自己那片，4.3 / 4.2），16384 卡下每卡写 $5.7 \times 10^{12} / 16384 \approx 3.5 \times 10^{8}$ bytes ≈ 0.35 GB；8192 卡下约 0.69 GB。这组数落在 herd 论文「每 GPU 的模型状态 1MB 到 4GB」的范围内（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.3.1）；该带同时覆盖 8B 到 405B 的模型族与不同分片度，本书的核对数值与其相容。
 
 三个变体注记。第一，只服务推理 / 评测的发布 checkpoint 不含优化器态， $2N$（bf16）或 $4N$（fp32）即可。第二，fp32 master 与工作参数同时在场时，存 master 即精确推出工作参数（1.3 式 (2) 的 $`w_t = \mathrm{round}_{16}(\theta_t)`$：对同一 fp32 值重舍入是确定的幂等映射）；反向不可精确恢复——bf16 舍入丢掉的低位只存在于 master。生产栈通常都存。第三，DeepSeek-V3 把两阶矩以 BF16 存储（2.2 §7 已核，其 §3.3.3 设定），该变体下 $B_{\mathrm{ckpt}} = 2N + 4N + 2N + 2N = 10N$ 。
 
 写盘要花多少时间？先看存储侧的数字：herd 的训练存储是 Tectonic 文件系统上的专用 fabric——240 PB 容量、7500 台 SSD 服务器、可持续吞吐 2 TB/s、峰值 7 TB/s（§3.3.1，[A]）。5.7 TB 全量按 2 TB/s 可持续吞吐写，下界约 2.8 s。
 
-再对照 step 时间。Table 4 的 16384 卡配置（TP8×CP1×PP16×DP128）下，每 batch 16M token、每卡 400 TFLOPS（MFU $41\text{％}$ ）。每 step 计算量 $6 \times 405 \times 10^{9} \times 16 \times 10^{6} \approx 3.9 \times 10^{19}$ FLOPs；集群有效算力 $16384 \times 400 \times 10^{12} \approx 6.6 \times 10^{18}$ FLOPS/s；一个 step 约 5.9 s。
+再对照 step 时间。Table 4 的 16384 卡配置（TP8×CP1×PP16×DP128）下，每 batch 有 16M token，每卡有效算力是 400 TFLOPS（MFU $41\text{％}$ ）。每 step 计算量是 $6 \times 405 \times 10^{9} \times 16 \times 10^{6} \approx 3.9 \times 10^{19}$ FLOPs，集群有效算力是 $16384 \times 400 \times 10^{12} \approx 6.6 \times 10^{18}$ FLOPS/s，于是一个 step 约 5.9 s。
 
 两个数字合在一起：**一次阻塞式全量写盘 ≈ 半个 step**。这就是「写盘 stall」的数量级，也是 herd 把 checkpoint 写入描述为「highly bursty」、把目标写成「minimize GPU pause time」的原因（§3.3.1 原文）。1.6 万卡在同一时刻一起写，还伴随数据中心级功率波动（万卡同时空转等 checkpoint 落盘，瞬时功率摆动以十 MW 计，§3.3.4 记录）。
 

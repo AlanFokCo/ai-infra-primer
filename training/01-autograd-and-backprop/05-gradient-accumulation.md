@@ -1,12 +1,10 @@
 # 1.5 Gradient Accumulation 与 Micro-batch（Gradient Accumulation and Micro-batching）
 
-> 显存装不下想用的 batch 时，标准做法是把大 batch 拆成 $m$ 个 micro-batch：逐个前向反向、梯度原地累加，最后统一做一次参数更新。本章回答四件事：什么时候这样做与大 batch 数学上完全等价（归一化位置、变长序列的权重陷阱）；等效 batch 为什么一律换算成 tokens（与 LR/schedule 的耦合）；梯度裁剪与优化器状态的顺序陷阱；数据并行下 `no_sync` 如何把 all-reduce 轮次除以 $m$ | 前置：1.1（反向时 `.grad` 的原地累加语义）、1.4（激活内存预算——拆 micro-batch 的动机）、models 1.2（ $6ND$ FLOPs 计数） | 锚点：PyTorch DDP `no_sync`（[Li et al., 2020](../references.md)，arXiv:2006.15704，[A]，§3.2.4；实现 pytorch/pytorch repo `torch/nn/parallel/distributed.py`，教学参照）；梯度噪声背景 [McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]
+> 显存装不下想用的 batch，就拆成 micro-batch 逐个累加梯度——它与一次大 batch 反向数学恒等，但归一化位置、裁剪顺序、变长权重处处是坑。本章把等价条件与陷阱讲清，再算 DDP 下 no_sync 省下的通信。 | 前置：1.1（反向时 `.grad` 的原地累加语义）、1.4（激活内存预算——拆 micro-batch 的动机）、models 1.2（ $6ND$ FLOPs 计数） | 锚点：PyTorch DDP `no_sync`（[Li et al., 2020](../references.md)，arXiv:2006.15704，[A]，§3.2.4；实现 pytorch/pytorch repo `torch/nn/parallel/distributed.py`，教学参照）；梯度噪声背景 [McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]
 
 ## 1. 累加等价性：micro-batch 平均的平均 = 大 batch 的平均
 
 显存装不下想用的 batch 时，标准做法是把 batch 切成 $m$ 份，逐个前向反向、梯度原地累加，最后统一更新一次——像一次搬不动一车砖，就分 m 趟搬，最后一起结算。为什么 batch 会想用到装不下？两个原因。第一，数据并行的度数 $d$ 直接乘进等效 batch（精确定义见下节；§4 展开与并行的组合）：集群越大，每步摊到的序列越多。第二，梯度噪声随 batch 按 $1/B$ 收缩（2.1 式 (3)），大步长需要大 batch 支撑。激活峰值内存近似正比于一次前向的序列数（1.4），单卡放不下的部分就由累加补齐。
-
-本章数值设定先统一：等效 batch 的算例全章复用同一组参数（b = 8、m = 16、d = 256、T = 4096），通信计算全章复用同一模型规模（7B 级参数、bf16 梯度）；练习题自带设定处视为独立设定，随题面给出。
 
 设目标 batch 含 $B$ 条序列，第 $j$ 条的 loss 为 $\ell_j$（序列内 token 已平均；token 级定义见式 (4)），大 batch 目标是
 
@@ -36,7 +34,7 @@ $1/m$ 这个因子有三种等价放法。(a) 每个 micro-batch 的 loss 先除
 
 > **坑**：漏放归一化因子不抛异常、只改训练语义，排查成本高——后果是梯度放大 $m$ 倍，约等于 LR 放大 $m$ 倍： $m = 16$ 时等于把 LR 无声抬高 16 倍，轻则 loss 曲线整体漂移，重则直接发散。
 
-(c) 会把 LR 的语义搅乱——schedule、warmup、裁剪阈值都要跟着换算——只作等价性说明，不要落地。
+(c) 会把 LR 的语义搅乱：schedule、warmup、裁剪阈值都要跟着换算。它只作等价性说明，不要落地。
 
 等价性成立依赖三个前提，逐条核对：
 
@@ -52,15 +50,17 @@ $$
 
 审查一份真实训练代码是否踩坑，按三条前提加归一化位置倒查即可：`criterion` 的 reduction 是 mean 还是 sum、每个 micro-batch 的 loss 乘的是 $1/m$ 还是 $1$ 、micro-batch 之间 token 数是否恒定、norm 层是否逐 token。四个答案都对，式 (3) 就在你的代码里成立；任何一个不对，先修归一化再谈调参。
 
-**FLOPs 与内存**。总计算量与切分无关：每 token 前向加反向约 $6N$ FLOPs（models 1.2 式 (5)），总 token 数相同则总 FLOPs 相同——累加在纸面上不额外花 FLOPs（kernel 启动等固定开销另计，见下）。变的是两项。收益：激活峰值内存从 $\propto B$ 降到 $\propto b$ ，即 1.4 的激活预算除以 $m$ ——这正是动机。代价：每 micro-batch 多一轮 kernel 启动、框架调度与同步开销。 $b$ 太小时单次前向反向喂不饱 GPU，累加从「不花算力拿到的显存」退化成「拿吞吐换显存」； $b$ 的下限由硬件利用率定，上限由显存定。累加自身在显存上几乎不花钱：`.grad` 始终只有一份参数大小的缓冲， $m$ 不放大它。
+**FLOPs 与内存**。总计算量与切分无关：每 token 前向加反向约 $6N$ FLOPs（models 1.2 式 (5)），总 token 数相同则总 FLOPs 相同。累加在纸面上不额外花 FLOPs（kernel 启动等固定开销另计，见下）。
+
+变的是两项。收益：激活峰值内存从 $\propto B$ 降到 $\propto b$ ，即 1.4 的激活预算除以 $m$ ，这正是动机。代价：每 micro-batch 多一轮 kernel 启动、框架调度与同步开销。 $b$ 太小时单次前向反向喂不饱 GPU，累加从「不花算力拿到的显存」退化成「拿吞吐换显存」； $b$ 的下限由硬件利用率定，上限由显存定。累加自身在显存上几乎不花钱：`.grad` 始终只有一份参数大小的缓冲， $m$ 不放大它。
 
 > **坑**：浮点加法不满足结合律—— $m$ 步累加与一次大 batch 反向的求和顺序不同，结果「数学恒等、位级不等」。fp32 梯度缓冲下差异远低于梯度噪声本身；bf16 场景放宽容差即可（§5 的自检代码有注）。
 
-**归一化位置选哪处，工程上有差别**。(a) 的坏处是 loss 日志被缩小 $m$ 倍（§3 的日志做法靠求和恢复）；(b) 要在更新前插一次全参数缩放，多一遍读写；(c) 前面已说明不可取。生产训练栈多数走 (a) 的变体：把 $1/m$ 折进 criterion 或梯度累加器的缩放里。原因很直接——这个写法把「每个 micro-batch 对总梯度的贡献」的语义写在了反向发生的地方。
+**归一化位置选哪处，工程上有差别**。(a) 的坏处是 loss 日志被缩小 $m$ 倍（§3 的日志做法靠求和恢复）；(b) 要在更新前插一次全参数缩放，多一遍读写；(c) 前面已说明不可取。生产训练栈多数走 (a) 的变体：把 $1/m$ 折进 criterion 或梯度累加器的缩放里。原因很直接：这个写法把「每个 micro-batch 对总梯度的贡献」的语义写在了反向发生的地方。
 
 ## 2. 与 LR / schedule 的耦合：batch 一律换算成 tokens
 
-「batch size」在各家配方报告里有三种记法：序列数、样本数、tokens 数。三种记法彼此之间差 $T$ 与 $m \cdot d$ 的因子，跨报告直接比数字没有意义。本书的统一做法是：**比较配方时，batch 一律换算成每步 tokens 数**（7.2 的配方表按此换算）：
+「batch size」在各家配方报告里有三种记法：序列数、样本数、tokens 数。三种记法彼此之间差 $T$ 与 $m \cdot d$ 的因子，跨报告直接比数字没有意义。等效 batch 的算例全章复用同一组参数（b = 8、m = 16、d = 256、T = 4096）。本书的统一做法是：**比较配方时，batch 一律换算成每步 tokens 数**（7.2 的配方表按此换算）：
 
 $$
 B_{\mathrm{tok}} = b \cdot m \cdot d \cdot T \qquad (5)
@@ -71,17 +71,21 @@ $$
 累加改变的是**更新频率**而非单次估计的质量（质量侧见 §3）。固定 token 预算 $D$ 时 optimizer step 数 = $D / B_{\mathrm{tok}}$ ： $m$ 扩大 8 倍，步数缩 8 倍。两个直接后果：
 
 - **schedule 的步数轴**：warmup、cosine / linear decay 都按 optimizer step 索引（2.3）。累加倍数变了而 schedule 的步数参数不动，等价于把 warmup 与 decay 在 token 轴上拉长 $m$ 倍——一个 2000 步 warmup 在 $m = 1$ 与 $m = 8$ 下覆盖的 token 数差 8 倍。改 $m$ 必须同步改 schedule 步数，或干脆把 schedule 定义在 token 轴上。
-- **LR 与 batch 联动**：等效 batch 变大后单次梯度估计更准，能承受的步长更大——小噪声区近似 $\eta \propto B$ 的 linear scaling rule 与其失效边界（critical batch size）归 2.1 §2 与 2.3 推导。本章只立一条规矩：调 $m$ 就是调 $B_{\mathrm{tok}}$ ，LR 与 schedule 都要联动。反方向也成立：复现一份只报 tokens 记法的配方时，把 $B_{\mathrm{tok}}$ 按自己的 $d$ 与显存拆成 $b \cdot m$ 是自由的——优化轨迹在式 (3) 的意义上不变。
+- **LR 与 batch 联动**：等效 batch 变大后单次梯度估计更准，能承受的步长更大。小噪声区近似 $\eta \propto B$ 的 linear scaling rule 与其失效边界（critical batch size）归 2.1 §2 与 2.3 推导。本章只立一条规矩：调 $m$ 就是调 $B_{\mathrm{tok}}$ ，LR 与 schedule 都要联动。反方向也成立：复现一份只报 tokens 记法的配方时，把 $B_{\mathrm{tok}}$ 按自己的 $d$ 与显存拆成 $b \cdot m$ 是自由的，优化轨迹在式 (3) 的意义上不变。
 
 ## 3. 顺序与状态陷阱：裁剪、噪声、优化器内部计数
 
 拆开跑，真的还和原来一样吗？式 (3) 的等价不等于「随便拆都对」。陷阱在顺序与状态，共三个：
 
-**梯度裁剪必须作用于累加之后**。`clip_grad_norm_` 读的是 `.grad` 的当前值，正确顺序： $m$ 个 micro-batch 全部累加完（DP 下含一次 all-reduce，§4）→ clip → `step()` → `zero_grad()`。逐 micro-batch 裁剪不是任何意义上的近似。裁剪是按范数的非线性缩放，部分和的范数分布与全和不同。用一个一维示意看两组数。第一组：两个方向相反的 micro-batch 梯度 $g_1 = 0.9$ 、 $g_2 = -0.9$ ，全和为 0、本不该动；逐段以阈值 0.5 裁剪得 $0.5 - 0.5 = 0$ ，这组侥幸相同。第二组： $g_1 = 2$ 、 $g_2 = -0.1$ ，全和 $1.9$ 按比例缩到阈值 1.0、方向不变；逐段裁得 $1.0 - 0.1 = 0.9$ ，方向与幅度全错。一般地 $\mathrm{clip}\left(\sum_i g_i\right) \neq \sum_i \mathrm{clip}(g_i)$ ：逐段裁剪系统性扭曲更新。范数裁剪的公式与阈值选择归 2.4，本章只立顺序语义。fp16 loss scaling 场景同理：unscale 也必须发生在累加完成之后、clip 之前（scaling 机制归 1.3）。
+**梯度裁剪必须作用于累加之后**。`clip_grad_norm_` 读的是 `.grad` 的当前值，正确顺序： $m$ 个 micro-batch 全部累加完（DP 下含一次 all-reduce，§4）→ clip → `step()` → `zero_grad()`。逐 micro-batch 裁剪不是任何意义上的近似：裁剪是按范数的非线性缩放，部分和的范数分布与全和不同。
+
+用一个一维示意看两组数。第一组：两个方向相反的 micro-batch 梯度 $g_1 = 0.9$ 、 $g_2 = -0.9$ ，全和为 0、本不该动；逐段以阈值 0.5 裁剪得 $0.5 - 0.5 = 0$ ，这组侥幸相同。第二组： $g_1 = 2$ 、 $g_2 = -0.1$ ，全和 $1.9$ 按比例缩到阈值 1.0、方向不变；逐段裁得 $1.0 - 0.1 = 0.9$ ，方向与幅度全错。一般地 $\mathrm{clip}\left(\sum_i g_i\right) \neq \sum_i \mathrm{clip}(g_i)$ ：逐段裁剪系统性扭曲更新。
+
+范数裁剪的公式与阈值选择归 2.4，本章只立顺序语义。fp16 loss scaling 场景同理：unscale 也必须发生在累加完成之后、clip 之前（scaling 机制归 1.3）。
 
 **噪声：accumulation 不加噪也不降噪**。式 (3) 是精确等式：累加后的单次更新梯度与真大 batch 的估计是同一个量，协方差同为 $\Sigma / B_{\mathrm{tok}}$ （ $\Sigma$ = 单样本梯度协方差，推导归 2.1 式 (3)；梯度噪声尺度的背景见 [McCandlish et al., 2018](../references.md)，arXiv:1812.06162，[B]）。accumulation 不改变单次估计的方差，改变的是单位 token 的更新次数；噪声与步长的联合分析全部归 2.1 / 2.3，本章结论只有一句：把 $m$ 调大在优化侧等价于把 batch 调大，没有任何额外的统计量代价或收益。
 
-**优化器的步数计数不感知累加**。Adam 的 bias correction 因子 $1 - \beta^{t}$ 、二阶矩 EMA、warmup 状态全部按 `step()` 调用次数推进（2.2）。 $m$ 从 1 改到 8，优化器看到的「训练进度」按 step 计不变，按 token 计缩 8 倍。任何按 step 标定的量——bias correction、schedule、日志横轴、checkpoint 间隔——都不与 token 轴自动对齐。换算出错时曲线看起来「没问题」，但配方已经变了。
+**优化器的步数计数不感知累加**。Adam 的 bias correction 因子 $1 - \beta^{t}$ 、二阶矩 EMA、warmup 状态全部按 `step()` 调用次数推进（2.2）。 $m$ 从 1 改到 8，优化器看到的「训练进度」按 step 计不变，按 token 计缩 8 倍。任何按 step 标定的量（bias correction、schedule、日志横轴、checkpoint 间隔）都不与 token 轴自动对齐。换算出错时曲线看起来「没问题」，但配方已经变了。
 
 **`.grad` 的生命周期**。每个 optimizer step 结束后 `zero_grad(set_to_none=True)` 一次：置 None 而非写零，下一次 `backward()` 重新分配。语义与清零等价，省一次全参数写。顺序颠倒（先 zero 再 clip / step）的症状是参数完全不动或裁了个空。
 
@@ -89,7 +93,9 @@ $$
 
 ## 4. 与数据并行的组合：`no_sync` 把通信除以 $m$
 
-梯度散在多张卡上，什么时候必须同步一次？先把数据并行的语义摆清楚。数据并行（DP）的意思： $d$ 个副本各自算梯度，再跨副本求平均。这套机制（bucket 化、反向与通信 overlap、hook 注册时机）的完整讲解归 4.1，本章只取 API 语义。PyTorch DDP 的同步语义直接从实现读（pytorch/pytorch repo `torch/nn/parallel/distributed.py`，教学参照）。梯度就绪回调里执行的是「梯度除以 world size、再 all-reduce（SUM）」：各 rank 拿到的是跨 rank **平均**梯度。于是 DP + 累加的组合在数学上仍是同一个平均：
+梯度散在多张卡上，什么时候必须同步一次？先把数据并行的语义摆清楚。数据并行（DP）的意思： $d$ 个副本各自算梯度，再跨副本求平均。这套机制（bucket 化、反向与通信 overlap、hook 注册时机）的完整讲解归 4.1，本章只取 API 语义。
+
+PyTorch DDP 的同步语义直接从实现读（pytorch/pytorch repo `torch/nn/parallel/distributed.py`，教学参照）。梯度就绪回调里执行的是「梯度除以 world size、再 all-reduce（SUM）」：各 rank 拿到的是跨 rank **平均**梯度。于是 DP + 累加的组合在数学上仍是同一个平均：
 
 $$
 g = \frac{1}{d} \sum_{r=1}^{d} g_r, \qquad g_r = \frac{1}{m} \sum_{i=1}^{m} \nabla \hat\ell_{r,i} \qquad (6)
@@ -97,7 +103,9 @@ $$
 
 **符号**： $g_r$ ：rank $r$ 本地累加 $m$ 步后的梯度； $g$ ：一次同步后各 rank 的共同梯度。代入式 (2)： $g = \nabla \bar\ell$ ， $\bar\ell$ 跑遍全部 $d \cdot m \cdot b$ 条序列——等效 batch 再乘 $d$ ，与式 (5) 一致。这也说明 DP 与累加在数学上是同一个操作的两个旋钮：都往等效 batch 里乘因子，区别只在通信与显存的位置。
 
-问题在通信轮次。naive 实现里，每个 micro-batch 的反向都触发一轮梯度 all-reduce，一次 optimizer step 付 $m$ 轮。注意：这不是正确性 bug，梯度数值照样对；它是纯性能浪费——每轮同步的都是「还没累加完的部分和」，同步回来的值还会被后续累加覆盖。DDP 的 `no_sync` 上下文管理器为此而设（[Li et al., 2020](../references.md)，arXiv:2006.15704，[A]，§3.2.4；语义经论文与源码 docstring 双重核实）。它的行为分三条：进入 context 时把 `require_backward_grad_sync` 置 False，梯度就绪回调直接返回、不发起通信；**前向也必须包在 context 内**，因为同步与否在前向时锁定（docstring 警告原话）；退出后第一个反向把累加好的梯度一次同步完。每个 optimizer step 恰好一轮：
+问题在通信轮次。naive 实现里，每个 micro-batch 的反向都触发一轮梯度 all-reduce，一次 optimizer step 付 $m$ 轮。注意：这不是正确性 bug，梯度数值照样对；它是纯性能浪费。每轮同步的都是「还没累加完的部分和」，同步回来的值还会被后续累加覆盖。
+
+DDP 的 `no_sync` 上下文管理器为此而设（[Li et al., 2020](../references.md)，arXiv:2006.15704，[A]，§3.2.4；语义经论文与源码 docstring 双重核实）。它的行为分三条：进入 context 时把 `require_backward_grad_sync` 置 False，梯度就绪回调直接返回、不发起通信；**前向也必须包在 context 内**，因为同步与否在前向时锁定（docstring 警告原话）；退出后第一个反向把累加好的梯度一次同步完。每个 optimizer step 恰好一轮：
 
 ```
 时间 →     micro 1        micro 2        micro 3        micro 4
@@ -109,7 +117,7 @@ no_sync: fwd + bwd      fwd + bwd      fwd + bwd      fwd + bwd
                                              clip → step → zero_grad
 ```
 
-通信成本。设梯度张量字节数为 $M$ （bf16 梯度下 $M = 2N$ bytes），ring all-reduce 每 rank 每轮通信量 $\approx 2M$ （系数 $2(d-1)/d$ 的推导归 4.1）。固定 token 预算下，naive 的通信总量正比于 $m$ 轮 / step，`no_sync` 只有 1 轮 / step——**通信总量除以 $m$** 。数值感： $N = 7 \times 10^{9}$ 、bf16 梯度 $M \approx 13$ GiB； $m = 8$ 时 naive 每步每 rank 约 $209$ GiB，`no_sync` 约 $26$ GiB，等效于把累加期间的同步开销整个抹掉。
+通信成本。设梯度张量字节数为 $M$ （bf16 梯度下 $M = 2N$ bytes），ring all-reduce 每 rank 每轮通信量 $\approx 2M$ （系数 $2(d-1)/d$ 的推导归 4.1）。固定 token 预算下，naive 的通信总量正比于 $m$ 轮 / step，`no_sync` 只有 1 轮 / step——**通信总量除以 $m$** 。数值感（通信计算全章复用 7B 级参数、bf16 梯度）： $N = 7 \times 10^{9}$ 、bf16 梯度 $M \approx 13$ GiB； $m = 8$ 时 naive 每步每 rank 约 $209$ GiB，`no_sync` 约 $26$ GiB，等效于把累加期间的同步开销整个抹掉。
 
 两个边界注记。其一，bucket 化 overlap（反向算到一半就开始通信，归 4.1）只发生在最后一次反向；前 $m - 1$ 次反向没有任何通信，也谈不上 overlap。所以 `no_sync` 省的是通信本身，不只是暴露出来的通信。其二，单卡 $d = 1$ 时 `no_sync` 没有作用对象，单机累加写普通循环（§5 第一段）即可。
 

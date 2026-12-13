@@ -1,12 +1,12 @@
 # 7.1 数据管线与配比（Data Pipeline and Mixing）
 
-> 本章讲预训练数据怎么从网页变成训练张量：来源、过滤、去重、配比、tokenize + pack 五段，逐段给机制与数值。四个重点：FineWeb 用 1.71B 代理模型跑 70 余次消融定下的管线（36T → 20T → 15T tokens 逐段核对）；MinHash/LSH 相似度估计的完整推导（FineWeb 的 112 个哈希、14 桶 × 8 哈希对应 75% 阈值，逐个数字验算）；配比的两条路线（Llama-3 手工配比表 50/25/17/8，DoReMi 用 group DRO 学配比）；annealing 数据课程的逐家实证，以及 packing 的效率计算与跨文档 attention 污染的两种处置 | 前置：1.5（tokens 换算）、2.3 §5（噪声尺度与 batch 联动，7.2 的 ramp 计算要用）；models 2.2（tokenizer 与 fertility，纯文字指引）、models 1.3（compute-optimal 数据量，纯文字指引） | 锚点：FineWeb（[Penedo et al., 2024](../references.md)，arXiv:2406.17557，[A]）、DCLM（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]）、DoReMi（[Xie et al., 2023](../references.md)，arXiv:2305.10429，[B]）、Llama-3 herd [A]、DeepSeek-V3 [A]、MiniCPM [A]
+> 36T tokens 的网页语料筛到 15T，FineWeb 靠的不是直觉而是 70 余次代理模型消融——每条过滤规则、每个去重阈值都先训对照模型验证，连「全局去重更干净」都被实验推翻。本章逐段讲清管线的机制与数字。 | 前置：1.5（tokens 换算）、2.3 §5（噪声尺度与 batch 联动，7.2 的 ramp 计算要用）；models 2.2（tokenizer 与 fertility，纯文字指引）、models 1.3（compute-optimal 数据量，纯文字指引） | 锚点：FineWeb（[Penedo et al., 2024](../references.md)，arXiv:2406.17557，[A]）、DCLM（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]）、DoReMi（[Xie et al., 2023](../references.md)，arXiv:2305.10429，[B]）、Llama-3 herd [A]、DeepSeek-V3 [A]、MiniCPM [A]
 
 ## 1. 五段管线：从网页到训练张量
 
 FineWeb 的最终管线是五段结构的标准实例（[Penedo et al., 2024](../references.md)，arXiv:2406.17557，[A]，§3.7）。输入是 96 个 Common Crawl 快照，逐段加工成训练张量。
 
-第一步从 WARC 原始 HTML 抽正文（用 trafilatura，不用 WET 的粗抽结果）；第二步基础过滤（URL 黑名单、fastText 语言分类、MassiveText 规则），过完剩约 36T tokens；第三步逐快照独立做 MinHash 去重，剩 20T tokens；第四步是一组 C4 式规则过滤加三条自定义启发式过滤器，出来就是最终的 15T tokens。
+第一步从 WARC 原始 HTML 抽正文，工具用 trafilatura，不用 WET 的粗抽结果。第二步做基础过滤：URL 黑名单、fastText 语言分类、MassiveText 规则，过完剩约 36T tokens。第三步逐快照独立做 MinHash 去重，剩 20T tokens。第四步是一组 C4 式规则过滤加三条自定义启发式过滤器，出来就是最终的 15T tokens。
 
 每一段能进管线，都靠小模型消融实验证明过净收益（方法学见 §7）。五段与各家的对应物画在一起：
 
@@ -23,9 +23,7 @@ FineWeb 的最终管线是五段结构的标准实例（[Penedo et al., 2024](..
 
 > **说明**：五段管线的共同设计原则只有一条——每个决策都用消融证据说话。任何一条过滤规则、一个去重阈值、一种配比，都先在代理规模上训对照模型、跑基准，再决定要不要进管线。
 
-Llama-3 的数据侧是同一结构的企业版（§4 与课程一节有它的具体做法）。GLM-4.5 在过滤段多挂了一道语义级去重 SemDedup（按文档嵌入的语义相似度去重，§2 末展开）：模板批量生成的网页彼此近似但不逐字重复，MinHash（近似重复检测，机制在去重一节展开）删不掉它们。去重（§3）与配比（§4）是两处推导密集区，packing（§6）带一张效率计算。
-
-数字来源说明：本章是多方实证的拼合章，各节数字各回各家报告、随文标注出处，不设单一贯穿设定。
+Llama-3 的数据侧是同一结构的企业版（§4 与课程一节有它的具体做法）。GLM-4.5 在过滤段多挂了一道语义级去重 SemDedup（按文档嵌入的语义相似度去重，§2 末展开）：模板批量生成的网页彼此近似但不逐字重复，MinHash（近似重复检测，机制在去重一节展开）删不掉它们。本章的推导集中在去重（§3）与配比（§4）两节，packing（§6）另带一张效率计算。全章是多方实证的拼合，各节数字各回各家报告、随文标注出处，不设单一贯穿设定。
 
 ## 2. 过滤：启发式规则、质量分类器与 perplexity
 
@@ -39,7 +37,7 @@ Llama-3 的数据侧是同一结构的企业版（§4 与课程一节有它的�
 
 三条并集共删约 22% tokens，聚合基准分反而升了约 1 个百分点。Llama-3 的启发式清单结构相同（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，§3.1.1）：重复 n-gram 覆盖率删日志和报错类的长行；脏词计数补域名黑名单漏掉的成人站；token 分布与全语料的 KL 散度删离群 token 过多的文档。
 
-**质量分类器**把「这篇像不像高质量来源」做成二分类题。DCLM 在 1B-1x 规模上横评了七种方案（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]，Table 4）——1B 参数，1x 指按 Chinchilla 最优 token 量（约 20× 参数）训练，2x 即 token 量翻倍。居首的是 fastText 二分类器：正例取 OpenHermes-2.5 指令数据加 ELI5 高分帖，负例取 RefinedWeb 复现版的随机网页抽样，训练集约 40 万文档、两类各半；Core（DCLM 的核心基准套件）均分 30.2。
+**质量分类器**把「这篇像不像高质量来源」做成二分类题。DCLM 在 1B-1x 规模上横评了七种方案（[Li et al., 2024](../references.md)，arXiv:2406.11794，[A]，Table 4）。记号里的 1B 指参数量，1x 指按 Chinchilla 最优 token 量（约 20× 参数）训练，2x 即 token 量翻倍。居首的是 fastText 二分类器：正例取 OpenHermes-2.5 指令数据加 ELI5 高分帖，负例取 RefinedWeb 复现版的随机网页抽样，训练集约 40 万文档、两类各半。它的 Core（DCLM 的核心基准套件）均分是 30.2。
 
 后面依次是 top-k 平均 logit 打分 29.2、perplexity 过滤 29.0、AskLLM 28.6、BGE 嵌入线性分类器 27.2、SemDedup 27.1、PageRank 前 20% 26.1。阈值上，保留前 10% 优于 15% 与 20%（Table 5）。
 
@@ -99,7 +97,7 @@ $$
 
 **FineWeb 的对照实验给出一个反直觉结论：全局去重反而伤性能。** 直觉做法是全局去重——96 个快照合在一起迭代去重。最老的快照被其余 95 个反复核对，最多删掉 90%，全局只剩 4T tokens。但 350B tokens 消融显示，全局去重对非去重基线几乎无提升，还低于 RefinedWeb 对照（§3.4 Figure 3/4；原文为图形读数、无点值）。
 
-问题出在哪？定位实验把 2013-48 这个老快照单独切开：用「全局去重后留下的约 31B tokens」训出的模型，不如用「被全局去重删掉的那 460B 再单独去重得到的 171B tokens」训出的模型——留下的反而是更差的 10%（人工抽查：留下的更多是广告与关键词堆砌页）。
+问题出在哪？定位实验把 2013-48 这个老快照单独切开：用「全局去重后留下的约 31B tokens」训出的模型，不如用「被全局去重删掉的那 460B 再单独去重得到的 171B tokens」训出的模型。留下的反而是更差的 10%（人工抽查：留下的更多是广告与关键词堆砌页）。
 
 论文 §3.4 给的机制读法：去重的主要收益来自删掉「几十万篇级」的大重复簇，它们在所有快照里都存在；对每簇不足百篇的长尾重复继续动刀，反而误伤。最终方案是**逐快照独立去重**，产 20T tokens，打平 RefinedWeb。这个教训的普适形式：去重强度不是单调有益的，「删掉的」与「留下的」要用同一套消融协议对照。
 
@@ -118,7 +116,7 @@ Llama-3 是三级去重叠加（§3.1.1）：URL 级（同一 URL 保留最新�
 
 DCLM 的 mixing track 补了一条边界证据：把 Wikipedia / StackExchange / arXiv 等高质量源按 67%/33% 混入 Common Crawl 系数据，对过滤较弱的子集（C4、RedPajama-CC、RefinedWeb）有提升，对已充分过滤的 DCLM-baseline 反而平均掉分（[Li et al., 2024](../references.md)，[A]，Table 6）。读法：配比手段补救不了过滤段没做完的功课。
 
-**学习配比**把配比本身变成优化变量。DoReMi（[Xie et al., 2023](../references.md)，arXiv:2305.10429，[B]）分三步走：第一步，训一个参考模型（实验用 280M 参数），提供各样本的基线难度；第二步，训一个同规模的代理模型，用 group DRO 学出域权重；第三步，按学到的权重重采样数据，训主模型。第二步的目标是最小化最坏域上的超额损失（excess loss）：
+**学习配比**把配比本身变成优化变量。DoReMi（[Xie et al., 2023](../references.md)，arXiv:2305.10429，[B]）分三步走。第一步训一个参考模型（实验用 280M 参数），提供各样本的基线难度。第二步训一个同规模的代理模型，用 group DRO 学出域权重。第三步按学到的权重重采样数据，训主模型。第二步的目标是最小化最坏域上的超额损失（excess loss）：
 
 $$
 \min_{\theta} \max_{\alpha \in \Delta^{k}} \hspace{5mu} L(\theta, \alpha) = \sum_{i=1}^{k} \alpha_i \cdot \left[ \frac{1}{\sum_{x \in D_i} |x|} \sum_{x \in D_i} \left( \ell_{\theta}(x) - \ell_{\mathrm{ref}}(x) \right) \right] \qquad (5)
@@ -190,11 +188,11 @@ GPT-3 把多篇文档 pack 进 2048 上下文，只用 end-of-text token 分隔�
 
 本章所有「某过滤器有效」的断言，证据形式都是 FineWeb 的管线决策协议（[Penedo et al., 2024](../references.md)，[A]，§3.1），值得单独记录。
 
-代理模型 1.71B 参数（含 embedding）、Llama 架构、序列长 2048、全局 batch 约 2M tokens、GPT-2 tokenizer。过滤类消融训约 28B tokens（该规模的大致 Chinchilla 最优量），去重类与累计收益验证训 350B tokens。每个数据版本训两个模型（不同数据子抽样与初始化种子）取平均。
+代理模型用 1.71B 参数（含 embedding）的 Llama 架构，序列长取 2048，全局 batch 约 2M tokens，tokenizer 用 GPT-2。过滤类消融训约 28B tokens（该规模的大致 Chinchilla 最优量），去重类与累计收益验证训 350B tokens。每个数据版本训两个模型（不同数据子抽样与初始化种子）取平均。
 
 基准选取有三条显式判据：同一数据集不同抽样下分数方差小；随训练单调（或近单调）上升；该规模下高于随机基线（原文判据为 above random baseline，定性描述）。最终用八个基准：CommonSenseQA / HellaSwag / OpenBookQA / PIQA / SIQA / WinoGrande / ARC / MMLU（大基准截断到 1000 题）。全部消融共训 70 余个模型，约 8 万 H100 小时。
 
-DCLM 把同一协议产品化（[Li et al., 2024](../references.md)，[A]，§3.2）：240T tokens 的原始池（DCLM-Pool）、412M 到 7B 的五档规模阶梯（7B-1x = 138B tokens、7B-2x = 276B tokens）、固定训练代码与逐规模超参，416 组基线实验。其头条结果是 7B 模型 2.6T tokens 训到 64% MMLU 5-shot——「数据侧收益可量化」的标尺数字。
+DCLM 把同一协议产品化（[Li et al., 2024](../references.md)，[A]，§3.2）：原始池 DCLM-Pool 有 240T tokens，规模阶梯从 412M 到 7B 分五档（7B-1x = 138B tokens、7B-2x = 276B tokens），训练代码固定、超参逐规模给定，一共跑了 416 组基线实验。其头条结果是 7B 模型 2.6T tokens 训到 64% MMLU 5-shot——「数据侧收益可量化」的标尺数字。
 
 方法学结论只有一条：数据决策的证据等级可以做到与模型决策相同，代价是每个决策都要在代理规模上先付一次训练成本。
 
