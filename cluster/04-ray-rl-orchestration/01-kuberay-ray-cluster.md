@@ -1,32 +1,18 @@
 # 4.1 KubeRay 与 Ray 集群 on K8S（KubeRay and Ray Clusters on Kubernetes）
 
-> head Pod 里的 GCS 进程崩了，worker 上正在跑的 actor 会不会被一起杀掉？一个要 16 张卡的 placement group，在每节点 8 卡的池里用 STRICT_PACK 能不能建出来？Ray autoscaler 看到 16 张卡的 pending 需求，会加几个 worker Pod？本章把 Ray 集群落到 K8S 上的平台机制讲清：KubeRay 四 CRD 与 RayJob submitter 语义、head/worker Pod 拓扑与 service 网络、placement group 四策略到 K8S 节点的映射约束、K8S-aware autoscaler 的伸缩决策、GCS FT 的恢复时间，以及 Kueue 两层 gang 与 Ray 逻辑资源对 K8S extended resource 的翻译 | 前置：1.1（extended resources 整数语义、allocatable=健康通告设备数）、2.1（gang 原子准入不变式）、2.2（Kueue 配额准入）；下游 4.2（RL 集群架构）、4.3（weight sync 编排）、3.2（Ray Train 弹性） | 锚点：[Ray, docs](../references.md)（[C] 官方规格披露·一手权威，Ray 2.60.1）、[KubeRay, repo](../references.md)（教学参照·官方实现，kuberay-project/kuberay v1.8.0）、[Kueue, docs](../references.md)（[C]，两层 gang）、[Kubernetes, device plugins](../references.md)（[C]，extended resource 回顾）——官方 docs 与 repo@tag 2026-11-29 一手核实，autoscaler/GCS FT/PG 页本轮 fresh fetch 复核
+> head Pod 里的 GCS 进程崩了，worker 上正在跑的 actor 会不会被一起杀掉？一个要 16 张卡的 placement group，在每节点 8 卡的池里用 STRICT_PACK 能不能建出来？本章把 Ray 集群落到 K8S 的承载、放置、韧性三层讲清，伸缩与恢复时间都算到实数。 | 前置：1.1（extended resources 整数语义、allocatable=健康通告设备数）、2.1（gang 原子准入不变式）、2.2（Kueue 配额准入）；下游 4.2（RL 集群架构）、4.3（weight sync 编排）、3.2（Ray Train 弹性） | 锚点：[Ray, docs](../references.md)（[C] 官方规格披露·一手权威，Ray 2.60.1）、[KubeRay, repo](../references.md)（教学参照·官方实现，kuberay-project/kuberay v1.8.0）、[Kueue, docs](../references.md)（[C]，两层 gang）、[Kubernetes, device plugins](../references.md)（[C]，extended resource 回顾）——官方 docs 与 repo@tag 2026-11-29 一手核实，autoscaler/GCS FT/PG 页本轮 fresh fetch 复核
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：承载、放置、韧性
 
-head Pod 里的 GCS 进程崩了，worker Pod 上正在跑的 actor 会不会被一起杀掉？一个要 16 张卡的 placement group，在每节点 8 卡的池里用 STRICT_PACK 能不能建出来？Ray autoscaler 看到 16 张卡的 pending 需求，会加几个 worker Pod？本章回答这三个问题，对应 Ray on K8S 的三层：**承载层**（CRD/Pod/Service，§3/§4）、**放置层**（PG/bundle/逻辑资源，§5）、**韧性层**（autoscaler/GCS FT/Kueue gang，§6/§7/§8）。资源不够与 head 故障是两类不同的事件，分别由 autoscaler 和 GCS FT 处理。
-
-**本章设定**（平台版本与节点几何在此一次说清，后文算例都用这套）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| K8S 版本 | v1.37（stable 1.37.2） | 按 cluster 1.1 |
-| KubeRay | kuberay-project/kuberay v1.8.0（org 漂 ray-project→kuberay-project） | [KubeRay, repo](../references.md)，教学参照 |
-| Ray | 2.60.1（docs latest） | [Ray, docs](../references.md)，[C] |
-| 节点几何 | 8×H100 SXM 80 GB（见 cluster 1.1 / gpu 11.1，硬件几何不重推）；对照 CPU 节点 96 core | cluster 1.1 §5；CPU 数值教学假设 |
-| 池规模 | $n_{\mathrm{node}} = 4$、 $n_{\mathrm{GPU}} = 32$（各节点规格相同，每节点 8 卡）；PG/autoscaler 例在此池上代入 | 本章 §5/§6，教学构造 |
-
-符号区分（本书符号约定 §4.3）： $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $A_{\mathrm{gpu}}$ = 单节点 allocatable GPU 计数（见 cluster 1.1 式 (1)，健康通告设备数）； $F_{\mathrm{gpu}}$ = 单节点空闲 GPU 数（ $= A_{\mathrm{gpu}} - U_{\mathrm{used}}$）； $U_{\mathrm{used}}$ = 节点已被其他 actor/PG 预留的 GPU 数； $b$ = placement group 的 bundle 数； $g$ = 单 bundle 的 GPU 需求量； $D$ = pending 资源需求（GPU 数）； $r$ = workerGroup 当前 replicas； $g_{\mathrm{pod}}$ = 单 worker Pod 提供的 GPU 数。字母 $n$ 在 4.2/4.3 表示 rank 数， $N$（参数量）、 $B$（batch）、 $T$（序列长）、 $\rho$（排队利用率）、 $u_{\mathrm{GPU}}$（GPU 利用率）在各章各有固定含义；bytes 一律用文字写出。
-
-**边界**：Ray task/actor/object store 的通用原理不展开（读者已会，§2 只作最小回顾）；RL 四模型/两引擎/weight sync 数学归 training 8.5（4.2 回顾）；rollout 引擎 sleep/wake 归 inference 9.3（4.2 回顾）；NVLink 域/NCCL 硬件机制归 gpu 7.x/8.x（本章 §5 topology_strategy 只回顾域事实）；gang 死锁构造与原子准入不变式归 cluster 2.1（本章回顾不重推）；Kueue 配额/cohort 借用归 cluster 2.2（本章只讲 Ray 集成）。代码只到配置级（RayCluster/RayJob yaml / placement group 配置 / autoscalerOptions），不做 Ray core 模块逐行讲解。本章数值全部为官方披露（[C] 标注）或显式标注的教学假设；教学配置片段一律标「教学用，非生产配置」（本书约定 §6.2）。
+head Pod 里的 GCS 进程崩了，worker Pod 上正在跑的 actor 会不会被一起杀掉？一个要 16 张卡的 placement group，在每节点 8 卡的池里用 STRICT_PACK 能不能建出来？Ray autoscaler 看到 16 张卡的 pending 需求，会加几个 worker Pod？本章回答这三个问题，对应 Ray on K8S 的三层：**承载层**（CRD/Pod/Service，§3/§4）、**放置层**（PG/bundle/逻辑资源，§5）、**韧性层**（autoscaler/GCS FT/Kueue gang，§6/§7/§8）。资源不够与 head 故障是两类不同的事件，分别由 autoscaler 和 GCS FT 处理。本章代码只到配置级（RayCluster/RayJob yaml、placement group 配置、autoscalerOptions），不做 Ray core 模块逐行讲解；数值全部为官方披露（[C] 标注）或显式标注的教学假设，教学配置片段一律标「教学用，非生产配置」（本书约定 §6.2）。
 
 ## 2. Ray 四个概念回顾
 
-Ray 集群凭什么能被 K8S 承载？先把四个概念过一遍（原理不展开，读者已会）：task 是无状态的远程函数调用，actor 是有状态的远程对象（常驻进程、方法调用串行执行），object store 是节点级共享内存对象存储（`ray.put`/`ray.get` 传对象引用、同节点零拷贝读），placement group 是跨节点原子预留的资源组（gang 语义，§5 详展）。Ray 用逻辑资源（CPU/GPU/memory + 自定义标签）做调度准入，逻辑量与物理量不必一一对应（§4）。本章的问题正是：这些 Ray 抽象如何落到 K8S 的 Pod/Service/CRD 上，资源不够与 head 故障两类事件分别由谁处理。KubeRay 就是承载层的答案。
+Ray 集群凭什么能被 K8S 承载？先把四个概念过一遍（原理不展开，读者已会）：task 是无状态的远程函数调用，actor 是有状态的远程对象（常驻进程、方法调用串行执行），object store 是节点级共享内存对象存储（`ray.put`/`ray.get` 传对象引用、同节点零拷贝读），placement group 是跨节点原子预留的资源组（gang 语义，§5 详展）。Ray 用逻辑资源（CPU/GPU/memory + 自定义标签）做调度准入，逻辑量与物理量不必一一对应（§4）。本章的问题正是：这些 Ray 抽象如何落到 K8S 的 Pod/Service/CRD 上，资源不够与 head 故障两类事件分别由谁处理。KubeRay 就是承载层的答案。边界指引：RL 四模型/两引擎与 weight sync 数学归 training 8.5、rollout 引擎 sleep/wake 归 inference 9.3（均由 4.2 回顾）；NVLink 域/NCCL 硬件机制归 gpu 7.x/8.x（§5 topology_strategy 只回顾域事实）；gang 死锁构造与原子准入不变式归 2.1、Kueue 配额/cohort 借用归 2.2，本章回顾不重推。
 
 ## 3. KubeRay 四 CRD 与 RayJob submitter 语义
 
-KubeRay 是把 Ray 集群生命周期编码成 K8S 自定义资源的 operator：它把每个 Ray 节点跑成一个 K8S Pod——head 节点是 head Pod，worker 节点是 worker Pods（[Ray, docs](../references.md)，[C]，getting-started 页逐字）。KubeRay 提供四个 CRD（同页列举；该页 prose 写「3 CRDs」但列表实为四项，以列表为准）：
+KubeRay 是把 Ray 集群生命周期编码成 K8S 自定义资源的 operator（本章平台 K8S v1.37，stable 1.37.2，沿 cluster 1.1）：它把每个 Ray 节点跑成一个 K8S Pod——head 节点是 head Pod，worker 节点是 worker Pods（[Ray, docs](../references.md)，[C]，getting-started 页逐字）。KubeRay 提供四个 CRD（同页列举；该页 prose 写「3 CRDs」但列表实为四项，以列表为准）：
 
 | CRD | 管理对象 | 关键语义 |
 | --- | --- | --- |
@@ -50,7 +36,7 @@ KubeRay 是把 Ray 集群生命周期编码成 K8S 自定义资源的 operator�
 
 submitter 的连接地址由 operator 注入：环境变量 `RAY_DASHBOARD_ADDRESS` = `$HEAD_SERVICE:$DASHBOARD_PORT`，`RAY_JOB_SUBMISSION_ID` = RayJob 的 jobId（[Ray, docs](../references.md)，[C]）。所以 submitter 实际跑的是 `ray job submit --address=http://$RAY_DASHBOARD_ADDRESS --submission-id=$RAY_JOB_SUBMISSION_ID ...`。**verl/OpenRLHF 的 `ray job submit --address http://…:8265 --runtime-env…` 工作流，正是 RayJob submitter 所包装的东西**（4.2 把这条映射落到 RL 作业）。
 
-教学用 RayJob 片段（教学用，非生产配置；本章算例池 $n_{\mathrm{GPU}} = 32$，driver 不占卡）：
+教学用 RayJob 片段（教学用，非生产配置；本章算例池取 4 个 8×H100 SXM 80 GB 节点， $n_{\mathrm{node}} = 4$ / $n_{\mathrm{GPU}} = 32$ ，各节点规格相同、每节点 8 卡，driver 不占卡；节点几何见 cluster 1.1 / gpu 11.1 不重推，对照 CPU 节点 96 core 为教学假设；PG/autoscaler 例都在此池上代入）：
 
 ```yaml
 apiVersion: ray.io/v1
@@ -178,7 +164,7 @@ $$
 
 配置要点（configuring-autoscaling 页）：`enableInTreeAutoscaling: true` 让 operator 给 head Pod 注入 autoscaler sidecar（head 变两容器）；每 workerGroup 设 `minReplicas`/`maxReplicas`/`replicas`（初始 replicas=minReplicas）；`autoscalerOptions.upscalingMode` 控扩容速率——`Conservative`（pending worker Pod 数 ≤ 已连接 worker Pod 数，速率受限）、`Default`（不限速）、`Aggressive`（Default 别名）；`idleTimeoutSeconds`（默认 60s）控缩容——节点无 active task/actor/被引用对象（含 spill 到盘的）即判空闲。autoscaler 读 `rayStartParams` 或 Ray 容器 resource limits 确定 Pod 资源需求，**CPU 数缺失会报错且启动失败**。`AUTOSCALER_UPDATE_INTERVAL_S` 控检查频率。
 
-**Autoscaler V2（alpha）**：Ray 2.10.0 引入、KubeRay ≥1.4.0 经 `autoscalerOptions.version: v2` 启用（同页）。新增在可观测性（instance 级生命周期追踪 + 每节点 idle/active 原因）与稳定性（V1 可能误杀终止过程中变 active 的节点，V2 用 graceful draining 安全停空闲节点）。本章设定 v1.8.0 支持 V2，但 alpha 须显式开启。
+**Autoscaler V2（alpha）**：Ray 2.10.0 引入、KubeRay ≥1.4.0 经 `autoscalerOptions.version: v2` 启用（同页）。新增在可观测性（instance 级生命周期追踪 + 每节点 idle/active 原因）与稳定性（V1 可能误杀终止过程中变 active 的节点，V2 用 graceful draining 安全停空闲节点）。本章用的 KubeRay v1.8.0 支持 V2，但 alpha 须显式开启。
 
 > **坑**：以为 autoscaler 看物理 GPU 利用率伸缩。触发条件：按 `nvidia-smi` 利用率预期伸缩；现象：负载逻辑需求为 0 但物理占用高（或反之）时伸缩行为与预期不符。规避：autoscaler 只认 `@ray.remote` 声明的逻辑资源需求与 `ray status` 的 pending demands，物理利用率不参与决策；要按物理指标伸缩须另接 K8S HPA/KEDA（cluster 5.2）。
 

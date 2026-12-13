@@ -1,6 +1,6 @@
 # 4.3 Weight Sync 与异步 RL 编排（Weight Sync and Async RL Orchestration）
 
-> 训练 worker 与 rollout worker 是不同的 Ray actor，新权重要跨进程、跨节点送过去——谁来建这个通信组、谁当发送方、一个 rollout worker 中途死了整组怎么办？本章回答四个问题：跨 Ray actor 的 NCCL group 由谁构建、rendezvous 走哪两层、广播拓扑为什么是单发送方瓶颈（bandwidth 下界回顾 training 8.5 §4 式 (2)，新讲 = 拓扑识别与多发送方破局）；weight sync 失败语义（NCCL 传输重试窗口 4.295 s × 7 ≈ 30.1 s，回顾 gpu 9.3 §6 式 (9)，新讲 = 检测→隔离→重建→重同步编排）；异步集群拓扑（AReaL interruptible generation + 2.0 四服务微服务）；版本管理 backpressure（ $Q = \bar{\Delta} \cdot b$）与 staleness 编排四机制对照 | 前置：4.1（KubeRay / placement group / Ray 最小回顾）、4.2（RL 集群组件拓扑 / colocate vs 分离）；training 8.5 §4/§5（resharding 下界 / staleness，回顾不重推）、inference 9.3 §5（threshold 8 drop/wait / partial rollout，回顾）、gpu 9.3 §6（RC 超时，回顾）、gpu 8.x（NCCL 集合，回顾）；下游 4.4（数据管线 / reward 服务）、9.3（RL 沙箱） | 锚点：AReaL（[Fu et al., 2025](../references.md)，arXiv:2505.24298，[A]）、areal-project/AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照 + 官方实现）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、OpenRLHF/OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）——版本 2026-11-29 一手核实
+> 训练 worker 与 rollout worker 是不同的 Ray actor，新权重要跨进程、跨节点送过去——谁来建这个通信组、谁当发送方、一个 rollout worker 中途死了整组怎么办？本章把建组、失败恢复与异步版本管理的编排讲清，再推出背压的守恒律。 | 前置：4.1（KubeRay / placement group / Ray 最小回顾）、4.2（RL 集群组件拓扑 / colocate vs 分离）；training 8.5 §4/§5（resharding 下界 / staleness，回顾不重推）、inference 9.3 §5（threshold 8 drop/wait / partial rollout，回顾）、gpu 9.3 §6（RC 超时，回顾）、gpu 8.x（NCCL 集合，回顾）；下游 4.4（数据管线 / reward 服务）、9.3（RL 沙箱） | 锚点：AReaL（[Fu et al., 2025](../references.md)，arXiv:2505.24298，[A]）、areal-project/AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照 + 官方实现）、OpenRLHF（[Hu et al., 2024](../references.md)，arXiv:2405.11143，[A]）、OpenRLHF/OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]）——版本 2026-11-29 一手核实
 
 ## 1. 训练侧回顾与集群编排：从「同步一次」到「编排一条边」
 
@@ -18,17 +18,13 @@
 
 集群编排层讲四件事：**谁建通信组**（跨 Ray actor 的 NCCL group 构建 / rendezvous / 广播拓扑，§2）；**失败怎么办**（rollout worker 中途死亡的检测→隔离→重建→重同步，§3）；**异步长什么样**（AReaL 完全解耦拓扑与 interruptible generation，§4）；**版本怎么管**（backpressure $Q = \bar{\Delta} \cdot b$ 与 staleness 编排四机制，§5–§6）。resharding 的通信量数学归 training 8.5 §4，引擎接收内部归 inference 9.3，NCCL 集合与 RDMA 硬件机制归 gpu 8.x/9.x——本章只讲这些机制**在集群上由谁发起、按什么顺序、失败如何收敛**。
 
-**本章设定**：平台版本 verl v0.9.1（HEAD 22a8903 漂移单独注）/ OpenRLHF v0.12.0（docs 滞后 0.10.2，代码事实以 tarball 为准）/ AReaL v2.1.1（论文设定 2505.24298v5 单独注）。数值设定按 training 8.5 的 7B / 70B bf16 两档（权重字节 $2 N_a$）与 HybridFlow 测试床带宽两档（节点内 600 GB/s、节点间约 25 GB/s）；异步编排算例（版本速率 / 失败时间线）为教学构造值，逐处声明。
-
-**符号区分**（本书符号约定 §4.3）： $n$ = rank/GPU 数（回顾 gpu/training，training $d \to n$ 翻译注）； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $N_a$ = actor 参数量（按 training 8.5）； $M$ = 消息总字节、 $\alpha$ = 每消息延迟、 $\beta$ = 每字节时间（**通信语义， $\alpha$ 不是 inference 接受率**）； $B$ = batch（**training 8.5 式 (2) 的 $B$ 指带宽，本章译作 $\mathrm{BW}$；cluster 维度 $B$ 一律指 batch**）； $T$ = 序列长； $\mathrm{bytes}$ 一律写文字； $u_{\mathrm{GPU}}$ = GPU 利用率（下标写全；单字母 $u$ 在别处另有含义）； $G$ = goodput（**有效时间占比**，cluster 约定；**training 的 $G$ = GRPO 组大小，是另一个含义**——本章 GRPO 组大小写 $n_{\mathrm{grp}}$ 或文字，与 $G$ 区分）。本章局部符号： $i$ = 训练版本号； $\Delta$ = 单 batch 版本差（staleness）； $\bar{\Delta}$ = 平均 staleness（式 (2)，Little 定律的平均逗留）； $b$ = rollout 生产速率（batch/版本）； $c$ = trainer 消费速率（batch/版本）； $Q$ = 在途 + 排队 batch 数； $\eta$ = staleness 预算； $N_r$ = 累计已生成轨迹数（AReaL 论文原记号，与参数量 $N$ 无关，局部声明）。
-
 ## 2. 跨 Ray actor 的 NCCL group 构建编排
 
 先回答一个更基本的问题：训练 worker 和 rollout worker 各是一个 Ray actor，可能在不同进程、不同节点——NCCL communicator 不是 Ray 自带的，谁来建、把谁拉进组？答案分三层：**Ray 放置层**决定哪些 actor 落在哪些节点（4.1/4.2 的 placement group / resource pool），**rendezvous 层**交换建组所需的地址与 rank 映射，**NCCL bootstrap 层**才真正初始化 communicator。rendezvous（会合）就是建组前各 rank 交换地址与 rank 映射、就「谁在组里、谁是 master」达成一致的过程（弹性训练的 rendezvous 见 3.2，此处是 NCCL 建组的会合，结构相同）。三层各司其职，缺任何一层都建不出跨 actor 的通信组。
 
 ### 2.1 谁在组里：world 组成与单发送方拓扑
 
-OpenRLHF v0.12.0 把权重同步迁到 vLLM 上游 weight_transfer API，其 `_init_vllm_weight_transfer`（`openrlhf/trainer/ray/ppo_actor.py` L143）docstring 逐字钉死了拓扑：「Rank 0 is the only sender, the other ranks only take part in the ZeRO-3 / AutoTP gathers. Engines that share GPUs with the actor (hybrid engine) read the weights over CUDA IPC. Otherwise rank 0 forms an NCCL group with every vLLM worker, e.g. 3 engines with TP=4: [0, 1..12]」（[OpenRLHF, repo](../references.md)，教学参照，v0.12.0）。读这段：训练侧只有 rank 0 当发送方，其余训练 rank 只参与 ZeRO-3 / AutoTP 的 gather（把分片聚回 rank 0）；推理侧每个 vLLM worker 都进组。3 个引擎 × TP=4 → world size = $1 + 3 \times 4 = 13$。
+OpenRLHF v0.12.0（docs 滞后 0.10.2，代码事实以 tarball 为准）把权重同步迁到 vLLM 上游 weight_transfer API，其 `_init_vllm_weight_transfer`（`openrlhf/trainer/ray/ppo_actor.py` L143）docstring 逐字钉死了拓扑：「Rank 0 is the only sender, the other ranks only take part in the ZeRO-3 / AutoTP gathers. Engines that share GPUs with the actor (hybrid engine) read the weights over CUDA IPC. Otherwise rank 0 forms an NCCL group with every vLLM worker, e.g. 3 engines with TP=4: [0, 1..12]」（[OpenRLHF, repo](../references.md)，教学参照，v0.12.0）。读这段：训练侧只有 rank 0 当发送方，其余训练 rank 只参与 ZeRO-3 / AutoTP 的 gather（把分片聚回 rank 0）；推理侧每个 vLLM worker 都进组。3 个引擎 × TP=4 → world size = $1 + 3 \times 4 = 13$。
 
 ```
 OpenRLHF 分离部署 NCCL 广播组（world = 1 + engines × TP = 13）
@@ -53,9 +49,9 @@ verl 侧的统一抽象是 `verl/checkpoint_engine/`（v0.9.1 六后端 naive / 
 
 ### 2.2 广播集群带宽：单发送方出口下界
 
-路线：先把 training 8.5 式 (2) 的 $\mathrm{BW}$ 在单发送方拓扑下识别为 rank0 的出口带宽，再读出「训练侧扩卡不加速」的推论，最后给两条破局路线的官方实测。关键一步是认出广播的每个字节都必须从 rank0 的 NIC 出去——瓶颈在单点出口，不在组内 rank 数。
+路线：先把 training 8.5 式 (2) 的 $\mathrm{BW}$ 在单发送方拓扑下识别为 rank0 的出口带宽，再读出「训练侧扩卡不加速」的推论，最后给两条破局路线的官方实测。关键一步是认出广播的每个字节都必须从 rank0 的 NIC 出去——瓶颈在单点出口，不在组内 rank 数。数值按 training 8.5 的 7B / 70B bf16 两档（权重字节 $2 N_a$）与 HybridFlow 测试床带宽两档（节点内 600 GB/s、节点间约 25 GB/s）。
 
-training 8.5 §4 式 (2) 给 $t_{\mathrm{sync}} \ge 2 N_a / \mathrm{BW}$（回顾，不重推）。单发送方拓扑下， $\mathrm{BW}$ 取 rank0 节点的有效出口带宽：70B bf16（ $2 N_a = 1.4 \times 10^{11}$ bytes）跨节点 25 GB/s → $t_{\mathrm{sync}} \ge 5.6$ s，与 training 8.5 §4 表同行同值。**推论**（单发送方扩卡不加速）：gather 把全量权重聚到 rank0 后，广播时间由 rank0 单点出口定，与训练侧 GPU 数无关——训练侧从 16 卡扩到 32 卡，gather 更快了，但广播出口没变，总同步时间不降。verl sharded_nixl RFC（HEAD 22a8903，2026-11-12，**RFC 非 release**）实测正是此结构：Qwen3-235B-A22B，B300 / 400 Gb/s RoCE / GPUDirect RDMA，trainer 16 GPU → nixl 21.1 s / nccl 21.7 s；trainer 32 GPU → nixl 19.8 s / nccl 21.5 s（**扩卡持平**）；sharded_nixl 6.35 s（[verl, repo](../references.md)，教学参照，HEAD RFC）。
+training 8.5 §4 式 (2) 给 $t_{\mathrm{sync}} \ge 2 N_a / \mathrm{BW}$（回顾，不重推； $N_a$ 为 actor 参数量。training 8.5 原记号 $B$ 指带宽，本章译作 $\mathrm{BW}$ ——cluster 维度 $B$ 一律指 batch）。单发送方拓扑下， $\mathrm{BW}$ 取 rank0 节点的有效出口带宽：70B bf16（ $2 N_a = 1.4 \times 10^{11}$ bytes）跨节点 25 GB/s → $t_{\mathrm{sync}} \ge 5.6$ s，与 training 8.5 §4 表同行同值。**推论**（单发送方扩卡不加速）：gather 把全量权重聚到 rank0 后，广播时间由 rank0 单点出口定，与训练侧 GPU 数无关——训练侧从 16 卡扩到 32 卡，gather 更快了，但广播出口没变，总同步时间不降。verl sharded_nixl RFC（HEAD 22a8903，2026-11-12，**RFC 非 release**）实测正是此结构：Qwen3-235B-A22B，B300 / 400 Gb/s RoCE / GPUDirect RDMA，trainer 16 GPU → nixl 21.1 s / nccl 21.7 s；trainer 32 GPU → nixl 19.8 s / nccl 21.5 s（**扩卡持平**）；sharded_nixl 6.35 s（[verl, repo](../references.md)，教学参照，HEAD RFC）。
 
 两条破局路线，各破一个因子：
 
@@ -142,7 +138,7 @@ interruptible generation 的机制（论文 §4.1 逐字译）：update_weights 
 
 ### 4.2 论文部署设定与 repo 现状的版本差
 
-论文 §6/§7.1 的部署设定（逐字）：SGLang v0.4.6 生成 + Megatron-Core v0.11.0 训练，**SLURM 资源调度**；H800 集群 64 节点 × 8 GPU，节点内 NVLink、节点间 **RoCE 3.2 Tbps**；**推理:训练 = 75:25 固定卡数比**（早期实验优于 50:50，官方启发式）；η=4（code）/ η=8（math）；32B 用 48 节点；端到端 **2.77×** vs 同步（Table 1）。75:25 的结构理由可按 training 8.5 §1 的 80% profile（生成占 PPO 时间大头）读：rollout 是时间瓶颈，平衡流水线下卡数向 rollout 倾斜——但 75:25 本身是官方启发式值，非从 80% 精确推出，此处只作机制读法不作推导。
+论文 §6/§7.1 的部署设定（逐字）：SGLang v0.4.6 生成 + Megatron-Core v0.11.0 训练，**SLURM 资源调度**；H800 集群 64 节点 × 8 GPU，节点内 NVLink、节点间 **RoCE 3.2 Tbps**；**推理:训练 = 75:25 固定卡数比**（早期实验优于 50:50，官方启发式）；staleness 预算 η=4（code）/ η=8（math）；32B 用 48 节点；端到端 **2.77×** vs 同步（Table 1）。75:25 的结构理由可按 training 8.5 §1 的 80% profile（生成占 PPO 时间大头）读：rollout 是时间瓶颈，平衡流水线下卡数向 rollout 倾斜——但 75:25 本身是官方启发式值，非从 80% 精确推出，此处只作机制读法不作推导。
 
 repo v2.1.1 与论文有三处版本差，引用须注设定（[AReaL, repo](../references.md)，教学参照）：
 
@@ -180,7 +176,7 @@ $$
 
 ### 5.2 AReaL 准入式：直接 cap 住 $Q$
 
-AReaL 论文 §5.1 式 (3) 的准入约束（[Fu et al., 2025](../references.md)，[A]）：给定当前策略版本 $i$、累计已生成轨迹数 $N_r$、训练批大小 $B$，提交新生成请求时强制
+AReaL 论文 §5.1 式 (3) 的准入约束（[Fu et al., 2025](../references.md)，[A]）：给定当前策略版本 $i$、累计已生成轨迹数 $N_r$（AReaL 论文原记号，与参数量 $N$ 无关）、训练批大小 $B$（本维度 $B$ 一律指 batch），提交新生成请求时强制
 
 $$
 \lfloor (N_r - 1) / B \rfloor \le i + \eta \qquad (3)
@@ -198,7 +194,7 @@ $$
 
 ### 5.3 staleness 编排四机制对照与守恒
 
-四机制是 cluster 独有的横切面——同一 staleness 预算，四个框架在四个不同执行点强制：
+四机制是 cluster 独有的横切面——同一 staleness 预算，四个框架在四个不同执行点强制。有效产出占比写 $G$（goodput，**有效时间占比**，cluster 约定；training 的 $G$ = GRPO 组大小是另一个含义，本章 GRPO 组大小写文字，与 $G$ 区分）：
 
 | 机制 | 执行点 | 强制方式 | 损失形态 | 批内一致性 | 版本锚 |
 | --- | --- | --- | --- | --- | --- |

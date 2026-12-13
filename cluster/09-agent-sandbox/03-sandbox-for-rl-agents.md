@@ -1,8 +1,8 @@
 # 9.3 RL 与 Agent 沙箱（Sandbox for RL and Agent Workloads）
 
-> 代码题的 reward 要把模型生成的代码跑一遍，agent 的 tool call 要在隔离环境里执行再回填 observation——这些不可信代码放哪跑、并发开多少才不拖停 RL 管线、隔离要多强才够？本章回答四个问题：code execution reward 与 agent tool use 的沙箱编排形态、沙箱安全边界（网络 egress / 文件系统 / 资源限制）如何构成、沙箱 reward 吞吐与启动开销怎样接回 RL iteration、gVisor / Kata / Firecracker 怎么选 | 前置：9.1（隔离机制与开销）、9.2（warm pool 与快照）、4.4（RL 数据管线与 reward 服务，并发计算）、training 9.5 §1（RLVR 规则验证器）已讲过；下游 10.1（组件联动全景，RL rollout→reward→sandbox→train 闭环） | 锚点：bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照，HEAD 469de084 无 tag）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、gVisor（[gVisor, docs](../references.md)，[C]）、Kata Containers（[Kata, docs](../references.md)，[C]）、Firecracker NSDI'20（[Agache et al., 2020](../references.md)，[A]）、kubernetes-sigs/agent-sandbox v1.0.12（[agent-sandbox, docs](../references.md)，[C]）——版本 2026-11-29 一手核实
+> 代码题的 reward 要把模型生成的代码跑一遍，agent 的 tool call 要在隔离环境里执行再回填 observation——这些不可信代码放哪跑、并发开多少才不拖停 RL 管线、隔离要多强才够？本章把沙箱 reward 吞吐与启动开销接回 RL iteration，再给选型决策表。 | 前置：9.1（隔离机制与开销）、9.2（warm pool 与快照）、4.4（RL 数据管线与 reward 服务，并发计算）、training 9.5 §1（RLVR 规则验证器）已讲过；下游 10.1（组件联动全景，RL rollout→reward→sandbox→train 闭环） | 锚点：bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照，HEAD 469de084 无 tag）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、gVisor（[gVisor, docs](../references.md)，[C]）、Kata Containers（[Kata, docs](../references.md)，[C]）、Firecracker NSDI'20（[Agache et al., 2020](../references.md)，[A]）、kubernetes-sigs/agent-sandbox v1.0.12（[agent-sandbox, docs](../references.md)，[C]）——版本 2026-11-29 一手核实
 
-## 1. 四个问题与本章设定
+## 1. 四个问题：编排、边界、吞吐、选型
 
 RL 训练需要沙箱，因为有两类 reward 与交互必须执行不可信代码——代码题的奖励要把模型补全放进隔离环境跑预定义单测（training 9.5 §1 讲过：全过为 1），agent 的 tool call 要把模型生成的命令真正执行再把 observation 回填 context。这两类负载的共同点是「运行模型产出的、未经审计的代码」，所以平台侧的核心矛盾是隔离强度与执行吞吐的权衡：隔离越强开销越大，而 RL 管线对 reward 速率敏感。
 
@@ -13,11 +13,7 @@ RL 训练需要沙箱，因为有两类 reward 与交互必须执行不可信代
 3. **吞吐与启动开销**——并发沙箱数 × 执行时间怎样决定 reward 速率、何时成为 RL 管线瓶颈，启动开销对 iteration 的影响与 warm pool 摊薄（§5）；
 4. **选型**——gVisor / Kata / Firecracker 在安全等级 × 开销 × 启动三维上怎么取舍（§6）。
 
-**本章设定**：数值与 4.4 一致（不另立）——平台版本 verl v0.9.1 V1 async，rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、训练批 $B = 512$ 轨迹、代码轨迹占比 $f_{\mathrm{code}} = 0.25$（教学）、执行时间 $t_{\mathrm{exec}} = 0.5$ s（教学，含编译 + 跑单测）、并发闸 max_concurrent = 256。沙箱平台版本：SandboxFusion HEAD 469de084（无 tag）/ gVisor release-20261123.2 / Kata 4.4.0 / Firecracker v1.18.0 / agent-sandbox v1.0.12（API v1beta1），2026-11-29 核实。凡实测数字（lite < 100 ms、reward 阶段降 10–30%、warm p50 92 ms / cold 42–50 s、Sentry ~19.6 MB、FC <= 5 MiB / 125 ms）一律引官方披露或 paper，教学构造值（ $f_{\mathrm{code}}$、 $t_{\mathrm{exec}}$、创建并发 $n_{\mathrm{create}}$）逐处标注。
-
-符号区分（本书符号约定 §4.3）： $n_{\mathrm{sbx}}$ = provisioned 并发沙箱数（执行侧）、 $n_{\mathrm{pool}}$ = warm pool 预启动数、 $n_{\mathrm{create}}$ = 创建并发（教学）； $t_{\mathrm{exec}}$ = 单沙箱执行时间、 $t_{\mathrm{boot}}$ = 冷启动时间、 $t_{\mathrm{claim}}$ = warm 认领时间、 $m_{\mathrm{overhead}}$ = 单沙箱内存开销； $\lambda_{\mathrm{code}}$ = 代码轨迹到达率（req/s）、 $r_{\mathrm{roll}} / r_{\mathrm{rew}} / r_{\mathrm{train}}$ = 管线三级速率（4.4 §6 讲过）； $B_{\mathrm{code}} = f_{\mathrm{code}} B$ = 每 iteration 代码轨迹数、 $T_{\mathrm{iter}}$ = 同步 RL iteration 时长、 $T_{\mathrm{reward}}$ = reward 阶段时长。fleet 规模 $n_{\mathrm{GPU}} / n_{\mathrm{node}}$、GPU 利用率 $u_{\mathrm{GPU}}$、goodput $G$（有效时间占比，区别于 inference $\mathcal{G}$ = per-GPU 吞吐）；配额写 $q_{\mathrm{quota}}$、容量写 $C_{\mathrm{cap}}$。同一字母在不同章指不同的量，下标把它们分开： $u$ 系列是利用率、 $q$ 系列是配额、 $C$ 系列是容量。并发沙箱数在 4.4 §5.2 记作 $C$（Little 需求侧），本章记作 $n_{\mathrm{sbx}}$，是同一个量；引 4.4 式 (5) 时保留原记号 $C$，本章自己的计算一律写 $n_{\mathrm{sbx}}$（§5.1）。
-
-与相邻章节的分工：以下结论前面章节已讲过，本章直接引用、不重推——RLVR 规则验证器（training 9.5 §1 式 (1)，verify pass → 1，ProcessPoolExecutor 4 worker / 30 s 超时）；code reward 并发计算（4.4 §5.2 式 (5)： $C = \lambda_{\mathrm{code}} t_{\mathrm{exec}}$，吞吐上界 = 闸 / $t_{\mathrm{exec}}$，启动占比 16.7%）；warm pool 命中率 / break-even / 快照恢复时间（9.2）；隔离开销与隔离边界命题（9.1）；experience 数据流与背压（4.4 §2-3 / §6）。本章的重点是：沙箱 reward 吞吐接回 RL iteration 的瓶颈判据、启动开销的 iteration 摊薄、agent tool use 沙箱编排、安全边界与多租户、选型决策表。
+本章数值与 4.4 一致（不另立），平台为 verl v0.9.1 V1 async；凡实测数字（lite < 100 ms、reward 阶段降 10–30%、warm p50 92 ms / cold 42–50 s、Sentry ~19.6 MB、FC <= 5 MiB / 125 ms）一律引官方披露或 paper，教学构造值（代码轨迹占比、执行时间、创建并发）逐处标注。RLVR 规则验证器（training 9.5 §1）、code reward 并发计算（4.4 §5.2）、warm pool 命中率 / break-even / 快照恢复时间（9.2）、隔离开销与隔离边界命题（9.1）、experience 数据流与背压（4.4）前面已讲过，本章直接引用、不重推，重点是沙箱 reward 吞吐接回 RL iteration 的瓶颈判据、启动开销的 iteration 摊薄、agent tool use 沙箱编排、安全边界与多租户、选型决策表。
 
 ## 2. Code execution reward 沙箱编排
 
@@ -123,7 +119,7 @@ agent-sandbox 的多租户编排接口（[agent-sandbox, docs](../references.md)
 
 ### 5.1 reward 吞吐：从并发到 iteration 瓶颈
 
-4.4 §5.2 讲过（不重推）：需求侧并发 $C = \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}}$（Little，式 (5)），吞吐上界 = 闸 / $t_{\mathrm{exec}}$。代入本章设定： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s， $\lambda_{\mathrm{code}} = f_{\mathrm{code}} \cdot r_{\mathrm{roll}} = 0.25 \times 48.83 = 12.21$ req/s， $n_{\mathrm{sbx}} = 12.21 \times 0.5 = 6.1$ 个并发沙箱（条件注：这个需求下界在 4.4 记作 $C$，本章记作 $n_{\mathrm{sbx}}$，是同一个量）；闸满吞吐上界 = $256 / 0.5 = 512$ req/s。
+4.4 §5.2 讲过（不重推）：需求侧并发 $C = \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}}$（Little，式 (5)），吞吐上界 = 闸 / $t_{\mathrm{exec}}$。代入本章算例（数值与 4.4 一致：rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、训练批 $B = 512$ 轨迹；代码轨迹占比 $f_{\mathrm{code}} = 0.25$、执行时间 $t_{\mathrm{exec}} = 0.5$ s 为教学值，后者含编译 + 跑单测）： $r_{\mathrm{roll}} = \Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s， $\lambda_{\mathrm{code}} = f_{\mathrm{code}} \cdot r_{\mathrm{roll}} = 0.25 \times 48.83 = 12.21$ req/s， $n_{\mathrm{sbx}} = 12.21 \times 0.5 = 6.1$ 个并发沙箱。记号翻译：这个需求下界在 4.4 记作 $C$（Little 需求侧），本章记作 $n_{\mathrm{sbx}}$（provisioned 并发沙箱数，执行侧），是同一个量；引 4.4 式 (5) 时保留原记号 $C$，本章自己的计算一律写 $n_{\mathrm{sbx}}$。闸满吞吐上界 = $256 / 0.5 = 512$ req/s（并发闸 max_concurrent = 256）。
 
 接下来把供给速率接回 iteration。设 provisioned 并发沙箱数 $n_{\mathrm{sbx}}$，则沙箱 reward 供给速率
 

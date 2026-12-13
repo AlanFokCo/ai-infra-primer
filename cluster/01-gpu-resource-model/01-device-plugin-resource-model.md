@@ -1,26 +1,12 @@
 # 1.1 Device Plugin 与 GPU 资源模型（Device Plugin and the GPU Resource Model）
 
-> 一个 8 卡节点坏了 2 张卡，scheduler 眼里还剩几张 GPU？Pod 为什么请求不了半张卡？请求到 1 张卡的容器，拿到的究竟是什么？本章讲清 K8S GPU 资源模型的三层：extended resources 整数语义、device plugin 注册/通告/分配 gRPC 框架、节点 GPU 计数（allocatable = 健康通告设备数）与 Allocate 容器注入路径（CDI 四策略） | 前置：K8S 基础（Pod/CRD/controller/scheduler 概念，本章 §2 速览）；gpu 11.1（MIG 硬件分区，1.2 再讲平台策略，本章不展开）；下游 1.2（共享策略）、1.3（DRA 与拓扑）、1.4（GPU Operator 与运行时栈）、3.4（故障编排） | 锚点：[Kubernetes, device plugins](../references.md)（[C] 官方规格披露·一手权威）、[NVIDIA, k8s-device-plugin](../references.md)（教学参照·官方实现，v0.20.2）、[CNCF, CDI spec](../references.md)（[C] 官方规格披露·一手权威，spec 1.1.0）、[Kubernetes, DRA](../references.md)（[C]，定位对比前瞻）、[Kubernetes, scheduler framework](../references.md)（[C]，概念锚）——官方 docs 与 repo@tag 2026-11-29 一手核实
+> 8 卡节点坏了 2 张卡，scheduler 眼里剩 6 还是 8？请求半张卡为什么直接非法？本章把 K8S GPU 资源模型拆成计数、框架、注入三层，逐层回答容器到底拿到了什么。 | 前置：K8S 基础（Pod/CRD/controller/scheduler 概念，本章 §2 速览）；gpu 11.1（MIG 硬件分区，1.2 再讲平台策略，本章不展开）；下游 1.2（共享策略）、1.3（DRA 与拓扑）、1.4（GPU Operator 与运行时栈）、3.4（故障编排） | 锚点：[Kubernetes, device plugins](../references.md)（[C] 官方规格披露·一手权威）、[NVIDIA, k8s-device-plugin](../references.md)（教学参照·官方实现，v0.20.2）、[CNCF, CDI spec](../references.md)（[C] 官方规格披露·一手权威，spec 1.1.0）、[Kubernetes, DRA](../references.md)（[C]，定位对比前瞻）、[Kubernetes, scheduler framework](../references.md)（[C]，概念锚）——官方 docs 与 repo@tag 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：计数、框架、注入
 
 8 卡节点有 2 张卡被 device plugin 报为 unhealthy：scheduler 看到的 GPU 数是 8、6，还是别的数？Pod 请求 0.5 张卡会在哪一步被拒绝？请求到 1 张卡的容器，拿到的是设备文件、环境变量，还是一个 CDI 名字？
 
-本章回答三个问题：extended resources（§3）如何把 GPU 编码成整数计数，device plugin 框架（§4）如何发现、分配、上报设备健康，Allocate 的注入路径（§6，含 CDI）如何把设备送进容器。这三个问题对应资源模型的三层：**计数层**（scheduler 看什么）、**框架层**（kubelet 与 plugin 说什么）、**注入层**（容器拿什么）。
-
-**本章设定**（平台版本与节点几何在此一次说清，全章都用这一组数字）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| K8S 版本 | v1.37（stable 1.37.2，2026-10-13 发布；docs v1.37，支持窗 1.35/1.36/1.37） | [Kubernetes, device plugins](../references.md)，[C] |
-| device plugin | NVIDIA/k8s-device-plugin v0.20.2（2026-11-17 release） | [NVIDIA, k8s-device-plugin](../references.md)，教学参照 |
-| CDI | spec 版本 1.1.0（repo tag v1.1.2——repo tag ≠ spec version）；DevicePluginCDIDevices gate GA 1.31 | [CNCF, CDI spec](../references.md)，[C] |
-| 节点几何 | 8×H100 SXM 80 GB（gpu 11.1 的主平台，硬件几何不重推）；对照 CPU 节点 96 core | gpu 11.1 §2（指引）；CPU 数值为教学假设 |
-| 负载设定 | 请求 3 GPU 的训练 Pod、请求 1 GPU 的推理 Pod（整数请求）；unhealthy 数取 2（教学假设） | 本章 §5 |
-
-符号区分（本书符号约定 §4.3）： $C_{\mathrm{gpu}}$ = 节点 `nvidia.com/gpu` capacity（通告设备数，静态）； $A_{\mathrm{gpu}}$ = 节点 allocatable（健康通告设备数）； $U_{\mathrm{bad}}$ = unhealthy 设备数； $g_{\mathrm{req}}$ = 单 Pod 的 GPU 请求量（正整数）； $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数（同 inference 9.1 的记号）。全书用 $n$ 表示 rank 数，所以这里的 GPU 计数都带下标； $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $\rho$ （排队利用率）、 $u_{\mathrm{GPU}}$ （GPU 利用率，1.2 起用）沿用全书统一含义；字节数直接写「字节」。
-
-> **说明**：本章只讲 K8S 侧的资源模型与注入机制，代码只到配置级（device plugin 配置 / CDI spec 片段 / Pod spec 片段）。MIG/vGPU 硬件分区机制见 gpu 11.1（1.2 讲平台策略）；DRA 四 kinds 与拓扑感知分配见 1.3（本章 §8 只给定位对比）；nvidia-container-toolkit 与 GPU Operator 组件栈见 1.4；XID/ECC 硬件诊断语义见 gpu 11.3（本章只讲 K8S 侧健康上报通道）；故障检测→cordon/drain 编排见 3.4。本章数值全部来自官方披露（[C] 标注）或显式标注的教学假设（本书验证约定 §6.2）；教学配置片段一律标「教学用，非生产配置」。
+本章回答三个问题：extended resources（§3）如何把 GPU 编码成整数计数，device plugin 框架（§4）如何发现、分配、上报设备健康，Allocate 的注入路径（§6，含 CDI）如何把设备送进容器。这三个问题对应资源模型的三层：**计数层**（scheduler 看什么）、**框架层**（kubelet 与 plugin 说什么）、**注入层**（容器拿什么）。本章代码只到配置级（device plugin 配置、CDI spec 片段、Pod spec 片段），数值全部来自官方披露（[C] 标注）或显式标注的教学假设（本书验证约定 §6.2），教学配置片段一律标「教学用，非生产配置」。
 
 ## 2. K8S 四个平台概念速览
 
@@ -35,7 +21,7 @@ scheduler 知道节点有几张 GPU，靠的是节点 status 的 allocatable 字
 
 ## 3. Extended resources：整数计数的语义
 
-`nvidia.com/gpu` 在 K8S API 里属于扩展资源。所谓扩展资源（extended resources），是指 CPU/memory/ephemeral-storage 之外、由节点自行通告的完全限定名资源：名字形如 `<domain>/<resource>`，`kubernetes.io` 域为保留域，资源内容对 K8S 完全 opaque——K8S 不知道它是什么，只知道节点有若干个（[Kubernetes, device plugins](../references.md)，[C]，2026-11-29 核实）。正例：`nvidia.com/gpu: 8` 表示节点通告 8 个 GPU 计数单位；`example.com/foo: 4` 是 docs 的 dongle 示例。边界反例：`kubernetes.io/gpu: 8` 不合法——保留域不允许自定义；`nvidia.com/gpu: 4.5` 不合法——整数约束（下文）。
+`nvidia.com/gpu` 在 K8S API 里属于扩展资源。所谓扩展资源（extended resources），是指 CPU/memory/ephemeral-storage 之外、由节点自行通告的完全限定名资源：名字形如 `<domain>/<resource>`，`kubernetes.io` 域为保留域，资源内容对 K8S 完全 opaque——K8S 不知道它是什么，只知道节点有若干个（[Kubernetes, device plugins](../references.md)，[C]，2026-11-29 核实）。本章按 K8S v1.37 的行为讲：stable 1.37.2 于 2026-10-13 发布，docs 支持窗为 1.35/1.36/1.37。正例：`nvidia.com/gpu: 8` 表示节点通告 8 个 GPU 计数单位；`example.com/foo: 4` 是 docs 的 dongle 示例。边界反例：`kubernetes.io/gpu: 8` 不合法，保留域不允许自定义；`nvidia.com/gpu: 4.5` 不合法——整数约束（下文）。
 
 整数约束有三条（docs 逐字「Extended resources are only supported as integer resources and cannot be overcommitted. Devices cannot be shared between containers.」）：
 
@@ -65,9 +51,9 @@ spec:
 
 ## 4. Device plugin 框架：注册、ListAndWatch、Allocate
 
-kubelet 不内置任何 GPU 知识，发现节点上的 8 张 H100 靠的是 device plugin 框架：kubelet 导出一个 gRPC 注册服务，厂商 plugin 主动注册自己的资源名与 Unix socket，之后 kubelet 经该 socket 拉设备列表、收健康推送、发分配请求（[Kubernetes, device plugins](../references.md)，[C]；框架 feature state Stable since v1.26，API 版本 v1beta1）。
+kubelet 不内置任何 GPU 知识，发现节点上的 8 张 H100（SXM 80 GB，gpu 11.1 的主平台几何，硬件不重推）靠的是 device plugin 框架：kubelet 导出一个 gRPC 注册服务，厂商 plugin 主动注册自己的资源名与 Unix socket，之后 kubelet 经该 socket 拉设备列表、收健康推送、发分配请求（[Kubernetes, device plugins](../references.md)，[C]；框架 feature state Stable since v1.26，API 版本 v1beta1）。
 
-所谓 device plugin，是指实现 device plugin API（v1beta1）、以 DaemonSet 等形式跑在节点上、向 kubelet 注册并服务某类 extended resource 的厂商进程。正例：NVIDIA/k8s-device-plugin 注册资源名 `nvidia.com/gpu`；边界反例：一个只监听 TCP 端口、不在 `/var/lib/kubelet/device-plugins` 下建 Unix socket 的进程注册不上——socket 路径是硬编码的。
+所谓 device plugin，是指实现 device plugin API（v1beta1）、以 DaemonSet 等形式跑在节点上、向 kubelet 注册并服务某类 extended resource 的厂商进程。正例：NVIDIA/k8s-device-plugin（v0.20.2，2026-11-17 release，[NVIDIA, k8s-device-plugin](../references.md)，教学参照）注册资源名 `nvidia.com/gpu`；边界反例：一个只监听 TCP 端口、不在 `/var/lib/kubelet/device-plugins` 下建 Unix socket 的进程注册不上——socket 路径是硬编码的。
 
 框架的 gRPC 接口分两侧：kubelet 导出 Registration，plugin 导出 ListAndWatch 与 Allocate（必需）及 GetPreferredAllocation 与 PreStartContainer（可选）：
 
@@ -107,7 +93,7 @@ node status 更新：capacity / allocatable ──► scheduler 过滤打分
 
 ## 5. 节点 GPU 计数：allocatable 从哪里来
 
-2 张卡 unhealthy 之后，scheduler 看到的是 6 还是 8？先给结论：**allocatable = 健康通告设备数，capacity 静态不变，GPU 没有系统预留项**。这是 K8S 资源模型里 GPU 与 CPU/memory 的关键差异，下面按定义逐项推。
+2 张卡 unhealthy 之后，scheduler 看到的是 6 还是 8？先给结论：**allocatable = 健康通告设备数，capacity 静态不变，GPU 没有系统预留项**。这是 K8S 资源模型里 GPU 与 CPU/memory 的关键差异。记 capacity 为 $C_{\mathrm{gpu}}$ （节点 `nvidia.com/gpu` 通告设备数，静态）、allocatable 为 $A_{\mathrm{gpu}}$ 、unhealthy 设备数为 $U_{\mathrm{bad}}$ ，下面按定义逐项推。
 
 **命题 1**（节点 GPU 计数）。设节点通告 $C_{\mathrm{gpu}}$ 个 GPU 计数单位、其中 $U_{\mathrm{bad}}$ 个被 plugin 报为 unhealthy，则
 
@@ -123,7 +109,7 @@ $$
 
 三步合并即式 (1)。∎
 
-全数字代入（本章设定：8×H100 节点，2 卡 unhealthy，教学假设）： $C_{\mathrm{gpu}} = 8$ 、 $U_{\mathrm{bad}} = 2$ ， $A_{\mathrm{gpu}} = 8 - 2 = 6$ 。kubectl describe node 会显示 Capacity `nvidia.com/gpu: 8` 、Allocatable `nvidia.com/gpu: 6` ——两个数不相等是正常状态，不是配置错误。对照 CPU 侧（96 core 节点，kube-reserved 1 core + system-reserved 1 core，教学假设）：CPU allocatable = 96 − 1 − 1 = 94，减项来自系统预留；GPU 的减项只来自 unhealthy。**同一个 allocatable 字段，两类资源的减法来源不同**——把 CPU 的预留直觉搬到 GPU 上，会凭空多扣一个不存在的预留项。
+全数字代入（8×H100 节点、2 卡 unhealthy，教学假设）： $C_{\mathrm{gpu}} = 8$ 、 $U_{\mathrm{bad}} = 2$ ， $A_{\mathrm{gpu}} = 8 - 2 = 6$ 。kubectl describe node 会显示 Capacity `nvidia.com/gpu: 8` 、Allocatable `nvidia.com/gpu: 6` ——两个数不相等是正常状态，不是配置错误。对照 CPU 侧（96 core 节点，kube-reserved 1 core + system-reserved 1 core，教学假设）：CPU allocatable = 96 − 1 − 1 = 94，减项来自系统预留；GPU 的减项只来自 unhealthy。**同一个 allocatable 字段，两类资源的减法来源不同**——把 CPU 的预留直觉搬到 GPU 上，会凭空多扣一个不存在的预留项。
 
 一组 Pod 装不装得下，是式 (1) 的直接推论。只算 GPU 一项时，一组 Pod 可同时调度到节点，当且仅当整数请求之和不超过 allocatable：
 
@@ -131,9 +117,9 @@ $$
 \sum_{j} g_{\mathrm{req},j} \le A_{\mathrm{gpu}} \qquad (2)
 $$
 
-**符号**： $g_{\mathrm{req},j}$ = 第 $j$ 个 Pod 的 GPU 请求量（正整数，requests = limits）。式 (2) 对完整调度是必要条件；在「只算 GPU 一项」的设定内是充要条件（完整调度还须满足亲和/污点等其他约束）。代入： $A_{\mathrm{gpu}} = 6$ 时，请求 3 GPU 的 Pod 最多落 $\lfloor 6/3 \rfloor = 2$ 个，余量 0；第 3 个 Pod 因资源不满足保持 Pending（docs 逐字「The Pod remains in the PENDING state as long as the resource request cannot be satisfied」）。证明留作练习 2。
+**符号**： $g_{\mathrm{req},j}$ = 第 $j$ 个 Pod 的 GPU 请求量（正整数，requests = limits）。式 (2) 对完整调度是必要条件；在「只算 GPU 一项」的设定内是充要条件（完整调度还须满足亲和/污点等其他约束）。代入： $A_{\mathrm{gpu}} = 6$ 时，请求 3 GPU 的训练 Pod 最多落 $\lfloor 6/3 \rfloor = 2$ 个，余量 0；第 3 个 Pod 因资源不满足保持 Pending（docs 逐字「The Pod remains in the PENDING state as long as the resource request cannot be satisfied」）。证明留作练习 2。
 
-fleet 总数是各节点计数的求和（设定：各节点独立通告，无跨节点设备池）：
+fleet 总数是各节点计数的求和（设定：各节点独立通告，无跨节点设备池）。记号沿 inference 9.1：fleet GPU 总数写 $n_{\mathrm{GPU}}$ 、节点数写 $n_{\mathrm{node}}$ 。全书 $n$ 专指 rank 数，GPU 计数一律带下标，不与裸 $n$ 混用：
 
 $$
 A_{\mathrm{GPU}}^{\mathrm{fleet}} = \sum_{i=1}^{n_{\mathrm{node}}} A_{\mathrm{gpu},i} = n_{\mathrm{GPU}} - \sum_{i} U_{\mathrm{bad},i} \qquad (3)
@@ -156,7 +142,7 @@ Allocate 返回之后，容器里的进程才打得开 GPU——靠的是 Alloca
 
 两条 CDI 路的完全限定名处理都要求 DevicePluginCDIDevices gate 在 kubelet 与 kube-apiserver 两侧启用（alpha 1.28 → beta 1.29 → GA 1.31，[Kubernetes, device plugins](../references.md)，[C]）。
 
-所谓 CDI（Container Device Interface，容器设备接口），是指用 vendor JSON 描述「对容器 OCI spec 做哪些编辑」的规范：设备安装软件把 JSON 写到 well-known 路径（`/etc/cdi/vendor.json`），runtime 读 JSON、校验设备存在、按 `containerEdits` 变换 OCI spec（[CNCF, CDI spec](../references.md)，[C]，spec 1.1.0）。containerEdits 按 SPEC.md@v1.1.2 的 schema 共七项：env / deviceNodes / mounts / hooks / intelRdt / additionalGIDs / netDevices（intelRdt 与 additionalGIDs 自 v0.7.0、netDevices 自 v1.1.0 加入）。
+所谓 CDI（Container Device Interface，容器设备接口），是指用 vendor JSON 描述「对容器 OCI spec 做哪些编辑」的规范：设备安装软件把 JSON 写到 well-known 路径（`/etc/cdi/vendor.json`），runtime 读 JSON、校验设备存在、按 `containerEdits` 变换 OCI spec（[CNCF, CDI spec](../references.md)，[C]，spec 1.1.0）。注意 repo tag v1.1.2 与 spec 版本 1.1.0 是两回事，以 SPEC.md 自述的 spec 版本为准。containerEdits 按 SPEC.md@v1.1.2 的 schema 共七项：env / deviceNodes / mounts / hooks / intelRdt / additionalGIDs / netDevices（intelRdt 与 additionalGIDs 自 v0.7.0、netDevices 自 v1.1.0 加入）。
 
 设备以完全限定名引用，格式 `vendor.com/class=name`——K8S docs 的示例是 `vendor.com/gpu=gpudevice1`，NVIDIA 场景即 `nvidia.com/gpu=<设备名>`。正例：CDI JSON 声明 kind `nvidia.com/gpu`、设备 `0` 的 containerEdits 挂 `/dev/nvidia0`，runtime 收到 `nvidia.com/gpu=0` 即执行该编辑；边界反例：引用一个 JSON 里不存在的设备名，runtime 必须报错而非静默跳过（CDI spec 逐字「Container runtimes should surface an error when a non-existent kind is requested」）。
 

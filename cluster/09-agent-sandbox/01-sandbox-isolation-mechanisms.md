@@ -1,8 +1,8 @@
 # 9.1 沙箱隔离机制（Sandbox Isolation Mechanisms）
 
-> 模型生成的代码不可信，隔离边界画在哪一层，决定了它离 host 内核有多远、每次 syscall 多付多少纳秒、每个沙箱多占多少内存。本章讲清四条路线的边界与代价：原语组合减面不减内核（命题 1）、gVisor 应用内核的拦截开销（命题 2）、Kata VM-per-pod 双层边界、Firecracker microVM 与 jailer/快照安全边界，再把隔离强度-开销权衡落成密度计算（命题 3）与 K8S PSS/PSA/RuntimeClass 接线 | 前置：1.1（device plugin/CDI）、1.2（GPU 共享策略）、7.2（cgroup v2 限量原语）已讲过；下游 9.2（warm pool 编排）、9.3（RL 沙箱选型） | 锚点：[gVisor, docs](../references.md)（[C] 官方规格披露·一手权威）、[gVisor, repo](../references.md)（教学参照，release-20261123.2）、[Kata Containers, docs](../references.md)（[C]）、[Kata Containers, repo](../references.md)（教学参照，4.4.0）、[Agache et al., 2020](../references.md)（[A]，NSDI'20 pp419-434，无 arXiv）、[Firecracker, repo](../references.md)（教学参照，v1.18.0）、[Firecracker, docs](../references.md)（[C]）、[Kubernetes, pod-security](../references.md)（[C]）、[Kubernetes, runtime-class](../references.md)（[C]）、[Linux man-pages](../references.md)（[C]）、[Linux kernel, cgroup v2](../references.md)（[C]）——版本与数值 2026-11-29 一手核实
+> 模型生成的代码不可信，隔离边界画在哪一层，决定了它离 host 内核有多远、每次 syscall 多付多少纳秒、每个沙箱多占多少内存。本章把四条隔离路线的开销算到实数，再把隔离强度与开销的权衡落成密度计算。 | 前置：1.1（device plugin/CDI）、1.2（GPU 共享策略）、7.2（cgroup v2 限量原语）已讲过；下游 9.2（warm pool 编排）、9.3（RL 沙箱选型） | 锚点：[gVisor, docs](../references.md)（[C] 官方规格披露·一手权威）、[gVisor, repo](../references.md)（教学参照，release-20261123.2）、[Kata Containers, docs](../references.md)（[C]）、[Kata Containers, repo](../references.md)（教学参照，4.4.0）、[Agache et al., 2020](../references.md)（[A]，NSDI'20 pp419-434，无 arXiv）、[Firecracker, repo](../references.md)（教学参照，v1.18.0）、[Firecracker, docs](../references.md)（[C]）、[Kubernetes, pod-security](../references.md)（[C]）、[Kubernetes, runtime-class](../references.md)（[C]）、[Linux man-pages](../references.md)（[C]）、[Linux kernel, cgroup v2](../references.md)（[C]）——版本与数值 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：离内核有多远
 
 一段模型生成的 Python 代码要在你的节点上跑起来，它和 host 内核之间隔着什么？这层间隔不是「看起来像不像独立机器」，而是三个可以算清的问题：
 
@@ -10,28 +10,9 @@
 2. 换成 gVisor，每次 syscall 多付多少纳秒、每个沙箱多占多少 MiB（§3，命题 2）？
 3. 换成 Firecracker microVM，启动要多少毫秒、单 host 能塞多少个（§5、§6，命题 3）？
 
-Kata 的 VM-per-pod 边界在 §4，Firecracker 三个来源的数字在 §5，K8S 接线在 §6。本章回答三件事：隔离边界由什么构成（§2-§5），每种边界的开销怎么算（§3/§5/§6），平台怎么把开销接进调度器（§6）。
+Kata 的 VM-per-pod 边界在 §4，Firecracker 三个来源的数字在 §5，K8S 接线在 §6。本章回答三件事：隔离边界由什么构成（§2-§5），每种边界的开销怎么算（§3/§5/§6），平台怎么把开销接进调度器（§6）。代码只到机制片段级（RuntimeClass、seccomp profile、PSA label 配置）；数值全部为官方披露或显式标注的教学假设，书中「实测」指讲机制并引官方披露，不是新跑 benchmark（本书验证约定 §6.2），教学配置一律标「教学用，非生产配置」。cgroup v2 接口细节在 7.2 §2，本章只取「限量不限量内核面」这一结论来对比边界；GPU 共享策略在 1.2（MIG/vGPU 硬件切分见 gpu 11.1），本章只讲 GPU 沙箱的运行时边界（nvproxy/passthrough）；device plugin/CDI 编排见 1.1/1.4。
 
 **内容边界**：本章只讲隔离边界如何构成、开销多大、怎么选——syscall 可达面怎么缩减、白名单怎么设、责任怎么划分。**不讲任何攻击与逃逸技术**：不展开利用路径、不给攻击 syscall 序列、不描述绕过步骤。引用的官方文档措辞（如 gVisor 双内核表述）一律作为边界构成的防御性描述，读者应把它读成「边界有几层、各层共享什么」，而不是操作指南。
-
-**本章设定**（多平台对比 + 开销推导，数值条件在此一次声明，后文不再重复）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台版本 | gVisor release-20261123.2（systrap 默认）；Kata Containers 4.4.0；Firecracker v1.18.0；K8S v1.37（PSS/PSA/RuntimeClass） | [gVisor, repo](../references.md) + [Kata Containers, repo](../references.md) + [Firecracker, repo](../references.md)，2026-11-29 核实 |
-| 算例节点 | 48 核 / 384 GiB（ $m_{\mathrm{node}}$ = 393216 MiB） | 教学设定（量级参照 Firecracker paper 评估环境 m5d.metal 48 核 / 384 GB，显式标注教学用） |
-| 算例沙箱 | 1 vCPU + 128 MiB working set（ $m_{\mathrm{w}}$ = 128 MiB） | Firecracker 默认 1 vCPU / 128 MiB（[Firecracker, repo](../references.md) design.md）；gVisor/runc 对照取同 working set |
-| gVisor 开销数据 | 两张表分开读：perf guide CSV（n1-standard-4 broadwell / Debian 9 kernel 4.19 / ptrace 时代）与 systrap blog（n2-standard-4 / debian-11） | [gVisor, docs](../references.md)，**两表平台不同，不能跨表混算比值**（§3） |
-| Firecracker 数值 | 三个来源分开读：paper（v0.20.0 / 2020 条件）vs homepage vs SPECIFICATION.md（CI-enforced 现状） | [Agache et al., 2020](../references.md) + [Firecracker, docs](../references.md)（§5） |
-| 教学参数 | 密度计算取整、syscall 频率 $f_{\mathrm{s}}$ 网格、RuntimeClass overhead 圆整值 | 显式标注教学用，非披露值 |
-
-符号声明（本书符号约定 §4.3）： $t_{\mathrm{boot}}$ = 沙箱启动时间（各平台的测量条件见 §5，ms）； $m_{\mathrm{overhead}}$ = 每沙箱隔离层常驻内存开销（MiB）； $m_{\mathrm{w}}$ = 沙箱 workload working set（MiB）； $m_{\mathrm{node}}$ = 节点内存容量（MiB）； $D$ = 单节点沙箱密度（个/节点）； $f_{\mathrm{s}}$ = workload syscall 频率（次/s）； $\Delta t$ = 单次 syscall 拦截延迟增量（ns）； $\eta_{\mathrm{ov}}$ = 运行时开销占比（0-1）； $S_{\mathrm{app}}$ / $S_{\mathrm{allow}}$ / $S_{\mathrm{jail}}$ = workload 需要的 / seccomp 放行的 / jailer 白名单的 host syscall 集合（§2）。
-
-符号区分（本书符号约定 §4.3）：全书 $n$ 表示 rank 数、 $\rho$ 表示排队利用率、 $u_{\mathrm{GPU}}$ 表示 GPU 利用率、 $C_{\mathrm{cap}}$ 表示在线 request 容量（7.1）。同一字母在不同章指不同的量，下标把它们分开： $u$ 加下标标明是哪种资源的利用率，fleet 规模也因此写 $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ ；配额直接用文字 quota，字节数直接写「字节」。
-
-与相邻章节的分工：cgroup v2 的接口细节（cpu.max/memory.high/no internal process constraint）在 7.2 §2 讲过，本章只取「限量不限量内核面」这一结论来对比边界，不重列接口表；GPU 共享策略（MIG/time-slicing/MPS）在 1.2 讲过，MIG/vGPU 硬件切分机制见 gpu 11.1，本章只讲 GPU 沙箱的运行时边界（nvproxy/passthrough）；device plugin/CDI 编排见 1.1/1.4。代码只到机制片段级（RuntimeClass / seccomp profile / PSA label 配置）。
-
-数值来源：全部为官方披露或显式标注的教学假设；书中「实测」指讲机制并引官方披露，不是新跑 benchmark（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
 
 ## 2. 容器隔离原语：减的是面，不是内核
 
@@ -115,7 +96,7 @@ gVisor 把 syscall 拦到哪里去了？所谓 gVisor，是指一个用内存安
 - **Gofer**：稍高特权的 sidecar 进程，管容器文件系统、按请求递 fd（Sentry 自身在 empty mount namespace 里）。
 - **platform**：syscall 拦截的底层机制，当前两个受支持平台——**systrap（默认）** 经 seccomp SECCOMP_RET_TRAP → SIGSYS → 共享内存通知 Sentry；**KVM** 让 Sentry 兼 guest OS 与 VMM（bare-metal 最佳，nested VM 下通常慢于 systrap）。
 
-ptrace 平台已于 2023 年中被 systrap 取代默认地位，官方逐字："it is no longer supported and is expected to eventually be removed entirely"（[gVisor, docs](../references.md)，[C]，platforms 页）。runsc 是 OCI runtime，setup 阶段需要特权（建 userspace 网络栈），setup 完成后 re-exec 丢弃全部特权——"This takes place before any untrusted code runs"（[gVisor, repo](../references.md)，教学参照）。双内核边界官方表述（防御性引用，只读边界构成）：
+ptrace 平台已于 2023 年中被 systrap 取代默认地位，官方逐字："it is no longer supported and is expected to eventually be removed entirely"（[gVisor, docs](../references.md)，[C]，platforms 页）。runsc 是 OCI runtime，setup 阶段需要特权（建 userspace 网络栈），setup 完成后 re-exec 丢弃全部特权——"This takes place before any untrusted code runs"（[gVisor, repo](../references.md)，教学参照，release-20261123.2，systrap 默认）。双内核边界官方表述（防御性引用，只读边界构成）：
 
 > "In order to break out of a gVisor sandbox, an attacker would need to simultaneously exploit the gVisor Sentry kernel and the host Linux kernel, which do not share any code."
 
@@ -223,7 +204,7 @@ K8S 接线：RuntimeClass 自 K8S 1.12 alpha 支持、containerd 自 v1.2.0；�
 
 ## 5. Firecracker：microVM、jailer 与三个来源的数字
 
-Firecracker 的启动与内存数字为什么有三个版本？因为三个来源量的是三个不同对象——引用前必须分清来源（[Agache et al., 2020](../references.md)，[A]，NSDI'20 pp419-434，8 作者全 AWS，无 arXiv；[Firecracker, docs](../references.md)，[C]）：
+Firecracker 的启动与内存数字为什么有三个版本？因为三个来源量的是三个不同对象——引用前必须分清来源（[Agache et al., 2020](../references.md)，[A]，NSDI'20 pp419-434，8 作者全 AWS，无 arXiv，paper 为 v0.20.0 / 2020 条件；[Firecracker, docs](../references.md)，[C]，repo v1.18.0）：
 
 | 来源 | 数值 | 量的是什么 | 条件 |
 | --- | --- | --- | --- |
@@ -273,7 +254,7 @@ $$
 D = \left\lfloor \frac{m_{\mathrm{node}}}{m_{\mathrm{w}} + m_{\mathrm{overhead}}} \right\rfloor \qquad (4)
 $$
 
-**符号**： $D$ = 单节点沙箱密度（个/节点）； $\lfloor \cdot \rfloor$ = 下取整（内存按承诺算，不可超分）。代入算例节点（ $m_{\mathrm{node}}$ = 393216 MiB、 $m_{\mathrm{w}}$ = 128 MiB）：
+**符号**： $D$ = 单节点沙箱密度（个/节点）； $\lfloor \cdot \rfloor$ = 下取整（内存按承诺算，不可超分）。代入算例节点（48 核 / 384 GiB， $m_{\mathrm{node}}$ = 393216 MiB；量级参照 Firecracker paper 评估环境 m5d.metal 48 核 / 384 GB，显式标注教学用），算例沙箱取 1 vCPU + 128 MiB working set（ $m_{\mathrm{w}}$ = 128 MiB，Firecracker 默认，[Firecracker, repo](../references.md) design.md；gVisor/runc 对照取同 working set）：
 
 | 路线 | $m_{\mathrm{overhead}}$（MiB） | 每沙箱（MiB） | $D$（个/节点） | vs runc |
 | --- | --- | --- | --- | --- |
@@ -295,7 +276,7 @@ $$
 
 读数：128 MiB 粒度下三条路线内存密度差 ≤10.1%——**隔离的价格主要不在内存密度，而在 syscall 延迟（§3）与启动路径（§5）**；但细粒度沙箱（32 MiB）会把 Sentry 固定开销放大成近三成密度损失，agent 沙箱若做得很小，gVisor 的常驻项要重新掂量。条件注：此计算按内存承诺算（FC demand fault paging 默认开，实际物理占用可低于承诺；paper §5.4 内存超卖实测 >20×、生产 10×），CPU 侧密度与超卖见 9.2 §6。
 
-K8S 怎么把这些边界与开销接进平台？三个机制（[Kubernetes, pod-security](../references.md) + [Kubernetes, runtime-class](../references.md)，[C]）：
+K8S 怎么把这些边界与开销接进平台？本章平台按 K8S v1.37 讲（PSS/PSA/RuntimeClass），三个机制（[Kubernetes, pod-security](../references.md) + [Kubernetes, runtime-class](../references.md)，[C]）：
 
 所谓 Pod Security Standards（PSS，Pod 安全标准），是指 K8S 定义的三档 Pod 安全 profile，由 Pod Security Admission 在 namespace 级执行。**三 profile**（cumulative）：
 

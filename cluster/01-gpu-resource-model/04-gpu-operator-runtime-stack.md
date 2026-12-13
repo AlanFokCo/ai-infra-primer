@@ -1,16 +1,10 @@
 # 1.4 GPU Operator 与运行时栈（GPU Operator and the Container Runtime Stack）
 
-> `kubectl apply` 之后、容器里 CUDA 可用之前，平台做了哪几件事、各花多少时间？14 个组件谁依赖谁、升级按什么顺序？DRA 来了之后 GPU Operator 为什么有两条互斥的轨？本章在 1.1（device plugin / CDI 基础）、1.3（DRA API）与 gpu 11.2 §9（DCGM 三能力 / PROF 族语义，不重推）的基础上讲四块平台内容：GPU 容器启动路径分解（命题 1 串行分解）、容器运行时栈两代注入（OCI hook / CDI）、GPU Operator v26.7.3 双轨互斥（GPUCluster vs ClusterPolicy）与 14 组件 lifecycle（命题 2 依赖图拓扑序）、DCGM exporter 部署（field-ID 主键 / 名漂移 / 基数计算） | 前置：1.1（Allocate / CDI）、1.3（DRA 四 kinds / ComputeDomain）、gpu 11.2 §9（DCGM 出处）、gpu 11.1（MIG 硬件，经 1.2 平台策略）；下游 3.4（故障治理编排）、8.1（fleet 观测）、5.1/5.2（镜像与模型加载编排）、10.3（选型演进） | 锚点：GPU Operator v26.7.3（[NVIDIA, gpu-operator-repo](../references.md)，教学参照 + 官方实现；[NVIDIA, gpu-operator-docs](../references.md)，[C] 官方规格披露·一手权威）、nvidia-container-toolkit v1.20.2（[NVIDIA, nvidia-container-toolkit](../references.md)，教学参照）、CDI spec 1.1.0（[CNCF TAG-Runtime, cdi-spec](../references.md)，[C]）、dcgm-exporter 4.9.0（[NVIDIA, dcgm-exporter-repo](../references.md)，教学参照）、DCGM docs（[NVIDIA, dcgm-docs](../references.md)，[C]）——官方 docs 与 repo tag 2026-11-29 一手核实
+> `kubectl apply` 之后、容器里 CUDA 可用之前，驱动、注入、挂载每层各花多少时间？14 个组件升级时谁必须先动？本章把启动时间拆成串行依赖链，证明升级顺序是拓扑序，再算清指标基数。 | 前置：1.1（Allocate / CDI）、1.3（DRA 四 kinds / ComputeDomain）、gpu 11.2 §9（DCGM 出处）、gpu 11.1（MIG 硬件，经 1.2 平台策略）；下游 3.4（故障治理编排）、8.1（fleet 观测）、5.1/5.2（镜像与模型加载编排）、10.3（选型演进） | 锚点：GPU Operator v26.7.3（[NVIDIA, gpu-operator-repo](../references.md)，教学参照 + 官方实现；[NVIDIA, gpu-operator-docs](../references.md)，[C] 官方规格披露·一手权威）、nvidia-container-toolkit v1.20.2（[NVIDIA, nvidia-container-toolkit](../references.md)，教学参照）、CDI spec 1.1.0（[CNCF TAG-Runtime, cdi-spec](../references.md)，[C]）、dcgm-exporter 4.9.0（[NVIDIA, dcgm-exporter-repo](../references.md)，教学参照）、DCGM docs（[NVIDIA, dcgm-docs](../references.md)，[C]）——官方 docs 与 repo tag 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：时间、依赖、双轨
 
-一个 GPU Pod 从 bind 到容器里 `nvidia-smi` 能跑，中间隔着驱动、运行时注入、设备挂载几层——每层各花多少时间，瓶颈在哪一层？GPU Operator 把 14 个组件全部容器化，升级驱动时谁必须先动、谁必须后动？v26.7.3 同时提供 ClusterPolicy 与 GPUCluster 两个 CR，为什么一集群只能选一个？本章回答这三个问题：启动路径的时间怎么分解、组件依赖图长什么样、双轨各管什么以及怎么切换。
-
-**本章设定**：GPU Operator **v26.7.3**（版本系已从 25.x 换到 26.7.x）、container toolkit **v1.20.2**、k8s-device-plugin **v0.20.2**、dcgm-exporter **4.9.0**（独立版本系）、DCGM **v4.7.0**、CDI spec **1.1.0**（repo tag v1.1.2）；平台支持矩阵 K8S **1.33–1.37**。fleet 设定： $n_{\mathrm{node}} = 100$ 节点 × 8 GPU = $n_{\mathrm{GPU}} = 800$（基数计算的教学参照）。启动路径各 stage 时长为**教学假设**（本书验证约定 §6.2），机制与组件关系以官方 docs 为准。
-
-符号区分（本书符号约定 §4.3）： $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数； $t_{\mathrm{boot}}$ 及各 stage 下标（sched/pull/inject/runtime/start/driver/advertise）= 启动路径各段时间（单位 s）； $S$ = 指标序列基数； $k_{\mathrm{fields}}$ = 启用 field 数； $t_{\mathrm{scrape}}$ = Prometheus 抓取间隔； $u_{\mathrm{GPU}}$ = GPU 利用率（下标用来区分不同利用率——inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$、9.1 的时价是 $u_P/u_D$，裸字母 $u$ 在全书另有所指）。全书 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，沿用统一含义。
-
-> **说明**：1.1 已讲 device plugin 注册/ListAndWatch/Allocate 与 CDI 基础、1.3 已讲 DRA 四 kinds 与 ComputeDomain 编排，本章只引用不重述；gpu 11.2 §9 已讲 DCGM（Data Center GPU Manager）三能力（Field Value Watches / Active Health Checks / Policy Notification）、PROF field 族语义与「active 周期占比 ≠ 按字节算的带宽利用率」的坑、diag r1–r4 分级，本章只引结论，重点是 **exporter 部署形态与指标主键约定**。XID 码语义见 gpu 11.3；故障信号 → cordon/drain 治理编排见 3.4；指标聚合 / fleet goodput 见 8.1/8.2；MIG（Multi-Instance GPU）strategy 配置见 1.2；DRA API 细节见 1.3；镜像预热 / 模型加载编排见 5.1/5.2。
+一个 GPU Pod 从 bind 到容器里 `nvidia-smi` 能跑，中间隔着驱动、运行时注入、设备挂载几层——每层各花多少时间，瓶颈在哪一层？GPU Operator 把 14 个组件全部容器化，升级驱动时谁必须先动、谁必须后动？v26.7.3 同时提供 ClusterPolicy 与 GPUCluster 两个 CR，为什么一集群只能选一个？本章回答这三个问题：启动路径的时间怎么分解、组件依赖图长什么样、双轨各管什么以及怎么切换。机制与组件关系以官方 docs 为准，启动路径各 stage 时长为教学假设（本书验证约定 §6.2）。
 
 ## 2. GPU 容器启动路径：从 bind 到 CUDA 可用
 
@@ -44,7 +38,7 @@ K8S 侧 DevicePluginCDIDevices gate **GA 1.31**（alpha 1.28 → beta 1.29）；
 
 > **坑**：不请求 GPU 的容器看到全节点 GPU。触发条件：legacy envvar 路径下容器未设 NVIDIA_VISIBLE_DEVICES 限制；现象：容器暴露节点全部 GPU（README WARNING）；规避：注入清单显式限定设备，多租户节点尤其如此（隔离策略归 1.2）。
 
-toolkit v1.20.2 的组成 = libnvidia-container 库 + runtime 工具链；v1.20.x 起 CDI 路径接管 MIG 管理 capability 设备与固件注入，并新增 CUDA memory limits 的 CDI hook（CHANGELOG 为准）。与 device-plugin 版本耦合：v0.20.2 CHANGELOG bump toolkit v1.20.2。
+toolkit v1.20.2 的组成 = libnvidia-container 库 + runtime 工具链；v1.20.x 起 CDI 路径接管 MIG（Multi-Instance GPU，多实例 GPU）管理 capability 设备与固件注入，并新增 CUDA memory limits 的 CDI hook（CHANGELOG 为准）。与 device-plugin 版本耦合：v0.20.2 CHANGELOG bump toolkit v1.20.2。
 
 启动路径时间分解（**教学假设**，各 stage 时长非官方披露；机制分解依据上述注入链路；以 device-plugin 轨为例，DRA 轨把 advertise 段换成 ResourceSlice 发布，串行结构相同）：
 
@@ -57,6 +51,8 @@ toolkit v1.20.2 的组成 = libnvidia-container 库 + runtime 工具链；v1.20.
 | t_start | 进程启动 → CUDA 可用 | 0.5 s | 两者 |
 | t_driver | driver 容器加载 + 内核模块初始化 | 60 s | 仅冷节点 |
 | t_advertise | device-plugin 注册 → allocatable 通告（DRA 轨为 ResourceSlice 发布） | 2 s | 仅冷节点 |
+
+启动路径各段时间记 $t$ 加 stage 下标（sched/pull/inject/runtime/start/driver/advertise，单位 s），总时间记 $t_{\mathrm{boot}}$ ，warm/cold 下标区分节点状态。
 
 **命题 1**（启动路径串行分解）：热节点（驱动常驻）上，GPU 容器从 bind 到 CUDA 可用经历 sched → pull → inject → runtime → start 五段，相邻段存在数据依赖（前段输出是后段输入），故总时间等于各段时间之和：
 
@@ -80,7 +76,7 @@ $$
 
 ## 3. GPU Operator 双轨：GPUCluster vs ClusterPolicy
 
-v26.7.3 的 Helm chart 能部署两个互斥的 CR，不能共存的原因是两轨管理**同一套节点软件栈的两种分配后端**（device-plugin 计数式 vs DRA 结构化，1.3 命题 1 的表达力差），同时运行会在同一节点上产生两套设备注入与 allocatable 计数。官方 docs 逐字：「A cluster can have either a GPUCluster or a ClusterPolicy resource, but not both」（[NVIDIA, gpu-operator-docs](../references.md)，[C]，dra-intro-install 页 2026-11-29 核实）。
+v26.7.3（版本系已从 25.x 换到 26.7.x）的 Helm chart 能部署两个互斥的 CR，不能共存的原因是两轨管理**同一套节点软件栈的两种分配后端**（device-plugin 计数式 vs DRA 结构化，1.3 命题 1 的表达力差），同时运行会在同一节点上产生两套设备注入与 allocatable 计数。官方 docs 逐字：「A cluster can have either a GPUCluster or a ClusterPolicy resource, but not both」（[NVIDIA, gpu-operator-docs](../references.md)，[C]，dra-intro-install 页 2026-11-29 核实）。
 
 | 维度 | ClusterPolicy（device-plugin 轨） | GPUCluster（DRA 轨） |
 | --- | --- | --- |
@@ -160,9 +156,9 @@ validator 双轨：ClusterPolicy 轨 nvidia-operator-validator、GPUCluster 轨 
 
 ## 5. DCGM exporter 部署：field-ID 为主键
 
-4.x 把指标名全面改成带单位后缀，硬编码旧名的 dashboard 会静默缺指标——看起来像 GPU 坏了，实际是名字漂了。本节讲 exporter 的部署形态与主键约定。gpu 11.2 §9 已讲（不重推）：DCGM 三能力 = Field Value Watches / Active Health Checks / Policy Notification；PROF 族语义（1001 graphics/compute engine 活跃时间比、1004 tensor pipe 活跃周期占比等）；**active 周期占比 ≠ 按字节算的带宽利用率**（坑注见 gpu 11.2 §9）；diag r1–r4 分级、r3 内嵌 nvbandwidth/nccl_tests。exporter 的定位边界（dcgm-docs 为准）：**仅导出 metrics，治理需上层**——故障动作编排归 3.4，fleet 聚合归 8.1。
+4.x 把指标名全面改成带单位后缀，硬编码旧名的 dashboard 会静默缺指标——看起来像 GPU 坏了，实际是名字漂了。本节讲 exporter 的部署形态与主键约定。gpu 11.2 §9 已讲（不重推）：DCGM（Data Center GPU Manager）三能力 = Field Value Watches / Active Health Checks / Policy Notification；PROF 族语义（1001 graphics/compute engine 活跃时间比、1004 tensor pipe 活跃周期占比等）；**active 周期占比 ≠ 按字节算的带宽利用率**（坑注见 gpu 11.2 §9）；diag r1–r4 分级、r3 内嵌 nvbandwidth/nccl_tests。exporter 的定位边界（dcgm-docs 为准）：**仅导出 metrics，治理需上层**——故障动作编排归 3.4，fleet 聚合归 8.1。
 
-部署形态：Operator 以 DaemonSet 每节点一 Pod 部署 dcgm-exporter（GPUCluster 轨默认开）；NGC（NVIDIA GPU Cloud）镜像 `nvcr.io/nvidia/k8s/dcgm-exporter`；**须与配对 DCGM 版本运行**（docs version-compatibility 节；当前版本 exporter 4.9.0 / DCGM v4.7.0）。指标清单由 CSV 配置：`etc/default-counters.csv`（179 行）+ `dcp-metrics-included.csv` + `1.x-compatibility-metrics.csv`（旧名兼容）。默认启用的 DCP（Data Center Profiling）profiling 指标 5 个（gauge）：
+部署形态：Operator 以 DaemonSet 每节点一 Pod 部署 dcgm-exporter（GPUCluster 轨默认开）；NGC（NVIDIA GPU Cloud）镜像 `nvcr.io/nvidia/k8s/dcgm-exporter`；**须与配对 DCGM 版本运行**（docs version-compatibility 节；当前版本 exporter 4.9.0 / DCGM v4.7.0，两者是独立版本系）。指标清单由 CSV 配置：`etc/default-counters.csv`（179 行）+ `dcp-metrics-included.csv` + `1.x-compatibility-metrics.csv`（旧名兼容）。默认启用的 DCP（Data Center Profiling）profiling 指标 5 个（gauge）：
 
 | field-ID | exporter CSV 名（4.9.0） | 语义（gpu 11.2 §9 已讲） |
 | --- | --- | --- |
@@ -189,13 +185,13 @@ gpu 11.2 §9 表的 PROF 族已用 4.x 新名（UTIL_RATIO 命名，2026-11-26 �
 
 采集限制（dcgm-docs feature-overview 页，采样约定见 gpu 11.2 §9）：profiling 默认采样 **1 Hz、最小 100 ms**；硬件计数器 **multiplexing 分组共采**（例组 A.1 = 1002/1003/1004/1007，A.2 = 1006，A.3 = 1008，B.0 = 1005，C.0 = 1009/1010；V100 上 SM Activity|Occupancy 与 Tensor 不可共采，T4 可），组内计数器轮流采样、采样窗口错开时读到 0，所以高频采集会出 0；`dcgmi profile -l -i 0` 查分组。采集须 admin 权限（nv-hostengine superuser）；与 Nsight 等开发者 profiling 工具冲突，须 pause/resume 共存。所以「启用全部 field + 100 ms 采样」不是免费选项——分组冲突与基数增长都要算进成本。
 
-基数计算（教学参照）：设备 × field 的序列下界
+基数计算（教学参照）：设备 × field 的序列下界。fleet GPU 总数写 $n_{\mathrm{GPU}}$ 、节点数写 $n_{\mathrm{node}}$ ，都带下标以区别于 rank 数 $n$ （沿 inference 9.1 的记号）：
 
 $$
 S = n_{\mathrm{GPU}} \cdot k_{\mathrm{fields}}, \qquad \mathrm{rate} = \frac{S}{t_{\mathrm{scrape}}} \qquad (3)
 $$
 
-**符号**： $S$ = 序列基数下界； $k_{\mathrm{fields}}$ = 每设备启用 field 数； $t_{\mathrm{scrape}}$ = 抓取间隔。（说明： $S$ 是设备 × field 下界，pod/namespace 等 label 维度会再乘； $u_{\mathrm{GPU}}$ 的监控约定与聚合见 8.1。）全数字代入： $n_{\mathrm{GPU}} = 800$、 $k_{\mathrm{fields}} = 30$（教学假设）、 $t_{\mathrm{scrape}} = 15$ s： $S = 24000$ 序列、 $\mathrm{rate} = 1600$ samples/s；field 数翻倍则 48000 序列 / 3200 samples/s。fleet 扩大或加密采样前，先按式 (3) 核对 Prometheus 容量（8.1/8.3）。
+**符号**： $S$ = 序列基数下界； $k_{\mathrm{fields}}$ = 每设备启用 field 数； $t_{\mathrm{scrape}}$ = 抓取间隔。（说明： $S$ 是设备 × field 下界，pod/namespace 等 label 维度会再乘； $u_{\mathrm{GPU}}$ 的监控约定与聚合见 8.1。）全数字代入（fleet 取 100 节点 × 8 GPU，教学参照）： $n_{\mathrm{GPU}} = 800$、 $k_{\mathrm{fields}} = 30$（教学假设）、 $t_{\mathrm{scrape}} = 15$ s： $S = 24000$ 序列、 $\mathrm{rate} = 1600$ samples/s；field 数翻倍则 48000 序列 / 3200 samples/s。fleet 扩大或加密采样前，先按式 (3) 核对 Prometheus 容量（8.1/8.3）。
 
 ## 6. NFD/GFD 标签与健康路径入口
 

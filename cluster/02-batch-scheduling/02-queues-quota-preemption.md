@@ -1,6 +1,6 @@
 # 2.2 队列、配额与抢占（Queues, Quota, and Preemption）
 
-> 两个团队共享 16 张卡，A 队闲着、B 队想借——B 最多能借走几张？A 事后要用，能不能不打招呼就拿回去？本章回答三个问题：配额为什么分层（namespace ResourceQuota 管创建、ClusterQueue 管准入），Volcano 的 guarantee/deserved/capability 与 Kueue 的 cohort 借用各算各的；cohort 借用的守恒律是什么（ $\sum a_i \le \sum q_{\mathrm{quota},i}$，借用零和不创造容量），borrowingLimit/lendingLimit 各卡哪一端；抢占为什么必须整组而非逐 Pod（逐 Pod 抢一个 gang 作业会搁浅 $k-1$ 张卡），以及抢占的 SLO 代价 | 前置：2.1（gang/PodGroup/queue 概念、原子准入不变式）、1.1（extended resources）；下游 2.4（DRF 公平性质）、6.3（限流配额治理）、7.1（混部 reclaim） | 锚点：Kueue 官方 docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威）、kubernetes-sigs/kueue v0.20.8（[Kueue, repo](../references.md)，教学参照 + 官方实现）、Volcano docs（[Volcano, docs](../references.md)，[C]）、K8S Priority/Preemption docs（[Kubernetes, pod-priority-preemption](../references.md)，[C]）、ResourceQuota docs（[Kubernetes, resource-quotas](../references.md)，[C]）——版本与 GA 状态 2026-11-29 一手核实
+> 两个团队共享 16 张卡，A 队闲着、B 队想借——B 最多能借走几张？A 事后要用，能不能不打招呼就拿回去？本章推出 cohort 借用的守恒律与两端上限，再讲抢占为什么必须整组而非逐 Pod。 | 前置：2.1（gang/PodGroup/queue 概念、原子准入不变式）、1.1（extended resources）；下游 2.4（DRF 公平性质）、6.3（限流配额治理）、7.1（混部 reclaim） | 锚点：Kueue 官方 docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威）、kubernetes-sigs/kueue v0.20.8（[Kueue, repo](../references.md)，教学参照 + 官方实现）、Volcano docs（[Volcano, docs](../references.md)，[C]）、K8S Priority/Preemption docs（[Kubernetes, pod-priority-preemption](../references.md)，[C]）、ResourceQuota docs（[Kubernetes, resource-quotas](../references.md)，[C]）——版本与 GA 状态 2026-11-29 一手核实
 
 ## 1. 配额层级：从 namespace 到 cohort
 
@@ -8,7 +8,7 @@ ResourceQuota 已经限制了 namespace 的资源请求，为什么还要 Cluste
 
 配额层级自底向上是一条链（Kueue 侧）：namespace ResourceQuota（创建 gate）→ LocalQueue（namespaced，用户提交入口，指向一个 ClusterQueue）→ ClusterQueue（cluster-scoped 资源池）→ Cohort（ClusterQueue 的借用组）。Volcano 侧对应：PodGroup 通过 `spec.queue` 挂到 Queue，Queue 是 PodGroup 集合与资源划分单位。所谓配额（quota），是指一个租户/队列被允许使用的资源上限；本章用 $q_{\mathrm{quota}}$ 表配额（带下标以区别于裸字母 $q$：inference 9.1 的 $q$ 指 TTFT 预算）。
 
-Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concepts 页，API 统一 `kueue.x-k8s.io/v1beta2`）：
+Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concepts 页，v0.20.8，API 统一 `kueue.x-k8s.io/v1beta2`）：
 - Workload：准入单位， `spec.podSets[]` 每项 count+name+template，配额需求 = $\sum$ podSet requests × count。
 - LocalQueue：namespaced 入口。
 - ClusterQueue：资源池， `resourceGroups[]` 含 coveredResources + flavors，每 flavor/resource 配 nominalQuota/borrowingLimit/lendingLimit。
@@ -19,13 +19,11 @@ Kueue 的核心对象有五个（[Kueue, docs](../references.md)，[C]，concept
 
 Workload 的配额需求按 podSet 逐项累加。以一个 16 rank 训练作业为例：podSets 两项——leader（count=1，每 Pod 请求 1 GPU）与 worker（count=15，每 Pod 请求 1 GPU），配额需求 = $1 \times 1 + 15 \times 1 = 16$ GPU。准入时 Kueue 为全部 podSet 一次性预留配额，预留成功才 unsuspend 作业——这是 Kueue 四层 gang 的第一层（2.1 §3）；Partial Admission 须显式开启才允许缩容准入，默认不允许「先起一半」。
 
-**本章设定**。平台版本 K8S v1.37.2 / Volcano v1.16.1 / Kueue v0.20.8，均 2026-11-29 核实。贯穿数值例：cohort 借用取两队列、各 nominalQuota 8 GPU、合计 $C_{\mathrm{cap}} = 16$ GPU 的同构池，单资源 GPU（多资源主导份额 DRF 归 2.4）；优先级例取 $p_{\mathrm{prio}}$ 1000（高）/100（低）。
-
-符号声明（本书符号约定 §4.3）： $q_{\mathrm{quota},i}$ = 队列 $i$ 的 nominalQuota； $b_i$ = borrowingLimit（未设 = 可借 cohort 全部，记 $+\infty$）； $\ell_i$ = lendingLimit（未设 = 可借出全部）； $a_i$ = 队列 $i$ 当前已准入用量； $w_i$ = 队列 weight（proportion，式 (1)）； $\Delta$ = 单次准入增量（命题 1 证明局部量，与 weight $w_i$ 区分）； $C_{\mathrm{cap}}$ = 集群总资源（带下标以区别于裸字母 $C$：inference 9.1 的 $C$ 指并发；另注意 7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章含义不同，跨章不可互代）； $p_{\mathrm{prio}}$ = 优先级值（区别于故障率 $p_{\mathrm{fail}}$）； $k$ = gang 作业 rank 数； $m$ = 队列数。官方 docs 的 CPU 例（9+12）随文引用作机制锚，不与本章 GPU 算例混算。
-
 ## 2. Volcano queue：guarantee / deserved / capability
 
-一个队列到底能拿到多少资源？Volcano 的 Queue 用三级资源刻画份额，三级满足 guarantee $\le$ deserved $\le$ capability（[Volcano, docs](../references.md)，[C]，concepts/queue 页）。所谓 guarantee，是指预留量，他队不可用；所谓 deserved，是指期望量，超出部分可被他队 reclaim；所谓 capability，是指硬上限，未设则等于 realCapability = 集群总量 − 他队 guarantee 之和。正例：队列 guarantee 4、deserved 8、capability 12，则它保底 4 卡、期望 8 卡、最多 12 卡。反例：把 deserved 当硬上限——deserved 之上的资源可被 reclaim，不是保证。代入本章算例算 realCapability： $C_{\mathrm{cap}} = 16$ 卡、他队 guarantee 4 卡、本队 capability 未设，则 capability = $16 - 4 = 12$ 卡——硬上限随他队预留自动收缩，无需手工维护。
+一个队列到底能拿到多少资源？Volcano 的 Queue 用三级资源刻画份额，三级满足 guarantee $\le$ deserved $\le$ capability（[Volcano, docs](../references.md)，[C]，concepts/queue 页）。所谓 guarantee，是指预留量，他队不可用；所谓 deserved，是指期望量，超出部分可被他队 reclaim；所谓 capability，是指硬上限，未设则等于 realCapability = 集群总量 − 他队 guarantee 之和。正例：队列 guarantee 4、deserved 8、capability 12，则它保底 4 卡、期望 8 卡、最多 12 卡。反例：把 deserved 当硬上限——deserved 之上的资源可被 reclaim，不是保证。
+
+代入本章算例算 realCapability。贯穿算例取两队列、各 nominalQuota 8 GPU、合计 $C_{\mathrm{cap}} = 16$ 卡的同构池，单资源 GPU（多资源主导份额 DRF 归 2.4）。 $C_{\mathrm{cap}}$ 表集群总资源，带下标以区别于裸字母 $C$ （inference 9.1 的 $C$ 指并发）；另注意 7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章含义不同，跨章不可互代。他队 guarantee 4 卡、本队 capability 未设，则 capability = $16 - 4 = 12$ 卡——硬上限随他队预留自动收缩，无需手工维护。
 
 deserved 怎么定？两个互斥的 plugin 各给一套算法。capacity plugin 显式配 deserved，按资源类型标量（异构集群友好）；proportion plugin 按 weight 比例自动算：
 
@@ -58,7 +56,7 @@ spec:
 
 ## 3. Kueue cohort 借用：守恒与两端上限
 
-B 队闲着、A 队想扩容，A 最多能借走多少？答案受三个约束同时管：cohort 总量守恒、A 自己的 borrowingLimit、B 的 lendingLimit。下面先立守恒命题，再算两端上限。
+B 队闲着、A 队想扩容，A 最多能借走多少？答案受三个约束同时管：cohort 总量守恒、A 自己的 borrowingLimit、B 的 lendingLimit。记队列 $i$ 的 nominalQuota 为 $q_{\mathrm{quota},i}$ 、当前已准入用量为 $a_i$ 、borrowingLimit 为 $b_i$ （未设 = 可借 cohort 全部，记 $+\infty$）、lendingLimit 为 $\ell_i$ （未设 = 可借出全部）；单次准入增量记 $\Delta$ （命题 1 证明局部量，与 weight $w_i$ 区分）。下面先立守恒命题，再算两端上限。
 
 Kueue 的借用语义（[Kueue, docs](../references.md)，[C]，cluster_queue 页）：一个 Workload 能准入，当且仅当它 (i) 用本队未用的 nominalQuota 就放得下；或 (ii) 用 cohort 未用 nominalQuota 之和也放得下，且不超过本队未用 nominalQuota + borrowingLimit。borrowingLimit 未设 = 可借 cohort 全部 nominal 之和；lendingLimit 限制本队借出量（stable since v0.17）。要强调一句：无论走 (i) 还是 (ii)，cohort 守恒（下式 (2)）都是硬约束——本队 nominal 若已被他队借走，「用本队未用 nominal 放得下」也须先经 reclaim 腾回，不能把 cohort 总量撑超。借用是零和转移，不是额外容量。
 
@@ -72,11 +70,11 @@ $$
 a_i \le q_{\mathrm{quota},i} + b_i \qquad (3)
 $$
 
-即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**——初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**——一次准入给某队 $i$ 增加用量 $\Delta$，准入检查要求 $\Delta$ 放得进 cohort 剩余（ $\sum a + \Delta \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**——任意有限准入序列后两式成立。∎ 代入本章算例：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
+即 cohort 总用量不超过总 nominal（借用零和，不创造容量），且每队用量不超过自身 nominal 加 borrowingLimit。**证明**（对准入事件归纳，三段）：**基例**：初始所有 $a_i = 0$，式 (2)(3) 显然成立。**保持**：一次准入给某队 $i$ 增加用量 $\Delta$，准入检查要求 $\Delta$ 放得进 cohort 剩余（ $\sum a + \Delta \le \sum q_{\mathrm{quota}}$，保持式 (2)）且 $a_i + \Delta \le q_{\mathrm{quota},i} + b_i$（保持式 (3)）；不满足则拒绝准入，状态不变。**终止**：任意有限准入序列后两式成立。∎ 代入本章算例：两队列各 nominal 8， $\sum q_{\mathrm{quota}} = 16$；无论怎么借， $\sum a_i \le 16$ 恒成立——B 借走 A 的 4 卡，A 的可用就少 4 卡，总量不变。
 
 > **提点**：式 (2) 是「借用」与「超卖」的分界。借用是 cohort 内的零和转移（A 多用 = B 少用），不增加总容量；超卖（混部 reclaim，7.1）才把在线未用资源额外释放给离线。两者含义不同，本章只算借用。
 
-lendingLimit 卡的是借出端，且是**准入时**的上限，不是状态不变式。官方例（[Kueue, docs](../references.md)，[C]，docs 原例）：team-a nominal 9 CPU、team-b nominal 12 CPU 同 cohort；team-b 设 lendingLimit=1，则 team-a 最多准入 $9 + 1 = 10$ CPU——即使 team-b 全闲，也只能借出 1 CPU。lendingLimit 未设则可借出全部（team-a 可达 $9 + 12 = 21$ CPU）。borrowingLimit 卡借入端：team-a 设 borrowingLimit=1，则 team-a 最多 $9 + 1 = 10$ CPU。两端上限独立生效，取更紧的那个。
+lendingLimit 卡的是借出端，且是**准入时**的上限，不是状态不变式。官方例（[Kueue, docs](../references.md)，[C]，docs 原例；CPU 例随文引用作机制锚，不与本章 GPU 算例混算）：team-a nominal 9 CPU、team-b nominal 12 CPU 同 cohort；team-b 设 lendingLimit=1，则 team-a 最多准入 $9 + 1 = 10$ CPU——即使 team-b 全闲，也只能借出 1 CPU。lendingLimit 未设则可借出全部（team-a 可达 $9 + 12 = 21$ CPU）。borrowingLimit 卡借入端：team-a 设 borrowingLimit=1，则 team-a 最多 $9 + 1 = 10$ CPU。两端上限独立生效，取更紧的那个。
 
 那借出方的 nominal 怎么保障？靠**准入排序 + reclaim**，而非一条「已借 $\le$ 当前可借池」的状态不变式。官方机制（docs 转述）：若 team-b 有 pending Workload 且 team-a 已用尽自身 nominal，Kueue 会先准入 team-b 的 Workload、再准入 team-a 的新 Workload——以此保证 team-b 的 nominalQuota 被满足。换言之，lendingLimit 在准入时限制借出量，借出方事后要用时靠排序优先与 reclaimWithinCohort 拿回，而不是禁止借入方持有。
 
@@ -111,7 +109,7 @@ cohort team-ab（16 GPU = nominal 8 + 8）
 
 ## 4. 优先级与抢占：从逐 Pod 到整组
 
-抢占的优先级从哪来？K8S PriorityClass 是一个非命名空间对象，值为 32-bit 整数（范围 $[-2147483648, 1000000000]$），Pod 通过 `priorityClassName` 引用（[Kubernetes, pod-priority-preemption](../references.md)，[C]，stable since v1.14）。两个系统级关键字：system-cluster-critical=2000000000、system-node-critical=2000001000（v1.37 值），高于一切用户优先级。globalDefault 全局唯一（未显式设 priority 的 Pod 取它）；preemptionPolicy: Never（stable since v1.24）让 Pod 排队优先但不抢占别人。优先级与 QoS 正交——高优先级不等于 Guaranteed。
+抢占的优先级从哪来？K8S PriorityClass 是一个非命名空间对象，值为 32-bit 整数（范围 $[-2147483648, 1000000000]$），Pod 通过 `priorityClassName` 引用（[Kubernetes, pod-priority-preemption](../references.md)，[C]，stable since v1.14）。两个系统级关键字：system-cluster-critical=2000000000、system-node-critical=2000001000（v1.37 值；本章平台取 K8S v1.37.2，2026-11-29 核实），高于一切用户优先级。globalDefault 全局唯一（未显式设 priority 的 Pod 取它）；preemptionPolicy: Never（stable since v1.24）让 Pod 排队优先但不抢占别人。优先级与 QoS 正交——高优先级不等于 Guaranteed。
 
 原生抢占流程分四步：pending Pod P 找不到可调度节点 → 找一个「移除若干低优 Pod 后 P 可调度」的节点 → 优雅驱逐那些低优 Pod（graceful termination，terminationGracePeriodSeconds 默认 30s）→ 把 P 的 `status.nominatedNodeName` 设为该节点（**不保证**最终落该节点）。限制要记牢：PDB 是 best-effort（可被违反）；**无跨节点抢占**；inter-pod affinity 指向低优 Pod 时不抢占。ResourceQuota 的 PriorityClass scope 可限制高优 Pod 创建（多租户防滥用，[Kubernetes, resource-quotas](../references.md)，[C]）。
 
@@ -133,7 +131,7 @@ Kueue 的抢占三算法（[Kueue, docs](../references.md)，[C]，preemption �
 
 两个 grace 窗口含义不同，别混用：terminationGracePeriodSeconds（默认 30s）是平台侧驱逐缓冲，给受害进程保存状态、退出的时间；DeepInfer 的 1 min 是 serving 侧请求迁移缓冲，用来把未完成请求连同 KV 转发续跑。前者保「退出体面」，后者保「请求不丢」，数值与目的都不可互换。
 
-整组抢占的释放过程（本章算例 16 GPU 池，独立重算确认）：B 队 $p_{\mathrm{prio}} = 1000$ 需 8 卡，A 队 $p_{\mathrm{prio}} = 100$ 持有 12 卡（nominal 8 + 借 4）。cohort 空闲 $16 - 12 = 4$，B 需 8 还差 4；reclaimWithinCohort=Any 允许从超 nominal 的 A 回收 4 卡（A $12 \to 8$），B 准入 8， $\sum a = 8 + 8 = 16$ 守恒。整组释放 4 卡、无搁浅；若逐 Pod 从 A 的某个 gang 作业抢 1 卡，则搁浅该作业 $k-1$ 卡（式 (4)），释放效果反而更差。
+整组抢占的释放过程（本章算例 16 GPU 池，独立重算确认）。优先级值写 $p_{\mathrm{prio}}$ （区别于作业故障率 $p_{\mathrm{fail}}$）：B 队 $p_{\mathrm{prio}} = 1000$（高）需 8 卡，A 队 $p_{\mathrm{prio}} = 100$（低）持有 12 卡（nominal 8 + 借 4）。cohort 空闲 $16 - 12 = 4$，B 需 8 还差 4；reclaimWithinCohort=Any 允许从超 nominal 的 A 回收 4 卡（A $12 \to 8$），B 准入 8， $\sum a = 8 + 8 = 16$ 守恒。整组释放 4 卡、无搁浅；若逐 Pod 从 A 的某个 gang 作业抢 1 卡，则搁浅该作业 $k-1$ 卡（式 (4)），释放效果反而更差。
 
 想深入的方向见下表：
 

@@ -1,8 +1,8 @@
 # 9.2 K8S Sandbox 编排（K8S Sandbox Orchestration）
 
-> 隔离边界画好了（9.1），接下来的问题是批量运营：沙箱怎么在 K8S 上被批量创建、认领、快照、恢复、销毁。本章讲清 agent-sandbox 为什么是 orchestrator 而不是隔离实现、SandboxWarmPool 怎么用 Little's law 定尺寸、burst 300 claims/s 与 sustained 70-85/s/pool 为什么差一个量级、温池什么时候比冷启动划算，并给出快照恢复时间、并发密度、配额与 egress 控制、K8S 调度/运行时接线的完整计算 | 前置：9.1（隔离机制/RuntimeClass/快照安全边界）、5.2（冷启动分解与 break-even 方法）、2.2（配额准入）已讲过；下游 9.3（RL 沙箱吞吐）、10.2（RL 参考架构） | 锚点：[Kubernetes SIGs, agent-sandbox-repo](../references.md)（教学参照，v1.0.12 / API v1beta1）、[Kubernetes SIGs, agent-sandbox-docs](../references.md)（[C] 官方规格披露·一手权威）、[E2B, docs](../references.md)（[C]）、[E2B, runtime-repo](../references.md)（教学参照）、[Agache et al., 2020](../references.md)（[A]，NSDI'20）、[Firecracker, repo](../references.md)（教学参照，v1.18.0）、[AWS, SnapStart](../references.md)（[C]）、[E2B, Vera blog](../references.md)（[C] 企业披露）、[Kubernetes, runtime-class](../references.md)（[C]）、[Kubernetes, resource-quotas](../references.md)（[C]）——版本与数值 2026-11-29/30 一手核实
+> 隔离边界画好了（9.1），接下来的问题是批量运营：一个 RL 训练循环每秒要 45 个代码执行沙箱，冷启动一个 Pod 要 42-50 s——等不起。本章用 Little's law 定温池尺寸，算清补货与认领两个速率为什么差一个量级、温池什么时候比冷启动划算。 | 前置：9.1（隔离机制/RuntimeClass/快照安全边界）、5.2（冷启动分解与 break-even 方法）、2.2（配额准入）已讲过；下游 9.3（RL 沙箱吞吐）、10.2（RL 参考架构） | 锚点：[Kubernetes SIGs, agent-sandbox-repo](../references.md)（教学参照，v1.0.12 / API v1beta1）、[Kubernetes SIGs, agent-sandbox-docs](../references.md)（[C] 官方规格披露·一手权威）、[E2B, docs](../references.md)（[C]）、[E2B, runtime-repo](../references.md)（教学参照）、[Agache et al., 2020](../references.md)（[A]，NSDI'20）、[Firecracker, repo](../references.md)（教学参照，v1.18.0）、[AWS, SnapStart](../references.md)（[C]）、[E2B, Vera blog](../references.md)（[C] 企业披露）、[Kubernetes, runtime-class](../references.md)（[C]）、[Kubernetes, resource-quotas](../references.md)（[C]）——版本与数值 2026-11-29/30 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：池 sizing、补货、划算
 
 一个 RL 训练循环每秒要 45 个代码执行沙箱，冷启动一个 Pod 要 42-50 s——等不起。等不起就要预启动，于是有三个可以算清的问题：
 
@@ -10,27 +10,9 @@
 2. 池子每秒补货 70-85 个、认领却可能突发 300 个，这两个速率为什么差一个量级、各受什么限制（§3.2）？
 3. 预启动的池子闲着也烧资源，什么条件下它比「来一个冷启动一个」更划算（§5，命题 2）？
 
-本章回答：沙箱生命周期由谁编排（§2），池子怎么定尺寸、怎么补货（§3），快照怎么把恢复移出冷启动关键路径（§4），池子的经济性怎么算（§5），单 host 塞多少、配额与 egress 怎么管（§6/§7），K8S 怎么接线（§8）。
+本章回答：沙箱生命周期由谁编排（§2），池子怎么定尺寸、怎么补货（§3），快照怎么把恢复移出冷启动关键路径（§4），池子的经济性怎么算（§5），单 host 塞多少、配额与 egress 怎么管（§6/§7），K8S 怎么接线（§8）。9.1 的隔离边界命题、三个来源的数值、快照安全边界（多次 resume insecure / VMGenID 只 reseed 内核 PRNG）本章直接引用，不重推；5.2 的冷启动分解与 break-even 的 per-cycle 成本对比方法也只引用结论；inference 1.3 的排队计算只取 Little 恒等式，不重推 M/M/1/Kingman。代码只到配置级（Sandbox CRD、WarmPool、NetworkPolicy 片段）；数值全部为官方披露或显式标注的教学假设，书中「实测」指讲机制并引官方披露（本书验证约定 §6.2），教学配置一律标「教学用，非生产配置」。
 
 **内容边界**：本章只讲编排原语、容量计算、配额与 egress 的防御性配置——NetworkPolicy 禁哪些网段、token 怎么不进沙箱、快照唯一性怎么保。**不讲任何攻击与逃逸技术**，威胁模型只读边界构成与责任划分。
-
-**本章设定**（数值条件在此一次声明，换设定处另给一句原因）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台版本 | agent-sandbox v1.0.12（controller 1.0.x）/ API agents.x-k8s.io/v1beta1；K8S v1.37；Firecracker v1.18.0；E2B SDK e2b@2.66.0 | [Kubernetes SIGs, agent-sandbox-repo](../references.md) + [E2B, runtime-repo](../references.md)，2026-11-29 核实 |
-| 池计算设定 | $\lambda$ = 45 claims/s； $t_{\mathrm{boot}}$ = 46 s（官方 cold 42-50 s p50 区间中点，教学中点声明）；沙箱 request 0.1 vCPU（教学值） | [Kubernetes SIGs, agent-sandbox-docs](../references.md) performance-tuning.md（45/s Poisson 为 kops 1.35.6 PR-level；cold 42-50 s 为 GKE 1.36.2） |
-| 成本设定 | $c_{\mathrm{idle}}$ 由教学价 0.05 USD/vCPU-hour × 0.1 vCPU 折每秒； $P_{\mathrm{cold}}$ = 0.0001 USD/次（教学货币化，方法见 5.2 的 $P$ ） | 教学假设，显式标注，非市场报价 |
-| 密度计算 | 另取 E2B 默认 2 vCPU / 512 MiB 与 Firecracker 默认 1 vCPU / 128 MiB（官方默认规格；§6 换设定的原因：密度计算量的是官方默认沙箱规格，不是池计算设定的 0.1 vCPU）；算例节点 48 核 / 384 GiB（与 9.1 一致） | [E2B, docs](../references.md) + [Firecracker, repo](../references.md) |
-| 恢复计算 | $t_{\mathrm{state}}$ / $t_{\mathrm{map}}$ / $N_{\mathrm{crit}}$ / $t_{\mathrm{fault}}$ 取教学参数（§4 逐处标注）；冷启动锚 125 ms 为 Firecracker minimal boot 官方值 | [Firecracker, repo](../references.md) + 教学构造 |
-
-符号声明（本书符号约定 §4.3）： $\lambda$ = claim 到达率（claims/s，排队到达语义在 inference 1.3/9.1 讲过，本章只用 Little's law 恒等式，不重推 M/M/1/Kingman）； $t_{\mathrm{boot}}$ = 沙箱创建延迟（s，9.1 已定义；**条件注：本章取 K8S Pod 冷启动 42-50 s，区别于 9.1 §5 Firecracker microVM boot 125 ms——前者含调度+拉镜像+运行时+ready，后者只是 microVM 创建，同公式不同层**）； $K_{\mathrm{pool}}$ = 温池（warm pool）尺寸（个）； $h$ = 命中率（0-1）； $r_{\mathrm{refill}}$ = 补货速率（个/s）； $B_{\mathrm{batch}}$ = 补货批大小； $L_{\mathrm{watch}}$ = watch 滞后（s）； $n_{\mathrm{pools}}$ = 池数（区别于 rank 数 $n$ ）； $c_{\mathrm{idle}}$ = 每沙箱每秒闲置资源成本（USD/s）； $P_{\mathrm{cold}}$ = 每次冷启动罚（USD，教学货币化，方法见 5.2 的 $P$ ）； $o$ = CPU 超卖比； $C_{\mathrm{node}}$ = 节点核数（记法与 7.2 一致）； $v_{\mathrm{cpu}}$ / $m_{\mathrm{sandbox}}$ = 每沙箱 vCPU / 内存（MiB）； $m_{\mathrm{node}}$ / $D$ = 节点内存 / 密度（9.1 已定义）； $t_{\mathrm{state}}$ / $t_{\mathrm{map}}$ / $N_{\mathrm{crit}}$ / $t_{\mathrm{fault}}$ = 恢复分解四项（§4）； $t_{\mathrm{cold}}$ / $t_{\mathrm{restore}}$ = 冷启动 / 恢复时间（5.2 已定义）。
-
-符号区分（本书符号约定 §4.3）：全书 $\rho$ 表示排队利用率、 $u_{\mathrm{GPU}}$ 表示 GPU 利用率、 $C_{\mathrm{cap}}$ 表示在线 request 容量（7.1）、 $q_{\mathrm{quota}}$ 表示配额。同一字母在不同章指不同的量，下标把它们分开： $u$ 加下标标明是哪种资源的利用率， $C$ 加下标标明是容量而不是并发。本章配额直接用文字 quota，字节数直接写「字节」。
-
-与相邻章节的分工：9.1 的隔离边界命题、三个来源的数值、快照安全边界（多次 resume insecure / VMGenID 只 reseed 内核 PRNG）本章直接引用，不重推；5.2 的冷启动分解 $t_{\mathrm{cold}} = t_{\mathrm{sched}} + t_{\mathrm{image}} + t_{\mathrm{load}} + t_{\mathrm{warm}}$ 与 break-even 的 per-cycle 成本对比方法也只引用结论；inference 1.3 的排队计算只取 Little 恒等式。本章的重点是 warm pool 的 Little 定尺寸、两 regime break-even 与快照恢复分解。代码只到配置级（Sandbox CRD / WarmPool / NetworkPolicy 片段）。
-
-数值来源：全部为官方披露或显式标注的教学假设；书中「实测」指讲机制并引官方披露（本书验证约定 §6.2）。教学配置一律标「教学用，非生产配置」。
 
 ## 2. agent-sandbox：orchestrator，不是隔离实现
 
@@ -38,7 +20,7 @@ agent-sandbox 自己实现隔离吗？不。README Scope note 逐字（[Kubernet
 
 > "Agent Sandbox is a sandbox orchestrator. It delegates low-level container isolation to secure 'Sandbox Runtimes' (like gVisor or Kata Containers) by managing Pods configured to use these runtimes (via RuntimeClass)."
 
-所谓沙箱编排器（sandbox orchestrator），是指管沙箱的身份、生命周期、池化与认领的控制面，**隔离本身委托给 RuntimeClass 指向的运行时**（9.1 §6 的接线）。项目状态：SIG Apps 子项目，controller 1.0.x / API 仍 v1beta1（agents.x-k8s.io/v1beta1）；K8S 1.25+（CRD CEL validation），1.25-1.28 须保持 CustomResourceValidationExpressions gate，1.29+ recommended。四个 CRD 分工：
+所谓沙箱编排器（sandbox orchestrator），是指管沙箱的身份、生命周期、池化与认领的控制面，**隔离本身委托给 RuntimeClass 指向的运行时**（9.1 §6 的接线）。项目状态：SIG Apps 子项目，controller 1.0.x / API 仍 v1beta1（agents.x-k8s.io/v1beta1）；K8S 1.25+（CRD CEL validation），1.25-1.28 须保持 CustomResourceValidationExpressions gate，1.29+ recommended；本章平台按 K8S v1.37 讲。四个 CRD 分工：
 
 | CRD | 职责 | 关键语义 |
 | --- | --- | --- |
@@ -93,7 +75,7 @@ $$
 
 代入具体数字（Firecracker paper §4.1.2 原文例，[Agache et al., 2020](../references.md)，[A]，逐字）："at 125ms creation time, one pooled MicroVM is required for every 8 creations per second"—— $\lambda$ = 8/s、 $t_{\mathrm{boot}}$ = 0.125 s → $K_{\mathrm{pool}}$ = 8 × 0.125 = **1**。这就是 paper 的「每 8 creations/s 需 1 pooled VM」。
 
-代入本章设定（ $\lambda$ = 45/s、 $t_{\mathrm{boot}}$ = 46 s）： $K_{\mathrm{pool}}$ = 45 × 46 = **2070** 个。条件注：两个例子的 $t_{\mathrm{boot}}$ 差 368×（125 ms microVM 创建 vs 46 s K8S Pod 冷启动），叠加到达率 8→45/s，池尺寸从 1 涨到 2070——**创建延迟是池尺寸的主导因子**，这正是快照/预启动要攻的量（§4）。
+代入本章池计算设定（ $\lambda$ = 45 claims/s、 $t_{\mathrm{boot}}$ = 46 s——官方 cold 42-50 s p50 区间中点，教学中点声明；45/s Poisson 为 kops 1.35.6 PR-level，cold 42-50 s 为 GKE 1.36.2，[Kubernetes SIGs, agent-sandbox-docs](../references.md) performance-tuning.md）： $K_{\mathrm{pool}}$ = 45 × 46 = **2070** 个。条件注：本章 $t_{\mathrm{boot}}$ 取 K8S Pod 冷启动 42-50 s，区别于 9.1 §5 Firecracker microVM boot 125 ms——前者含调度+拉镜像+运行时+ready，后者只是 microVM 创建，同公式不同层。两个例子的 $t_{\mathrm{boot}}$ 差 368×，叠加到达率 8→45/s，池尺寸从 1 涨到 2070：**创建延迟是池尺寸的主导因子**，这正是快照/预启动要攻的量（§4）。
 
 ### 3.1 两 regime：burst 与 sustained
 
@@ -116,7 +98,7 @@ sustained 的天花板不在认领而在补货：每池 workqueue 串行 + sched
 
 ### 3.2 补货约束：watch-lag 与分片
 
-补货速率不是设了就有效。官方 watch-lag 公式逐字（performance-tuning.md）：effective per-pool refill ≈ $\min(r_{\mathrm{refill}}, B_{\mathrm{batch}}) / L_{\mathrm{watch}}$ ，且要维持 $\lambda$ 须 $r_{\mathrm{refill}} \ge \lambda \cdot L_{\mathrm{watch}} / n_{\mathrm{pools}}$ ：
+补货速率不是设了就有效。官方 watch-lag 公式逐字（performance-tuning.md）：effective per-pool refill ≈ $\min(r_{\mathrm{refill}}, B_{\mathrm{batch}}) / L_{\mathrm{watch}}$ ，且要维持 $\lambda$ 须 $r_{\mathrm{refill}} \ge \lambda \cdot L_{\mathrm{watch}} / n_{\mathrm{pools}}$ （ $n_{\mathrm{pools}}$ 为池数，区别于 rank 数 $n$ ）：
 
 $$
 r_{\mathrm{eff}} = \frac{\min(r_{\mathrm{refill}},\ B_{\mathrm{batch}})}{L_{\mathrm{watch}}} \qquad (2)
@@ -185,7 +167,7 @@ fork 的时间对比与唯一性税。100 个沙箱从同一快照 fork vs 100 �
 
 池子闲着也烧资源，凭什么值得？方法来自 5.2（per-cycle 成本对比），但决策相反：5.2 问「要不要把闲置资源释放」（scale-to-zero），本章问「要不要预付闲置资源」（warm pool）——**互为镜像**。分四步：先算每 claim 摊到的池成本，再分 pipeline/sparse 两 regime 解 break-even，然后证边界连续，最后代入设定数值。关键一步是 **pipeline regime 里 $\lambda$ 会消掉**——break-even 是每 claim 比较，与到达率无关（只要补货跟得上）。
 
-设每沙箱每秒闲置成本 $c_{\mathrm{idle}}$ （USD/s），每次冷启动罚 $P_{\mathrm{cold}}$ （USD，教学货币化）。pipeline regime（ $\lambda t_{\mathrm{boot}} \ge 1$ ）：池尺寸 $K = \lambda t_{\mathrm{boot}}$ （命题 1），每秒池成本 $K c_{\mathrm{idle}}$ ，每秒避免的冷启动罚 $\lambda P_{\mathrm{cold}}$ （全命中），每 claim 摊到的池成本：
+设每沙箱每秒闲置成本 $c_{\mathrm{idle}}$ （USD/s），每次冷启动罚 $P_{\mathrm{cold}}$ （USD，教学货币化，方法见 5.2 的 $P$ ）。pipeline regime（ $\lambda t_{\mathrm{boot}} \ge 1$ ）：池尺寸 $K = \lambda t_{\mathrm{boot}}$ （命题 1），每秒池成本 $K c_{\mathrm{idle}}$ ，每秒避免的冷启动罚 $\lambda P_{\mathrm{cold}}$ （全命中），每 claim 摊到的池成本：
 
 $$
 c_{\mathrm{claim}} = \begin{cases} t_{\mathrm{boot}} \cdot c_{\mathrm{idle}} & \lambda t_{\mathrm{boot}} \ge 1 \text{（pipeline）} \\ c_{\mathrm{idle}} / \lambda & \lambda t_{\mathrm{boot}} \lt 1 \text{（sparse，} K=1 \text{）} \end{cases} \qquad (4)
@@ -201,7 +183,7 @@ $$
 2. sparse regime $\lambda t_{\mathrm{boot}} \lt 1$ ，池最小取 $K=1$ （不能持有分数个沙箱），每秒净收益 $\lambda P_{\mathrm{cold}} - c_{\mathrm{idle}}$ ，正 iff $\lambda \gt c_{\mathrm{idle}}/P_{\mathrm{cold}}$ 。
 3. 边界 $\lambda = 1/t_{\mathrm{boot}}$ 处，pipeline 每 claim 成本 $t_{\mathrm{boot}} c_{\mathrm{idle}}$ = sparse 每 claim 成本 $c_{\mathrm{idle}}/\lambda = c_{\mathrm{idle}} t_{\mathrm{boot}}$ ，两式相等，连续。∎
 
-代入设定数值（成本设定： $c_{\mathrm{idle}}$ = 0.05 USD/vCPU-hour × 0.1 vCPU / 3600 = **1.389×10⁻⁶ USD/s**； $P_{\mathrm{cold}}$ = 0.0001 USD； $t_{\mathrm{boot}}$ = 46 s）：
+代入设定数值（成本设定，教学假设、非市场报价： $c_{\mathrm{idle}}$ = 0.05 USD/vCPU-hour × 0.1 vCPU / 3600 = **1.389×10⁻⁶ USD/s**，沙箱 request 0.1 vCPU 为教学值； $P_{\mathrm{cold}}$ = 0.0001 USD； $t_{\mathrm{boot}}$ = 46 s）：
 
 | 量 | 数值 | 读数 |
 | --- | --- | --- |
@@ -222,7 +204,7 @@ $$
 
 ## 6. 沙箱并发密度：单 host 塞多少
 
-单 host 能塞多少沙箱，受什么限？CPU 与内存两条约束取紧，再叠加创建速率约束。设节点 $C_{\mathrm{node}}$ 核、 $m_{\mathrm{node}}$ MiB，每沙箱 $v_{\mathrm{cpu}}$ 核 / $m_{\mathrm{sandbox}}$ MiB，CPU 超卖比 $o$ ：
+单 host 能塞多少沙箱，受什么限？CPU 与内存两条约束取紧，再叠加创建速率约束。设节点 $C_{\mathrm{node}}$ 核（记法与 7.2 一致）、 $m_{\mathrm{node}}$ MiB，每沙箱 $v_{\mathrm{cpu}}$ 核 / $m_{\mathrm{sandbox}}$ MiB，CPU 超卖比 $o$ ：
 
 $$
 D = \min\left(\frac{o \cdot C_{\mathrm{node}}}{v_{\mathrm{cpu}}},\ \frac{m_{\mathrm{node}}}{m_{\mathrm{sandbox}}}\right) \qquad (5)
@@ -232,7 +214,7 @@ $$
 
 条件注（内存项忽略 overhead 的条件）：内存项 $m_{\mathrm{node}}/m_{\mathrm{sandbox}}$ 未另加隔离层常驻开销（VMM ≤5 MiB / Sentry 18.7 MiB，9.1 §3/§5）——本条件下 CPU 是紧约束（内存项 non-binding），加 overhead 使内存项变化 <4%（FC 5/128）到 <15%（gVisor 18.7/128），不改 min 结果；若内存转为紧约束（大内存沙箱或高超卖），内存项须加 $m_{\mathrm{overhead}}$ （9.1 式 (4) 条件）。
 
-代入算例节点（48 核 / 393216 MiB，与 9.1 一致）与官方默认规格（换设定的原因见 §1：密度计算量官方默认沙箱）：
+代入算例节点（48 核 / 384 GiB = 393216 MiB，与 9.1 一致）与官方默认规格（E2B 默认 2 vCPU / 512 MiB、Firecracker 默认 1 vCPU / 128 MiB；换设定的原因：密度计算量的是官方默认沙箱规格，不是池计算设定的 0.1 vCPU）：
 
 | 沙箱规格 | CPU 约束（ $o=1$ ） | 内存约束 | $D$（ $o=1$ ） | $D$（ $o=10$ ） |
 | --- | --- | --- | --- | --- |

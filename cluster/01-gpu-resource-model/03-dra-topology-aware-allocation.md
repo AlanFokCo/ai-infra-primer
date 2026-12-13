@@ -1,24 +1,16 @@
 # 1.3 DRA 与拓扑感知分配（DRA and Topology-Aware Allocation）
 
-> 「2 张同 NUMA node 的 GPU，配 2 张同 PCIe root 的 NIC」——这句话能写进 K8S 资源请求吗？本章在 1.1（device plugin 整数资源模型）与 gpu 7.1/7.2（NVLink 域事实 / NUMA min 计算，不重推）的基础上讲五块平台内容：DRA 结构化分配 API 与流程（GA 1.34 / 1.35 起常开，resource.k8s.io/v1 四 kinds）、NVIDIA dra-driver v0.5.1 能力成熟度与前提矩阵、Topology Manager NUMA 准入不变式、GPU-NIC affinity 标准属性（numaNode/pciBusID/pcieRoot + matchAttribute）、IMEX ComputeDomain 编排链（GB200 NVL72） | 前置：1.1（extended resources / Allocate / CDI）、1.2（MIG strategy）、gpu 7.1 §4（NVLink 域）、gpu 7.2 §5（NUMA min 计算出处）；下游 1.4（Operator 双轨）、2.1（gang）、2.3（跨节点拓扑放置）、3.4（device taint → 故障编排） | 锚点：K8S DRA docs（[Kubernetes, k8s-dra](../references.md)，[C] 官方规格披露·一手权威）、dra-driver-nvidia-gpu v0.5.1（[Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)，教学参照 + 官方实现）、Topology Manager 与标准属性 docs（[Kubernetes, k8s-topology-manager](../references.md)，[C]）、IMEX guide（[NVIDIA, imex-guide](../references.md)，[C]）、GPU Operator docs（[NVIDIA, gpu-operator-docs](../references.md)，[C]）——官方 docs 与 repo tag 2026-11-29 一手核实
+> 「2 张同 NUMA node 的 GPU，配 2 张同 PCIe root 的 NIC」——这句话能写进 K8S 资源请求吗？本章从整数计数的表达力上界讲到 DRA 结构化分配，再算清拓扑错配慢多少、跨节点 NVLink 域怎么编排。 | 前置：1.1（extended resources / Allocate / CDI）、1.2（MIG strategy）、gpu 7.1 §4（NVLink 域）、gpu 7.2 §5（NUMA min 计算出处）；下游 1.4（Operator 双轨）、2.1（gang）、2.3（跨节点拓扑放置）、3.4（device taint → 故障编排） | 锚点：K8S DRA docs（[Kubernetes, k8s-dra](../references.md)，[C] 官方规格披露·一手权威）、dra-driver-nvidia-gpu v0.5.1（[Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)，教学参照 + 官方实现）、Topology Manager 与标准属性 docs（[Kubernetes, k8s-topology-manager](../references.md)，[C]）、IMEX guide（[NVIDIA, imex-guide](../references.md)，[C]）、GPU Operator docs（[NVIDIA, gpu-operator-docs](../references.md)，[C]）——官方 docs 与 repo tag 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 整数请求写不出的约束
 
-device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。这个整数能表达「要 2 张卡」，但能表达「这 2 张卡必须在同一个 NUMA node、且与容器绑定的 CPU 同 socket」吗？DRA（Dynamic Resource Allocation，动态资源分配）GA 之后，分配决策由谁写、写在哪、容器怎么拿到设备？GB200 NVL72 的 72-GPU NVLink 域跨了节点，workload 在 K8S 上怎么获得跨节点显存直通？本章回答这三个问题：请求语言的表达力边界在哪、结构化分配的 API 与流程是什么、节点内拓扑对齐与跨节点 NVLink 域各由哪个平台机制承载。
-
-**本章设定**：K8S **1.37**（docs v1.37，最新 stable 1.37.2）；NVIDIA DRA driver **v0.5.1**（kubernetes-sigs/dra-driver-nvidia-gpu）；GPU Operator **v26.7.3**。节点主平台 **HGX H100 8-GPU 双 socket NUMA（Non-Uniform Memory Access，非一致内存访问）**（gpu 7.2 已讲：PCIe Gen5 x16 单向 64 GB/s，inter-socket 有效带宽取教学假设 40 GB/s）；MNNVL（Multi-Node NVLink，多节点 NVLink）平台取 **GB200 NVL72**（36 Grace CPU + 72 Blackwell GPU，72-GPU NVLink 域，[NVIDIA, imex-guide](../references.md)，[C]）。workload 设定：每 rank 1 GPU 的训练作业，H2D（host-to-device，host 内存到 GPU 显存）数据加载密集。
-
-符号区分（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 就是 rank 数）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数（fleet 计数带下标，与 rank 数 $n$ 区分）； $n_{\mathrm{job}}$ = 作业需求 GPU 数（每 rank 1 GPU 时等于 $n$）； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 local / cross 标本地 / 跨 socket NUMA； $f$ = 本地对齐时 H2D 时间占比； $r_{\mathrm{H2D}}$ = 跨 socket 与本地 H2D 有效带宽之比——它是带宽比，不是 gpu 10.1 的收敛比（收敛比记 $r_{\mathrm{sub}}$，见 2.3）； $R_{\mathrm{slow}}$ = 错配后总时间比（training 7.4 的 $R$ 指重启成本，两个 $R$ 含义不同，这里的带 slow 下标）。全书 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，沿用统一含义。
-
-> **说明**：gpu 7.1 §4 的 NVLink 域事实（HGX 8-GPU 域 / NVL72 72-GPU 域）与 gpu 7.2 §5 的 NUMA min 计算（gpu 7.2 式 (4)，本章式 (1) 引用它）只核对引用，不重推。本章讲的是**分配策略**——把「避开跨 socket」从运维约定变成调度器/准入层可执行的约束，以及跨节点 NVLink 域的 CR 编排。
-
-> **说明**：MIG 硬件切分见 gpu 11.1、平台 MIG strategy 见 1.2；NVLink/MNNVL 硬件机制见 gpu 7.x/10.x；XID 码语义见 gpu 11.3；跨节点拓扑放置（Kueue TAS / Volcano network-topology）见 2.3；gang 调度见 2.1。yaml 片段均标教学用；数值来自官方披露或显式教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark。
+device plugin 的请求语言是一个整数：`nvidia.com/gpu: 2`（1.1）。这个整数能表达「要 2 张卡」，但能表达「这 2 张卡必须在同一个 NUMA node、且与容器绑定的 CPU 同 socket」吗？DRA（Dynamic Resource Allocation，动态资源分配）GA 之后，分配决策由谁写、写在哪、容器怎么拿到设备？GB200 NVL72 的 72-GPU NVLink 域跨了节点，workload 在 K8S 上怎么获得跨节点显存直通？本章回答这三个问题：请求语言的表达力边界在哪、结构化分配的 API 与流程是什么、节点内拓扑对齐与跨节点 NVLink 域各由哪个平台机制承载。本章讲的是**分配策略**：把「避开跨 socket」从运维约定变成调度器/准入层可执行的约束，以及跨节点 NVLink 域的 CR 编排。
 
 ## 2. 从计数到声明：DRA API 与分配流程
 
 device plugin 的整数请求缺的是**设备身份与属性**：整数只回答「几张」，不回答「哪几张、什么关系」；DRA 把设备属性发布成 API 对象，把约束写进请求本身。所谓 DRA，是指 K8S 以 `resource.k8s.io` API group 暴露设备池、以 CEL（Common Expression Language）表达式做设备选择与约束的结构化分配机制（[Kubernetes, k8s-dra](../references.md)，[C]）。
 
-版本事实（feature-gates 参考页权威表，2026-11-29 核实）：**DynamicResourceAllocation gate 于 v1.34 GA（Stable），v1.35 起常开（不再可关）**；GA 的 API 是 `resource.k8s.io/v1` 四 kinds。概念页 banner 写「Stable since v1.35」，说的是 gate 常开的版本，与 gate 表 GA=1.34 存在措辞差——本书表述「v1.34 GA、v1.35 起常开」，双引 gate 表与 driver docs（「DRA enabled by default in v1.34 and later」）。GA 不等于全部子特性 GA，子特性各有自己的 gate 时间线：
+版本事实（feature-gates 参考页权威表，docs v1.37、最新 stable 1.37.2，2026-11-29 核实）：**DynamicResourceAllocation gate 于 v1.34 GA（Stable），v1.35 起常开（不再可关）**；GA 的 API 是 `resource.k8s.io/v1` 四 kinds。概念页 banner 写「Stable since v1.35」，说的是 gate 常开的版本，与 gate 表 GA=1.34 存在措辞差——本书表述「v1.34 GA、v1.35 起常开」，双引 gate 表与 driver docs（「DRA enabled by default in v1.34 and later」）。GA 不等于全部子特性 GA，子特性各有自己的 gate 时间线：
 
 | 子特性 gate | alpha | beta | GA |
 | --- | --- | --- | --- |
@@ -87,7 +79,7 @@ device plugin 的整数请求缺的是**设备身份与属性**：整数只回�
 
 v0.5.1、两个 kubelet plugin（gpu-kubelet-plugin + compute-domain-kubelet-plugin）、驱动名 `gpu.nvidia.com`、一节点一 pool——这是 NVIDIA DRA driver 的当前版本事实（[Kubernetes SIGs / NVIDIA, dra-driver-nvidia-gpu](../references.md)，教学参照 + 官方实现，tag 2026-11-29 核实）。repo 改过两次名：NVIDIA/k8s-dra-driver → NVIDIA/k8s-dra-driver-gpu → **kubernetes-sigs/dra-driver-nvidia-gpu**，旧地址会重定向到新 org。
 
-能力成熟度（GPU Operator docs maturity 表，明确引 driver v0.5.1，[NVIDIA, gpu-operator-docs](../references.md)，[C]）：
+能力成熟度（GPU Operator v26.7.3 docs maturity 表，明确引 driver v0.5.1，[NVIDIA, gpu-operator-docs](../references.md)，[C]）：
 
 | 能力 | 状态 | 默认 |
 | --- | --- | --- |
@@ -136,7 +128,7 @@ spec:
 
 ## 4. Topology Manager：NUMA 对齐的准入不变式
 
-跨 socket 的 H2D 拷贝慢在带宽取路径最小值。gpu 7.2 §5 已给出 min 瓶颈计算（本章只引用，不重推）：H2D 路径 = host DRAM → CPU 内存控制器 → root complex → PCIe x16 → GPU，host buffer 若分配在另一 socket 的 NUMA node，路径多一跳 inter-socket link，带宽取路径各段最小值：
+跨 socket 的 H2D（host-to-device，host 内存到 GPU 显存）拷贝慢在带宽取路径最小值。本章节点主平台取 HGX H100 8-GPU、双 socket NUMA（Non-Uniform Memory Access，非一致内存访问）：PCIe Gen5 x16 单向 64 GB/s，inter-socket 有效带宽取教学假设 40 GB/s（gpu 7.2 已讲）。算例 workload 取每 rank 1 GPU、H2D 数据加载密集的训练作业。gpu 7.2 §5 已给出 min 瓶颈计算（本章只引用，不重推）：H2D 路径 = host DRAM → CPU 内存控制器 → root complex → PCIe x16 → GPU，host buffer 若分配在另一 socket 的 NUMA node，路径多一跳 inter-socket link，带宽取路径各段最小值：
 
 $$
 \mathrm{BW}_{\mathrm{H2D}} = \min\left(\mathrm{BW}_{\mathrm{PCIe}},\ \mathrm{BW}_{\mathrm{inter\text{-}socket}}\right) \qquad (1)
@@ -157,7 +149,7 @@ scope 两档：`container`（默认）/ `pod`（全容器对齐单 NUMA 或公�
 
 > **坑**：以为 admission failure 会触发重调度。触发条件：restricted/single-numa-node 下 Pod 资源请求在该节点无对齐解；现象：Pod 直接 Terminated（admission failure），**scheduler 不重调度**——它已经 bind 成功了，失败发生在 kubelet 准入；规避：靠 Deployment/ReplicaSet 或外部控制环重建 Pod，让它有机会落到别的节点（docs 明示此行为）。
 
-错配的性能代价值多少？把 gpu 7.2 的带宽比翻译成端到端时间（min 式本身不重推）：
+错配的性能代价值多少？把 gpu 7.2 的带宽比翻译成端到端时间（min 式本身不重推）。带宽比记 $r_{\mathrm{H2D}}$ ，它是带宽比、不是 gpu 10.1 的收敛比（收敛比记 $r_{\mathrm{sub}}$ ，见 2.3）；错配后总时间比记 $R_{\mathrm{slow}}$ ，带 slow 下标以区别于 training 7.4 的重启成本 $R$ ：
 
 **命题 2**（错配端到端代价）：设 workload 在本地 NUMA 对齐时 H2D 时间占比为 $f$（ $0 \le f \lt 1$ ），跨 socket 与本地 H2D 有效带宽之比 $r_{\mathrm{H2D}} = 40/64 = 0.625$（gpu 7.2 教学假设），则全部 H2D 错配到跨 socket 后总时间比
 
@@ -243,7 +235,7 @@ GPU-NIC 跨 driver 配对是同一原语的延伸：GPU driver 与 NIC driver �
 
 ## 6. IMEX ComputeDomain：72-GPU NVLink 域的编排
 
-GB200 NVL72 = 36 Grace CPU + 72 Blackwell GPU，一个 72-GPU NVLink 域（gpu 7.1 域事实；[NVIDIA, imex-guide](../references.md)，[C]）。域内任意 GPU 对走 NVLink，但跨节点显存访问要跨 OS domain——硬件机制（MNNVL/NVLink）归 gpu 7.x/10.x，本节只讲 K8S 怎么把「域内可达 + 域外隔离」编排出来。
+MNNVL（Multi-Node NVLink，多节点 NVLink）平台取 GB200 NVL72：36 Grace CPU + 72 Blackwell GPU，一个 72-GPU NVLink 域（gpu 7.1 域事实；[NVIDIA, imex-guide](../references.md)，[C]）。域内任意 GPU 对走 NVLink，但跨节点显存访问要跨 OS domain——硬件机制（MNNVL/NVLink）归 gpu 7.x/10.x，本节只讲 K8S 怎么把「域内可达 + 域外隔离」编排出来。
 
 所谓 IMEX（Internode Memory Exchange，节点间显存交换），是指 NVLink 多节点部署中跨 OS domain 的 GPU memory export/import 与共享内存操作（[NVIDIA, imex-guide](../references.md)，[C]）。
 
@@ -293,7 +285,7 @@ spec:
 
 前提标签：ComputeDomain 要求 GFD 产 `nvidia.com/gpu.clique` 节点标签（= GPUFabric ClusterUUID + CliqueID，如 `7b968a6d-c8aa-45e1-9e07-e1e51be99c31.1`，k8s-device-plugin repo GFD 为准），workload 以 nodeAffinity 选域内节点。硬件范围以 prerequisites 为准：**Grace Blackwell MNNVL**（GB200/GB300 NVL72）；concepts 页「or H100 NVLink configurations」句与前提矩阵不一致，存疑待 NVIDIA 澄清（本书核实）。
 
-域规模计算（放置决策的算术依据）：
+域规模计算（放置决策的算术依据；每 rank 1 GPU 时作业需求 GPU 数 $n_{\mathrm{job}}$ 等于 rank 数 $n$ ）：
 
 $$
 n_{\mathrm{domain}} = \left\lceil \frac{n_{\mathrm{job}}}{n_{\mathrm{GPU,domain}}} \right\rceil \qquad (3)
@@ -311,7 +303,7 @@ RBAC（Role-Based Access Control）按角色划分（docs 为准）：DeviceClas
 
 > **提点**：本章三层机制各管一段——Topology Manager 管「容器资源落哪个 NUMA」（kubelet 准入），DRA 属性约束管「设备之间什么关系」（scheduler 分配），ComputeDomain 管「跨节点 fabric 可达」（driver CR 编排）。三层可叠加：一个 NVL72 训练作业可以同时用 matchAttribute 对齐节点内 GPU-NIC、用 ComputeDomain 拿跨节点 NVLink、用 single-numa-node 锁 CPU-GPU 同 socket。
 
-本章只讲分配策略与域编排，相关细节的去处：
+本章只讲分配策略与域编排：yaml 片段均标教学用，数值来自官方披露或显式教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark。硬件机制的去处：MIG 切分见 gpu 11.1，NVLink/MNNVL 见 gpu 7.x/10.x，XID 码语义见 gpu 11.3。相关细节的去处：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

@@ -1,28 +1,14 @@
 # 6.3 限流、配额与多模型治理（Rate Limiting, Quota, and Multi-Model Governance）
 
-> 一个 agent 请求消耗 18432 token，一个 chatbot 请求只消耗 1280——按请求数限流为什么保护不了后端？本章回答四个问题：token bucket 的桶容量与补充速率各管什么（突发上界 $b + r\tau$、空桶等待 $k/r$）；限流准入把引擎排队延迟搬到哪里、持续过载为什么必须拒绝而非排队；多租户多模型怎么按主导份额公平分容量（取 2.4 DRF 结论）；按 token 计费为什么不按资源归属就会交叉补贴（取 inference 9.1 USD/M） | 前置：6.1（InferencePool/EPP）、6.2（路由）、2.2（队列配额抢占）、2.4（DRF）；inference 1.3（M/M/1/Kingman/attainment）、9.1（容量成本 USD/M）——排队计算与成本通式不重推 | 锚点：Envoy rate limit docs（[Envoy, rate-limit-docs](../references.md)，[C] 官方规格披露·一手权威，local/global token bucket 机制 2026-11-29 核实）、llm-d docs/repo（[llm-d, docs](../references.md)，[C]；[llm-d, repo](../references.md)，教学参照 + 官方实现，InferenceObjective priority/flowControl）、AIBrix docs（[AIBrix, docs](../references.md)，[C]，vtc-basic/Redis 共享 counter）、DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011 无 arXiv）、Agent Router docs（[Agent Router, docs](../references.md)，[C]，原 Envoy AI Gateway，token-based 限流一手）
+> 一个 agent 请求消耗 18432 token，一个 chatbot 请求只消耗 1280——按请求数限流为什么保护不了后端？本章算清令牌桶的突发上界与空桶等待、限流准入把排队延迟搬到哪里，再讲多租户容量怎么按主导份额公平分。 | 前置：6.1（InferencePool/EPP）、6.2（路由）、2.2（队列配额抢占）、2.4（DRF）；inference 1.3（M/M/1/Kingman/attainment）、9.1（容量成本 USD/M）——排队计算与成本通式不重推 | 锚点：Envoy rate limit docs（[Envoy, rate-limit-docs](../references.md)，[C] 官方规格披露·一手权威，local/global token bucket 机制 2026-11-29 核实）、llm-d docs/repo（[llm-d, docs](../references.md)，[C]；[llm-d, repo](../references.md)，教学参照 + 官方实现，InferenceObjective priority/flowControl）、AIBrix docs（[AIBrix, docs](../references.md)，[C]，vtc-basic/Redis 共享 counter）、DRF（[Ghodsi et al., 2011](../references.md)，[B] NSDI 2011 无 arXiv）、Agent Router docs（[Agent Router, docs](../references.md)，[C]，原 Envoy AI Gateway，token-based 限流一手）
 
 ## 1. 按请求限流为什么保护不了后端
 
 一个 agent 请求消耗 18432 token，一个 chatbot 请求只消耗 1280——差 14.4 倍。按请求数限流（每秒放行 100 个请求）能保护后端吗？不能：100 个 chatbot 请求是 12.8 万 token/s，100 个 agent 请求却是 184 万 token/s，同样「100 req/s」的令牌下，token 负载差 14.4 倍。后端的 GPU 算力与 KV 带宽按 token 消耗，不按请求个数消耗——**限流的计量单位必须与后端的资源消耗单位对齐**，这就是 token-based 限流（按 token 而非请求计费）的全部动机。
 
-**排队与成本公式取兄弟维度结论**（inference 1.3/9.1，不重推）：本章的排队计算与成本通式全部取 inference 维度已证结果，只代入。M/M/1 逗留时间 $W_{\mathrm{soj}} = 1/(\mu - \lambda)$、纯排队等待 $W_q = \rho/(\mu - \lambda)$（inference 1.3 式 (8)(9)）； $\rho \to 1$ 时延迟按 $1/(1-\rho)$ 爆炸。Kingman VUT 近似 $W_q \approx \frac{\rho}{1-\rho} \cdot \frac{c_a^2 + c_s^2}{2} \cdot \mathrm{E}[S]$（inference 1.3 式 (10)），方差因子直乘。attainment 上界： $\mu = 35.6$ req/s、排队预算 $q = 0.2$ s、目标 $\theta = 0.9$ 时 $\rho \le 0.722$（inference 9.1 §2，percentile 约束比均值余量紧）。成本通式 USD/M tokens $= (u_P n_P + u_D n_D)/(\dot{T}/10^6)$（inference 9.1 式 (12)）。本章要讲的只有四件：token 限流准入、限流下的排队/SLO 计算、多租户多模型公平队列、按资源归属的成本计量。
+**排队与成本公式取兄弟维度结论**（inference 1.3/9.1，不重推）：本章的排队计算与成本通式全部取 inference 维度已证结果，只代入。M/M/1 逗留时间 $W_{\mathrm{soj}} = 1/(\mu - \lambda)$、纯排队等待 $W_q = \rho/(\mu - \lambda)$（inference 1.3 式 (8)(9)； $\lambda$ 到达率、 $\mu$ 服务率、 $\rho$ 引擎排队利用率，只用于排队）； $\rho \to 1$ 时延迟按 $1/(1-\rho)$ 爆炸。Kingman VUT 近似 $W_q \approx \frac{\rho}{1-\rho} \cdot \frac{c_a^2 + c_s^2}{2} \cdot \mathrm{E}[S]$（inference 1.3 式 (10)， $c_a^2/c_s^2$ 为到达/服务变异系数平方），方差因子直乘。
 
-**本章设定**（平台与负载在此一次说清）：平台版本 K8S v1.37.2 / GIE v1.6.2（InferencePool `inference.networking.k8s.io/v1` GA v1.0.0）/ llm-d v1.0.0 + llm-d-router v1.0.0 / AIBrix v0.8.0 / Kueue v0.20.8，Envoy rate limit docs 取 latest，均 2026-11-29 核实。负载**与 inference 9.1 同一组**（排队计算要同条件对照，不换负载）：
-
-| 段 | 到达率 | 每请求 token | 租户 |
-| --- | --- | --- | --- |
-| chatbot | $\lambda_c = 80$ req/s | ⟨1024 in, 256 out⟩ | A |
-| agent | $\lambda_a = 20$ req/s | ⟨16384 in, 2048 out⟩ | B |
-
-引擎每 GPU 服务率 $\mu = 35.6$ req/s、prefill 池 $n_P = 4$ GPU（取 inference 9.1）。token bucket 教学例取 $r = 10^5$ token/s、 $b = 2 \times 10^5$ token；租户 B 配额取 $r_B = 368640$ token/s、 $b_B = 368640$ token（1 s 量）。所有数值例经独立 Python 重算（Fractions 精确算术），教学配置标「教学用」。
-
-符号区分（本书符号约定 §4.3；本章同时用到排队、限流、配额、成本四组符号，在此一次说清）：
-
-- **排队**（取 inference 1.3/9.1）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率（req/s）、 $\rho$ = 引擎排队利用率（只用于排队）、 $W_q$ = 纯排队等待、 $W_{\mathrm{soj}}$ = 逗留时间、 $q$ = TTFT 排队分量预算（inference 的含义；本章配额记 q_quota，裸 $q$ 在 inference 指 TTFT 预算，两者不混）、 $\theta$ = attainment 目标、 $c_a^2/c_s^2$ = 到达/服务变异系数平方、 $\mathcal{G}$ = per-GPU goodput（inference 1.1 的含义；本章不用时间占比 $G$ ）。
-- **限流**： $r$ = token 补充速率（token/s）、 $b$ = 桶容量（token）、 $k$ = 单请求 token 成本、 $\beta$ = 当前桶位（token）、 $d$ = 到达 token 速率（token/s）、 $\tau$ = 窗口长（s）。
-- **配额/公平**（取 2.2/2.4）： $q_{\mathrm{quota}}$ = 配额（带下标以区别于裸字母 $q$ ）、 $s_i$ = 租户 $i$ 主导份额（dominant share）、 $p_{\mathrm{prio}}$ = 优先级。
-- **成本**（取 9.1）： $u_P/u_D$ = 两池 GPU 时价（USD/GPU-hour，保留 9.1 写法）、 $u_{\mathrm{GPU}}$ = GPU 利用率（带下标以区别于裸字母 $u$ ）、 $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $n_P/n_D$ = 两池 GPU 数、 $\dot{T}$ = token 计数速率（tokens/h）。货币一律 USD。
+attainment 上界： $\mu = 35.6$ req/s、排队预算 $q = 0.2$ s（ $q$ 是 inference 9.1 的 TTFT 排队分量预算；本章配额另记 $q_{\mathrm{quota}}$ ，裸 $q$ 与配额不混）、目标 $\theta = 0.9$ 时 $\rho \le 0.722$（inference 9.1 §2，percentile 约束比均值余量紧）。成本通式 USD/M tokens $= (u_P n_P + u_D n_D)/(\dot{T}/10^6)$（inference 9.1 式 (12)）。本章要讲的只有四件：token 限流准入、限流下的排队/SLO 计算、多租户多模型公平队列、按资源归属的成本计量。数值例均为教学假设（显式标注）并经独立 Python 重算（Fractions 精确算术），教学配置标「教学用，非生产配置」。
 
 ## 2. token bucket：突发与速率各管什么
 
@@ -40,7 +26,7 @@ $$
 2. 放缩： $A \le \beta_1 + r\tau \le b + r\tau$（桶位恒 $\le b$）。
 3. 紧例：起点满桶 $\beta_1 = b$，瞬间耗光 $b$ 再以速率 $r$ 持续准入 $\tau$ 秒，恰达 $b + r\tau$。证毕。∎
 
-代入本章设定（ $r = 10^5$、 $b = 2 \times 10^5$）： $\tau = 1$ s 窗最多 $3 \times 10^5$ token， $\tau = 10$ s 窗最多 $1.2 \times 10^6$ token； $\tau \to \infty$ 时平均速率 $A(\tau)/\tau \to r$。突发与速率因此有两个读数：长期速率由 $r$ 固定，突发量由 $b$ 固定；桶容量折成时间就是突发容忍窗 $\tau_{\mathrm{burst}} = b/r = 2$ s—— $b$ 买的是「以满速率多跑 2 秒」的权利。要允许租户以 $2\times$ 配额速率突发 1 s，就把 $b$ 设成 $r \times 1$ s（§3 租户 B 即此）。
+代入教学例（ $r = 10^5$、 $b = 2 \times 10^5$）： $\tau = 1$ s 窗最多 $3 \times 10^5$ token， $\tau = 10$ s 窗最多 $1.2 \times 10^6$ token； $\tau \to \infty$ 时平均速率 $A(\tau)/\tau \to r$。突发与速率因此有两个读数：长期速率由 $r$ 固定，突发量由 $b$ 固定；桶容量折成时间就是突发容忍窗 $\tau_{\mathrm{burst}} = b/r = 2$ s—— $b$ 买的是「以满速率多跑 2 秒」的权利。要允许租户以 $2\times$ 配额速率突发 1 s，就把 $b$ 设成 $r \times 1$ s（§3 租户 B 即此）。
 
 请求消耗 $k$ 个令牌而桶位只有 $\beta \lt k$ 时，流体补充下须等待（前提：单租户桶、FCFS、队首请求、补充连续）：
 
@@ -56,10 +42,10 @@ $$
 
 **漏桶（leaky bucket）对照**。token bucket 允许突发（桶满时瞬间放行 $b$），漏桶则把输出整形成恒定速率 $r$：请求先入队，队列以速率 $r$ 漏出，队满则拒。两者长期速率都是 $r$，差别在突发形态——token bucket 输出可突发、漏桶输出平滑。对后端排队的影响见 §3：漏桶整形压低到达方差，Kingman 方差因子随之下降。
 
-**平台机制：local 与 global 两条路**（[Envoy, rate-limit-docs](../references.md)，[C]，2026-11-29 核实）。Envoy 提供两种限流：
+**平台机制：local 与 global 两条路**（[Envoy, rate-limit-docs](../references.md)，[C]，docs 取 latest，2026-11-29 核实）。Envoy 提供两种限流：
 
 - **local rate limit**（HTTP local rate limit filter）：进程内 token bucket，参数 `max_tokens`（ $b$）/`tokens_per_fill`/`fill_interval`（后两者之比即 $r$）；无令牌返回 429 + `x-envoy-ratelimited` 头，可选 `Retry-After`（值为距下一令牌可用的秒数，下限 1 s）。桶默认每 Envoy 进程共享（`local_rate_limit_per_downstream_connection` 可改每连接）。**多副本陷阱**： $N$ 个网关副本各持一个桶，聚合速率是配置值的 $N$ 倍；`local_cluster_rate_limit` 按副本数缩放每请求成本，把聚合速率拉回配置值（官方机制）。
-- **global rate limit**（HTTP rate limit filter）：经 gRPC 调外部 rate limit service（`rate_limit_service`），按 descriptor（如 tenant_id/model_name 组合）查计数，任一 descriptor over limit 即 429；`failure_mode_deny` 决定 RLS 故障时 fail-closed 还是 fail-open。计数集中（AIBrix 用 Redis 共享 rate-limit counter，[AIBrix, docs](../references.md)，[C]），跨副本一致，代价是每请求一次 RLS 往返。
+- **global rate limit**（HTTP rate limit filter）：经 gRPC 调外部 rate limit service（`rate_limit_service`），按 descriptor（如 tenant_id/model_name 组合）查计数，任一 descriptor over limit 即 429；`failure_mode_deny` 决定 RLS 故障时 fail-closed 还是 fail-open。计数集中（AIBrix v0.8.0 用 Redis 共享 rate-limit counter，[AIBrix, docs](../references.md)，[C]），跨副本一致，代价是每请求一次 RLS 往返。
 
 **按 LLM token 计费的关键一步**：通用 token bucket 的「令牌」是抽象单位（默认每请求 1 个，即 request-based），要做按 LLM token 限流，须把每请求成本设成该请求的 token 数。Agent Router（原 Envoy AI Gateway，2026-09-10 入 AAIF 更名；CRD/API group/CLI 不改名，产品名仅 prose 变更）的 usage-based rate limiting 走 Envoy Gateway Global Rate Limit API，从 LLM 响应的 input/output/total token 元数据取用量、**token 响应完成后计费**（输出 token 数须待生成结束才确定）、超限返回 429（[Agent Router, docs](../references.md)，[C] 官方规格披露·一手权威，2026-11-29 核实）。KServe 0.21 docs 仍称「Envoy AI Gateway」（prose 滞后，[KServe, docs](../references.md)，[C]）。教学配置（教学用，非生产配置；桶参数语义与 Envoy local rate limit 相同，按 LLM token 计成本的接线归 Agent Router 层）：
 
@@ -82,7 +68,14 @@ typed_config:
 
 ## 3. 限流下的排队延迟：SLO 影响
 
-限流器把请求挡在门外，引擎的排队延迟就消失了吗？没有——延迟只是从引擎队列搬到了限流队列。本节把两级排队串起来算：限流准入决定进入引擎的有效到达率，引擎排队（inference 1.3 的 $W_q$，不重推 M/M/1）决定进入后的等待。
+限流器把请求挡在门外，引擎的排队延迟就消失了吗？没有——延迟只是从引擎队列搬到了限流队列。本节把两级排队串起来算：限流准入决定进入引擎的有效到达率，引擎排队（inference 1.3 的 $W_q$，不重推 M/M/1）决定进入后的等待。负载**与 inference 9.1 同一组**（排队计算要同条件对照，不换负载）：
+
+| 段 | 到达率 | 每请求 token | 租户 |
+| --- | --- | --- | --- |
+| chatbot | $\lambda_c = 80$ req/s | ⟨1024 in, 256 out⟩ | A |
+| agent | $\lambda_a = 20$ req/s | ⟨16384 in, 2048 out⟩ | B |
+
+引擎每 GPU 服务率 $\mu = 35.6$ req/s、prefill 池 $n_P = 4$ GPU（取 inference 9.1）。
 
 ```text
 两级排队：限流准入 -> 引擎排队（本章统一锚点设定租户 B）
@@ -116,7 +109,7 @@ typed_config:
      |<- tau_burst=b/r ->|
 ```
 
-**准入整形**。设租户到达 token 速率 $d$、限流配额 $r$。长期看，准入速率被 $r$ 截断： $d \le r$ 时全准入， $d \gt r$ 时超额部分被拒或被排队。引擎看到的有效请求率 $\lambda_{\mathrm{adm}} = \min(\lambda, r/\mathrm{E}[k])$，对应引擎利用率 $\rho = \lambda_{\mathrm{adm}}/\mu$。**限流的第一重 SLO 价值**：把 $\rho$ 压在 attainment 上界之下。代入本章设定：attainment 上界 $\rho \le 0.722$（取 inference 9.1）对应每 GPU token 速率上限 $r_{\mathrm{cap}} = 0.722 \times 35.6 \times 4710.4 \approx 1.21 \times 10^5$ token/s（ $\mathrm{E}[k] = 4710.4$ token/req 由两段混合算出），4 GPU 合计 $4.84 \times 10^5$ token/s $\ge$ 总需求 $4.71 \times 10^5$ token/s——配额设在这个上限内，引擎就不会撞延迟极点。
+**准入整形**。设租户到达 token 速率 $d$、限流配额 $r$。长期看，准入速率被 $r$ 截断： $d \le r$ 时全准入， $d \gt r$ 时超额部分被拒或被排队。引擎看到的有效请求率 $\lambda_{\mathrm{adm}} = \min(\lambda, r/\mathrm{E}[k])$，对应引擎利用率 $\rho = \lambda_{\mathrm{adm}}/\mu$。**限流的第一重 SLO 价值**：把 $\rho$ 压在 attainment 上界之下。代入本章负载（与 inference 9.1 同一组）：attainment 上界 $\rho \le 0.722$（取 inference 9.1）对应每 GPU token 速率上限 $r_{\mathrm{cap}} = 0.722 \times 35.6 \times 4710.4 \approx 1.21 \times 10^5$ token/s（ $\mathrm{E}[k] = 4710.4$ token/req 由两段混合算出），4 GPU 合计 $4.84 \times 10^5$ token/s $\ge$ 总需求 $4.71 \times 10^5$ token/s——配额设在这个上限内，引擎就不会撞延迟极点。
 
 **正常态排队**（取结论代入，不重推）。4 GPU 随机 dispatch，每 GPU $\lambda = 100/4 = 25$ req/s、 $\mu = 35.6$ req/s， $\rho = 25/35.6 \approx 0.702$。由 inference 1.3 式 (9)： $W_q = \rho/(\mu - \lambda) = 0.702/10.6 \approx 0.066$ s；式 (8) 给 $W_{\mathrm{soj}} = 1/10.6 \approx 0.094$ s，服务 $1/\mu \approx 0.028$ s， $W_{\mathrm{soj}} = W_q + 1/\mu$ 自洽。这是无额外限流排队时的引擎等待基线。
 
@@ -163,19 +156,21 @@ $$
 
 **符号**： $a_{ij}$ = 租户 $i$ 占用模型 $j$ 的 token 速率（token/s）； $c_j$ = 模型 $j$ 的容量（token/s）； $j$ = 模型下标。DRF = 对主导份额做 max-min（2.4 §2），五性质（sharing incentive/strategy-proof/envy-free/Pareto/均衡）已在 2.4 命题 1-5 证明，**本章只代入不重证**。
 
-**多模型数值例**（资源换成模型容量向量）。两模型容量 $c_1 = c_2 = 10 \times 10^4$ token/s。租户 A 的负载偏模型 1（每单位需求 ⟨2, 1⟩ $\times 10^4$ token/s），租户 B 偏模型 2（每单位 ⟨1, 2⟩）。A 每单位主导份额 $\max(2/10, 1/10) = 0.2$（模型 1 主导），B $\max(1/10, 2/10) = 0.2$（模型 2 主导）。progressive filling 同速率填充，设各得 $x$ 单位：模型 1 约束 $2x + x = 3x \le 10$、模型 2 约束 $x + 2x = 3x \le 10$，同得 $x = 10/3 \approx 3.33$。终态 A ⟨6.67, 3.33⟩、B ⟨3.33, 6.67⟩（ $\times 10^4$ token/s）， $s_A = s_B = 2/3$，两模型容量同时饱和（各 10/10）。**A 看模型 1、B 看模型 2，两条主导份额拉平到 2/3**——与 2.4 的 9 CPU/18 GB 例结构相同（各 2/3），只是资源换成了模型容量。Python 重算确认（Fractions 精确）。
+**多模型数值例**（资源换成模型容量向量）。两模型容量 $c_1 = c_2 = 10 \times 10^4$ token/s。租户 A 的负载偏模型 1（每单位需求 ⟨2, 1⟩ $\times 10^4$ token/s），租户 B 偏模型 2（每单位 ⟨1, 2⟩）。A 每单位主导份额 $\max(2/10, 1/10) = 0.2$（模型 1 主导），B $\max(1/10, 2/10) = 0.2$（模型 2 主导）。
 
-**加权 DRF = 付费分层**（取 2.4 §3）。平等分配往往不是目标，付费多的租户该多拿。加权 DRF 均衡 $s_i/w_i$，未加权主导份额之比等于权重之比 $s_i/s_j = w_i/w_j$。取 $w_A = 1$、 $w_B = 2$，则 B 的主导份额是 A 的 2 倍。Kueue `fairSharing.weight`、Volcano queue weight 正是这套加权主导份额的平台旋钮（2.4 §6）；网关侧对应租户配额权重。
+progressive filling 同速率填充，设各得 $x$ 单位：模型 1 约束 $2x + x = 3x \le 10$、模型 2 约束 $x + 2x = 3x \le 10$，同得 $x = 10/3 \approx 3.33$。终态 A ⟨6.67, 3.33⟩、B ⟨3.33, 6.67⟩（ $\times 10^4$ token/s）， $s_A = s_B = 2/3$，两模型容量同时饱和（各 10/10）。**A 看模型 1、B 看模型 2，两条主导份额拉平到 2/3**——与 2.4 的 9 CPU/18 GB 例结构相同（各 2/3），只是资源换成了模型容量。Python 重算确认（Fractions 精确）。
 
-**平台公平机制**（[AIBrix, docs](../references.md)，[C]；[llm-d, docs](../references.md)，[C]）。AIBrix 的 fairness 路由策略 vtc-basic 在网关层做租户间公平，多网关副本经 Redis 共享 rate-limit counter 保计数一致（§2 global 路）。llm-d v1.0 的 flowControl 提供 priority band + fairness + probabilistic admitter（概率准入负载 shedding，[llm-d, docs](../references.md)，[C]，v1.0 flow-control）——过载时按概率丢弃而非全拒，把拒绝分数式 (4) 平滑成概率准入。两者都是 DRF 主导份额思想在请求层的落地：DRF 管「容量怎么分」，flowControl/vtc 管「准入怎么排」。
+**加权 DRF = 付费分层**（取 2.4 §3）。平等分配往往不是目标，付费多的租户该多拿。加权 DRF 均衡 $s_i/w_i$，未加权主导份额之比等于权重之比 $s_i/s_j = w_i/w_j$。取 $w_A = 1$、 $w_B = 2$，则 B 的主导份额是 A 的 2 倍。Kueue（v0.20.8）`fairSharing.weight`、Volcano queue weight 正是这套加权主导份额的平台旋钮（2.4 §6）；网关侧对应租户配额权重。
+
+**平台公平机制**（[AIBrix, docs](../references.md)，[C]；[llm-d, docs](../references.md)，[C]）。AIBrix 的 fairness 路由策略 vtc-basic 在网关层做租户间公平，多网关副本经 Redis 共享 rate-limit counter 保计数一致（§2 global 路）。llm-d v1.0.0 的 flowControl 提供 priority band + fairness + probabilistic admitter（概率准入负载 shedding，[llm-d, docs](../references.md)，[C]，v1.0 flow-control）——过载时按概率丢弃而非全拒，把拒绝分数式 (4) 平滑成概率准入。两者都是 DRF 主导份额思想在请求层的落地：DRF 管「容量怎么分」，flowControl/vtc 管「准入怎么排」。
 
 ## 5. 优先级与请求级抢占：网关侧的翻译
 
 高优先级请求能不能插队？能，但插的是准入队列，不是 GPU。本节把 2.2 的优先级抢占翻译到请求层，并说清它与批侧抢占的边界。
 
-**批侧抢占（2.2 已讲，指引不重推）**：K8S PriorityClass 32-bit 整数，抢占流程驱逐低优 Pod 腾资源；逐 Pod 抢 gang 作业搁浅 $(k-1)/k$（2.2 式 (4)），整组抢占维持 $a_i \in \lbrace 0, k_i \rbrace$ 无搁浅（2.2 命题 2）；**抢占是吞吐/公平工具，不是延迟工具**（2.2 §4）。ResourceQuota 的 PriorityClass scope 限制高优 Pod 创建，防租户滥用抢占（[Kubernetes, resource-quotas](../references.md)，[C]）。
+**批侧抢占（2.2 已讲，指引不重推）**：K8S（v1.37.2）PriorityClass 32-bit 整数，抢占流程驱逐低优 Pod 腾资源；逐 Pod 抢 gang 作业搁浅 $(k-1)/k$（2.2 式 (4)），整组抢占维持 $a_i \in \lbrace 0, k_i \rbrace$ 无搁浅（2.2 命题 2）；**抢占是吞吐/公平工具，不是延迟工具**（2.2 §4）。ResourceQuota 的 PriorityClass scope 限制高优 Pod 创建，防租户滥用抢占（[Kubernetes, resource-quotas](../references.md)，[C]）。
 
-**网关侧优先级 = 请求准入排序**。llm-d 的 InferenceObjective（`llm-d.ai/v1`，priority + poolRefs/poolSelector）承接 GIE 已移除的 InferenceModel 的 priority/criticality 功能（[llm-d, repo](../references.md)，教学参照 + 官方实现；[GIE, docs](../references.md)，[C]，InferenceModel 已移除）。优先级在准入层起作用：高优请求在 flowControl 队列里排前、过载时低优先被 shed。llm-d 的 SLO-aware 准入把 priority 与 SLO 余量挂钩：sheddable（priority $\lt 0$）请求若无 server 能满足 SLO 则直接拒绝，priority $\ge 0$ 的请求不拒绝，退而选 SLO 缺口最小的实例（[llm-d, docs](../references.md)，[C]，latency-predictor 的 SLO 准入路径）。
+**网关侧优先级 = 请求准入排序**。llm-d 的 InferenceObjective（`llm-d.ai/v1`，priority + poolRefs/poolSelector）承接 GIE 已移除的 InferenceModel 的 priority/criticality 功能（[llm-d, repo](../references.md)，教学参照 + 官方实现；[GIE, docs](../references.md)，[C]，v1.6.2，InferenceModel 已移除；InferencePool `inference.networking.k8s.io/v1` GA v1.0.0）。优先级在准入层起作用：高优请求在 flowControl 队列里排前、过载时低优先被 shed。llm-d 的 SLO-aware 准入把 priority 与 SLO 余量挂钩：sheddable（priority $\lt 0$）请求若无 server 能满足 SLO 则直接拒绝，priority $\ge 0$ 的请求不拒绝，退而选 SLO 缺口最小的实例（[llm-d, docs](../references.md)，[C]，latency-predictor 的 SLO 准入路径）。
 
 **请求级 vs Pod 级：三条边界**。其一，**对象不同**：网关抢占重排/丢弃的是请求（无状态、可重发），批侧抢占驱逐的是 Pod（占 GPU、有 checkpoint 代价）。网关从不驱逐 GPU Pod——那是批侧的事。其二，**代价不同**：请求被 shed 的代价是客户端重试（一次往返），Pod 被抢的代价是 grace 等待 + 重排队 + 重启 + 丢进度（2.2 §4，分钟级）。其三，**粒度不同**：请求级天然无 gang 搁浅问题（单请求独立），批侧须整组抢占才免搁浅（2.2 命题 2）。所以网关优先级是延迟工具（高优请求先准入），批侧抢占是吞吐工具——两者作用方向相反，勿混。
 
@@ -187,7 +182,7 @@ $$
 
 **模型级配额与路由**。多模型共享 GPU 池，每模型一个 token 速率容量 $c_j$（§4）保护池不被单模型吃光；descriptor (tenant_id, model_name) 映射到独立桶（§2 global 路），实现租户 × 模型二维配额。路由侧：模型名映射到 InferencePool（见 6.1/6.2），llm-d InferenceModelRewrite（`llm-d.ai/v1alpha2`）做模型名重写 → 流量切分/canary（[llm-d, repo](../references.md)，教学参照 + 官方实现）；production-stack 的 LoraAdapter CRD 管 LoRA 多模型适配（[production-stack, repo](../references.md)，教学参照 + 官方实现），routingLogic 选路由策略（[production-stack, docs](../references.md)，[C]）。治理三件——配额（管多少）、计量（用多少）、路由（去哪里）——各管一段。
 
-**成本通式（inference 9.1 式 (12)，不重推）**：USD/M tokens $= (u_P n_P + u_D n_D)/(\dot{T}/10^6)$。本章设定 $u_P = u_D = 2$ USD/GPU-hour（教学假设）、 $n_P = 4$、 $n_D = 45$，成本 $2 \times 49 = 98$ USD/h；全 token 计 $\dot{T} = 471040$ token/s $= 1695.7$ M tokens/h，USD/M $= 98/1695.7 = 0.0578$（取 inference 9.1 §7）。
+**成本通式（inference 9.1 式 (12)，不重推）**：USD/M tokens $= (u_P n_P + u_D n_D)/(\dot{T}/10^6)$，其中 $u_P/u_D$ 是两池 GPU 时价（USD/GPU-hour，保留 9.1 写法）、 $n_P/n_D$ 是两池 GPU 数、 $\dot{T}$ 是 token 计数速率，货币一律 USD。本章算例取 $u_P = u_D = 2$ USD/GPU-hour（教学假设）、 $n_P = 4$、 $n_D = 45$，成本 $2 \times 49 = 98$ USD/h；全 token 计 $\dot{T} = 471040$ token/s $= 1695.7$ M tokens/h，USD/M $= 98/1695.7 = 0.0578$（取 inference 9.1 §7）。
 
 **按资源归属的成本分摊**。平摊 0.0578 USD/M 对两段公平吗？不公平：9.1 已算出 agent 段贡献 54.6% 的 prefill FLOPs、96.8% 的 decode KV——agent 是重负载，chatbot 是轻负载。把成本按资源消耗归属而非按 token 数平摊：prefill 池成本 $u_P n_P = 8$ USD/h 按 prefill FLOPs 份额分，decode 池成本 $u_D n_D = 90$ USD/h 按 decode KV 份额分。记段 $i$ 的两份额为 $\phi_{P,i}/\phi_{D,i}$：
 
@@ -236,7 +231,7 @@ $$
 
 2.（推导 · [20]）证明命题 2（桶容量下界 $b \ge k_{\max}$）。(a) 证桶位不变式 $\beta \le b$ 恒成立；(b) 由准入条件 $\beta \ge k$ 推 $b \lt k_{\max}$ 时成本 $k_{\max}$ 的请求永不准入；(c) $b \ge k_{\max}$、 $r \gt 0$ 时空桶等待 $\le k_{\max}/r$；(d) 反例： $b = 10^4$ token、agent 请求 $k = 18432$ token，判定准入并对照 Envoy「costs more than max_tokens remains rejected」。校验：(b) 与准入条件 $\beta \ge k$ 矛盾；(c) $k_{\max}/r$ 特例与式 (2) 空桶一致；(d) 永久拒绝，与 §2 坑注一致。
 
-3.（计算 · [30]）限流 SLO 全计算（本章设定，先预测再算）。租户 B $r_B = 368640$ token/s、 $b_B = 368640$ token。(a) 正常态每 GPU $\rho = 25/35.6$，用 inference 1.3 式 (9) 算 $W_q$；(b) $2\times$ 突发持续 1 s，验证超额 token 恰等于 $b_B$（零拒绝）；(c) 先预测持续 $2\times$ 过载 10 s 的等待方向，再用式 (3) 算积压与排空时间；(d) 用式 (4) 算长期拒绝分数。校验：(a) $W_q \approx 0.066$ s；(b) 超额 $368640 = b_B$；(c) 积压 $3.6864 \times 10^6$ token、排空 10 s（等待线性涨）；(d) 50%，与 §3 逐数一致。
+3.（计算 · [30]）限流 SLO 全计算（本章负载，先预测再算）。租户 B $r_B = 368640$ token/s、 $b_B = 368640$ token。(a) 正常态每 GPU $\rho = 25/35.6$，用 inference 1.3 式 (9) 算 $W_q$；(b) $2\times$ 突发持续 1 s，验证超额 token 恰等于 $b_B$（零拒绝）；(c) 先预测持续 $2\times$ 过载 10 s 的等待方向，再用式 (3) 算积压与排空时间；(d) 用式 (4) 算长期拒绝分数。校验：(a) $W_q \approx 0.066$ s；(b) 超额 $368640 = b_B$；(c) 积压 $3.6864 \times 10^6$ token、排空 10 s（等待线性涨）；(d) 50%，与 §3 逐数一致。
 
 4.（计算 · [30]）多模型 DRF 与成本归属（式 (5)(6)）。(a) $c_1 = c_2 = 10 \times 10^4$ token/s，A 单位 ⟨2,1⟩、B 单位 ⟨1,2⟩（ $\times 10^4$），progressive filling 求终态分配与 $s_A, s_B$；(b) 用式 (6) 算 chatbot/agent 归属成本与 USD/M（份额取 inference 9.1：prefill 45.4%/54.6%、decode KV 3.2%/96.8%）；(c) 对照平摊 0.0578 USD/M，判定交叉补贴方向。校验：(a) $s_A = s_B = 2/3$、两模型各 10/10 饱和，与 2.4 式 (1) 代入一致；(b) 归属成本和 $= 98$ USD/h 守恒、chatbot 0.0177 / agent 0.0689 USD/M；(c) chatbot 平摊为归属的 3.3 倍、agent 平摊为归属的 0.84 倍，与 §6 一致。
 

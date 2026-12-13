@@ -1,28 +1,14 @@
 # 7.1 在离线混部架构（Online-Offline Colocation Architecture）
 
-> 在线推理白天满载、深夜空转，离线训练恰好相反：同一批机器能不能白天跑推理、深夜填训练，把利用率从两成拉到六成？本章讲单机混部的平台机制：Koordinator v1.8.0 的 QoS 五类与 batch-cpu/mid-cpu 扩展资源、可超卖量的守恒计算（命题 1）、N-sigma 峰值预测，Katalyst v0.5.52 的动态超卖比与整机潮汐对照，在线优先的分级让渡，以及利用率提升数字各自测的是什么 | 前置：1.1（extended resources 整数语义）、1.2（GPU 共享策略）、2.2（优先级与抢占）、inference 8.5 §7（训推共调度，集群间配额视角，本章只引用不重推）；下游 7.2（干扰隔离）、7.3（利用率与潮汐）、8.3（容量成本） | 锚点：[Koordinator, docs](../references.md)（[C] 官方规格披露·一手权威，v1.8）、[Koordinator, repo](../references.md)（教学参照·官方实现，v1.8.0）、[Katalyst, docs](../references.md)（[C]）、[Katalyst, repo](../references.md)（教学参照，v0.5.52）、[ByteDance, Katalyst 博客](../references.md)（[C] 企业披露）、[Alibaba, 混部博客](../references.md)（[C] 企业披露）、[Bashir et al., 2021](../references.md)（[B] 无 arXiv）、[Verma et al., 2015](../references.md)（[B] 无 arXiv）、[Weng et al., 2022](../references.md)（[B] 无 arXiv）、[Li et al., 2026](../references.md)（[B] 无 arXiv）——repo@tag 与官方 docs 2026-11-29 一手核实
+> 在线推理白天满载、深夜空转，离线训练恰好相反：同一批机器能不能白天跑推理、深夜填训练，把利用率从两成拉到六成？本章算清能超卖多少才不拖垮在线，再说清那些利用率提升数字各自测的是什么。 | 前置：1.1（extended resources 整数语义）、1.2（GPU 共享策略）、2.2（优先级与抢占）、inference 8.5 §7（训推共调度，集群间配额视角，本章只引用不重推）；下游 7.2（干扰隔离）、7.3（利用率与潮汐）、8.3（容量成本） | 锚点：[Koordinator, docs](../references.md)（[C] 官方规格披露·一手权威，v1.8）、[Koordinator, repo](../references.md)（教学参照·官方实现，v1.8.0）、[Katalyst, docs](../references.md)（[C]）、[Katalyst, repo](../references.md)（教学参照，v0.5.52）、[ByteDance, Katalyst 博客](../references.md)（[C] 企业披露）、[Alibaba, 混部博客](../references.md)（[C] 企业披露）、[Bashir et al., 2021](../references.md)（[B] 无 arXiv）、[Verma et al., 2015](../references.md)（[B] 无 arXiv）、[Weng et al., 2022](../references.md)（[B] 无 arXiv）、[Li et al., 2026](../references.md)（[B] 无 arXiv）——repo@tag 与官方 docs 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：让座、记法、利用率
 
 一台 96 核的机器，在线推理 request 了 80 核，实际只用掉 20 核。剩下的 60 核能不能交给离线训练，又不把在线的 P99 延迟拖垮？这就像包下一整层会议室却只坐了一个角落：空位可以让给外面排队的人，但原来的主人随时回来，就得让座。混部要解决的正是「让座规则怎么写」。
 
 第二个问题是两条平台路线的分歧：Koordinator 把这部分资源记成 `kubernetes.io/batch-cpu`，Katalyst 却直接把节点 allocatable 放大 2.5 倍——同一份闲置，为什么记法不同？第三个问题更实际：混部宣称把利用率从 23% 拉到 60%，这究竟是「在线 + 离线叠加」，还是把同一份资源算了两遍？
 
-三个问题分别落在 §3（QoS 与扩展资源）、§4（可超卖量怎么算）、§5（Katalyst 对照），利用率数字各自测什么在 §7 逐条说清。本章主线：混部把什么资源、以什么名义超卖出去（§3-§5），超卖量怎么算才守恒（§4 命题 1），在线优先怎么兜底（§6），利用率提升怎么记才不重复计算（§7）。
-
-**本章设定**（混部架构对比章，多平台参数在此一次说清，全章都用这一组数字）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台版本 | K8S v1.37（stable 1.37.2）；Koordinator v1.8.0（CNCF Sandbox）；Katalyst v0.5.52（需 KubeWharf enhanced K8S） | [Koordinator, repo](../references.md) + [Katalyst, repo](../references.md)，2026-11-29 核实 |
-| 算例节点（CPU 混部） | 单节点 allocatable 96 核；在线 request 容量 $C_{\mathrm{cap}}$ = 80 核；在线 CPU 利用率 $u_{\mathrm{CPU}}$ = 0.25（usage 20 核）；安全系数 $s_{\mathrm{safe}}$ = 0.8 | 教学假设（显式标注，非披露值） |
-| 算例节点（GPU 利用率） | 在线 GPU request 容量 $C_{\mathrm{cap}}$ = 100 GPU；在线 GPU 利用率 $u_{\mathrm{GPU}}$ = 0.06（ASI 在线推理 SM 中位 6%） | [Li et al., 2026](../references.md)（SM 中位，§4.3） |
-| 预测参数 | usage 均值 20 核、标准差 $\sigma$ = 5 核、N-sigma 倍数 $z$ = 3 | 教学假设（§4.2） |
-| 利用率一手数字 | ByteDance 23%→60% / Alibaba 10%→45% / 混部 CPU >50% / Google 可用 CPU +10-16% / Borg ~20% 工作负载在 reclaimed | §7 逐条标明各自测什么，不能直接相比 |
-
-符号区分（本书符号约定 §4.3）： $u_{\mathrm{GPU}}$ = 在线 GPU 利用率，指 GPU 忙碌时间占比（0-1）； $u_{\mathrm{CPU}}$ = 在线 CPU 利用率（CPU usage / request，0-1），与 $u_{\mathrm{GPU}}$ 结构相同、只是资源不同。同一字母 $u$ 在不同章指不同的量，下标把它们分开：inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$ 、9.1 的时价是 $u_P/u_D$ ，与本章的 GPU/CPU 利用率各是各的量。 $C_{\mathrm{cap}}$ = 在线 request 容量，指在线 Pod 的 request 之和，不是 inference 9.1 的并发 $C$ ；cap 下标把容量与并发 $C$ 分开。CPU/GPU 实例在各自小节注明资源类型。2.2/8.2/8.3/10.2 的 $C_{\mathrm{cap}}$ 则指集群总容量，与本章的在线 request 容量不是一个意思，不能互相代入。 $s_{\mathrm{safe}}$ = 安全系数（0-1，reclaim 折扣）； $\sigma$ = usage 标准差； $z$ = N-sigma 倍数（官方文档记 $N$ ，全书 $N$ 已表示参数量，所以这里写 $z$ ）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet GPU 总数 / 节点数。全书 $n$ 表示 rank 数，所以这里的计数都带下标； $\rho$ 表示排队利用率、 $q_{\mathrm{quota}}$ 表示配额、 $G$ 表示 goodput 时间占比，沿用全书统一含义；字节数直接写「字节」。
-
-> **说明**：训推共调度的 serving 侧视角（推理昼夜摆动、ready 机池缓冲）inference 8.5 §7 已经讲过，本章不重推弹性触发与 SLO 伸缩；GPU 共享的硬件切分与算力守恒见 1.2（命题 1-3），MIG 硬件机制归 gpu 11.1；优先级抢占的原生机制见 2.2，本章只讲混部侧的在线优先接线。代码只到配置级（Koordinator ColocationProfile / SLO ConfigMap / Katalyst NodeOvercommitConfig 片段）。数值全部来自官方披露或显式标注的教学假设（本书验证约定 §6.2）；「实测」项讲机制、引官方披露，不是新跑 benchmark。教学配置都标「教学用，非生产配置」。
+三个问题分别落在 §3（QoS 与扩展资源）、§4（可超卖量怎么算）、§5（Katalyst 对照），利用率数字各自测什么在 §7 逐条说清。本章主线：混部把什么资源、以什么名义超卖出去（§3-§5），超卖量怎么算才守恒（§4 命题 1），在线优先怎么兜底（§6），利用率提升怎么记才不重复计算（§7）。本章代码只到配置级（Koordinator ColocationProfile、SLO ConfigMap、Katalyst NodeOvercommitConfig 片段）；数值全部来自官方披露或显式标注的教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark，教学配置都标「教学用，非生产配置」。训推共调度的 serving 侧视角在 inference 8.5 §7，GPU 共享策略与算力守恒在 1.2（MIG 硬件机制归 gpu 11.1），优先级抢占的原生机制在 2.2，本章只讲混部侧的接线。
 
 ## 2. 混部动机：在线昼夜摆动与离线填空
 
@@ -56,7 +42,7 @@ GPU 侧的闲置更夸张。Alibaba MLaaS 6000+ GPU 两月 trace 里，实例 SM
 
 ## 3. Koordinator 架构：QoS 五类与扩展资源
 
-Koordinator 怎么把「在线用剩的资源」变成可以调度的对象？它不替换 kube-scheduler，而是在 scheduler-framework 上挂插件，节点侧用 DaemonSet 做隔离（[Koordinator, docs](../references.md)，[C]，v1.8 架构 overview）。
+Koordinator 怎么把「在线用剩的资源」变成可以调度的对象？它不替换 kube-scheduler，而是在 scheduler-framework 上挂插件，节点侧用 DaemonSet 做隔离（[Koordinator, docs](../references.md)，[C]，v1.8.0 架构 overview；本章平台 K8S v1.37，stable 1.37.2，2026-11-29 核实）。
 
 控制面三组件各管一段：Koord-Scheduler 负责 QoS 感知与负载感知调度、资源超卖、细粒度 CPU 编排、差异化 SLO；Koord-Descheduler 做负载感知重调度；Koord-Manager 管 ColocationProfile webhook 注入、SLO Controller 的超卖模型与水位抑制、Recommender。节点侧是 Koordlet（DaemonSet：资源 profiling 与 reclaim、资源隔离、干扰检测、QoS Manager 水位仲裁）加 Koord-RuntimeProxy（拦截 CRI 请求，按 priority 设 cgroup）。项目属 CNCF Sandbox（v1.5 博客入 sandbox）。
 
@@ -107,7 +93,7 @@ reclaim 到底能超卖多少，才不会把在线拖垮？先给结论：**可�
 
 ### 4.1 简化算法：闲置乘安全系数
 
-设在线 request 容量 $C_{\mathrm{cap}}$ （CPU 实例：在线 CPU request 之和）、在线利用率 $u_{\mathrm{CPU}}$ （usage/request），则在线实占 $u_{\mathrm{CPU}} C_{\mathrm{cap}}$ ，闲置 $(1-u_{\mathrm{CPU}}) C_{\mathrm{cap}}$ 。乘安全系数 $s_{\mathrm{safe}}$ 折扣后：
+设在线 request 容量 $C_{\mathrm{cap}}$ （CPU 实例：在线 CPU request 之和）、在线 CPU 利用率 $u_{\mathrm{CPU}}$ （usage/request，0-1）。 $C_{\mathrm{cap}}$ 在本章指在线 request 容量：cap 下标把它与 inference 9.1 的并发 $C$ 分开；2.2/8.2/8.3/10.2 的 $C_{\mathrm{cap}}$ 则指集群总容量，与本章不是一个意思，跨章不能互相代入。则在线实占 $u_{\mathrm{CPU}} C_{\mathrm{cap}}$ ，闲置 $(1-u_{\mathrm{CPU}}) C_{\mathrm{cap}}$ 。乘安全系数 $s_{\mathrm{safe}}$ （0-1，reclaim 折扣）后：
 
 $$
 R_{\mathrm{batch}} = (1 - u_{\mathrm{CPU}}) \cdot C_{\mathrm{cap}} \cdot s_{\mathrm{safe}} \qquad (1)
@@ -115,7 +101,7 @@ $$
 
 **符号**： $R_{\mathrm{batch}}$ = 可超卖给离线的 CPU 量（核）； $C_{\mathrm{cap}}$ = 在线 CPU request 容量（核）； $u_{\mathrm{CPU}}$ = 在线 CPU 利用率； $s_{\mathrm{safe}}$ = 安全系数（0-1，吸收用量抖动）。
 
-代入算例节点： $C_{\mathrm{cap}}$ = 80 核、 $u_{\mathrm{CPU}}$ = 0.25（实占 20 核）、 $s_{\mathrm{safe}}$ = 0.8 → 闲置 60 核、 $R_{\mathrm{batch}} = 0.75 \times 80 \times 0.8 = 48$ 核 = 48000 milli（`kubernetes.io/batch-cpu: 48000`）。换句话说：request 80 − usage 20 = 60 核闲置，打 0.8 折得 48 核给离线。
+代入算例节点（单节点 allocatable 96 核；以下均为教学假设，显式标注、非披露值）： $C_{\mathrm{cap}}$ = 80 核、 $u_{\mathrm{CPU}}$ = 0.25（实占 20 核）、 $s_{\mathrm{safe}}$ = 0.8 → 闲置 60 核、 $R_{\mathrm{batch}} = 0.75 \times 80 \times 0.8 = 48$ 核 = 48000 milli（`kubernetes.io/batch-cpu: 48000`）。换句话说：request 80 − usage 20 = 60 核闲置，打 0.8 折得 48 核给离线。
 
 > **说明**（简化式与实现式的差别）：本书 $(1 - u_{\mathrm{CPU}}) \cdot C_{\mathrm{cap}} \cdot s_{\mathrm{safe}}$ 是教学简化式；Koordinator 实现为 **limit − reservation**（[Koordinator, docs](../references.md)，[C]，resource-model 页逐字：limit = 高优 Pod 的 request，reservation = 基于历史 usage 对未来用量的预测，reclaim 即两者之差「the difference between reservation and limit is the allocated unused」）。简化式以 request 代 limit、以瞬时 usage 代预测 reservation、以乘性 $s_{\mathrm{safe}}$ 代安全余量——量级一致，但测的不是同一个量：实现式的 reservation 是预测量（短期 batch / 长期 mid，§4.2 的 N-sigma 就是长期预测），不是瞬时 usage。references 里「reclaim = request − usage」的写法是此实现式的简写（usage 指预测 reservation）；实现另受 `cpuReclaimThresholdPercent` 60 节点级阈值截断（下段）。
 
@@ -135,7 +121,7 @@ reclaim 还受节点级阈值约束。SLO ConfigMap 的 `cpuReclaimThresholdPerc
 
 ### 4.2 N-sigma 峰值预测：给长命 Pod 的保守量
 
-瞬时 usage 抖动大，直接拿它超卖会过头。Koordinator 用 N-sigma 预测在线未来峰值，给 mid-tier（较长命 Pod）一个更保守的 reclaim（[Koordinator, docs](../references.md)，[C]，node-prediction 设计页逐字）。设节点 usage 均值 $\mathrm{mean}$ 、标准差 $\sigma$ ，N-sigma 倍数 $z$ （官方记 $N$ ）：
+瞬时 usage 抖动大，直接拿它超卖会过头。Koordinator 用 N-sigma 预测在线未来峰值，给 mid-tier（较长命 Pod）一个更保守的 reclaim（[Koordinator, docs](../references.md)，[C]，node-prediction 设计页逐字）。设节点 usage 均值 $\mathrm{mean}$ 、标准差 $\sigma$ ，N-sigma 倍数 $z$ （官方文档记 $N$ ，全书 $N$ 已表示参数量，所以这里写 $z$ ）：
 
 $$
 \mathrm{Peak_{v1}} = \mathrm{mean} + z \cdot \sigma \qquad (2)
@@ -151,13 +137,13 @@ $$
 
 **符号**： $\mathrm{Peak_{v1}}$ = 节点级预测峰值； $\mathrm{Allocated}[\mathrm{Prod}]$ = 在线（Prod）已分配 request（即 $C_{\mathrm{cap}}$ ）； $\mathrm{reclaimRatio}$ = 回收比例； $\mathrm{thresholdRatio}$ = mid 占节点 allocatable 上限比例。式 (2) 假设节点 usage 服从高斯分布，用均值加 $z$ 倍标准差估峰值；v2 再取「节点级 v1」与「逐 Pod 级 N-sigma 之和」的较大者（更保守）。
 
-代入算例节点：均值 20 核、 $\sigma$ = 5 核、 $z$ = 3 → $\mathrm{Peak_{v1}} = 20 + 3 \times 5 = 35$ 核； $\mathrm{reclaimRatio}$ = 1、 $\mathrm{Allocated}[\mathrm{Prod}]$ = 80 → $\mathrm{Reclaimable}[\mathrm{Mid}] = 80 - 35 = 45$ 核； $\mathrm{thresholdRatio}$ = 0.6 → 上限 57.6 核， $\mathrm{Allocatable}[\mathrm{Mid}] = \min(45, 57.6) = 45$ 核 = `kubernetes.io/mid-cpu: 45000`。
+代入算例节点（预测参数为教学假设）：均值 20 核、 $\sigma$ = 5 核、 $z$ = 3 → $\mathrm{Peak_{v1}} = 20 + 3 \times 5 = 35$ 核； $\mathrm{reclaimRatio}$ = 1、 $\mathrm{Allocated}[\mathrm{Prod}]$ = 80 → $\mathrm{Reclaimable}[\mathrm{Mid}] = 80 - 35 = 45$ 核； $\mathrm{thresholdRatio}$ = 0.6 → 上限 57.6 核， $\mathrm{Allocatable}[\mathrm{Mid}] = \min(45, 57.6) = 45$ 核 = `kubernetes.io/mid-cpu: 45000`。
 
 对比式 (1) 的 batch 48 核：mid 45 核 < batch 48 核——**长期预测比瞬时闲置更保守**。原因是命长：mid Pod 要扛在线峰值回升，batch Pod 命短、可随时收回。式 (1) 的安全系数 0.8 与式 (2) 的 $z$ = 3 在此例恰好都折到 45-48 核区间，但机制不同：前者是乘性折扣，后者是峰值预留。Google「Take it to the Limit」（[Bashir et al., 2021](../references.md)，[B]）正是峰值预测超卖的生产验证（可用 CPU +10-16%），Koordinator node-prediction 设计页引此文与 Resource Central（SOSP'17）为理论锚。
 
 ### 4.3 GPU 实例：形式相同，兑现路径不同
 
-GPU 能不能也按式 (1) 超卖？形式上可以，兑现路径不同。把资源换成 GPU： $C_{\mathrm{cap}}$ = 在线 GPU request 容量、 $u_{\mathrm{GPU}}$ = 在线 GPU 利用率，则
+GPU 能不能也按式 (1) 超卖？形式上可以，兑现路径不同。把资源换成 GPU： $C_{\mathrm{cap}}$ = 在线 GPU request 容量、 $u_{\mathrm{GPU}}$ = 在线 GPU 利用率（GPU 忙碌时间占比，0-1，与 $u_{\mathrm{CPU}}$ 结构相同、只是资源不同）。同一字母 $u$ 在不同章指不同的量，下标把它们分开：inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$ 、9.1 的时价是 $u_P/u_D$ ，与本章的 GPU/CPU 利用率各是各的量。则
 
 $$
 R_{\mathrm{GPU}} = (1 - u_{\mathrm{GPU}}) \cdot C_{\mathrm{cap}} \cdot s_{\mathrm{safe}} \qquad (5)

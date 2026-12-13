@@ -1,6 +1,6 @@
 # 6.2 路由与负载均衡（Routing and Load Balancing）
 
-> 6.1 装好了决策点（EPP），本章回答决策点里配什么：五类路由策略各买什么、付什么价。三个计算——cache-affinity 与 load-balance 权衡的临界热份额（纯亲和何时必然过载）、session affinity 的 KV 复用（8 轮会话 10.2× prefill 差）、retry/fallback 的命中损失；外加多集群路由、PD 两阶段决策与健康摘除的网关侧编排 | 前置：6.1（InferencePool/EPP/ext_proc 协议）、5.3（PD 分离 K8S 部署形态）；inference 8.4 §4（成本模型命题 1，取结论不重推）、inference 4.1/4.2/4.3（引擎内调度边界）、inference 8.5 §4/§6/§7（grace/迁移/健康）、inference 1.3（ρ 稳定性，指针） | 锚点：production-stack vllm-stack-0.1.14（[vLLM project, production-stack repo](../references.md)，教学参照）、AIBrix v0.8.0（[AIBrix, docs](../references.md)，[C]）、llm-d-router v1.0.0（[llm-d, router repo](../references.md)，教学参照）、Dynamo v1.7.0（[NVIDIA, Dynamo docs](../references.md)，[C]）、GIE v1.6.2（[Kubernetes SIGs, GIE docs](../references.md)，[C]）——版本与源码行号 2026-11-29 独立核实（GitHub API@tag + 官方 docs）
+> 6.1 装好了决策点（EPP），决策点里配什么？纯前缀亲和必然把热实例压过载，8 轮会话能让两种路由的 prefill 差出 10.2 倍。本章把临界热份额、会话 KV 复用与 retry 命中损失都算到实数。 | 前置：6.1（InferencePool/EPP/ext_proc 协议）、5.3（PD 分离 K8S 部署形态）；inference 8.4 §4（成本模型命题 1，取结论不重推）、inference 4.1/4.2/4.3（引擎内调度边界）、inference 8.5 §4/§6/§7（grace/迁移/健康）、inference 1.3（ρ 稳定性，指针） | 锚点：production-stack vllm-stack-0.1.14（[vLLM project, production-stack repo](../references.md)，教学参照）、AIBrix v0.8.0（[AIBrix, docs](../references.md)，[C]）、llm-d-router v1.0.0（[llm-d, router repo](../references.md)，教学参照）、Dynamo v1.7.0（[NVIDIA, Dynamo docs](../references.md)，[C]）、GIE v1.6.2（[Kubernetes SIGs, GIE docs](../references.md)，[C]）——版本与源码行号 2026-11-29 独立核实（GitHub API@tag + 官方 docs）
 
 ## 1. 两层调度：网关选实例，引擎选 iteration
 
@@ -21,31 +21,7 @@
 
 （ASCII 重绘自 llm-d EPP docs 信号清单 + inference 4.1/4.2 调度架构，2026-11-29 核实。）
 
-引擎层的边界（inference 4.1/4.2/4.3，不重推）：4.1 讲 continuous batching 迭代级调度与 static batching 的浪费（Orca）；4.2 讲三队列架构、抢占成本（recompute vs swap）与 SGLang cache-aware 调度（LPM/DFS 序）；4.3 讲 chunked prefill 与混合批。引擎内调度的一切数学归这些章；本章只讲**跨实例**的策略配置与权衡。两层的 cache-aware 也不重复：引擎 LPM 排的是「本实例等待队列里谁先跑」，网关 prefix-aware 排的是「这条请求去哪台实例」——前者优化单机命中顺序，后者优化集群命中落点（6.1 §6）。
-
-**本章设定**（与 6.1 同一组平台与负载，全章算例都用它）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台 | K8S v1.37 / GIE v1.6.2 / llm-d-router v1.0.0 / production-stack vllm-stack-0.1.14 / AIBrix v0.8.0 / Dynamo v1.7.0 | 官方 docs 与 repo@tag |
-| 模型 | Llama-3.1-8B（ $N = 7.50 \times 10^{9}$ 、 $\kappa L = 128$ KiB/token，取 inference 2.2） | 6.1 同一负载 |
-| 实例 | vLLM TP=1 单卡 H100 × 8（ $n_{\mathrm{inst}} = 8$ ）， $F_{\mathrm{eff}} = 494.75$ TFLOPS、 $C_P = 32{,}983$ token/s | 6.1 §5 |
-| 路由教学值 | $\lambda = 40$ req/s、 $\mu_{\mathrm{inst}} = 10$ req/s、热前缀请求份额 $f = 0.8$ 、load gate $\rho_{\mathrm{gate}} = 0.7$ | 显式标注，非实测 |
-| 会话教学值 | $K = 8$ 轮、每轮新消息 $m = 256$ token、每轮回答 $a = 512$ token、system prompt 512 token 全实例驻留 | 显式标注 |
-
-表中 μ_inst 按 SLO 容量计：TTFT/TPOT 约束下可持续的到达率，不是引擎物理极限。「每实例缓存只驻留一个前缀」是容量受限的教学简化（§3 展开）。生产数字一律引官方/厂商披露并说明测量条件。
-
-符号区分（排队语义在本章开头一次说清）：
-
-- $\rho$ = 排队利用率/负载因子（ $\rho_i = \lambda_i/\mu_{\mathrm{inst}}$ ，见 inference 1.3），不是 GPU 利用率 $u_{\mathrm{GPU}}$ ；收敛比不用 $\rho$ 表示，而是另用记号或以文字「收敛比」表示，避免与排队利用率混淆。
-- $\lambda$ = 到达率、 $\mu_{\mathrm{inst}}$ = 单实例服务率（SLO 容量教学值）； $W_q$ = 纯排队等待，本章只给指针（6.3/inference 1.3），不重推 M/M/1/Kingman。
-- $f$ = 热前缀请求份额、 $f^{\ast}$ = 临界热份额、 $\rho_{\mathrm{gate}}$ = load gate 阈值（教学值）、 $\rho_{\max}$ = 池内实例最大利用率（表头写 ρ_max）。
-- $K$ = 会话轮数、 $m$ = 每轮新消息 token、 $a$ = 每轮回答 token（ $a$ 本章局部声明，不是通信里的 $\alpha$ ）、 $\Delta_{\mathrm{hist}} = m + a$ = 每轮历史增量、 $H_k = (k-1)\Delta_{\mathrm{hist}}$ = 第 $k$ 轮历史长度。
-- $T_{\mathrm{hit}}$ = 命中前缀长度（与 6.1 同一记号）、 $V_{\mathrm{prefix}} = T_{\mathrm{hit}} \thinspace \kappa L$ = 单前缀 KV 字节（ $V$ 本章局部）。
-- $\tau$ = 每 token 时延（取 inference 8.5 的 20 ms；本章 $\tau$ 指 TPOT，不是采样温度）； $D_{\mathrm{queue}}$ = 队列深度（与 6.1 同一声明）。
-- 配额写 $q_{\mathrm{quota}}$ 或文字 quota（裸字母 $q$ 在 inference 指 TTFT 预算，故本章的 $q$ 一律带下标）；模型级 priority 与租户 $q_{\mathrm{quota}}$ 治理归 6.3。
-
-> **说明**：inference 8.4 §4.2 的成本模型式 (1)/命题 1-2、inference 8.5 §4 grace 迁移、§6 rerouting 哲学、§7 故障三分，本章都取结论代入，不重推；inference 1.3 的排队计算只给指针；cluster 5.3 的 PD 部署四形态本章 §7 只讲路由视角。本章讲的是网关策略目录与配置、命中率/负载权衡、session 复用，以及 fallback/多集群/健康的网关编排。代码只到配置级（routingLogic / routing-strategy / EndpointPickerConfig），引擎内部实现见 inference 维度。数值例均为教学假设（显式标注）并经独立 Python 重算核对，教学配置标「教学用，非生产配置」。
+引擎层的边界（inference 4.1/4.2/4.3，不重推）：4.1 讲 continuous batching 迭代级调度与 static batching 的浪费（Orca）；4.2 讲三队列架构、抢占成本（recompute vs swap）与 SGLang cache-aware 调度（LPM/DFS 序）；4.3 讲 chunked prefill 与混合批。引擎内调度的一切数学归这些章；本章只讲**跨实例**的策略配置与权衡。两层的 cache-aware 也不重复：引擎 LPM 排的是「本实例等待队列里谁先跑」，网关 prefix-aware 排的是「这条请求去哪台实例」——前者优化单机命中顺序，后者优化集群命中落点（6.1 §6）。本章平台与负载同 6.1（K8S v1.37、GIE v1.6.2）；inference 8.4 §4.2 的成本模型、inference 8.5 的 grace 迁移/rerouting 哲学/故障三分都取结论代入，不重推。代码只到配置级（routingLogic、routing-strategy、EndpointPickerConfig），引擎内部实现见 inference 维度；数值例均为教学假设（显式标注）并经独立 Python 重算核对，教学配置标「教学用，非生产配置」，生产数字一律引官方/厂商披露并说明测量条件。
 
 ## 2. 策略目录：五类策略 × 三个平台
 
@@ -61,7 +37,7 @@
 | SLO-aware（扩展类） | 预测 TTFT/TPOT | — | slo | latency-scorer + slo-headroom-tier-filter（Latency Predictor） |
 | PD 路由（§7） | role + 两阶段决策 | `disaggregated_prefill` / `disaggregated_prefill_orchestrated` | pd（+ standard overflow） | prefill/decode-filter + disagg-profile-handler |
 
-所谓 least-request，是指选当前活跃请求数最少的实例——它是引擎内「等待队列长度」的跨实例代理信号（网关看到的是 metrics 快照，不是引擎 iteration 级实时状态，staleness 见下）。所谓 power-of-two，是指随机抽两个候选选较轻者——用随机化换信号精度。配例：8 实例队列深度 (3,1,4,1,5,9,2,6)，least-request 选深度 1 的两台之一；power-of-two 抽到 (5,2) 选 2——后者不保证全局最小，但避免了所有网关副本同时涌向同一台「最小」实例。
+所谓 least-request，是指选当前活跃请求数最少的实例——它是引擎内「等待队列长度」的跨实例代理信号（网关看到的是 metrics 快照，不是引擎 iteration 级实时状态，staleness 见下）。所谓 power-of-two，是指随机抽两个候选选较轻者——用随机化换信号精度。配例：8 实例队列深度 (3,1,4,1,5,9,2,6)，least-request 选深度 1 的两台之一；power-of-two 抽到 (5,2) 选 2：后者不保证全局最小，但避免了所有网关副本同时涌向同一台「最小」实例。
 
 策略选择入口三平台各异：production-stack 用 helm `routingLogic` enum（`roundrobin`/`session`/`prefixaware`/`kvaware`/`disaggregated_prefill`/`disaggregated_prefill_orchestrated`，`values.yaml` L577 逐字）；AIBrix 支持 per-request `routing-strategy` HTTP header / `ROUTING_ALGORITHM` env / model config annotation 三级；llm-d 用 EndpointPickerConfig（`llm-d.ai/v1`）+ ProfileHandler 多 profile（6.1 §4）。
 
@@ -73,7 +49,7 @@
 
 亲和把热前缀请求集中到持有 KV 的实例，命中率升、负载也集中；负载均衡把请求摊平，负载平、命中率降（容量受压下）。这个权衡有没有一个可判定的分界点？有——临界热份额。分三步：先给教学模型与三策略稳态表，再推纯亲和的负载上界与临界份额命题，最后算 KV 去重收益随 spill 消失。关键一步是热实例利用率对热份额线性，分界点有闭式。
 
-教学模型（显式假设）： $n_{\mathrm{inst}} = 8$ 、 $\lambda = 40$ req/s、 $\mu_{\mathrm{inst}} = 10$ req/s；请求 80% 共享热前缀 P（ $f = 0.8$ ）、20% 共享前缀 Q。
+教学模型（显式假设；实例池同 6.1：vLLM TP=1 单卡 H100 × 8）： $n_{\mathrm{inst}} = 8$ 、 $\lambda = 40$ req/s、 $\mu_{\mathrm{inst}} = 10$ req/s（按 SLO 容量计：TTFT/TPOT 约束下可持续的到达率，不是引擎物理极限）；请求 80% 共享热前缀 P（热前缀请求份额 $f = 0.8$ ）、20% 共享前缀 Q；load gate 阈值 $\rho_{\mathrm{gate}} = 0.7$（教学值）。排队符号沿 inference 1.3/9.1： $\rho$ 是排队利用率/负载因子（ $\rho_i = \lambda_i/\mu_{\mathrm{inst}}$ ），不是 GPU 利用率 $u_{\mathrm{GPU}}$ ；收敛比不用 $\rho$ 表示，另用记号或文字「收敛比」。 $W_q$ 纯排队等待本章只给指针（6.3/inference 1.3），不重推 M/M/1/Kingman。
 
 **每实例缓存只驻留一个前缀**是容量受限的教学简化——真实 KV 预算 60 GiB 可驻留 384 MiB 前缀上百份，容量压力来自长前缀 + 多会话 + running KV 共池（inference 2.1/2.2）；此处压缩到单前缀使权衡可判定。保留策略取教学约定「留多数派」，不是严格 LRU 语义——严格 LRU 留最近使用者，Q 会在短暂窗口驻留并可被后续 Q 命中，h = 0.8 依赖这条约定。稳态忽略预热（warmup）。三策略稳态：
 
@@ -100,11 +76,11 @@ $$
 
 边界正例： $f = 0.1 \le f^{\ast}$ ， $\rho_{\mathrm{hot}} = 0.4$ 安全——热份额小时纯亲和全命中 + 去重 + 安全，亲和不是总错，取决于 $f$ 。
 
-**gated 亲和与 KV 去重。** load gate 把热实例封顶在 $\rho_{\mathrm{gate}}$ ：实例 1 接 7 req/s P（命中），溢出 $32 - 7 = 25$ req/s P 摊到实例 3–8（6 台各 4.17 req/s，ρ ≈ 0.417，只收 P → 缓存 P → 命中）；Q 8 req/s 落实例 2（ρ = 0.8）。gate 只封顶热前缀 P 的粘性亲和——Q 的 ρ = 0.8 $\lt$ 1 稳定、不 spill，这是亲和保留的负载代价。h 仍 1.0，ρ_max = 0.8。
+**gated 亲和与 KV 去重。** load gate 把热实例封顶在 $\rho_{\mathrm{gate}}$ ：实例 1 接 7 req/s P（命中），溢出 $32 - 7 = 25$ req/s P 摊到实例 3–8（6 台各 4.17 req/s，ρ ≈ 0.417，只收 P → 缓存 P → 命中）；Q 8 req/s 落实例 2（ρ = 0.8）。gate 只封顶热前缀 P 的粘性亲和——Q 的 ρ = 0.8 $\lt$ 1 稳定、不 spill，这是亲和保留的负载代价。h 仍 1.0，池内实例最大利用率 ρ_max = 0.8。
 
 > **注意**（教学简化）：真实 load gate 按实例作用、不分前缀——llm-d TTFT load gate 看实例 TTFT，超限即破该实例全部粘性亲和；此处为保 Q 命中可判定而只封顶 P。
 
-代价在 KV 去重：单前缀 KV $V_{\mathrm{prefix}} = T_{\mathrm{hit}} \thinspace \kappa L = 3072 \times 128$ KiB = 384 MiB，
+代价在 KV 去重：单前缀 KV 字节记 $V_{\mathrm{prefix}} = T_{\mathrm{hit}} \thinspace \kappa L$（ $T_{\mathrm{hit}}$ 为命中前缀长度，与 6.1 同一记号； $V$ 本章局部。负载沿用 6.1 的 Llama-3.1-8B 设定， $\kappa L = 128$ KiB/token，取 inference 2.2），代入 $3072 \times 128$ KiB = 384 MiB，
 
 $$
 V_{\mathrm{dup}} = n_{\mathrm{copies}} \cdot V_{\mathrm{prefix}} \qquad (2)
@@ -125,7 +101,7 @@ inference 8.4 §4.2 已证「cache-hot 不保证选中」（命中信用只折 p
 
 多轮会话的第 $k+1$ 轮 prompt = 前 $k$ 轮历史 + 新消息（inference 2.2 §1）。历史 KV 在上一轮服务的实例上——会话亲和（session affinity，按会话标识把同会话请求固定到同实例）买的就是「历史不重算」。这个收益多大？分三步：先算理想 sticky 的每轮 prefill，再算均匀放置的期望重算（落点概率 × 历史长度），最后求和代入。关键一步是历史长度随轮数线性增长，重算量是等差级数。
 
-理想 sticky（system prompt 全实例驻留、历史与上轮回答 KV 均在本实例、无驱逐）：每轮只 prefill 新消息 $m$ ， $K$ 轮总 prefill token
+记会话轮数 $K$ 、每轮新消息 $m$ token、每轮回答 $a$ token（ $a$ 本章局部声明，不是通信里的 $\alpha$ ），system prompt 512 token 全实例驻留（教学设定）。理想 sticky（历史与上轮回答 KV 均在本实例、无驱逐）：每轮只 prefill 新消息 $m$ ， $K$ 轮总 prefill token
 
 $$
 P_{\mathrm{sticky}} = K \thinspace m \qquad (3)
@@ -143,7 +119,7 @@ $$
 
 **证明**（要点）：sticky 每轮命中全部历史，只算 $m$ ；均匀放置第 $k$ 轮历史命中概率 $1/n_{\mathrm{inst}}$ （上轮落点均匀），期望重算 $(1-1/n_{\mathrm{inst}}) H_k$ ，对 $k$ 求和用等差级数 $\sum_{k=1}^{K} (k-1) = K(K-1)/2$ ；完整证明留作练习 2。证毕。
 
-代入本章设定（ $K = 8$ 、 $m = 256$ 、 $a = 512$ 、 $\Delta_{\mathrm{hist}} = 768$ 、 $n_{\mathrm{inst}} = 8$ ）： $\sum H_k = 768 \times 28 = 21504$ token；sticky 总 prefill $= 8 \times 256 = 2048$ token；均匀期望 $= 2048 + 0.875 \times 21504 = 20864$ token——**10.2×**。按 $C_P = 32983$ token/s 折 prefill 计算时间：sticky 62.09 ms vs 均匀 632.56 ms，省 570.47 ms（每轮均值 7.76 vs 79.07 ms，理想线性值，不含排队与 decode）。
+代入会话教学算例（显式假设： $K = 8$ 、 $m = 256$ 、 $a = 512$ 、 $\Delta_{\mathrm{hist}} = 768$ 、 $n_{\mathrm{inst}} = 8$ ）： $\sum H_k = 768 \times 28 = 21504$ token；sticky 总 prefill $= 8 \times 256 = 2048$ token；均匀期望 $= 2048 + 0.875 \times 21504 = 20864$ token——**10.2×**。按 $C_P = 32983$ token/s（6.1 §5： $F_{\mathrm{eff}} = 494.75$ TFLOPS 下的单实例 prefill 容量）折 prefill 计算时间：sticky 62.09 ms vs 均匀 632.56 ms，省 570.47 ms（每轮均值 7.76 vs 79.07 ms，理想线性值，不含排队与 decode）。
 
 第 8 轮 prompt = 512 + 7×768 + 256 = 6144 token，KV = 768 MiB，单卡 60 GiB 预算内——会话 KV 驻留可行。**边界反例**： $n_{\mathrm{inst}} = 1$ 两式相等（无路由自由度）；引擎驱逐/TTL 到期（inference 2.2 §5）让 sticky 也 miss——**亲和不是命中保证**，与 6.1 §6 坑注、inference 8.4 命题 1 同一原理。
 
@@ -159,9 +135,9 @@ EPP 挂了或选中的实例挂了，请求怎么办？三个机制各管一段�
 
 **协议级 fallback（endpoint 失效）**。EPP 可在返回选中 endpoint 的同时设 `x-gateway-destination-endpoint-fallback`（implementers 页逐字：单个备选，同 metadata namespace）；网关首选失败时转 fallback。subset 空 → 503、header/metadata 不一致 → 503/429（6.1 §3 协议表）。
 
-**retry 的命中损失**。retry 到冷实例 = 放弃命中，按本章设定多付 98.14 ms prefill（6.1 式 (1)）；retry 到原热实例保命中但可能撞同一故障。流式语义决定了 retry 的安全窗口：**已流出的 token 不可收回**，retry 只在首 token 前安全（或幂等的 prefill 阶段）；PD 路径下 prefill 失败可 fallback decoder-only（llm-d vLLM 路径逐字：prefill server error fallback decoder-only），因为 decode 尚未开始输出。retry 预算因此与 TTFT SLO 耦合：每 retry 一次冷实例加约 98 ms，预算 0.5 s（教学值）下最多 5 次冷 retry 就撞 SLO——retry 不是免费保险。
+**retry 的命中损失**。retry 到冷实例 = 放弃命中，按 6.1 算例多付 98.14 ms prefill（6.1 式 (1)）；retry 到原热实例保命中但可能撞同一故障。流式语义决定了 retry 的安全窗口：**已流出的 token 不可收回**，retry 只在首 token 前安全（或幂等的 prefill 阶段）；PD 路径下 prefill 失败可 fallback decoder-only（llm-d vLLM 路径逐字：prefill server error fallback decoder-only），因为 decode 尚未开始输出。retry 预算因此与 TTFT SLO 耦合：每 retry 一次冷实例加约 98 ms，预算 0.5 s（教学值）下最多 5 次冷 retry 就撞 SLO——retry 不是免费保险。
 
-**超时怎么设**。LLM 流式请求的总时长由 decode 跨度主导。本章 $T_{\mathrm{out}} = 512$ 、 $\tau = 20$ ms → decode 跨度 10.24 s，加 prefill 0.133 s ≈ **10.37 s**——总超时预算必须覆盖它，而 TTFT SLO（如 0.5 s 教学值）是另一项预算，两者不可混用同一个 timeout。per-try timeout × retry 次数 ≤ 总预算，否则 retry 链在总超时前被截断。配置在 Gateway/proxy 层（HTTPRoute timeout 与 proxy retry budget，机制级；具体字段随网关实现，本章不固定默认值）。
+**超时怎么设**。LLM 流式请求的总时长由 decode 跨度主导。本章算例 $T_{\mathrm{out}} = 512$ 、每 token 时延 $\tau = 20$ ms（取 inference 8.5；本章 $\tau$ 指 TPOT，不是采样温度）→ decode 跨度 10.24 s，加 prefill 0.133 s ≈ **10.37 s**——总超时预算必须覆盖它，而 TTFT SLO（如 0.5 s 教学值）是另一项预算，两者不可混用同一个 timeout。per-try timeout × retry 次数 ≤ 总预算，否则 retry 链在总超时前被截断。配置在 Gateway/proxy 层（HTTPRoute timeout 与 proxy retry budget，机制级；具体字段随网关实现，本章不固定默认值）。
 
 **平台级迁移与抑制**（取 inference 8.5 结论，本章讲配置）：Dynamo Frontend `--migration-limit N`（默认 0 = off）/ `DYN_MIGRATION_LIMIT` 控制 in-flight 请求迁移次数上限，`--migration-max-seq-len` 限可迁移序列长；local worker inhibition `DYN_RUNTIME_INHIBITED_DURATION_SECS` 默认 5 s（故障 worker 短暂禁选，防 retry 撞同一故障）；sidecar engine 死自动重启重注册 + Frontend 迁移 in-flight。**scale-down 不等 in-flight**（Dynamo planner 的做法，min_endpoint/prefill_min_endpoint/decode_min_endpoint 兜底）——与 DeepInfer grace 1 min 一次性转发（inference 8.5 §4）是两种权衡：Dynamo 靠 min_endpoint 余量 + 请求迁移补偿，DeepInfer 靠 grace 窗口放短请求走。AIBrix 的 K8S 侧实现是 drain-before-delete（`aibrix.ai/draining=true` + drain-start-time + timeoutSeconds）——摘除前先排空。
 
@@ -204,7 +180,7 @@ llm-d 的 disagg-profile-handler 是**decode-first 两阶段决策**（docs 逐�
 
 单 InferencePool + `llm-d.ai/role=prefill|decode|prefill-decode` 标签区分角色，decode pod 带 routing proxy sidecar 读 `x-llm-d-prefiller-host-port` header 撮合 P→D 传输。引擎时序两路线（见 5.3/inference 8.4 §4.1，各一句）：vLLM nixlv2 两阶段——prefill 请求带 `kv_transfer_params` + `max_tokens=1` 抑制输出，取 transfer params 注入 decode 请求；SGLang 并发——bootstrap_host/port/room 注入两请求，prefill 异步、decode 同步立即发。production-stack 用 `routingLogic: disaggregated_prefill`（L1075）/ `disaggregated_prefill_orchestrated`（L1118）+ `--prefill-model-labels`/`--decode-model-labels` 分角色；AIBrix pd 路由混部 standard pod 作 overflow 安全阀 + prompt-length bucketing（`AIBRIX_PROMPT_LENGTH_BUCKETING`）。
 
-网关侧多出三件事：其一，**决策数 ×2**——单实例路由一次 pick，PD 路由两次 pick（D 先 P 后）+ 元数据注入，EPP 延迟预算按两阶段计（6.1 §5 的 $t_{\mathrm{epp}}$ 乘 2，机制推断、非实测）；其二，**KV 数据面不经网关**——网关只走控制面（选 P/D + 注入 header），KV 走 NIXL 直传（inference 8.3/8.4 的控制/数据面分离原则），所以 PD 路由的网关带宽开销不随 KV 体积增长；其三，**role 过滤是硬约束**——prefill/decode-filter 在 Filter 阶段剔除角色不符候选（6.1 §4），P 请求不会落到 decode-only 实例。
+网关侧多出三件事。其一，**决策数 ×2**：单实例路由一次 pick，PD 路由两次 pick（D 先 P 后）加元数据注入，EPP 延迟预算按两阶段计（6.1 §5 的 $t_{\mathrm{epp}}$ 乘 2，机制推断、非实测）。其二，**KV 数据面不经网关**：网关只走控制面（选 P/D + 注入 header），KV 走 NIXL 直传（inference 8.3/8.4 的控制/数据面分离原则），所以 PD 路由的网关带宽开销不随 KV 体积增长。其三，**role 过滤是硬约束**：prefill/decode-filter 在 Filter 阶段剔除角色不符候选（6.1 §4），P 请求不会落到 decode-only 实例。
 
 ## 8. 健康检查与摘除
 
@@ -250,7 +226,7 @@ K8S 层一句机制（不展开基础）：readinessProbe 失败 → pod 从 End
 
 ## 练习
 
-1.（计算 · [10]）临界热份额代入（式 (1)，本章设定 λ=40、μ_inst=10、ρ_gate=0.7）：(a) f=0.8 时 ρ_hot；(b) f*；(c) f=0.1 时纯亲和安全吗，ρ_hot 多少？校验：(a) 3.2（≥1 不稳定）；(b) 0.175；(c) 安全，0.4 ≤ 0.7。
+1.（计算 · [10]）临界热份额代入（式 (1)，本章教学例 λ=40、μ_inst=10、ρ_gate=0.7）：(a) f=0.8 时 ρ_hot；(b) f*；(c) f=0.1 时纯亲和安全吗，ρ_hot 多少？校验：(a) 3.2（≥1 不稳定）；(b) 0.175；(c) 安全，0.4 ≤ 0.7。
 
 2.（推导 · [20]）证明命题 2（session affinity 复用收益）：(a) 理想 sticky 每轮只 prefill m，总 Km；(b) 均匀放置第 k 轮历史 H_k=(k−1)Δ 的期望重算 (1−1/n_inst)H_k；(c) 对 k 求和用等差级数得式 (4)；(d) 代入 K=8、m=256、Δ=768、n_inst=8 验证 2048 vs 20864；(e) 边界 n_inst=1 与驱逐情形各如何。校验：(d) 10.2×、省 570.47 ms（C_P=32983）；(e) n=1 差为零；驱逐使 sticky 也 miss，式 (3) 是理想上界。
 

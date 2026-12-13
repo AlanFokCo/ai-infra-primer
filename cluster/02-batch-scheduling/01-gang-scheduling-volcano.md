@@ -1,6 +1,6 @@
 # 2.1 Gang Scheduling 与 Volcano（Gang Scheduling and Volcano）
 
-> 一个 16 rank 的训练作业，15 个 Pod 已经绑到卡上、第 16 个还 Pending——那 15 张卡此刻在算什么？答案是零：集合通信要求全部 rank 就绪，缺一个，其余只能空等。本章回答三个问题：逐 Pod 调度为什么能让整个 GPU 池陷入死锁（死锁构造命题， $\sum (k_i - 1) \ge C_{\mathrm{cap}}$）；gang 原子准入凭什么消除死锁、又为什么消除不了饥饿；K8S v1.37 原生 gang 已经上游化（beta 默认关），Volcano v1.16.1 的 actions/plugins 两层调度循环如何把 gang 做成生产可用 | 前置：1.1（extended resources 整数语义、allocatable=健康通告设备数）、training 4.1/5.x（DP/TP/PP 并行语义，只取结论不重推）；下游 2.2（队列配额抢占）、2.3（拓扑感知放置）、3.1（作业编排 PodGroup 注入） | 锚点：Volcano 官方 docs（[Volcano, docs](../references.md)，[C] 官方规格披露·一手权威）、volcano-sh/volcano v1.16.1（[Volcano, repo](../references.md)，教学参照 + 官方实现）、K8S 原生 gang/PodGroup docs（[Kubernetes, podgroup-scheduling](../references.md)，[C]）、scheduler framework（[Kubernetes, scheduling-framework](../references.md)，[C]）、Kueue docs（[Kueue, docs](../references.md)，[C]，对照）——版本与 GA 状态 2026-11-29 一手核实
+> 一个 16 rank 的训练作业，15 个 Pod 已绑到卡上、第 16 个还 Pending——那 15 张卡此刻在算什么？零。本章推出逐 Pod 调度让整池死锁的充要条件，再讲 gang 原子准入为什么消除得了死锁、消除不了饥饿。 | 前置：1.1（extended resources 整数语义、allocatable=健康通告设备数）、training 4.1/5.x（DP/TP/PP 并行语义，只取结论不重推）；下游 2.2（队列配额抢占）、2.3（拓扑感知放置）、3.1（作业编排 PodGroup 注入） | 锚点：Volcano 官方 docs（[Volcano, docs](../references.md)，[C] 官方规格披露·一手权威）、volcano-sh/volcano v1.16.1（[Volcano, repo](../references.md)，教学参照 + 官方实现）、K8S 原生 gang/PodGroup docs（[Kubernetes, podgroup-scheduling](../references.md)，[C]）、scheduler framework（[Kubernetes, scheduling-framework](../references.md)，[C]）、Kueue docs（[Kueue, docs](../references.md)，[C]，对照）——版本与 GA 状态 2026-11-29 一手核实
 
 ## 1. 逐 Pod 调度的缺口与 all-or-nothing
 
@@ -12,19 +12,15 @@
 
 所谓组调度（gang scheduling），是指把一个作业的若干 Pod 当作一个不可分的准入单元：要么整组拿到资源一起启动，要么一个都不启动。正例：一个 $n = 16$ 的作业声明 minMember=16，调度器凑齐 16 张卡才一次性 bind 全部 16 个 Pod。反例：逐 Pod 调度先 bind 了 15 个、第 16 个 Pending，此时 15 张卡被占住却产不出任何有效梯度——这不是「跑了一大半」，而是「零产出还占着资源」。
 
-K8S 默认调度器（kube-scheduler）的决策单元是单个 Pod。它逐 Pod 走 Filter/Score/Bind，每个 Pod 独立判断「这张卡放不放得下」，没有任何跨 Pod 的作业级原子性（scheduler framework 的扩展点见 §4）。读者已会 K8S 基础，这里只点出缺口：**逐 Pod 最优 $\neq$ 作业级可行**。15 个 Pod 各自都「放得下」，合起来却把作业卡死。
-
-**本章设定**。平台版本 K8S v1.37.2 / Volcano v1.16.1 / Kueue v0.20.8（对照），均 2026-11-29 核实。贯穿数值例取同构 GPU 池，每 rank = 1 Pod、每 Pod 请求 1 GPU；死锁构造取 $C_{\mathrm{cap}} \in \lbrace 2, 3 \rbrace$ 的小池，大作业例取 $k = 16$（2 节点 × 8 卡）。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（按 training 的约定， $d \to n$ 符号对应）； $k_i$ = 作业 $i$ 的 rank 数（每 rank 1 Pod 1 GPU）； $C_{\mathrm{cap}}$ = 池/集群 GPU 容量（带下标以区别于裸字母 $C$：inference 9.1 的 $C$ 指并发数）； $m$ = 作业数； $a_i$ = 作业 $i$ 当前持有的 GPU 数； $f$ = 空闲 GPU 数； $p_{\mathrm{prio}}$ = 优先级（区别于作业故障率 $p_{\mathrm{fail}}$）； $u_{\mathrm{GPU}}$ = GPU 利用率（指有效计算占比，非分配率）。多资源公平（DRF）归 2.4，拓扑放置归 2.3，本章只讲单资源 GPU 的 gang 机制。
+K8S 默认调度器（kube-scheduler）的决策单元是单个 Pod。它逐 Pod 走 Filter/Score/Bind，每个 Pod 独立判断「这张卡放不放得下」，没有任何跨 Pod 的作业级原子性（scheduler framework 的扩展点见 §4）。读者已会 K8S 基础，这里只点出缺口：**逐 Pod 最优 $\neq$ 作业级可行**。15 个 Pod 各自都「放得下」，合起来却把作业卡死。本章只讲单资源 GPU 的 gang 机制；多资源公平（DRF）归 2.4，拓扑放置归 2.3。
 
 ## 2. Gang 死锁命题：部分分配如何让整池死锁
 
-部分分配不只是浪费，它能让整个池陷入死锁。问题是：逐 Pod 调度在什么条件下会进入「所有卡被占满、所有作业都不完整、互相等待」的死锁？下面给出充要条件并证明。
+部分分配不只是浪费，它能让整个池陷入死锁。问题是：逐 Pod 调度在什么条件下会进入「所有卡被占满、所有作业都不完整、互相等待」的死锁？记作业 $i$ 的 rank 数为 $k_i$ （每 rank 1 Pod 1 GPU），下面在同构 GPU 池上给出充要条件并证明（每 Pod 请求 1 GPU）。
 
 **假设**（三条缺一不可）：(A1) work-conserving（工作守恒）——只要 $f > 0$ 且存在放得下的 pending Pod，调度器迟早会 bind 它，不故意空转；(A2) 不完整不释放——不完整的训练作业无限期持有已占的卡（等所有 rank 就绪，无超时驱逐），只有完整的作业才运行并最终释放；(A3) 每 Pod 请求 1 GPU。所谓死锁状态，是指 $f = 0$ 且每个作业都不完整（ $a_i \le k_i - 1$）的状态：没有空卡可 bind，也没有作业肯释放。
 
-资源守恒是推导的支点。任何时刻，已占的卡加空闲的卡等于池容量：
+资源守恒是推导的支点。池/集群 GPU 容量记 $C_{\mathrm{cap}}$ ，带下标以区别于裸字母 $C$ （inference 9.1 的 $C$ 指并发数）。任何时刻，已占的卡加空闲的卡等于池容量：
 
 $$
 \sum_{i=1}^{m} a_i + f = C_{\mathrm{cap}} \qquad (1)
@@ -74,7 +70,7 @@ $$
 
 **证明**（反证，三步）：假设存在 $f = 0$ 且所有作业不完整的状态。由不变式 (3)，任何持有卡的作业必有 $a_i = k_i$，即完整。于是「持有卡」与「不完整」矛盾——占着卡的作业都完整，不完整的作业都没占卡。故 $f = 0$ 时必有完整作业在运行，它将释放资源，死锁不成立。∎
 
-不变式 (3) 按准入事件归纳，三段声明：**基例**——初始所有 $a_i = 0 \in \lbrace 0, k_i \rbrace$。**保持**——一次准入把一个等待作业从 $a_i = 0$ 原子地置为 $a_i = k_i$；一次完成把 $a_i = k_i$ 置回 0；两种事件都保持 $a_i \in \lbrace 0, k_i \rbrace$。**终止**——任意有限事件序列后不变式成立，故任何可达状态都无死锁。
+不变式 (3) 按准入事件归纳，三段声明：**基例**：初始所有 $a_i = 0 \in \lbrace 0, k_i \rbrace$。**保持**：一次准入把一个等待作业从 $a_i = 0$ 原子地置为 $a_i = k_i$；一次完成把 $a_i = k_i$ 置回 0；两种事件都保持 $a_i \in \lbrace 0, k_i \rbrace$。**终止**：任意有限事件序列后不变式成立，故任何可达状态都无死锁。
 
 > **提点**：命题 2 的支点不是「调度器更聪明」，而是「把部分分配这个状态从状态空间里删掉」。死锁需要「占着资源又不完整」的作业；不变式 (3) 让这种作业不存在，死锁就失去了载体。这是机制层结论，与具体调度算法无关。
 
@@ -82,7 +78,7 @@ $$
 
 **命题 3**（饥饿见证存在）： $C_{\mathrm{cap}} = 4$，一个大作业 $k = 4$，外加无穷多个 $k = 1$ 的小作业流；在 work-conserving gang 准入、且无 aging/优先级保障大作业的条件下，存在一个准入序列使大作业永不被准入。**证明留作练习 3**。直觉：只要任意时刻至少 1 个小作业在跑，就有 $f \le 3 \lt 4$，大作业永远凑不齐 4 张空卡。独立重算（horizon=1000 个小作业事件）确认大作业准入次数为 0。饥饿的解法是优先级 / aging / 为大作业预留（backfill Reservation），归 2.2 抢占与公平调度，不在 gang 本身。
 
-**gang 的等待时间：用排队换死锁消除**。gang 把「无限互等」换成「有限排队 + 碎片空闲」，两方面都要算。死锁见证态： $C_{\mathrm{cap}}$ 张卡被占、有效 $u_{\mathrm{GPU}} = 0$、等待无上界。gang 串行化： $C_{\mathrm{cap}} = 2$、两作业各需 2、各跑 $t_{\mathrm{job}} = 5$ 时间单位，完成时刻分别为 5 与 10，运行期间 $u_{\mathrm{GPU}} = 1$，总 makespan $= 2 t_{\mathrm{job}} = 10$（独立重算确认）。
+**gang 的等待时间：用排队换死锁消除**。gang 把「无限互等」换成「有限排队 + 碎片空闲」，两方面都要算。死锁见证态： $C_{\mathrm{cap}}$ 张卡被占、有效 $u_{\mathrm{GPU}} = 0$ （ $u_{\mathrm{GPU}}$ 指有效计算占比，非分配率）、等待无上界。gang 串行化： $C_{\mathrm{cap}} = 2$、两作业各需 2、各跑 $t_{\mathrm{job}} = 5$ 时间单位，完成时刻分别为 5 与 10，运行期间 $u_{\mathrm{GPU}} = 1$，总 makespan $= 2 t_{\mathrm{job}} = 10$（独立重算确认）。
 
 原子性的代价是碎片空闲：同构池里 $k$ 卡作业最多并行 $\lfloor C_{\mathrm{cap}} / k \rfloor$ 个，结构性空闲
 
@@ -111,7 +107,7 @@ GangScheduling 插件的机制分两步：第一，PreEnqueue 扩展点把 Pod �
 | 多级 gang | CompositePodGroup alpha v1.37 | SubGroupPolicy 自 v1.14 | Workload Slices beta v0.18 |
 | 集成路线 | 上游内置 | 替换调度循环 | kube-scheduler 之上 admission gate |
 
-Kueue 的 gang 路径与 Volcano 不同，值得对照一句：Kueue 不用单一 gang 插件，而是四层互补——配额 admission（所有 podSet 配额一次性预留才 unsuspend）、TAS 放置校验（admission 前确认物理节点/拓扑域放得下）、waitForPodsReady（超时驱逐 + backoff requeue）、ProvisioningRequest（autoscaler 容量校验）（[Kueue, docs](../references.md)，[C]，all_or_nothing 页）。Volcano 是单会话内 gang plugin 查 minMember，Kueue 是准入控制器在 kube-scheduler 之上做 gate——两条路径，同一个 all-or-nothing 目标。
+Kueue 的 gang 路径与 Volcano 不同，值得对照一句：Kueue 不用单一 gang 插件，而是四层互补——配额 admission（所有 podSet 配额一次性预留才 unsuspend）、TAS 放置校验（admission 前确认物理节点/拓扑域放得下）、waitForPodsReady（超时驱逐 + backoff requeue）、ProvisioningRequest（autoscaler 容量校验）（[Kueue, docs](../references.md)，[C]，v0.20.8，all_or_nothing 页，2026-11-29 核实）。Volcano 是单会话内 gang plugin 查 minMember，Kueue 是准入控制器在 kube-scheduler 之上做 gate——两条路径，同一个 all-or-nothing 目标。
 
 ## 4. Volcano v1.16.1 架构与调度循环
 

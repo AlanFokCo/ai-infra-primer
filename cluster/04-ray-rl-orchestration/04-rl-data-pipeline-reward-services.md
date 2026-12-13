@@ -1,10 +1,10 @@
 # 4.4 RL 数据管线与 Reward 服务（RL Data Pipeline and Reward Services）
 
-> 一条轨迹从 prompt 到梯度，要在 rollout、reward、replay buffer、trainer 四个集群组件之间走一条数据路——这条路走 object store 还是直传、reward 用 GPU 模型还是 CPU 沙箱、管线满了谁先停？本章回答四个问题：experience 数据放在哪、控制面与数据面怎么分离（TransferQueue = AsyncFlow，tag → meta server / value → 分布式 CPU storage）；experience 传输带宽（rollout 产出速率 × 序列长 × bytes vs 组件间带宽，文本 RL 数据面不是带宽瓶颈）；reward 服务容量（RM scoring 是 prefill-only，回顾 inference 9.1 sizing 式 (6)，新讲 = RL reward 负载）；code execution reward 沙箱编排（SandboxFusion lite 隔离 + 并发 / 启动 → 9.2/9.3）与多轮 agent 数据流 | 前置：4.2（RL 集群组件拓扑）、4.3（weight sync / 版本 backpressure）；training 8.5 §1（数据流算法侧，回顾）、training 9.5 §1（RLVR 规则验证器，回顾）、inference 9.1（prefill sizing / 排队余量，回顾不重推）、inference 5.1（推理引擎，回顾）；下游 9.1（隔离机制）/ 9.2（warm pool）/ 9.3（RL 沙箱选型） | 锚点：verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、AsyncFlow / TransferQueue（[Han et al., 2025](../references.md)，arXiv:2507.01663，[A]）、Ascend/TransferQueue（[TransferQueue, repo](../references.md)，教学参照）、bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照）、OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
+> 一条轨迹从 prompt 到梯度，要在 rollout、reward、replay buffer、trainer 四个集群组件之间走一条数据路——走 object store 还是直传、reward 用 GPU 模型还是 CPU 沙箱、管线满了谁先停？本章把 experience 带宽、reward 容量与沙箱并发算到实数。 | 前置：4.2（RL 集群组件拓扑）、4.3（weight sync / 版本 backpressure）；training 8.5 §1（数据流算法侧，回顾）、training 9.5 §1（RLVR 规则验证器，回顾）、inference 9.1（prefill sizing / 排队余量，回顾不重推）、inference 5.1（推理引擎，回顾）；下游 9.1（隔离机制）/ 9.2（warm pool）/ 9.3（RL 沙箱选型） | 锚点：verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）、verl 官方 docs（[verl, docs](../references.md)，[C] 官方规格披露·一手权威）、AsyncFlow / TransferQueue（[Han et al., 2025](../references.md)，arXiv:2507.01663，[A]）、Ascend/TransferQueue（[TransferQueue, repo](../references.md)，教学参照）、bytedance/SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照）、OpenRLHF v0.12.0（[OpenRLHF, repo](../references.md)，教学参照）、AReaL v2.1.1（[AReaL, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
 
 ## 1. 数据管线全景：四个组件一条路
 
-一条轨迹从 prompt 到梯度要经过几个组件、数据走哪条路？先把全景画出来，再看本章设定与符号。
+一条轨迹从 prompt 到梯度要经过几个组件、数据走哪条路？先把全景画出来，再逐段算放置、带宽、容量与背压。
 
 ```
 RL 数据管线全景（集群组件数据流，V1 async 设定）
@@ -30,10 +30,6 @@ RL 数据管线全景（集群组件数据流，V1 async 设定）
 ```
 
 算法侧的数据流（rollout → 打分 → advantage → 更新 → 同步）已在 training 8.5 §1 讲清，引擎侧的 sleep/wake 与 partial rollout 归 inference 9.3——本章回顾不重推，讲的是**集群组件间的数据放置 / 传输 / 容量 / 背压**：experience 放在哪个组件的哪种存储（§2）、组件间带宽够不够（§3）、reward 服务要多少硬件（§4）、沙箱 reward 的并发与启动（§5）、管线满了谁先停（§6）。
-
-**本章设定**：平台版本 verl v0.9.1 V1 async（TransferQueue 数据面）/ OpenRLHF v0.12.0 / AReaL v2.1.1。数值设定（教学构造，逐处声明）：rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s（按 inference 9.3 §7 教学设定）、平均 response 长 $\bar T_{\mathrm{out}} = 4096$、prompt 长 $T_{\mathrm{in}} = 1024$、GRPO 组大小 $n_{\mathrm{grp}} = 8$、训练批 $B = 512$ 轨迹；reward model $N_{\mathrm{rm}} = 7 \times 10^{9}$ bf16、 $L = 32$、 $d_{\mathrm{model}} = 4096$；硬件按 inference 9.1 设定 H100（ $F_P = 494.75$ TFLOPS = MFU 0.5 × 989.5， $\rho = 0.72$ attainment 上界，回顾不重推）。
-
-**符号区分**（本书符号约定 §4.3）： $B$ = batch、 $T$ = 序列长、 $\mathrm{bytes}$ 一律写文字； $n_{\mathrm{GPU}}$ = fleet GPU 总数、 $u_{\mathrm{GPU}}$ = GPU 利用率（下标写全；单字母 $u$ 在别处另有含义）； $G$ = goodput（**有效时间占比**，cluster 约定；**区别于 training $G$ = GRPO 组大小**——本章组大小写 $n_{\mathrm{grp}}$）； $\Theta$ = rollout 聚合 decode 吞吐（tokens/s，按 inference 9.3）。**排队语义**（回顾 inference 1.3/9.1，不重推 M/M/1/Kingman）： $\lambda$ = 到达率（req/s）、 $\mu$ = 服务率、 $\rho$ = 排队利用率 / 负载因子；配额写 $q_{\mathrm{quota}}$（下标写全；inference 9.1 的 $q$ = TTFT 排队预算，单写 $q$ 指那个含义）；GPU 时价按 inference 9.1 保留 $u_P / u_D$（本章不代入成本）。本章局部符号： $C$ = 并发沙箱数（**inference 9.1 的 $C$ = 并发序列数，对象不同，局部声明**）； $b_{\mathrm{tok}}$ = 每 token experience 字节数（教学设定）； $\tau_t$ = 训练步时长（s/版本，教学构造值见 §6）。
 
 ## 2. Experience 数据放置与 locality：控制面 / 数据面分离
 
@@ -78,7 +74,7 @@ TransferQueue key（verl replay_buffer.py L64）
 
 ### 3.1 每 token 字节与写读速率
 
-一条轨迹的 experience 载荷（教学设定，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token（4.2 组件间数据流取每 token 9 B 最小载荷——response_ids 4 + rollout_log_probs 4 + response_mask 1；本章另计 3 B 元数据 / 其他得 12 B，两章差的 3 B 就是元数据）。rollout 聚合产出 $\Theta = 2 \times 10^{5}$ tokens/s，故 buffer 写速率
+一条轨迹的 experience 载荷（教学设定，逐项声明）：response token ids（int32，4 B/token）+ rollout logprobs（fp32，4 B/token）+ loss mask（1 B/token）+ 元数据 / 其他（3 B/token）= $b_{\mathrm{tok}} = 12$ B/token（4.2 组件间数据流取每 token 9 B 最小载荷——response_ids 4 + rollout_log_probs 4 + response_mask 1；本章另计 3 B 元数据 / 其他得 12 B，两章差的 3 B 就是元数据）。rollout 聚合 decode 吞吐 $\Theta = 2 \times 10^{5}$ tokens/s（按 inference 9.3 §7 教学设定），故 buffer 写速率
 
 $$
 R_{\mathrm{exp}} = \Theta \cdot b_{\mathrm{tok}} \qquad (1)
@@ -118,15 +114,15 @@ RM serving 拓扑（[verl, docs](../references.md)，[C]，reward_loop）：**co
 
 **命题 1**（RM scoring 是 prefill-only 负载）：reward model 对整条轨迹一次前向取标量分，无自回归 decode，故其容量由 prefill 算力闸定，不由 decode 带宽闸定。**证明**（要点）：scoring 的输入 (prompt+response) 已完整给定，前向一遍即出分，无逐 token 生成；decode 带宽闸的前提是每步全读 KV 的自回归串行（inference 9.1 §4 回顾），scoring 无此串行，故带宽闸不适用、只剩算力闸。证毕。完整展开留作练习 3(a)。
 
-回顾 inference 9.1（不重推）：prefill sizing $n_P \ge \sum_i \lambda_i f_{P,i} / (F_P \rho_P)$（式 (6)）；每请求 prefill FLOPs $f_P = 2N(T_{\mathrm{in}} - \delta) + 2L d_{\mathrm{model}}(T_{\mathrm{in}}^2 - \delta^2)$（式 (5)，命中折减 $\delta$）； $F_P = 494.75$ TFLOPS、 $\rho_P = 0.72$（attainment 上界，§2 三上界取最小）。RM scoring 无 cache 命中（ $\delta = 0$），输入是整条轨迹 $T = T_{\mathrm{in}} + \bar T_{\mathrm{out}} = 1024 + 4096 = 5120$ token，故
+回顾 inference 9.1（不重推；排队符号沿 inference 1.3/9.1： $\lambda$ 到达率 req/s、 $\mu$ 服务率、 $\rho$ 排队利用率/负载因子，不重推 M/M/1/Kingman）：prefill sizing $n_P \ge \sum_i \lambda_i f_{P,i} / (F_P \rho_P)$（式 (6)）；每请求 prefill FLOPs $f_P = 2N(T_{\mathrm{in}} - \delta) + 2L d_{\mathrm{model}}(T_{\mathrm{in}}^2 - \delta^2)$（式 (5)，命中折减 $\delta$）； $F_P = 494.75$ TFLOPS（H100，MFU 0.5 × 989.5，按 inference 9.1 设定）、 $\rho_P = 0.72$（attainment 上界，§2 三上界取最小）。RM scoring 无 cache 命中（ $\delta = 0$），输入是整条轨迹：prompt 长 $T_{\mathrm{in}} = 1024$ + 平均 response 长 $\bar T_{\mathrm{out}} = 4096$（教学设定）， $T = 5120$ token，故
 
 $$
 f_{\mathrm{rm}} = 2 N_{\mathrm{rm}} T + 2 L d_{\mathrm{model}} T^2 \qquad (3)
 $$
 
-代入（ $N_{\mathrm{rm}} = 7 \times 10^{9}$、 $L = 32$、 $d_{\mathrm{model}} = 4096$、 $T = 5120$）：线性项 $2 \times 7 \times 10^{9} \times 5120 = 7.168 \times 10^{13}$，attention 项 $2 \times 32 \times 4096 \times 5120^2 = 6.872 \times 10^{12}$，合 $f_{\mathrm{rm}} = 7.855 \times 10^{13}$ FLOPs（attention 占 8.7%）。
+代入（reward model $N_{\mathrm{rm}} = 7 \times 10^{9}$ 参数 bf16、 $L = 32$ 层、 $d_{\mathrm{model}} = 4096$、 $T = 5120$，教学设定）：线性项 $2 \times 7 \times 10^{9} \times 5120 = 7.168 \times 10^{13}$，attention 项 $2 \times 32 \times 4096 \times 5120^2 = 6.872 \times 10^{12}$，合 $f_{\mathrm{rm}} = 7.855 \times 10^{13}$ FLOPs（attention 占 8.7%）。
 
-RL reward 负载：轨迹完成率 = $\Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s（ $\Theta$ 已含 $n_{\mathrm{grp}} = 8$ 条/prompt，**不再乘组大小**）。故 $\lambda_{\mathrm{rm}} = 48.83$ req/s，需求率 $D = \lambda_{\mathrm{rm}} f_{\mathrm{rm}} = 3.836 \times 10^{15}$ FLOPs/s。套式 (6)：
+RL reward 负载：轨迹完成率 = $\Theta / \bar T_{\mathrm{out}} = 2 \times 10^{5} / 4096 = 48.83$ traj/s（ $\Theta$ 已含 GRPO 组大小 $n_{\mathrm{grp}} = 8$ 条/prompt，**不再乘组大小**）。故 $\lambda_{\mathrm{rm}} = 48.83$ req/s，需求率 $D = \lambda_{\mathrm{rm}} f_{\mathrm{rm}} = 3.836 \times 10^{15}$ FLOPs/s。套式 (6)：
 
 $$
 n_{\mathrm{RM}} \ge \frac{\lambda_{\mathrm{rm}} f_{\mathrm{rm}}}{F_P \rho} = \frac{3.836 \times 10^{15}}{4.9475 \times 10^{14} \times 0.72} = 10.77 \rightarrow 11 \qquad (4)
@@ -151,7 +147,7 @@ SandboxFusion（[SandboxFusion, repo](../references.md)，教学参照，HEAD 46
 
 ### 5.2 并发 / 启动（→ 9.2）
 
-路线：用 Little 定律把代码轨迹到达率 × 执行时间折成并发沙箱数，对照并发闸得吞吐上界，再算启动开销占比——关键一步是认出沙箱吞吐上界 = 并发闸 / 执行时间，与到达率无关。设代码轨迹占比 25%（教学）， $\lambda_{\mathrm{code}} = 0.25 \times 48.83 = 12.21$ req/s，执行时间 $t_{\mathrm{exec}} = 0.5$ s（教学，含编译 + 跑单测）。稳态并发
+路线：用 Little 定律把代码轨迹到达率 × 执行时间折成并发沙箱数，对照并发闸得吞吐上界，再算启动开销占比——关键一步是认出沙箱吞吐上界 = 并发闸 / 执行时间，与到达率无关。设代码轨迹占比 25%（教学）， $\lambda_{\mathrm{code}} = 0.25 \times 48.83 = 12.21$ req/s，执行时间 $t_{\mathrm{exec}} = 0.5$ s（教学，含编译 + 跑单测）。稳态并发沙箱数记 $C$（inference 9.1 的 $C$ = 并发序列数，对象不同，此处局部声明）：
 
 $$
 C = \lambda_{\mathrm{code}} \cdot t_{\mathrm{exec}} \qquad (5)

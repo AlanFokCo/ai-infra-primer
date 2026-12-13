@@ -1,32 +1,16 @@
 # 1.2 GPU 共享与分区策略（GPU Sharing and Partitioning Strategies）
 
-> 一张 H100 要跑 10 个 8 GB 的开发服务：MIG、time-slicing、MPS 三个开关怎么配，隔离与利用率各差多少？replicas=10 把通告数变成 10 倍，算力是多了 10 倍还是每个只剩 1/10？本章在 gpu 11.1 MIG 硬件分区的基础上讲平台策略：MIG strategy none/single/mixed 的调度语义、time-slicing 超卖的算力守恒与争用计算（命题 1-3）、MPS 配额边界与隔离-利用率权衡 | 前置：1.1（extended resources 整数语义与 device plugin 框架）、gpu 11.1（MIG 硬件切分，本章只引用不重推）；下游 1.3（DRA 侧共享）、2.4（多租户配额）、7.2（干扰隔离）、8.1（利用率观测） | 锚点：[NVIDIA, k8s-device-plugin](../references.md)（教学参照·官方实现，v0.20.2）、[NVIDIA, GPU Operator docs](../references.md)（[C] 官方规格披露·一手权威）、[NVIDIA, MPS docs](../references.md)（[C]）、[HAMi, HAMi repo](../references.md)（教学参照，v2.11.0）、[Kubernetes, device plugins](../references.md)（[C]，整数语义）——repo@tag 与官方 docs 2026-11-29 一手核实
+> 一张 H100 要跑 10 个 8 GB 的开发服务：MIG 装不下、time-slicing 怕互踩、MPS 居中。replicas=10 把通告数放大 10 倍，算力不会多 10 倍——本章算清三档策略的隔离与利用率，给出带数值的选型规则。 | 前置：1.1（extended resources 整数语义与 device plugin 框架）、gpu 11.1（MIG 硬件切分，本章只引用不重推）；下游 1.3（DRA 侧共享）、2.4（多租户配额）、7.2（干扰隔离）、8.1（利用率观测） | 锚点：[NVIDIA, k8s-device-plugin](../references.md)（教学参照·官方实现，v0.20.2）、[NVIDIA, GPU Operator docs](../references.md)（[C] 官方规格披露·一手权威）、[NVIDIA, MPS docs](../references.md)（[C]）、[HAMi, HAMi repo](../references.md)（教学参照，v2.11.0）、[Kubernetes, device plugins](../references.md)（[C]，整数语义）——repo@tag 与官方 docs 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：密度、算力、隔离
 
 一张 H100 要跑 10 个各需 8 GB 显存的开发服务：配成 MIG 的 7 个实例装不下，配成 time-slicing 的 10 个 replica 又怕互相踩——隔离与密度能不能兼得？replicas=10 让节点通告 80 个 `nvidia.com/gpu`，物理算力是多了 10 倍，还是每个 replica 只剩 1/10？MPS 号称「空间分区」，它与 time-slicing 的隔离边界差在哪一格？
 
-三个开关的精确定义分别在 §3（MIG strategy）、§4（time-slicing）、§5（MPS），MIG 硬件事实先速览（§2）。本章回答三个问题：三种共享策略各自把什么资源切给谁（§3-§6），超卖的算力怎么算（§4 命题 1-3），隔离-利用率权衡怎么量化（§7）。
-
-**本章设定**（共享策略对比章，多平台参数在此一次说清，全章都用这一组数字）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台版本 | K8S v1.37（stable 1.37.2）；NVIDIA/k8s-device-plugin v0.20.2；MPS 支持自 v0.15.0 实验性 | [Kubernetes, device plugins](../references.md) + [NVIDIA, k8s-device-plugin](../references.md)，2026-11-29 核实 |
-| 节点几何 | 8×H100 SXM 80 GB（132 SM / 3.35 TB/s / L2 50 MB），MIG profile 几何见 gpu 11.1 §6 | gpu 11.1（指引，不重推） |
-| 示例负载（全章代入用的同一组负载） | 小型推理/开发服务：常驻显存 8 GB、活跃时占满所分配算力的时间占比 $u_{\mathrm{GPU},i} = 0.08$ （占空比：活跃时间占比）；饱和吞吐 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s | 教学假设（显式标注，非披露值） |
-| 共享配置 | time-slicing replicas=10（README 示例值）；MIG single 7×1g.10gb；MPS replicas=4 | [NVIDIA, k8s-device-plugin](../references.md) README |
-| 异构共享对照 | HAMi v2.11.0（2026-11-04，§6） | [HAMi, HAMi repo](../references.md)，教学参照 |
-
-符号区分（本书符号约定 §4.3）： $n_{\mathrm{replica}}$ = 每 GPU 的共享访问份数（通告乘数）； $k$ = 单 GPU 上并发活跃的 replica 数； $u_{\mathrm{GPU}}$ = 物理 GPU 利用率（GPU 忙碌时间占比，0-1；下标用来区分不同利用率——inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$ 、9.1 的时价是 $u_P/u_D$ ，裸字母 $u$ 在全书另有所指）； $u_{\mathrm{GPU},i}$ = replica i 单独运行所需的 GPU 时间占比（需求）； $`\mathrm{TP}_{\mathrm{solo}}`$ = 单 replica 独占时的饱和吞吐（req/s）； $`\mathrm{TP}_{i}`$ = 共享下 replica i 的实际吞吐； $`\mathrm{Mem}_{\mathrm{gpu}}`$ = 单 GPU 显存容量（GB，按 $10^{9}$ B）； $`\mathrm{Mem}_{\mathrm{req}}`$ = 单 replica 常驻显存需求； $C_{\mathrm{gpu}}$ / $C_{\mathrm{adv}}$ = 共享前物理 GPU 计数 / 共享后通告计数（同 1.1 的 capacity 语义）。
-
-$f_{\mathrm{SM}}$ 、 $f_{\mathrm{mem}}$ = MIG 切片分数（见 gpu 11.1 式 (3)，本章只引用不重推）。全书 $n$ 表示 rank 数、 $n_{\mathrm{GPU}}$ 表示 fleet GPU 总数； $\rho$ 是排队利用率、 $q_{\mathrm{quota}}$ 是配额、 $G$ 是 goodput，都沿用全书统一含义；字节数直接写「字节」。
-
-> **说明**：MIG 的 GI/CI/切片几何与实例上界是硬件机制，gpu 11.1 §6 已讲，作已知事实，本章不重推硬件切分；vGPU/SR-IOV 硬件虚拟化见 gpu 11.1 §7；MPS 的 CUDA 层机制（control daemon/server 架构、SM 百分比限额）只给指针（[NVIDIA, MPS docs](../references.md)，[C]）；DRA 侧共享声明（ConsumableShares，alpha）见 1.3；共享后的干扰隔离与 SLO 达标率见 7.2，利用率指标采集见 8.1。代码只到配置级（device plugin ConfigMap / MIG strategy / Pod spec 片段）；数值全部来自官方披露或显式教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark；教学配置一律标「教学用，非生产配置」。
+三个开关的精确定义分别在 §3（MIG strategy）、§4（time-slicing）、§5（MPS），MIG 硬件事实先速览（§2）。本章回答三个问题：三种共享策略各自把什么资源切给谁（§3-§6），超卖的算力怎么算（§4 命题 1-3），隔离-利用率权衡怎么量化（§7）。本章代码只到配置级（device plugin ConfigMap、MIG strategy、Pod spec 片段），数值全部来自官方披露或显式教学假设（本书验证约定 §6.2）；「实测」项讲机制、引官方披露，不是新跑 benchmark，教学配置一律标「教学用，非生产配置」。
 
 ## 2. MIG 硬件分区速览（gpu 11.1，不重推）
 
-平台策略建立在硬件切分之上（gpu 11.1 §6 已讲，本节只列结论与指针，切片计数与 profile 表不重推）。所谓 MIG（Multi-Instance GPU，多实例 GPU），是指 Ampere 起（compute capability 8.0+）GPU 的硬件分区机制，本章直接用它的四条结论：
+平台策略建立在硬件切分之上（gpu 11.1 §6 已讲，本节只列结论与指针，切片计数与 profile 表不重推）。本章算例节点取 8×H100 SXM 80 GB（132 SM / 3.35 TB/s / L2 50 MB），MIG profile 几何见 gpu 11.1 §6，均作已知事实不重推。所谓 MIG（Multi-Instance GPU，多实例 GPU），是指 Ampere 起（compute capability 8.0+）GPU 的硬件分区机制，本章直接用它的四条结论：
 
 1. **两类切片**：SM slice 每片约 1/7（官方印法 roughly），memory slice 每片 1/8（容量 + 带宽 + 内存控制器 + cache 一起切）；L2 随 memory slice 方向切分，逐 profile 数值以官方表为准（gpu 11.1 §6 坑注）。
 2. **两级实例**：GI（GPU Instance）= 切片 + 引擎，是内存保护与带宽 QoS 的边界；CI（Compute Instance）= GI 内 SM 切片的子集，共享所属 GI 的显存与引擎。
@@ -37,7 +21,7 @@ H100 80 GB 的 profile 数值（gpu 11.1 §6 式 (3) 代入，不重推）：1g.
 
 ## 3. MIG strategy：none / single / mixed 的调度语义
 
-硬件切好之后，scheduler 看到的「小 GPU」数量由 device plugin 的 `migStrategy` 配置决定，三值（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README + GFD README 逐字，2026-11-29 核实）：
+硬件切好之后，scheduler 看到的「小 GPU」数量由 device plugin 的 `migStrategy` 配置决定，三值（[NVIDIA, k8s-device-plugin](../references.md)，教学参照，v0.20.2 README + GFD README 逐字，2026-11-29 核实；K8S 按 v1.37，stable 1.37.2）：
 
 | strategy | 暴露的资源名 | 计数语义 | 节点几何假设 |
 | --- | --- | --- | --- |
@@ -45,7 +29,7 @@ H100 80 GB 的 profile 数值（gpu 11.1 §6 式 (3) 代入，不重推）：1g.
 | single | `nvidia.com/gpu` | 1 计数 = 1 MIG 设备 | **所有 GPU 切成相同尺寸分区**（GFD 逐字假设） |
 | mixed | `nvidia.com/mig-<slice_count>g.<memory_size>gb` | 1 计数 = 1 指定 profile 的 MIG 设备 | 允许异构几何 |
 
-全数字代入（本章设定 8×H100）：none 通告 `nvidia.com/gpu: 8`；single 且每卡 7×1g.10gb 通告 `nvidia.com/gpu: 56`（8×7，GFD README 的 A100 示例结构相同：8 GPU × 7 分区 = 56，`nvidia.com/gpu.count=56`、`nvidia.com/gpu.product` 覆写为 `A100-SXM4-40GB-MIG-1g.5gb`、`nvidia.com/mig.strategy=single`）；mixed 且每卡 4g.40gb + 3g.40gb 通告 `nvidia.com/mig-4g.40gb: 8` 与 `nvidia.com/mig-3g.40gb: 8`，共 16 个设备计数（切片守恒核对：SM 4+3 = 7/7、显存 4+4 = 8/8，gpu 11.1 §6 组合）。
+全数字代入（8×H100 节点）：none 通告 `nvidia.com/gpu: 8`；single 且每卡 7×1g.10gb 通告 `nvidia.com/gpu: 56`（8×7，GFD README 的 A100 示例结构相同：8 GPU × 7 分区 = 56，`nvidia.com/gpu.count=56`、`nvidia.com/gpu.product` 覆写为 `A100-SXM4-40GB-MIG-1g.5gb`、`nvidia.com/mig.strategy=single`）；mixed 且每卡 4g.40gb + 3g.40gb 通告 `nvidia.com/mig-4g.40gb: 8` 与 `nvidia.com/mig-3g.40gb: 8`，共 16 个设备计数（切片守恒核对：SM 4+3 = 7/7、显存 4+4 = 8/8，gpu 11.1 §6 组合）。
 
 调度语义的差异在请求侧：single 复用 1.1 的整数计数——Pod 写 `nvidia.com/gpu: 1` 拿到的是 1 个 MIG 设备而非全卡，capacity/allocatable 按设备数计（1.1 式 (1) 的 $C_{\mathrm{gpu}}$ 变为 56），1.1 命题 1 原样适用；mixed 则按 profile 名请求（`nvidia.com/mig-1g.10gb: 1`），不同 profile 是不同资源名、各自独立计数，节点可同时存在多种 profile 的 allocatable。正例：mixed 节点上推理 Pod 请求 1g.10gb、训练 Pod 请求 3g.40gb，各扣各的计数；边界反例：single 节点上请求 `nvidia.com/mig-1g.10gb` 不会命中——该资源名只在 mixed 下存在。
 
@@ -91,7 +75,7 @@ sharing:
 
 ### 4.1 算力守恒：超卖不产生算力
 
-10 个 replica 都满载时，每个能拿到多少吞吐？先给界：**总吞吐不超过单 replica 独占时的饱和吞吐，公平分时每个至多其 1/k**——这是守恒结论，不是经验值。
+10 个 replica 都满载时，每个能拿到多少吞吐？记单 replica 独占时的饱和吞吐为 $`\mathrm{TP}_{\mathrm{solo}}`$ （req/s）、共享下 replica i 的实际吞吐为 $`\mathrm{TP}_{i}`$ 。先给界：**总吞吐不超过单 replica 独占时的饱和吞吐，公平分时每个至多其 1/k**——这是守恒结论，不是经验值。
 
 **命题 1**（算力守恒上界）。 $k$ 个计算饱和（始终有请求积压）的 replica 共享 1 GPU，则
 
@@ -105,13 +89,13 @@ $$
 2. CUDA 对共享 GPU 上的进程给平等时间片（README 逐字「CUDA will simply give an equal share of time to all of the GPU processes across all of the clients」）。教学假设每 replica 单进程，则每 replica 得 $1/k$ 的 GPU 时间， $`\mathrm{TP}_i = \mathrm{TP}_{\mathrm{solo}}/k`$ 。
 3. 非饱和或不等分时各方吞吐只减不增，式 (2) 上界不变。∎
 
-全数字代入（示例负载 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s，教学假设）： $k = 4$ 饱和 replica 各得 ≤ 25 req/s、总和 ≤ 100； $k = 10$ 各得 ≤ 10 req/s。**$n_{\mathrm{replica}}$ 不出现在上界里**——通告 80 个计数与物理吞吐上界无关，超卖改变的是调度层的准入计数，不是机制层的算力供给。
+全数字代入（示例负载为小型推理/开发服务，单 replica 独占饱和吞吐 $`\mathrm{TP}_{\mathrm{solo}}`$ = 100 req/s，教学假设、非披露值）： $k = 4$ 饱和 replica 各得 ≤ 25 req/s、总和 ≤ 100； $k = 10$ 各得 ≤ 10 req/s。**$n_{\mathrm{replica}}$ 不出现在上界里**——通告 80 个计数与物理吞吐上界无关，超卖改变的是调度层的准入计数，不是机制层的算力供给。
 
 > **提点**：通告是策略层、算力是机制层——time-slicing 只动前者。这与 1.1 §8「计数模型与结构化模型的分工」是同一件事的两面：计数可以任意放大，物理资源守恒不动。
 
 ### 4.2 争用计算：什么时候超卖是赚的
 
-饱和是坏情况；开发服务多数时间空闲，超卖才有收益。设 replica i 单独运行时需 $u_{\mathrm{GPU},i}$ 的 GPU 时间占比（占空比），流体近似下（忽略上下文切换开销与瞬时抖动，吞吐与分得 GPU 时间成正比）：
+饱和是坏情况；开发服务多数时间空闲，超卖才有收益。设 replica i 单独运行时需 $u_{\mathrm{GPU},i}$ 的 GPU 时间占比（占空比：活跃时间占比）。记号上 $u_{\mathrm{GPU}}$ 指物理 GPU 忙碌时间占比（0-1），下标用来区分不同利用率：inference 8.5 的 quota 利用率是 $u_{\mathrm{quota}}$ 、9.1 的时价是 $u_P/u_D$ ，裸字母 $u$ 在全书另有所指。流体近似下（忽略上下文切换开销与瞬时抖动，吞吐与分得 GPU 时间成正比）：
 
 **命题 2**（无争用条件）。 $k$ 个需求为 $u_{\mathrm{GPU},i}$ 的 replica 共享 1 GPU，全部需求可同时满足，当且仅当
 
@@ -124,7 +108,7 @@ $$
 1. **必要性**：若 $\sum_i u_{\mathrm{GPU},i} > 1$ ，每墙钟秒需求超过 1 GPU·秒供给，积压随时间线性增长，故必有 replica 的需求得不到满足。
 2. **充分性**：若 $\sum_i u_{\mathrm{GPU},i} \le 1$ ，取权重为 $u_{\mathrm{GPU},i}$ 的流体公平分配，每 replica 恰分得 $u_{\mathrm{GPU},i}$ 的 GPU 时间（供给 1 足够覆盖），需求全部满足。∎
 
-同构需求下式 (3) 即 $k \le 1/u_{\mathrm{GPU},i}$ 。代入示例负载： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 得 $\sum_i u_{\mathrm{GPU},i} = 0.8 \le 1$ ，无争用； $u_{\mathrm{GPU},i} = 0.3$ 得 $\sum_i u_{\mathrm{GPU},i} = 3.0 > 1$ ，必有争用——同一 replicas=10，是否划算由负载占空比决定。
+同构需求下式 (3) 即 $k \le 1/u_{\mathrm{GPU},i}$ 。代入示例负载（占空比与显存需求均为教学假设）： $u_{\mathrm{GPU},i} = 0.08$ 、 $k = 10$ 得 $\sum_i u_{\mathrm{GPU},i} = 0.8 \le 1$ ，无争用； $u_{\mathrm{GPU},i} = 0.3$ 得 $\sum_i u_{\mathrm{GPU},i} = 3.0 > 1$ ，必有争用——同一 replicas=10，是否划算由负载占空比决定。
 
 争用发生时（ $\sum_i u_{\mathrm{GPU},i} > 1$ ），公平分给每 replica $1/k$ 的 GPU 时间，吞吐按比例折减：
 
@@ -136,7 +120,7 @@ $$
 
 ### 4.3 replica 设计上界
 
-replicas 该配多少？两个独立约束取小：
+replicas 该配多少？两个独立约束取小：争用项看 GPU 时间，显存项看容量预算（单 GPU 显存容量记 $`\mathrm{Mem}_{\mathrm{gpu}}`$ ，GB 按 $10^{9}$ B；单 replica 常驻显存需求记 $`\mathrm{Mem}_{\mathrm{req}}`$ ）。
 
 **命题 3**（replica 设计上界）。同构 replica（需求 $u_{\mathrm{GPU},i}$ 、显存 $`\mathrm{Mem}_{\mathrm{req}}`$）下，无争用且显存需求不超物理容量的份数上界为
 

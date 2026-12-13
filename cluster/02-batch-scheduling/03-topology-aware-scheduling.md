@@ -1,24 +1,20 @@
 # 2.3 拓扑感知调度（Topology-Aware Scheduling）
 
-> 一个 8 rank 的训练作业，调度器把 4 个 rank 放在节点 A、4 个放在节点 B，每张卡都「放得下」——可一次 1 GB 的 all-reduce 却比全放一个节点慢 7.4 倍。卡数一样、gang 也凑齐了，慢在哪？慢在放置：跨机的那两条环边只能走 50 GB/s 的 NIC，而域内边能走 370.8 GB/s 的 NVLink。本章回答三个问题：fabric 拓扑与 NVLink 域的带宽差怎么取成放置的输入（§2，不重推带宽计算）；Kueue TAS（beta 非 GA）/ Volcano HyperNode（v1.12 alpha）/ LWS 怎么把「拓扑域」建模成平台对象、把作业映射进去（§3-4）；放置目标函数怎么写、域内放置凭什么最小化跨机流量（§5 命题，收窄到满 packing / 作业大于域 / swap 局部最优三种边界） | 前置：2.1（gang 原子准入）、2.2（队列配额）、gpu 10.1（fabric/rail-optimized/收敛比）、gpu 7.1/7.2（NVLink 域几何与带宽数值，数值来源）；下游 3.1（JobSet exclusive-topology）、5.3（多机 PD 拓扑放置） | 锚点：Kueue TAS docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威，TAS beta since v0.14 非 GA）、Volcano network-topology docs（[Volcano, docs](../references.md)，[C]，HyperNode v1.12 alpha）、kubernetes-sigs/lws v1.0.0（[LWS, repo](../references.md)，教学参照 + 官方实现）、K8S 原生拓扑调度 docs（[Kubernetes, podgroup-scheduling](../references.md)，[C]，alpha v1.36）——版本与 GA 状态 2026-11-29 一手核实
+> 一个 8 rank 的作业拆成 4+4 放两台机器，每张卡都放得下、gang 也凑齐了，可一次 1 GB 的 all-reduce 慢 7.4 倍——慢在放置：跨机环边只能走 50 GB/s 的 NIC，域内能走 370.8 GB/s 的 NVLink。本章把带宽差翻译成放置约束与目标函数，再给域内放置最优的命题与边界。 | 前置：2.1（gang 原子准入）、2.2（队列配额）、gpu 10.1（fabric/rail-optimized/收敛比）、gpu 7.1/7.2（NVLink 域几何与带宽数值，数值来源）；下游 3.1（JobSet exclusive-topology）、5.3（多机 PD 拓扑放置） | 锚点：Kueue TAS docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威，TAS beta since v0.14 非 GA）、Volcano network-topology docs（[Volcano, docs](../references.md)，[C]，HyperNode v1.12 alpha）、kubernetes-sigs/lws v1.0.0（[LWS, repo](../references.md)，教学参照 + 官方实现）、K8S 原生拓扑调度 docs（[Kubernetes, podgroup-scheduling](../references.md)，[C]，alpha v1.36）——版本与 GA 状态 2026-11-29 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 凑齐了，为什么还慢
 
 gang 调度（2.1）已经保证「整组拿到卡才启动」，为什么还需要拓扑感知？因为 gang 只管「凑齐」，不管「凑在哪」。8 个 rank 凑齐了，但 4+4 拆在两台机器上，集合通信的跨机边就被迫走 NIC——而 NIC 比 NVLink 慢一个数量级。放置（placement）决定每条通信边落在哪条物理路径上，从而决定通信代价。本章的平台增量是：**把 gpu 维度算好的拓扑带宽差，翻译成调度器可执行的放置约束与目标函数**，不重推带宽计算本身。
 
-**本章设定**。平台版本 K8S v1.37.2 / Kueue v0.20.8（TAS beta since v0.14，默认开，非 GA）/ Volcano v1.16.1（network-topology-aware v1.12 alpha）/ LWS v1.0.0，均 2026-11-29 核实。贯穿数值例取 gpu 7.2/10.1 的结论：**HGX H100 8-GPU 节点**（NVLink4 + NVSwitch），每 GPU 一张 ConnectX-7 NDR NIC（线速 50 GB/s 单向），NVLink 每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s；贯穿实例 $n = 8$ rank、 $M = 1$ GB $= 10^{9}$ B 的 ring all-reduce。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（取 gpu/training 的约定，本章 $n$ 专指 rank 数）； $M$ = 消息总字节； $\alpha$ = 每消息延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $C_{\mathrm{dom}}$ = 单拓扑域的 GPU 槽容量（带下标以区别于裸字母 $C$：裸 $C$ 在 inference 9.1 指并发数，与 2.1/2.2 的 $C_{\mathrm{cap}}$ 同一区分方式）； $k$ = 作业触及的拓扑域数； $r_{\mathrm{sub}}$ = 收敛比（oversubscription ratio；本书 $\rho$ 专指排队利用率，收敛比与 $\rho$ 区分开、记作 $r_{\mathrm{sub}}$，两者不混）； $n_{\mathrm{node}}$ = 节点数； $u_{\mathrm{GPU}}$ = GPU 利用率。**边界**：fabric 物理层级/收敛比带宽计算/rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽计算归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2——本章一律取数值、不重推；本章只讲平台侧的拓扑建模、放置映射与放置目标函数。
-
 ## 2. 放置的输入：fabric 拓扑与 NVLink 域的带宽差
 
-放置的输入是「哪两个槽之间通信快、哪两个慢」。这个答案 gpu 维度已经算好，本节只取结论。
+放置的输入是「哪两个槽之间通信快、哪两个慢」。这个答案 gpu 维度已经算好，本节只取结论：fabric 物理层级、收敛比带宽计算、rail 集合带宽推导归 gpu 10.1，NVLink 域几何与 P2P 带宽计算归 gpu 7.1/7.2，ring 消息量 $2(n-1)/n \cdot M$ 归 training 4.1 / gpu 8.2，本章一律取数值、不重推。记号沿 gpu/training 的约定：rank 数记 $n$ （本章 $n$ 专指 rank 数）、消息总字节记 $M$ 、每字节传输时间记 $\beta$ （有效带宽的倒数；带宽单位 GB/s，按 $10^{9}$ B/s）。
 
-**收敛比与全二分**（取 gpu 10.1 §3 结论，不重推）：fat-tree 的收敛比 $r_{\mathrm{sub}} = k_{\mathrm{down}}/k_{\mathrm{up}}$（leaf 下行/上行端口数比）。 $r_{\mathrm{sub}} = 1$（1:1）时全二分带宽成立——一半 NIC 同时向另一半线速发送不卡； $r_{\mathrm{sub}} = 3$（3:1）时割容量只有注入需求的 1/3，集合带宽被割容量封顶。AI factory 推荐 1:1 fat-tree（gpu 10.1 官方逐字）。**对放置的含义**：即便 fabric 是 1:1，跨机流量仍要下 NIC、过交换机，单 NIC 线速 50 GB/s 是硬上限；收敛比再优也抹不平「域内 NVLink vs 跨机 NIC」的数量级差。
+**收敛比与全二分**（取 gpu 10.1 §3 结论，不重推）：fat-tree 的收敛比记 $r_{\mathrm{sub}}$ （oversubscription ratio；本书 $\rho$ 专指排队利用率，收敛比与 $\rho$ 区分开，两者不混）， $r_{\mathrm{sub}} = k_{\mathrm{down}}/k_{\mathrm{up}}$（leaf 下行/上行端口数比）。 $r_{\mathrm{sub}} = 1$（1:1）时全二分带宽成立——一半 NIC 同时向另一半线速发送不卡； $r_{\mathrm{sub}} = 3$（3:1）时割容量只有注入需求的 1/3，集合带宽被割容量封顶。AI factory 推荐 1:1 fat-tree（gpu 10.1 官方逐字）。**对放置的含义**：即便 fabric 是 1:1，跨机流量仍要下 NIC、过交换机，单 NIC 线速 50 GB/s 是硬上限；收敛比再优也抹不平「域内 NVLink vs 跨机 NIC」的数量级差。
 
 **rail-optimized**（取 gpu 10.1 §4 结论，不重推）：每 GPU 的 rail（IB 网络接口）接到不同的 leaf 交换机。同号 GPU 跨机（编号 $i$ 的 GPU 对编号 $i$ 的 GPU）走各自 rail 的 leaf，1 交换跳；跨 rail 直接走要 3 跳，配 NVSwitch + PXN 可压回「域内搬运 + 1 跳」。各 rail 是独立 leaf-spine 平面，节点出口聚合 $`n_{\mathrm{NIC}} \times \mathrm{BW}_{\mathrm{NIC}} = 8 \times 50 = 400`$ GB/s。**对放置的含义**：跨机环边若对齐到同号 rail，只 1 跳且各 rail 并行；放置让每节点的 rank 占连续本地 GPU 编号，NCCL 才能构造出同号 rail 的跨域环（环构建的逐步推导归 gpu 10.2，本章只算放置侧）。
 
-**NVLink 域与数量级差**（取 gpu 7.1/7.2 结论，不重推）：HGX H100 的 8 GPU 经 4 颗 NVSwitch 全互连成一个 NVLink 域；域内每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s（18 links × 20.6 GB/s）。跨机每 NIC 50 GB/s。比值：按 raw 带宽 $450/50 = 9\times$；**按有效带宽 $370.8/50 = 7.4\times$**（本章时间计算用有效带宽）。节点聚合：域内注入 $8 \times 450 = 3600$ GB/s vs 节点出口 400 GB/s，仍 9×。
+**NVLink 域与数量级差**（取 gpu 7.1/7.2 结论，不重推）：本章算例节点取 HGX H100 8-GPU（NVLink4 + NVSwitch），8 GPU 经 4 颗 NVSwitch 全互连成一个 NVLink 域，每 GPU 一张 ConnectX-7 NDR NIC（线速 50 GB/s 单向）；域内每 GPU 单向 raw 450 GB/s、NCCL 模型有效 370.8 GB/s（18 links × 20.6 GB/s）。跨机每 NIC 50 GB/s。比值：按 raw 带宽 $450/50 = 9\times$；**按有效带宽 $370.8/50 = 7.4\times$**（本章时间计算用有效带宽）。节点聚合：域内注入 $8 \times 450 = 3600$ GB/s vs 节点出口 400 GB/s，仍 9×。
 
 ```
 节点 A（NVLink 域，8 GPU 全互连）          节点 B（NVLink 域）
@@ -41,7 +37,7 @@ GPU3─NIC3 ─┘  域内有效    rail 3 leaf    └─ NIC3─GPU3
 
 gpu 维度讲的是「物理上哪条路径快」；平台要回答「调度器怎么知道、怎么约束」。两套主流批调度器各给一个拓扑 CRD。
 
-**Kueue Topology CRD**（[Kueue, docs](../references.md)，[C]，TAS beta since v0.14 非 GA）：用节点 label 的层级建模拓扑。`Topology` 对象（`kueue.x-k8s.io/v1beta2`）的 `spec.levels[]` 从粗到细列每一级的 nodeLabel，hostname 只能放最低级；`ResourceFlavor.spec.topologyName` 引用它。典型三级 block/rack/host（教学用，非生产配置）：
+**Kueue Topology CRD**（[Kueue, docs](../references.md)，[C]，v0.20.8，TAS beta since v0.14 默认开、非 GA，2026-11-29 核实）：用节点 label 的层级建模拓扑。`Topology` 对象（`kueue.x-k8s.io/v1beta2`）的 `spec.levels[]` 从粗到细列每一级的 nodeLabel，hostname 只能放最低级；`ResourceFlavor.spec.topologyName` 引用它。典型三级 block/rack/host（教学用，非生产配置）：
 
 ```yaml
 apiVersion: kueue.x-k8s.io/v1beta2
@@ -57,7 +53,7 @@ spec:
 
 label 值允许跨级重名（不同 block 下可有同名 rack），TAS 按层级路径区分。容量计算方式：每个拓扑域的自由容量 = ready + schedulable 节点的 allocatable − 已 admit 的 TAS workload − 非 TAS pod。
 
-**Volcano HyperNode CRD**（[Volcano, docs](../references.md)，[C]，network-topology-aware v1.11 preview / v1.12 alpha）：用树形性能域建模。`HyperNode`（`topology.volcano.sh/v1alpha1`）的 `spec.tier` 越低通信越快；`spec.members[]` 列子成员，type 为 Node（叶）或 HyperNode（非叶），selector 支持 exactMatch/regexMatch/labelMatch（regex/label 仅叶节点可用）。自动发现接 UFM（IB）/ node label，RoCE 标注 currently not supported；HyperNode controller 自 v1.16 可独立部署供他调度器复用。
+**Volcano HyperNode CRD**（[Volcano, docs](../references.md)，[C]，v1.16.1，network-topology-aware v1.11 preview / v1.12 alpha）：用树形性能域建模。`HyperNode`（`topology.volcano.sh/v1alpha1`）的 `spec.tier` 越低通信越快；`spec.members[]` 列子成员，type 为 Node（叶）或 HyperNode（非叶），selector 支持 exactMatch/regexMatch/labelMatch（regex/label 仅叶节点可用）。自动发现接 UFM（IB）/ node label，RoCE 标注 currently not supported；HyperNode controller 自 v1.16 可独立部署供他调度器复用。
 
 | 维度 | Kueue TAS | Volcano network-topology |
 | --- | --- | --- |
@@ -68,7 +64,7 @@ label 值允许跨级重名（不同 block 下可有同名 rack），TAS 按层�
 | 硬约束 | required 必须同域 | hard + highestTierAllowed |
 | 自动发现 | 节点 label（管理员打） | UFM / label discoverer |
 
-K8S 原生也在上游化：TopologyAwareWorkloadScheduling 是 alpha v1.36（[Kubernetes, podgroup-scheduling](../references.md)，[C]），放置算法三阶段 PlacementGenerate → Pod 级 filter/feasibility → PlacementScore。与原生 gang（2.1）一样，alpha/beta 默认关，生产仍靠 Kueue/Volcano 的完整能力。
+K8S 原生也在上游化（本章平台取 K8S v1.37.2，2026-11-29 核实）：TopologyAwareWorkloadScheduling 是 alpha v1.36（[Kubernetes, podgroup-scheduling](../references.md)，[C]），放置算法三阶段 PlacementGenerate → Pod 级 filter/feasibility → PlacementScore。与原生 gang（2.1）一样，alpha/beta 默认关，生产仍靠 Kueue/Volcano 的完整能力。
 
 ## 4. 作业放置到拓扑的映射
 
@@ -96,11 +92,11 @@ $$
 
 ## 5. 关键推导：域内放置最小化跨机流量（命题，收窄）
 
-域内放置凭什么最小化跨机流量？先给数值例，再给两条命题与三个边界反例——**全称论断「任意跨域放置都能靠域内 swap 降低跨机流量」过宽**，必须收窄。
+域内放置凭什么最小化跨机流量？先给数值例，再给两条命题与三个边界反例——**全称论断「任意跨域放置都能靠域内 swap 降低跨机流量」过宽**，必须收窄。单拓扑域的 GPU 槽容量记 $C_{\mathrm{dom}}$ ，带下标以区别于裸字母 $C$ （inference 9.1 的 $C$ 指并发数，与 2.1/2.2 的 $C_{\mathrm{cap}}$ 同一区分方式）。
 
 **数值例**（ $n = 8$、 $M = 1$ GB，本章算例）。ring 每边流量 $2(n-1)/n \cdot M = 2 \times 7/8 \times 1 = 1.75$ GB（取结论）。两种放置：
 
-- **域内放置**：8 rank 全在一个 NVLink 域。环边全走 NVSwitch， $T = 1.75/370.8 \approx 4.72$ ms（带宽项；延迟项 $2(n-1)\alpha$ 在 $\alpha = 2$ μs 教学假设下仅 0.028 ms，带宽主导，取 gpu 7.2 §3 结论）。
+- **域内放置**：8 rank 全在一个 NVLink 域。环边全走 NVSwitch， $T = 1.75/370.8 \approx 4.72$ ms（带宽项；延迟项 $2(n-1)\alpha$ 的 $\alpha$ 指每消息延迟、不是 inference 的接受率，取 $\alpha = 2$ μs 教学假设时仅 0.028 ms，带宽主导，取 gpu 7.2 §3 结论）。
 - **4+4 拆分**：4 rank 在节点 A、4 在节点 B。rail 对齐环 A0→A1→A2→A3→B3→B2→B1→B0→A0 有 **2 条跨域边**（A3→B3 走 rail 3、B0→A0 走 rail 0），各 1.75 GB，跨域总字节 $2 \times 1.75 = 3.5$ GB。两条边在不同 rail 并行，每条 $1.75/50 = 35$ ms，墙上时间 35 ms。
 
 比值 $35/4.72 = 7.4\times$，恰等于有效带宽比 $370.8/50$。**放置没多要一张卡，只换了位置，通信时间差 7.4 倍**——这就是拓扑感知调度的算术价值。

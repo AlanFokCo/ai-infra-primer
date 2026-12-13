@@ -1,8 +1,8 @@
 # 3.3 Checkpoint 编排（Checkpoint Orchestration）
 
-> training 7.4 已经算清「一份续训级存档有多大（ $14N$ ）、多久存一次最划算（ $T^{\ast}=\sqrt{2\delta\cdot\mathrm{MTBF}}$ ）、异步 staging 把 GPU 停顿压到哪一段」；本章回答平台侧的三个新问题：这些字节由谁搬、走哪条路径搬（存储路径逐跳分解）、多个作业同时搬会发生什么（并发 I/O 争用窗口与可持续性），以及故障后 K8S 怎么把存档读回来续训（JobSet restart + checkpoint 加载） | 前置：3.1（JobSet failurePolicy / restartStrategy）、2.1（gang 原子准入）、2.2（配额准入）；training 7.4 §2/§4/§6 + 练习 2(a)/练习 3、inference 2.4 §7（3FS CRAQ 存储侧）的结论本章直接引用；下游 3.4（恢复总时间 $R$ 逐环分解）、8.2（fleet goodput） | 锚点：ByteCheckpoint（[Wan et al., 2024](../references.md)，arXiv:2407.20143，[A] NSDI 2025 + ByteDance-Seed/ByteCheckpoint v0.0.3）、NVIDIA/nvidia-resiliency-ext v0.7.1（[NVIDIA, nvrx](../references.md)，教学参照+官方实现）、JIT checkpointing（[Gupta et al., 2024](../references.md)，[B] EuroSys 2024，DOI 10.1145/3627703.3650085，无 arXiv）、JobSet v0.13.1（[Kubernetes SIGs, jobset](../references.md)，教学参照）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，存储数字）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]，HDFS 两阶段）——版本与数值 2026-11-29 一手核实
+> training 7.4 算清了存档多大、多久存一次；可真实机群上几十份作业共享同一套存储。字节由谁搬、瓶颈在哪一跳、并发多少份就崩？本章把存储路径逐跳分解，算清争用窗口与续训加载。 | 前置：3.1（JobSet failurePolicy / restartStrategy）、2.1（gang 原子准入）、2.2（配额准入）；training 7.4 §2/§4/§6 + 练习 2(a)/练习 3、inference 2.4 §7（3FS CRAQ 存储侧）的结论本章直接引用；下游 3.4（恢复总时间 $R$ 逐环分解）、8.2（fleet goodput） | 锚点：ByteCheckpoint（[Wan et al., 2024](../references.md)，arXiv:2407.20143，[A] NSDI 2025 + ByteDance-Seed/ByteCheckpoint v0.0.3）、NVIDIA/nvidia-resiliency-ext v0.7.1（[NVIDIA, nvrx](../references.md)，教学参照+官方实现）、JIT checkpointing（[Gupta et al., 2024](../references.md)，[B] EuroSys 2024，DOI 10.1145/3627703.3650085，无 arXiv）、JobSet v0.13.1（[Kubernetes SIGs, jobset](../references.md)，教学参照）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，存储数字）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]，HDFS 两阶段）——版本与数值 2026-11-29 一手核实
 
-## 1. 三个问题与本章前提
+## 1. 平台层还有什么可算
 
 training 7.4 已经把 checkpoint 的数学讲完了，平台层还有什么可算的？有，而且都是「单作业、存储无限」假设下看不见的量。training 7.4 的计算默认只有一份作业在写盘、存储带宽随取随用；真实机群上，存档字节要穿过一条多跳物理路径（GPU 显存 → 主机内存 → 存储 fabric → 盘），而且几十份作业共享同一套存储后端。于是三个平台问题浮出来：
 
@@ -12,22 +12,6 @@ training 7.4 已经把 checkpoint 的数学讲完了，平台层还有什么可�
 
 最后，故障之后怎么把存档读回来续训，是 K8S 编排问题（§7）。
 
-**本章的计算前提**：例子与 training 7.4 的设定一致——**Llama-3 405B、16384 卡（ $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ ，每节点 8 卡）、bf16 混合精度 + AdamW**；全量存档 $B_{\mathrm{ckpt}}=14N\approx 5.67\times 10^{12}$ bytes（按 SI 单位约 5.7 TB），每卡分片约 0.35 GB，每 step 约 5.9 s。存储按 herd 披露的 Tectonic 数字：可持续吞吐 2 TB/s、峰值 7 TB/s（[Grattafiori et al., 2024](../references.md)，[A]，§3.3.1）。故障间隔 $\mathrm{MTBF}\approx 10^{4}$ s（约 2.8 h，见 training 7.4 式 (2)）。平台版本：K8S v1.37 / JobSet v0.13.1 / nvidia-resiliency-ext v0.7.1 / ByteCheckpoint v0.0.3，2026-11-29 核实。
-
-**本章数字分两类**：实测值引官方/论文；教学假设就地注明——pinned D2H 有效带宽取 50 GB/s（PCIe Gen5 x16 理论 64 GB/s 的工程折扣，教学值非披露值），并发作业数 $J$ 与逐环时延同为教学值。
-
-符号声明（本书符号约定 §4.3）： $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ = 单次存档 GPU 停顿成本（ $\delta_0$ = GPU 可见停顿、 $\delta_1$ = 不占 GPU 的后台写盘成本）、 $R$ = 重启成本、 $T^{\ast}$ = 最优存档间隔——四者来自 training 7.4 式 (2)-(4) 与练习 2(a)，**本章不重推**。
-
-其余符号按用途区分：
-
-- $n$ = rank/GPU 数（training 记 $d$ ，本书统一记 $n$ ）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点总数（fleet 规模记带下标形式，裸 $n$ 专指 rank）。
-- $B_{\mathrm{ckpt}}$ = 单份存档字节、 $B_j$ = 作业 $j$ 的存档字节； $`\mathrm{BW}_{\mathrm{store}}`$ = 存储可持续写带宽、 $`\mathrm{BW}_{\mathrm{D2H}}`$ = 每卡 device-to-host 拷贝带宽。
-- $W$ = 并发争用窗口、 $J$ = 并发写盘作业数、 $\tau_{\mathrm{ckpt}}$ = 存档间隔（ $T$ 留给序列长，间隔与最优间隔记 $\tau_{\mathrm{ckpt}}/T^{\ast}$ ）。
-- $p_{\mathrm{fail}}/\lambda_{\mathrm{fail}}$ = 作业故障率/故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）。
-- GB/s 按 $10^{9}$ 、TB 按 $10^{12}$ （SI）。
-
-> **说明**：字节数 $14N$ 、MTBF 式、浪费率 $C(T)$ 、Young-Daly $T^{\ast}$ 、**§4 staging 两段 $\delta_0/\delta_1$ 与写盘下界**、练习 3 的作业级 MTBF 规模律 $\approx M_1/d$ 全部来自 training 7.4，本章直接引用并代入平台数字，不重推。
-
 ## 2. 存档字节数、最优间隔与 staging 两段
 
 一份续训级 checkpoint 有多大？training 7.4 §2 的字节数公式（bf16 参数 + fp32 master + fp32 两阶矩）给出
@@ -36,9 +20,9 @@ $$
 B_{\mathrm{ckpt}} = 14N \thinspace \text{bytes} \qquad (1)
 $$
 
-**符号**： $N$ = 参数量。这个公式来自 training 7.4 式 (1)，本章不重推。代入本章例子 405B： $14\times 405\times 10^{9} = 5.67\times 10^{12}$ bytes ≈ 5.7 TB；16384 卡分片下每卡 $5.67\times 10^{12}/16384 \approx 3.46\times 10^{8}$ bytes ≈ 0.35 GB，落在 herd「每 GPU 模型状态 1 MB 到 4 GB」的披露带内（[A]，§3.3.1）。
+**符号**： $N$ = 参数量。这个公式来自 training 7.4 式 (1)，本章不重推。本章例子与 training 7.4 的设定一致：Llama-3 405B、bf16 混合精度 + AdamW、16384 卡 / 2048 节点（每节点 8 卡）、每 step 约 5.9 s；fleet GPU/节点总数写 $n_{\mathrm{GPU}} = 16384$ / $n_{\mathrm{node}} = 2048$ ，带下标以区别于 rank 数 $n$ （training 记 $d$ ，本书统一记 $n$ ）。代入 405B： $14\times 405\times 10^{9} = 5.67\times 10^{12}$ bytes ≈ 5.7 TB（SI：GB/s 按 $10^{9}$ 、TB 按 $10^{12}$ ）；16384 卡分片下每卡 $5.67\times 10^{12}/16384 \approx 3.46\times 10^{8}$ bytes ≈ 0.35 GB，落在 herd「每 GPU 模型状态 1 MB 到 4 GB」的披露带内（[A]，§3.3.1）。
 
-多久存一次？training 7.4 §6 的浪费率与最优间隔（前面推导过，本章不重推）：
+多久存一次？training 7.4 §6 的浪费率与最优间隔（前面推导过，本章不重推；故障间隔 $\mathrm{MTBF}\approx 10^{4}$ s、约 2.8 h，见 training 7.4 式 (2)）：
 
 $$
 C(T) = \frac{\delta}{T} + \frac{T/2 + R}{\mathrm{MTBF}} \qquad (2)
@@ -59,7 +43,7 @@ $$
 | 阻塞写（写盘下界 2.8 s） | 2.8 s | 236.6 s（约 4 分钟） | 24.0 GB/s |
 | 异步（staging 暴露 0.3 s，training 7.4 估计值） | 0.3 s | 77.5 s | 73.2 GB/s |
 
-**这张表是本章的枢纽**：右列「单作业带宽需求」把「存档频率」翻译成「存储带宽占用」，是平台容量规划的输入。异步把 $\delta$ 压低一个量级， $T^{\ast}$ 缩到约 1/3，带宽需求涨到约 3 倍（§5 频率-容量耦合）。73.2 GB/s 远小于 Tectonic 可持续 2 TB/s，单作业看起来毫无压力；压力来自并发（§5）。
+**这张表是本章的枢纽**：右列「单作业带宽需求」把「存档频率」翻译成「存储带宽占用」，是平台容量规划的输入。异步把 $\delta$ 压低一个量级， $T^{\ast}$ 缩到约 1/3，带宽需求涨到约 3 倍（§5 频率-容量耦合）。73.2 GB/s 远小于 Tectonic 可持续 2 TB/s（峰值 7 TB/s；存储数字按 herd 披露，[Grattafiori et al., 2024](../references.md)，[A]，§3.3.1），单作业看起来毫无压力；压力来自并发（§5）。
 
 异步 staging 的两段结构（training 7.4 §4 与练习 2(a) 讲过，**本章不重推**）：DCP `async_save` 先把 state_dict 拷进主机内存（staging），再由后台线程/进程落盘（upload）；返回值带两个 future——`staging_completion`（本地拷贝完成，此后 GPU 侧张量可安全复写）与 `upload_completion`（落盘完成）。据此把单次存档成本拆成两段：
 
@@ -127,7 +111,7 @@ GPU HBM ──(跳1: PCIe D2H, pinned)──► CPU pinned buffer ──(跳2: N
   └──────────── δ0：GPU 可见停顿 ────────────┘   └──────────────────── δ1：后台写盘，不占 GPU ────────────────────┘
 ```
 
-**跳 1：D2H（staging 拷贝， $\delta_0$ 的物理来源）**。每卡 0.35 GB 经 PCIe Gen5 x16 拷进 pinned 主机内存。理论带宽 64 GB/s（gpu 7.2 / cluster 1.3 式 (1) 算过），pinned 有效带宽取教学值 50 GB/s：
+**跳 1：D2H（device-to-host，staging 拷贝， $\delta_0$ 的物理来源）**。每卡 0.35 GB 经 PCIe Gen5 x16 拷进 pinned 主机内存。理论带宽 64 GB/s（gpu 7.2 / cluster 1.3 式 (1) 算过），pinned 有效带宽取教学值 50 GB/s（理论 64 GB/s 的工程折扣，非披露值）：
 
 $$
 t_{\mathrm{D2H}} = \frac{B_{\mathrm{ckpt}}/n_{\mathrm{GPU}}}{\mathrm{BW}_{\mathrm{D2H}}} \qquad (5)
@@ -165,7 +149,7 @@ staging buffer 的容量约束：每节点 8 卡 × 0.35 GB = 2.8 GB pinned 缓�
 
 ### 5.1 争用窗口与可持续命题
 
-设 $J$ 份训练作业共享同一存储后端，作业 $j$ 单份存档 $B_j$ 、间隔 $\tau_j$ 。所有作业一轮存档全部落盘所需时间（带宽共享、work-conserving 的流体近似）：
+设 $J$ 份训练作业共享同一存储后端（并发作业数取教学值），作业 $j$ 单份存档 $B_j$ 、间隔 $\tau_j$ 。所有作业一轮存档全部落盘所需时间（带宽共享、work-conserving 的流体近似）：
 
 $$
 W = \frac{\sum_{j=1}^{J} B_j}{\mathrm{BW}_{\mathrm{store}}} \qquad (7)
@@ -245,7 +229,7 @@ herd 披露的存储数字（[A]，§3.3.1）：Tectonic 240 PB、7500 台 SSD �
 
 ## 7. 续训 K8S 编排：JobSet restart + checkpoint 加载
 
-故障之后，K8S 怎么把存档读回来续训？JobSet 的 failurePolicy / restartStrategy 语义已在 3.1 讲过，本章直接用它，并把 checkpoint 加载嵌进重启时间线。
+故障之后，K8S 怎么把存档读回来续训？JobSet（v0.13.1）的 failurePolicy / restartStrategy 语义已在 3.1 讲过（本章平台 K8S v1.37，2026-11-29 核实），本章直接用它，并把 checkpoint 加载嵌进重启时间线。
 
 ```
 故障发生

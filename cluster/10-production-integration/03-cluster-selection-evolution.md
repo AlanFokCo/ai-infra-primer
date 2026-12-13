@@ -1,6 +1,6 @@
 # 10.3 集群选型与演进（Cluster Selection and Evolution）
 
-> K8S、Ray、Slurm 常被摆成「三选一」，但它们根本不在同一层——选错层，再多比较也是错的。本章先划清三平台的层边界，再给多集群联邦的资源聚合计算、集群演进的四条趋势，最后落到一张可执行的选型决策表：workload 硬需求先做 0-1 筛，再用调度延迟/生态/弹性/隔离四轴加权打分 | 前置：10.2（三参考架构）、2.1/2.2（gang/配额）、4.1（KubeRay 两层 gang）、1.3（DRA）、6.1（GIE）、9.1/9.2（隔离/warm pool）；8.3（统计复用）、5.2（弹性接线）已讲 | 锚点：Slurm 官方 docs（[SchedMD, slurm-docs](../references.md)，[C] 官方规格披露·一手权威，version 26.11）、Ray 官方 docs（[Ray, ray-docs](../references.md)，[C]）、Kueue MultiKueue（[Kubernetes SIGs, kueue-docs](../references.md)，[C]）、K8S DRA（[Kubernetes, k8s-dra](../references.md)，[C]）、GIE（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、agent-sandbox（[Kubernetes SIGs, agent-sandbox-docs](../references.md)，[C]）——平台版本与数值 2026-11-29 一手核实，Slurm/Ray 机制 2026-11-30 官方 docs 复核
+> K8S、Ray、Slurm 常被摆成「三选一」，但它们根本不在同一层——选错层，再多比较也是错的。本章划清三平台的层边界，给多集群联邦的资源聚合计算，再落到一张可执行的选型决策表。 | 前置：10.2（三参考架构）、2.1/2.2（gang/配额）、4.1（KubeRay 两层 gang）、1.3（DRA）、6.1（GIE）、9.1/9.2（隔离/warm pool）；8.3（统计复用）、5.2（弹性接线）已讲 | 锚点：Slurm 官方 docs（[SchedMD, slurm-docs](../references.md)，[C] 官方规格披露·一手权威，version 26.11）、Ray 官方 docs（[Ray, ray-docs](../references.md)，[C]）、Kueue MultiKueue（[Kubernetes SIGs, kueue-docs](../references.md)，[C]）、K8S DRA（[Kubernetes, k8s-dra](../references.md)，[C]）、GIE（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、agent-sandbox（[Kubernetes SIGs, agent-sandbox-docs](../references.md)，[C]）——平台版本与数值 2026-11-29 一手核实，Slurm/Ray 机制 2026-11-30 官方 docs 复核
 
 ## 1. K8S、Ray、Slurm 不在同一层
 
@@ -39,7 +39,7 @@ K8S 和 Ray 不是竞争关系。K8S 管「容器放在哪台机器」，Ray 管
 
 **Ray 逻辑资源逐字**（[Ray, ray-docs](../references.md)，[C]，resources 页）：「Ray resources are logical and don't need to have 1-to-1 mapping with physical resources ... Resource requirements of tasks or actors do NOT impose limits on actual physical resource usage.」翻译：Ray 的 `num_cpus=1` 只是准入计数，不限制进程实际用多少核——**隔离须靠载体**（K8S Pod 的 cgroup 或 Slurm 的 cgroup）。正例：OpenRLHF 分数 GPU `num_gpus_per_actor=0.25`（4.2 已讲）——物理卡不能切 0.25，这只能是逻辑计数。边界反例：若把 Ray 逻辑资源当硬隔离，两个 actor 各报 0.5 GPU 却都打满整卡，互相干扰（7.2 已讲）。
 
-**层边界的实践含义是两层独立选**：载体层由团队技能与规模定——HPC/MPI 团队选 Slurm 迁移成本低，云原生团队选 K8S；运行时层由 workload 定——Python-native 的 RL 选 Ray，传统分布式训练选 torchrun/MPI。两层不互相绑定：K8S 上可以跑 torchrun 不经 Ray（10.2 训练架构），Slurm 上可以跑 Ray（OpenRLHF 路径）。**选型最常见的错误是把「K8S vs Ray」当成一个决策，它是两个独立决策**——先定载体，再定运行时，分别用各自的硬需求筛（§4）。
+**层边界的实践含义是两层独立选**：载体层由团队技能与规模定——HPC/MPI 团队选 Slurm 迁移成本低，云原生团队选 K8S；运行时层由 workload 定——Python-native 的 RL 选 Ray，传统分布式训练选 torchrun/MPI。两层不互相绑定：K8S 上可以跑 torchrun 不经 Ray（10.2 训练架构），Slurm 上可以跑 Ray（OpenRLHF 路径）。**选型最常见的错误是把「K8S vs Ray」当成一个决策，它是两个独立决策**：先定载体，再定运行时，分别用各自的硬需求筛（§4）。
 
 **Slurm fairshare 与 DRF 不同算法**：Slurm multifactor 的 fairshare 因子逐字是「the difference between the portion of the computing resource that has been promised and the amount of resources that has been consumed」（承诺份额 − 已用份额，usage-based），按 association 历史用量调优先级；DRF 是主导份额 max-min（2.4 已讲）。**同叫「公平」，算法不同**——Slurm 惩罚历史多用者，DRF 均衡当前主导份额。Slurm 优先级评估序：可抢占作业 → 高级预留 → partition PriorityTier → 作业优先级 → 提交时间 → job ID（multifactor 页逐字）。
 

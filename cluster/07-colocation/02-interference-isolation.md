@@ -1,28 +1,14 @@
 # 7.2 干扰隔离与抑制（Interference Isolation and Suppression）
 
-> 离线 BE 把 LLC 占满、把内存带宽吃光，在线推理的 P99 延迟凭什么不被拖垮？CAT 切的是 cache 空间（way 容量），MBA 节的是内存带宽（时间），两者怎么耦合？隔离拧得越紧在线越稳、离线越饿——这道干扰与利用率的权衡怎么算出 Pareto 前沿？本章在 7.1 混部架构与 1.2 GPU 共享之上讲平台侧的隔离机制：干扰通道分类、cgroup v2 隔离原语、Intel RDT/resctrl 的 CAT 容量 way 计算（命题 1）与 MBA 节流计算（命题 2）及耦合、干扰-利用率权衡（命题 3）、CPU suppress 在线延迟保护（命题 4）、GPU 共享干扰、干扰检测-抑制闭环与 SLO 保障 | 前置：7.1（QoS 五类/reclaim/在线优先）、1.2（GPU 共享策略，本章只引用不重推）、2.2（抢占）；下游 7.3（利用率与潮汐）、8.1（干扰指标观测） | 锚点：[Linux kernel, resctrl](../references.md)（[C] 官方规格披露·一手权威）、[Linux kernel, cgroup v2](../references.md)（[C]）、[Koordinator, docs](../references.md)（[C]，v1.8）、[Koordinator, repo](../references.md)（教学参照，v1.8.0）、[Song et al., 2025](../references.md)（[B]，C-Koordinator）、[NVIDIA, k8s-device-plugin](../references.md)（教学参照，v0.20.2）——kernel docs 与官方 docs 2026-11-29/30 一手核实
+> 离线 BE 把 LLC 占满、把内存带宽吃光，在线推理的 P99 延迟凭什么不被拖垮？CAT 切 cache 空间、MBA 节内存带宽，一个管空间一个管时间，为什么必须一起配？本章算出干扰与利用率的 Pareto 前沿，与 CPU suppress 的条件保护。 | 前置：7.1（QoS 五类/reclaim/在线优先）、1.2（GPU 共享策略，本章只引用不重推）、2.2（抢占）；下游 7.3（利用率与潮汐）、8.1（干扰指标观测） | 锚点：[Linux kernel, resctrl](../references.md)（[C] 官方规格披露·一手权威）、[Linux kernel, cgroup v2](../references.md)（[C]）、[Koordinator, docs](../references.md)（[C]，v1.8）、[Koordinator, repo](../references.md)（教学参照，v1.8.0）、[Song et al., 2025](../references.md)（[B]，C-Koordinator）、[NVIDIA, k8s-device-plugin](../references.md)（教学参照，v0.20.2）——kernel docs 与官方 docs 2026-11-29/30 一手核实
 
-## 1. 三个问题与本章设定
+## 1. 三个问题：旋钮、耦合、权衡
 
 离线 BE 作业把 16 MiB 的 LLC 占满、把 100 GB/s 的内存带宽吃到 80 GB/s，同机在线推理的 P99 延迟从 10 ms 飙到 23 ms。隔离该拧哪几个旋钮，各拧多少？这是第一个问题。
 
 第二个问题：CAT 给 BE 4 个 way、MBA 给 BE 50% 带宽，这两个数字一个管空间一个管时间，为什么必须一起配？第三个问题：隔离越紧在线 SLO 达标率越高、离线可用资源越少，有没有一组配置能同时最大化两者？
 
-三个问题分别落在 §3（CAT way 怎么分）、§4（MBA 怎么节）、§5（权衡怎么算），CPU 与内存侧的延迟保护在 §6，GPU 共享干扰在 §7，检测-抑制闭环在 §8。本章回答：干扰从哪几条通道进来（§2），每条通道用什么原语隔离、量怎么算（§3-§6），隔离强度与利用率怎么权衡（§5 命题 3），干扰怎么检出并抑制（§8）。
-
-**本章设定**（干扰隔离推导重章，数值在此一次说清，全章都用这一组数字）：
-
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台版本 | K8S v1.37；Koordinator v1.8.0；Linux cgroup v2 / resctrl（kernel docs）；NVIDIA/k8s-device-plugin v0.20.2 | [Koordinator, repo](../references.md) + [Linux kernel, resctrl](../references.md)，2026-11-29/30 核实 |
-| 算例节点 | 单 socket 16 物理核（在线 8 核 + BE 8 核）；LLC 16 way × 1 MiB = 16 MiB；每核最大内存带宽 $B_{\mathrm{core}}$ = 10 GB/s；内存控制器 / L3 external 峰值 $B_{\mathrm{peak}}$ = 100 GB/s | 教学几何（way 数与每核带宽取 kernel resctrl docs 的 SKL 示例量级，显式标注教学用） |
-| 算例负载 | 在线 LS 推理：working set $\omega_{\mathrm{on}}$ = 12 MiB、基线延迟 $L_0$ = 10 ms、P99 预算 $L_{\mathrm{SLO}}$ = 15 ms；离线 BE 批：working set $\omega_{\mathrm{BE}}$ = 16 MiB | 教学假设（显式标注，非披露值） |
-| 隔离旋钮 | CAT：BE way 数 $w_{\mathrm{BE}}$（在线 $w_{\mathrm{on}} = 16 - w_{\mathrm{BE}}$）；MBA：BE 节流比例 $f_{\mathrm{MBA}}$；CPU suppress 阈值 $\mathrm{thr}$ = 0.65 | Koordinator 默认 BE catRangeEndPercent 30 / cpuSuppressThresholdPercent 65（§3/§6） |
-| 官方披露数字 | memory QoS redis 51.32→47.25 ms / 149.0→161.9 MB/s；Performance Collector RSS 341→366 MiB；C-Koordinator 干扰预测 >90.3% / RT 改善 16.7-36.1% | §6/§8 标明各自测什么 |
-
-符号区分（本书符号约定 §4.3）： $W_{\mathrm{LLC}}$ = LLC 总 way 数（16）； $w_{\mathrm{on}}$ / $w_{\mathrm{BE}}$ = 在线 / BE 分得 way 数； $\ell_{\mathrm{way}}$ = 每 way 容量（1 MiB）； $\omega_{\mathrm{on}}$ / $\omega_{\mathrm{BE}}$ = 在线 / BE working set（MiB）； $m_{\mathrm{on}}$ / $m_{\mathrm{BE}}$ = 在线 / BE cache miss 比例（0-1）； $B_{\mathrm{core}}$ = 每核最大内存带宽（GB/s，按 $10^9$ B/s 计）； $B_{\mathrm{peak}}$ = 内存控制器峰值带宽； $B_{\mathrm{BE}}$ = BE 聚合带宽上限； $n_{\mathrm{on}}$ / $n_{\mathrm{BE}}$ = 在线 / BE 核数； $f_{\mathrm{MBA}}$ = MBA 节流比例（0-1）； $L_{\mathrm{on}}$ / $L_0$ / $L_{\mathrm{SLO}}$ = 在线实际 / 基线 / SLO 预算延迟（ms）； $A_{\mathrm{on}}$ = 在线 SLO 达标率（0-1，区别于 inference 9.1 的 attainment 目标 $\theta$ ）； $k$ = 延迟惩罚系数（教学假设）； $k_{\mathrm{rep}}$ = 共享 GPU 并发 replica 数（§7 引用 1.2 的 $k$ ，与本章延迟惩罚系数 $k$ 不是一回事）； $\mathrm{TP_{BE}}$ = 离线吞吐（归一化）； $C_{\mathrm{node}}$ = 节点核数； $D_{\mathrm{on}}$ = 在线 CPU 用量（核）； $\mathrm{thr}$ = CPU suppress 阈值比例。 $u_{\mathrm{GPU}}$ = GPU 利用率（§7 引用 1.2 的记号， $u$ 加下标标明资源）； $n_{\mathrm{GPU}}$ / $n_{\mathrm{node}}$ = fleet 规模。全书 $n$ 表示 rank 数，所以这里的 fleet 计数都带下标； $\rho$ 表示排队利用率； $C_{\mathrm{cap}}$ 在 7.1/7.3 两章指在线 request 容量，在 2.2/8.2/8.3/10.2 指集群总容量，同一个符号不同章含义不同，不能互相代入；字节数直接写「字节」。
-
-> **说明**：MIG 硬件切分（GI/CI/SM slice/memory slice）与 GPU 共享算力守恒见 1.2（命题 1-3）与 gpu 11.1，本章不重推硬件机制；reclaim 的计算与 QoS 五类见 7.1，本章只讲隔离与干扰；抢占原生机制见 2.2；干扰指标（CPI/PSI）的采集与 fleet 观测归 8.1，本章讲检测-抑制闭环的平台动作。代码只到配置级（resctrl schemata / cgroup v2 接口 / Koordinator SLO ConfigMap 片段）。数值全部来自官方披露或显式标注的教学假设（本书验证约定 §6.2）；「实测」项讲机制、引官方披露，不是新跑 benchmark。教学配置都标「教学用，非生产配置」。
+三个问题分别落在 §3（CAT way 怎么分）、§4（MBA 怎么节）、§5（权衡怎么算），CPU 与内存侧的延迟保护在 §6，GPU 共享干扰在 §7，检测-抑制闭环在 §8。本章回答：干扰从哪几条通道进来（§2），每条通道用什么原语隔离、量怎么算（§3-§6），隔离强度与利用率怎么权衡（§5 命题 3），干扰怎么检出并抑制（§8）。本章平台按 K8S v1.37 讲；代码只到配置级（resctrl schemata、cgroup v2 接口、Koordinator SLO ConfigMap 片段），数值全部来自官方披露或显式标注的教学假设（本书验证约定 §6.2），「实测」项讲机制、引官方披露，不是新跑 benchmark，教学配置都标「教学用，非生产配置」。记号护栏： $C_{\mathrm{cap}}$ 在 7.1/7.3 两章指在线 request 容量，在 2.2/8.2/8.3/10.2 指集群总容量，同一个符号不同章含义不同，不能互相代入。
 
 ## 2. 混部干扰通道与 cgroup v2 隔离原语
 
@@ -90,7 +76,7 @@ $$
 1. 每个 way 对应 CBM 一个 bit，exclusive 模式禁止两组 CBM 有公共置位 bit（`echo exclusive > mode` 时若重叠报 `schemata overlaps`），故置位 bit 总数 ≤ $W_{\mathrm{LLC}}$ ，即 $w_{\mathrm{on}} + w_{\mathrm{BE}} \le W_{\mathrm{LLC}}$ 。
 2. shareable 模式无此约束，两组 CBM 可重叠，重叠 way 双方都能填（共享），故容量和不守恒（可超总容量，但物理 way 仍只有 $W_{\mathrm{LLC}}$ 个，重叠是共享不是凭空多出）。∎
 
-代入算例节点（ $W_{\mathrm{LLC}}$ = 16、 $\ell_{\mathrm{way}}$ = 1 MiB）：exclusive 划分 $w_{\mathrm{on}}$ = 12、 $w_{\mathrm{BE}}$ = 4 → $K_{\mathrm{on}}$ = 12 MiB、 $K_{\mathrm{BE}}$ = 4 MiB，12 + 4 = 16 = $W_{\mathrm{LLC}}$ 守恒。CBM（16 位）：在线 `0x0fff`（bit 0-11）、BE `0xf000`（bit 12-15），按位或 `0x0fff | 0xf000 = 0xffff`（= cbm_mask 100%）、按位与 `0x0fff & 0xf000 = 0`（无重叠，exclusive）。resctrl schemata 写法（教学用，非生产配置）：
+代入算例节点（单 socket 16 物理核：在线 8 核 + BE 8 核；LLC 16 way × 1 MiB = 16 MiB，即 $W_{\mathrm{LLC}}$ = 16、 $\ell_{\mathrm{way}}$ = 1 MiB；way 数取 kernel resctrl docs 的 SKL 示例量级，显式标注教学用）：exclusive 划分 $w_{\mathrm{on}}$ = 12、 $w_{\mathrm{BE}}$ = 4 → $K_{\mathrm{on}}$ = 12 MiB、 $K_{\mathrm{BE}}$ = 4 MiB，12 + 4 = 16 = $W_{\mathrm{LLC}}$ 守恒。CBM（16 位）：在线 `0x0fff`（bit 0-11）、BE `0xf000`（bit 12-15），按位或 `0x0fff | 0xf000 = 0xffff`（= cbm_mask 100%）、按位与 `0x0fff & 0xf000 = 0`（无重叠，exclusive）。resctrl schemata 写法（教学用，非生产配置）：
 
 ```bash
 # mount -t resctrl resctrl /sys/fs/resctrl
@@ -128,7 +114,7 @@ $$
 2. $n_{\mathrm{BE}}$ 核聚合 $n_{\mathrm{BE}} \cdot f_{\mathrm{MBA}} \cdot B_{\mathrm{core}}$ ，核数越多聚合越大（docs 示例：单线程 10% 与 4 线程 10% 聚合带宽不同）。
 3. 聚合再大也超不过内存控制器 / L3 external 峰值 $B_{\mathrm{peak}}$ （docs 示例：20 线程各 50% 每核 5 GB/s = 100 GB/s 恰好打满 L3 external 100 GB/s，再升百分比也无更多带宽）。∎
 
-代入算例节点（ $B_{\mathrm{core}}$ = 10 GB/s、 $B_{\mathrm{peak}}$ = 100 GB/s、 $n_{\mathrm{BE}}$ = 8、 $f_{\mathrm{MBA}}$ = 0.5）：每核帽 0.5 × 10 = 5 GB/s，聚合 $B_{\mathrm{BE}} = 8 \times 5 = 40$ GB/s ≤ 100 GB/s。在线 8 核 100% → 聚合 80 GB/s。两者帽和 40 + 80 = 120 GB/s > 100 GB/s 峰值——**若在线离线同时饱和，物理带宽仍争用**（MBA 帽和可超峰值，因为每核节流是上限不是保证）。kernel docs 的 SKL 示例（24 核、L2 external 每核 10 GB/s 聚合 240 GB/s、L3 external 100 GB/s）正是此理：20 线程 50% 各 5 GB/s = 100 GB/s 打满 L3 external，百分比才 50% 却已无更多带宽。
+代入算例节点（每核最大内存带宽 $B_{\mathrm{core}}$ = 10 GB/s、内存控制器 / L3 external 峰值 $B_{\mathrm{peak}}$ = 100 GB/s、 $n_{\mathrm{BE}}$ = 8、 $f_{\mathrm{MBA}}$ = 0.5；GB/s 按 $10^9$ B/s 计，带宽几何取 SKL 示例量级、教学用）：每核帽 0.5 × 10 = 5 GB/s，聚合 $B_{\mathrm{BE}} = 8 \times 5 = 40$ GB/s ≤ 100 GB/s。在线 8 核 100% → 聚合 80 GB/s。两者帽和 40 + 80 = 120 GB/s > 100 GB/s 峰值——**若在线离线同时饱和，物理带宽仍争用**（MBA 帽和可超峰值，因为每核节流是上限不是保证）。kernel docs 的 SKL 示例（24 核、L2 external 每核 10 GB/s 聚合 240 GB/s、L3 external 100 GB/s）正是此理：20 线程 50% 各 5 GB/s = 100 GB/s 打满 L3 external，百分比才 50% 却已无更多带宽。
 
 **CAT-MBA 耦合**。CAT 与 MBA 不是独立旋钮，而是经 miss 率耦合的一对：
 
@@ -161,7 +147,7 @@ $$
 m_{\mathrm{on}} = \max\left(0,\ 1 - \frac{(W_{\mathrm{LLC}} - w_{\mathrm{BE}}) \cdot \ell_{\mathrm{way}}}{\omega_{\mathrm{on}}}\right) \qquad (3)
 $$
 
-在线延迟随 miss 率线性涨（教学模型， $k$ 为惩罚系数），达标率按预算截断：
+在线延迟随 miss 率线性涨（教学模型， $k$ 为惩罚系数、教学假设），达标率按预算截断。达标率写 $A_{\mathrm{on}}$ （0-1，区别于 inference 9.1 的 attainment 目标 $\theta$ ）； $L_{\mathrm{on}}$ / $L_0$ / $L_{\mathrm{SLO}}$ 分别为在线实际 / 基线 / SLO 预算延迟（ms）：
 
 $$
 L_{\mathrm{on}} = L_0 (1 + k \cdot m_{\mathrm{on}}), \qquad A_{\mathrm{on}} = \begin{cases} 1 & L_{\mathrm{on}} \le L_{\mathrm{SLO}} \\ L_{\mathrm{SLO}} / L_{\mathrm{on}} & L_{\mathrm{on}} > L_{\mathrm{SLO}} \end{cases} \qquad (4)
@@ -183,7 +169,7 @@ $$
 
 单调是非严格的： $w_{\mathrm{BE}} \le 7$ 平台区 $L_{\mathrm{on}} \le L_{\mathrm{SLO}}$ 、 $A_{\mathrm{on}} \equiv 1.0$ 平坦，区内 $w_{\mathrm{BE}} < 7$ 的配置被 $w_{\mathrm{BE}} = 7$ 支配（同达标率、更高离线吞吐），前沿从平台区右端 $w_{\mathrm{BE}} = 7$ 起算（full-grid 见下）。
 
-代入算例节点（ $W_{\mathrm{LLC}}$ = 16、 $\omega_{\mathrm{on}}$ = 12 MiB、 $L_0$ = 10 ms、 $L_{\mathrm{SLO}}$ = 15 ms、 $k$ = 2、 $\mathrm{TP_{max}}$ = 100），扫四组配置：
+代入算例节点（教学假设，显式标注、非披露值： $W_{\mathrm{LLC}}$ = 16、 $\omega_{\mathrm{on}}$ = 12 MiB、 $L_0$ = 10 ms、 $L_{\mathrm{SLO}}$ = 15 ms、 $k$ = 2、 $\mathrm{TP_{max}}$ = 100），扫四组配置：
 
 | $w_{\mathrm{BE}}$ | $f_{\mathrm{MBA}}$ | $w_{\mathrm{on}}$ | $m_{\mathrm{on}}$ | $L_{\mathrm{on}}$ (ms) | $A_{\mathrm{on}}$ | $\mathrm{TP_{BE}}$ |
 | --- | --- | --- | --- | --- | --- | --- |

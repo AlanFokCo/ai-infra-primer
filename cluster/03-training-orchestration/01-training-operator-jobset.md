@@ -1,18 +1,14 @@
 # 3.1 Training Operator 与 JobSet（Training Operator and JobSet）
 
-> 一份声明 16 rank 的 yaml 交给集群，谁把它变成 16 个进程、谁在某个进程崩掉后决定「重启这一个还是重启全部」？本章回答四个问题：Kubeflow Trainer 双轨（v2.4.0 TrainJob 主线 / v1.9.4 PyTorchJob 仍维护）各自把作业编译成什么；CRD 控制器的调谐循环凭什么把「期望状态」落成 Pod；restartPolicy 与 JobSet failurePolicy 的重试语义各值多少 GPU 时间（期望失败尝试数命题）；gang 调度器怎么被注入 PodGroup 而不改一行训练代码 | 前置：1.1（Pod/CRD/controller 概念前面讲过，本章直接用）、2.1（gang 原子准入与死锁命题，本章用结论不重推）、2.2（Kueue 配额准入）、training 4.1/5.x（DP/TP/PP all-or-nothing 语义）；下游 3.2（弹性编排）、3.3（checkpoint 编排）、3.4（故障检测→编排动作） | 锚点：Kubeflow Trainer 官方 docs（[Kubeflow, docs](../references.md)，[C] 官方规格披露·一手权威）、kubeflow/trainer v2.4.0 + v1.9.4（[Kubeflow, repo](../references.md)，教学参照 + 官方实现）、kubernetes-sigs/jobset v0.13.1（[JobSet, repo](../references.md)，教学参照 + 官方实现）、Kueue docs（[Kueue, docs](../references.md)，[C]）、Volcano docs（[Volcano, docs](../references.md)，[C]）、kubernetes-sigs/lws v1.0.0（[LWS, repo](../references.md)，教学参照）——版本与 feature gate 状态 2026-11-29 一手核实
+> 一份声明 16 rank 的 yaml 交给集群，谁把它变成 16 个进程？某个进程崩掉后，谁决定「重启这一个还是重启全部」？本章沿 TrainJob→JobSet→Pod 的编译链讲清作业级语义，并算出重试额度值多少 GPU 时间。 | 前置：1.1（Pod/CRD/controller 概念前面讲过，本章直接用）、2.1（gang 原子准入与死锁命题，本章用结论不重推）、2.2（Kueue 配额准入）、training 4.1/5.x（DP/TP/PP all-or-nothing 语义）；下游 3.2（弹性编排）、3.3（checkpoint 编排）、3.4（故障检测→编排动作） | 锚点：Kubeflow Trainer 官方 docs（[Kubeflow, docs](../references.md)，[C] 官方规格披露·一手权威）、kubeflow/trainer v2.4.0 + v1.9.4（[Kubeflow, repo](../references.md)，教学参照 + 官方实现）、kubernetes-sigs/jobset v0.13.1（[JobSet, repo](../references.md)，教学参照 + 官方实现）、Kueue docs（[Kueue, docs](../references.md)，[C]）、Volcano docs（[Volcano, docs](../references.md)，[C]）、kubernetes-sigs/lws v1.0.0（[LWS, repo](../references.md)，教学参照）——版本与 feature gate 状态 2026-11-29 一手核实
 
 ## 1. 谁把一份 yaml 变成 16 个 rank
 
 `kubectl apply` 之后，集群里并没有任何进程在跑训练。那 16 个 rank 是从哪来的？答案是一条编译链：用户提交的是**期望状态**（一个自定义资源对象），控制器把它逐层翻译成 Pod，调度器把 Pod 绑到卡上，容器里的 launcher 才拉起进程。本章讲这条链上「作业级语义」的那一段——谁决定副本数、谁决定失败后重启谁、谁决定整组准入。
 
-**本章的计算前提**：平台版本 K8S v1.37.2 / Kubeflow Trainer **v2.4.0**（主线）与 **v1.9.4**（legacy 仍维护）/ JobSet **v0.13.1** / Volcano v1.16.1 与 Kueue v0.20.8（gang 与配额对照），均 2026-11-29 核实。贯穿本章的例子是一个 **16 rank** 的 PyTorch 数据并行作业： $n_{\mathrm{node}} = 2$ 节点、每节点 8 卡。
+贯穿本章的例子是一个 **16 rank** 的 PyTorch 数据并行作业： $n_{\mathrm{node}} = 2$ 节点（ $n_{\mathrm{node}}$ 为节点数）、每节点 8 卡。Pod 粒度有两种形态，用到时各处都会显式声明：**形态 P1**「每节点 1 Pod、每 Pod 8 GPU」（v2 torch-distributed 默认，Pod 数 = $n_{\mathrm{node}} = 2$）；**形态 P2**「每 rank 1 Pod、每 Pod 1 GPU」（Pod 数 = $n = 16$ ， $n$ 为 rank/GPU 数；gang 与重建计算用它）。
 
-Pod 粒度有两种形态，用到时各处都会显式声明：**形态 P1**「每节点 1 Pod、每 Pod 8 GPU」（v2 torch-distributed 默认，Pod 数 = $n_{\mathrm{node}} = 2$）；**形态 P2**「每 rank 1 Pod、每 Pod 1 GPU」（Pod 数 = $n = 16$，gang 与重建计算用它）。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数； $n_{\mathrm{node}}$ = 节点数； $n_{\mathrm{GPU}}$ = fleet GPU 总数； $p_{\mathrm{fail}}$ = 单次运行尝试的失败概率（本章的教学假设，与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）； $\mathrm{MTBF}$ 与 $R$（重启成本）与 training 7.4 章首的声明一致，本章直接引用。
-
-双轨不是「新旧替代」而是「分工并存」，先把事实摆清（[Kubeflow, repo](../references.md)，教学参照 + 官方实现，v2.4.0 / v1.9.4 tarball 逐字核实）：
+双轨不是「新旧替代」而是「分工并存」，先把事实摆清（[Kubeflow, repo](../references.md)，教学参照 + 官方实现，v2.4.0 / v1.9.4 tarball 逐字核实；本章平台 K8S v1.37.2，2026-11-29 核实）：
 
 | 维度 | v1.9.4（legacy，仍维护） | v2.4.0（主线） |
 | --- | --- | --- |
@@ -170,7 +166,7 @@ spec:
 
 ## 4. 作业重启语义：重试次数值多少 GPU 时间
 
-重试额度 $b = 3$ 的作业，平均要白白烧掉多少 GPU 时间？这不是「3 次 × 每次成本」那么简单——重试链可能提前成功、也可能提前被永久错误掐断。每次失败尝试都占着 $n$ 张卡跑一段无效计算，额度越大浪费越多；但额度太小，一次瞬时抢占就把整个作业打死。下面给出期望失败尝试数的闭式，再代入数字比较三档策略。
+重试额度 $b = 3$ 的作业，平均要白白烧掉多少 GPU 时间？这不是「3 次 × 每次成本」那么简单——重试链可能提前成功、也可能提前被永久错误掐断。每次失败尝试都占着 $n$ 张卡跑一段无效计算，额度越大浪费越多；但额度太小，一次瞬时抢占就把整个作业打死。单次运行尝试的失败概率记 $p_{\mathrm{fail}}$ （本章教学假设；区别于 gpu 11.3 的 per-flit 误码率 $p$ ，两者不是一回事）。下面给出期望失败尝试数的闭式，再代入数字比较三档策略。
 
 **命题 1**（期望失败尝试数）：设每次运行尝试独立地以概率 $p_{\mathrm{fail}}$ 失败，失败中永久错误占比 $f$（ExitCode 1-127 段），重试额度 $b$（backoffLimit，最多 $b+1$ 次尝试）。记 $q = p_{\mathrm{fail}}(1-f)$ 为「失败且可重试」的概率，则期望失败尝试次数
 
@@ -340,7 +336,7 @@ $$
 
 作业控制器怎么把 gang 声明注入调度器，而不改一行训练代码？2.1 已经讲过 gang 为什么必要（逐 Pod 部分分配可死锁，命题 1）与原子准入不变式（命题 2），本章直接用结论，只讲注入接口。三条路径，注入点各不同。
 
-**v1 路径**：`runPolicy.schedulingPolicy.minAvailable` → PodGroup。控制器在 gang 开关（`--gang-scheduling`）打开时建 PodGroup，`minMember` 默认取 totalReplicas，被 `minAvailable` 覆盖；`minResources` 未显式声明时由控制器按副本资源请求聚合（`pkg/controller.v1/common/job.go` L250-296 逐字）。支持 Volcano 与 scheduler-plugins coscheduling 两种 PodGroup。代入形态 P2：Master 1 + Worker 15 = 16 副本，minAvailable=16 → PodGroup minMember=16、minResources 16 GPU。
+**v1 路径**：`runPolicy.schedulingPolicy.minAvailable` → PodGroup。控制器在 gang 开关（`--gang-scheduling`）打开时建 PodGroup，`minMember` 默认取 totalReplicas，被 `minAvailable` 覆盖；`minResources` 未显式声明时由控制器按副本资源请求聚合（`pkg/controller.v1/common/job.go` L250-296 逐字）。支持 Volcano（v1.16.1）与 scheduler-plugins coscheduling 两种 PodGroup。代入形态 P2：Master 1 + Worker 15 = 16 副本，minAvailable=16 → PodGroup minMember=16、minResources 16 GPU。
 
 **v2 路径**：gang 声明在 **TrainingRuntime 的 `podGroupPolicy`**，不在 TrainJob（v2.4.0 `examples/yaml/04-volcano-integration.yaml` 逐字）。Volcano 插件做两件事：给每个 Pod 打 `scheduling.volcano.sh/group-name=<trainJobName>` 注解；建一个与 TrainJob 同名的 PodGroup，`minMember` = 各 podSet count 之和、`minResources` = 各 podSet 的单 Pod 请求 × count 之和（`pkg/runtime/framework/plugins/volcano/volcano.go` L165-181 逐字）。Pod 模板还须写 `schedulerName: volcano`，否则 Pod 仍走默认调度器、PodGroup 形同虚设。教学用片段（**教学用，非生产配置**）：
 
@@ -371,7 +367,7 @@ spec:
                       image: pytorch/pytorch:2.15.0-cuda13.4-cudnn9-runtime
 ```
 
-**Kueue 路径**：不注入 PodGroup，而是在准入层做 gate——TrainJob 只需加 `kueue.x-k8s.io/queue-name` 标签，官方逐字「The kueue.x-k8s.io/queue-name label is the only Kueue-specific addition needed」，Kueue 按配额决定何时 unsuspend（[Kueue, docs](../references.md)，[C]，run/trainjobs 页）。配额、cohort 借用、抢占归 2.2，本章只说明接口。JobSet 自身还有 Workload-Aware Scheduling（alpha，gate 默认关）：把 JobSet 编译成 scheduling/v1alpha3 Workload + PodGroup 的「Gang-of-Gangs」，top-level 与 per-ReplicatedJob 两种模型互斥，sequenced startup 必须走 per-ReplicatedJob（§5 坑注的 gate 状态同样适用）。
+**Kueue 路径**：不注入 PodGroup，而是在准入层做 gate——TrainJob 只需加 `kueue.x-k8s.io/queue-name` 标签，官方逐字「The kueue.x-k8s.io/queue-name label is the only Kueue-specific addition needed」，Kueue 按配额决定何时 unsuspend（[Kueue, docs](../references.md)，[C]，v0.20.8，run/trainjobs 页）。配额、cohort 借用、抢占归 2.2，本章只说明接口。JobSet 自身还有 Workload-Aware Scheduling（alpha，gate 默认关）：把 JobSet 编译成 scheduling/v1alpha3 Workload + PodGroup 的「Gang-of-Gangs」，top-level 与 per-ReplicatedJob 两种模型互斥，sequenced startup 必须走 per-ReplicatedJob（§5 坑注的 gate 状态同样适用）。
 
 这里有一个容易算错的地方：**minMember 数的是 Pod，不是 rank**。同一个 16 GPU 作业，两种 Pod 粒度注入的 PodGroup 完全不同：
 
@@ -445,4 +441,4 @@ $$
 - [Kueue, docs](../references.md)：Kueue 官方 docs（key: kueue-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——run/trainjobs 页「queue-name label is the only Kueue-specific addition needed」、配额 admission 与 unsuspend；MultiKueue managedBy（§7）
 - [Volcano, docs](../references.md)：Volcano 官方 docs（key: volcano-docs），[C] 官方规格披露·一手权威，2026-11-29 核实——PodGroup minMember/minResources/queue 语义、gang plugin；schedulerName 指向（§7，机制与死锁命题见 2.1，本章不重推）
 - [LWS, repo](../references.md)：kubernetes-sigs/lws v1.0.0（key: lws-repo），教学参照 + 官方实现，2026-11-29 核实——LeaderWorkerSet leaderworkerset.x-k8s.io/v1，Pod 组作 replication unit、all-or-nothing restart、exclusive topology；v2 复用底座之一（§2，拓扑约束归 2.3）
-- training 4.1 / 5.x（DP/TP/PP all-or-nothing 并行语义）、training 7.4（ $R$ 重启成本、 $\mathrm{MTBF}$ 符号声明）、cluster 2.1（gang 死锁命题 1 与原子准入命题 2）、cluster 2.2（配额/cohort 借用）、cluster 1.1（extended resources 整数语义、K8S 概念前面讲过）：纯文字指引，不重推 ring 消息量与 gang 死锁构造（§1/§4/§7）
+- training 4.1 / 5.x（DP/TP/PP all-or-nothing 并行语义）、training 7.4（ $R$ 重启成本、 $\mathrm{MTBF}$ 符号定义）、cluster 2.1（gang 死锁命题 1 与原子准入命题 2）、cluster 2.2（配额/cohort 借用）、cluster 1.1（extended resources 整数语义、K8S 概念前面讲过）：纯文字指引，不重推 ring 消息量与 gang 死锁构造（§1/§4/§7）

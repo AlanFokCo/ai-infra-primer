@@ -1,12 +1,12 @@
 # 10.2 端到端集群构建（End-to-End Cluster Builds）
 
-> 前九 Part 把组件逐个讲透了，但把一堆组件装进一个集群、让它端到端跑起来并守住 SLO，是另一件事：组件之间的资源预算怎么分、成本怎么摊、延迟怎么逐跳分解？本章给三套可落地的参考架构——训练集群、RL 集群、serving 集群——每套都给出组件接线、部署清单（helm/CRD）、资源与成本预算和容量 SLO 验证，并把端到端 TTFT SLO 分解到每个组件的延迟预算 | 前置：10.1（组件联动全景）、1.4（GPU Operator）、2.1/2.2（gang/配额）、3.1/3.3/3.4（训练编排/checkpoint/故障）、4.1/4.2/4.4（KubeRay/RL 架构/reward）、5.1/5.2/5.3（KServe/弹性/PD）、6.1/6.3（GIE/限流）、8.2/8.3（goodput/容量成本）、9.2/9.3（沙箱编排/RL 沙箱）；inference 9.1（TTFT 预算与 USD/M）、training 7.4（checkpoint 间隔）已讲 | 锚点：Kubeflow Trainer（[Kubeflow, kubeflow-trainer-docs](../references.md)，[C] 官方规格披露·一手权威）、Kueue（[Kubernetes SIGs, kueue-docs](../references.md)，[C]）、Volcano（[Volcano, volcano-docs](../references.md)，[C]）、KubeRay（[KubeRay, kuberay-repo](../references.md)，教学参照+官方实现）、verl（[verl, verl-repo](../references.md)，教学参照）、KServe（[KServe, kserve-docs](../references.md)，[C]）、llm-d（[llm-d, llmd-docs](../references.md)，[C]）、GIE（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、KEDA（[KEDA, keda-docs](../references.md)，[C]）、NVSentinel（[NVIDIA, nvsentinel-repo](../references.md)，教学参照）、agent-sandbox（[Kubernetes SIGs, agent-sandbox-repo](../references.md)，教学参照）——平台版本与数值 2026-11-29 一手核实
+> 前九 Part 把组件逐个讲透了，但把一堆组件装进一个集群、让它端到端跑起来并守住 SLO，是另一件事：资源预算怎么分、成本怎么摊、延迟怎么逐跳分解？本章给训练、RL、serving 三套参考架构，把端到端 TTFT SLO 分解到每个组件的延迟预算。 | 前置：10.1（组件联动全景）、1.4（GPU Operator）、2.1/2.2（gang/配额）、3.1/3.3/3.4（训练编排/checkpoint/故障）、4.1/4.2/4.4（KubeRay/RL 架构/reward）、5.1/5.2/5.3（KServe/弹性/PD）、6.1/6.3（GIE/限流）、8.2/8.3（goodput/容量成本）、9.2/9.3（沙箱编排/RL 沙箱）；inference 9.1（TTFT 预算与 USD/M）、training 7.4（checkpoint 间隔）已讲 | 锚点：Kubeflow Trainer（[Kubeflow, kubeflow-trainer-docs](../references.md)，[C] 官方规格披露·一手权威）、Kueue（[Kubernetes SIGs, kueue-docs](../references.md)，[C]）、Volcano（[Volcano, volcano-docs](../references.md)，[C]）、KubeRay（[KubeRay, kuberay-repo](../references.md)，教学参照+官方实现）、verl（[verl, verl-repo](../references.md)，教学参照）、KServe（[KServe, kserve-docs](../references.md)，[C]）、llm-d（[llm-d, llmd-docs](../references.md)，[C]）、GIE（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、KEDA（[KEDA, keda-docs](../references.md)，[C]）、NVSentinel（[NVIDIA, nvsentinel-repo](../references.md)，教学参照）、agent-sandbox（[Kubernetes SIGs, agent-sandbox-repo](../references.md)，教学参照）——平台版本与数值 2026-11-29 一手核实
 
-## 1. 三套参考架构：几何、版本与符号
+## 1. 三套参考架构：几何与成本锚
 
-组件清单能背下来，不等于集群能跑起来。一个 144 卡的训练集群、一个 128 卡的 RL 集群、一个 192 卡的 serving 集群，各自要把调度器、operator、网关、观测栈装进同一个控制面，再让 GPU 数据面按 workload 分池。这一节先固定三套架构的几何与版本，后面所有计算都落在这组设定上。
+组件清单能背下来，不等于集群能跑起来。一个 144 卡的训练集群、一个 128 卡的 RL 集群、一个 192 卡的 serving 集群，各自要把调度器、operator、网关、观测栈装进同一个控制面，再让 GPU 数据面按 workload 分池。这一节先固定三套架构的几何与版本，后面所有计算都落在这组设定上。本章实测数字均引官方/论文并标明测量条件。
 
-**本章设定**：三套参考架构均取 **HGX H100 8-GPU 节点**（gpu 11.1 的几何），K8S **v1.37**。节点几何与单位成本照 8.3 的设定，本章把 TCO 五项与容量聚合的结果直接应用到三套架构：
+三套参考架构均取 **HGX H100 8-GPU 节点**（gpu 11.1 的几何），平台 K8S **v1.37**。节点几何与单位成本照 8.3 的设定，本章把 TCO 五项与容量聚合的结果直接应用到三套架构：
 
 | 参考架构 | $n_{\mathrm{node}}$ | $n_{\mathrm{GPU}}$ | GPU 分池 | workload |
 | --- | --- | --- | --- | --- |
@@ -14,13 +14,9 @@
 | RL R | 16 | 128 | rollout 64 + train 48 + spare 16 | verl separate_async，RLVR 代码 reward |
 | serving S | 24 | 192 | online 176 + spare 16 | 照 8.3 的设定，两租户 PD 分离 |
 
-单位成本照 8.3： $c_{\mathrm{TCO}}=13564.5$ USD/年/GPU（式 (3) 五项分解）、 $u_{\mathrm{eff}}=1.5485$ USD/GPU-hour（式 (4)）。**CPU 节点年成本 $c_{\mathrm{cpu}}=4000$ USD/年为教学假设**（购置 12000 USD 折旧 4 年 + 电力运维分摊，非市场报价），用于控制面成本计算（§5）。本章实测数字均引官方/论文并标明测量条件。
+单位成本照 8.3： $c_{\mathrm{TCO}}=13564.5$ USD/年/GPU（式 (3) 五项分解）、 $u_{\mathrm{eff}}=1.5485$ USD/GPU-hour（式 (4)，自建全成本有效时价）。**CPU 节点年成本 $c_{\mathrm{cpu}}=4000$ USD/年为教学假设**（购置 12000 USD 折旧 4 年 + 电力运维分摊，非市场报价），用于控制面成本计算（§5）。
 
 平台版本（全部 2026-11-29 一手核实，引用 pin tag）：Volcano **v1.16.1** / Kueue **v0.20.8** / Kubeflow Trainer **v2.4.0**（v1.9.4 legacy）/ JobSet **v0.13.1** / KubeRay **v1.8.0** / Ray **2.60.1** / verl **v0.9.1** / KServe **v0.21.0** / llm-d **v1.0.0** / GIE **v1.6.2** / KEDA **v2.21.1** / NVSentinel **v1.33.0** / GPU Operator **v26.7.3** / agent-sandbox **v1.0.12**。
-
-符号区分（本书符号约定 §4.3；本章同时用到容量、成本、排队几种语义，逐个带下标区分）： $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数）； $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配（裸 $C$ 易混：inference 9.1 的 $C$ 指并发；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章集群总容量含义不同）； $u_{\mathrm{GPU}}$ = GPU 利用率（加下标，与裸 $u$ 区分）； $u_{\mathrm{eff}}$ = 自建全成本有效时价、 $u_P/u_D$ = GPU 租金时价（8.3/inference 9.1）； $G$ = goodput 时间占比（8.2，区别于 inference $\mathcal{G}$ = per-GPU goodput）； $q$ = TTFT 排队分量预算（inference 9.1 语义）、 $q_{\mathrm{quota}}$ = 配额（配额加下标，与裸 $q$ 区分）； $\rho$ = 排队利用率（inference 1.3）。
-
-本章另用几个局部符号： $t_{\mathrm{gw}}/t_{\mathrm{epp}}/t_{\mathrm{prefill}}/t_{\mathrm{kv}}$ = 网关/EPP/prefill/KV 传输延迟分量（§6）， $c_{\mathrm{cpu}}$ = CPU 节点年成本， $n_{\mathrm{sbx}}$ = 沙箱并发数（4.4 中同一量记作 $C$）。
 
 前九 Part 的接口前面都已讲过，本章只接着用、不重新推导：
 
@@ -210,7 +206,7 @@ spec:
 
 **路线**（三步）：先证 GPU 分池守恒（命题 1），确定每套架构的 GPU 预算；再算控制面 CPU/内存开销与成本占比；最后代入 $c_{\mathrm{TCO}}$ 得年成本。关键一步是**把控制面（CPU 侧）与数据面（GPU 侧）分开算**——控制面不吃 GPU，它的成本是 CPU 节点，占比很小。
 
-**命题 1**（GPU 分池守恒 + gang 量子化）：设参考架构的 workload 池、spare、headroom 两两不相交，则
+**命题 1**（GPU 分池守恒 + gang 量子化）：设参考架构的 workload 池、spare、headroom 两两不相交，则集群总容量 $C_{\mathrm{cap}}$ （全书 $C$ 另指 inference 9.1 的并发，故容量带下标；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ 指在线 request 容量，与本章集群总容量含义不同，不能互相代入）、在线可分配容量 $C_{\mathrm{online}}$ ，fleet GPU/节点数写 $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ （全书 $n$ 表示 rank 数）：
 
 $$
 C_{\mathrm{cap}} = \sum_{p} n_{\mathrm{GPU},p} + n_{\mathrm{spare}} + n_{\mathrm{headroom}} \qquad (1)
@@ -241,9 +237,9 @@ $$
 
 （serving GPU 年成本 2,604,384 = 2.60 M USD，与 8.3 §3 逐数一致；RL 的 6 CPU 节点 = 2 控制面 + 4 沙箱池。）
 
-**读数**：三套架构控制面成本占比都 **<2%**，RL 最高（1.36%）只因沙箱池用了 4 个 CPU 节点。**所以 TCO 的主杠杆是 GPU 利用率，不是控制面优化**——8.3 命题 4 的反比律：固定成本下 USD/M $\propto 1/u_{\mathrm{GPU}}$，利用率从 0.8 掉到 0.4 单位成本涨 2.0 倍（ $=0.8/0.4$；1.0→0.4 才是 2.5 倍），远超控制面那 1% 的优化空间。serving 架构的 break-even 利用率见 8.3 式 (10)：按 fleet 算 0.8446（含备机/headroom overhead 1.0909），只算 GPU 0.7742——自建须把利用率推到 84.5% 以上才比教学租金 2 USD/GPU-hour 划算。
+**读数**：三套架构控制面成本占比都 **<2%**，RL 最高（1.36%）只因沙箱池用了 4 个 CPU 节点。**所以 TCO 的主杠杆是 GPU 利用率，不是控制面优化**——8.3 命题 4 的反比律：固定成本下 USD/M $\propto 1/u_{\mathrm{GPU}}$（ $u_{\mathrm{GPU}}$ 为 GPU 利用率，加下标区别于裸 $u$），利用率从 0.8 掉到 0.4 单位成本涨 2.0 倍（ $=0.8/0.4$；1.0→0.4 才是 2.5 倍），远超控制面那 1% 的优化空间。serving 架构的 break-even 利用率见 8.3 式 (10)：按 fleet 算 0.8446（含备机/headroom overhead 1.0909），只算 GPU 0.7742——自建须把利用率推到 84.5% 以上才比教学租金 2 USD/GPU-hour 划算。
 
-**容量验证**（8.3 命题 2 双约束）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$。serving 设定 $q_{\mathrm{quota},A}=100,q_{\mathrm{quota},B}=80$， $\sum q_{\mathrm{quota}}=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
+**容量验证**（8.3 命题 2 双约束）：准入量 $\sum a_i\le\min(\sum q_{\mathrm{quota}},C_{\mathrm{online}})$（配额写 $q_{\mathrm{quota}}$ 加下标，裸 $q$ 在 inference 9.1 指 TTFT 排队分量预算，两者不混）。serving 设定 $q_{\mathrm{quota},A}=100,q_{\mathrm{quota},B}=80$， $\sum q_{\mathrm{quota}}=180>C_{\mathrm{online}}=176$，物理约束绑定、超卖 4 GPU（2.27%），撞穿概率独立 0.41%/相关 2.97%。训练/RL 的 $\sum q_{\mathrm{quota}}$ 设为不超过各自 train/rollout+train 池，物理约束不绑定。**批侧排队与在线排队差 5 个数量级**（8.3 §4：批可接受 $W_q=16$ h，在线排队预算 $q=0.2$ s）——这是三套架构必须分池、不能混用一个 quota 的数学理由。
 
 ## 6. 把 500 ms 的 TTFT 分给每个组件
 
@@ -280,7 +276,7 @@ SLO 可满足当且仅当 $q_{\mathrm{budget}}\ge 0$；且固定分量每省 1 m
 
 $`\mathrm{SLO}_{\mathrm{TTFT}}=500`$ ms、计算 + 传输份额 300 ms、排队预算 $q=0.2$ s 均见 inference 9.1（经 8.3 §4）。本章装配的残差 194 ms $\le$ 200 ms，与 9.1 的设定相容——**装配结果没有突破单负载 sizing 的预算**。
 
-**读数**：网关 + EPP 开销共 6 ms，仅占 SLO 的 **1.2%**——智能路由的延迟代价可忽略，真正的权衡在 prefill+KV（300 ms）与排队（194 ms）之间。**若 prompt 变长使 prefill 涨到 300 ms**，则 $q_{\mathrm{budget}}=500-(4+2+300+50)=144$ ms，排队预算收紧 50 ms——这直接压低可接受的 $\rho$（inference 9.1 attainment 上界），须扩容量或限流（6.3 已讲）。**SLO 分解因此反馈到容量 sizing**：不是先定容量再碰运气守 SLO，而是先分解 SLO 得排队预算，再反解容量。
+**读数**：网关 + EPP 开销共 6 ms，仅占 SLO 的 **1.2%**——智能路由的延迟代价可忽略，真正的权衡在 prefill+KV（300 ms）与排队（194 ms）之间。**若 prompt 变长使 prefill 涨到 300 ms**，则 $q_{\mathrm{budget}}=500-(4+2+300+50)=144$ ms，排队预算收紧 50 ms——这直接压低可接受的 $\rho$（排队利用率，inference 1.3/9.1 语义，attainment 上界），须扩容量或限流（6.3 已讲）。**SLO 分解因此反馈到容量 sizing**：不是先定容量再碰运气守 SLO，而是先分解 SLO 得排队预算，再反解容量。
 
 **TPOT/ITL 预算是另一组数**：TTFT 只管首 token，之后的逐 token 间隔（ITL/TPOT）由 decode 引擎主导。EPP 参与的是每请求一次的路由决策，不是逐 token 转发（6.1 已讲 ext_proc 请求级语义），所以网关/EPP 开销进 TTFT 预算、**不进 TPOT 预算**。ITL SLO 50 ms（5.2 Dynamo PlannerConfig itl_ms）由引擎侧保障（inference P5），平台层的责任是不引入逐 token 开销——这正是 wiring 里 token 流从 decode 引擎经 Gateway 直接回 client、不再过 EPP 的原因。若把 EPP 串进逐 token 路径，每 token 加 2 ms，50 ms 的 ITL 预算立刻被吃掉 4%，这是 wiring 设计必须避开的。
 

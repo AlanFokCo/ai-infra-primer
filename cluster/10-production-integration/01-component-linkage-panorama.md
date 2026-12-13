@@ -1,6 +1,6 @@
 # 10.1 组件联动全景（Component Linkage Panorama）
 
-> 前九 Part 各讲一个组件——device plugin、调度器、Training Operator、KubeRay、KServe、Gateway、混部、DCGM、沙箱；但生产集群不是把组件堆在一起，而是把它们接对线。本章回答三个问题：控制面与数据面怎么接线（scheduler→device plugin→operator→gateway→observability）、组件间的接口数据流怎么构成「资源分配→作业编排→服务路由→监控告警→故障恢复」闭环、跨组件联动（故障 / 弹性 / RL）的闭环时延与故障传播怎么算 | 前置：前九 Part 全部（各章接口前面已讲，这里只接线、不重新推导）；重点接着用 3.4（R 六环）、4.4（RL 数据管线）、5.2（KEDA 弹性）、9.3（RL 沙箱）；下游 10.2（端到端集群构建）、10.3（选型与演进） | 锚点：kubernetes-sigs/jobset v0.13.1（[JobSet, repo](../references.md)，教学参照）、NVIDIA/NVSentinel v1.33.0（[NVIDIA, NVSentinel](../references.md)，教学参照）、kubernetes/node-problem-detector v1.37.0（[Kubernetes, npd](../references.md)，教学参照）、NVIDIA DCGM（[NVIDIA, DCGM](../references.md)，[C]）、KEDA v2.21.1（[KEDA, docs](../references.md)，[C]）、PyTorch elastic（[PyTorch, elastic](../references.md)，[C]）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
+> 前九 Part 各讲一个组件，但生产集群不是把组件堆在一起，而是把它们接对线：device plugin 通告的健康设备数要流到 scheduler 的 allocatable，DCGM 的故障信号要流到 NVSentinel 的 cordon 动作。本章算清跨组件联动的闭环时延与故障传播路径。 | 前置：前九 Part 全部（各章接口前面已讲，这里只接线、不重新推导）；重点接着用 3.4（R 六环）、4.4（RL 数据管线）、5.2（KEDA 弹性）、9.3（RL 沙箱）；下游 10.2（端到端集群构建）、10.3（选型与演进） | 锚点：kubernetes-sigs/jobset v0.13.1（[JobSet, repo](../references.md)，教学参照）、NVIDIA/NVSentinel v1.33.0（[NVIDIA, NVSentinel](../references.md)，教学参照）、kubernetes/node-problem-detector v1.37.0（[Kubernetes, npd](../references.md)，教学参照）、NVIDIA DCGM（[NVIDIA, DCGM](../references.md)，[C]）、KEDA v2.21.1（[KEDA, docs](../references.md)，[C]）、PyTorch elastic（[PyTorch, elastic](../references.md)，[C]）、verl-project/verl v0.9.1（[verl, repo](../references.md)，教学参照）——版本 2026-11-29 一手核实
 
 ## 1. 组件装齐了，集群为什么不收敛
 
@@ -12,13 +12,7 @@
 2. **联动案例**——故障 / 弹性 / RL 三条跨组件闭环各走哪些接口（§4）；
 3. **闭环时延与故障传播**——联动闭环要多久（3.4 的 R 六环加上跨组件传播）、组件依赖图里故障怎么传、控制面凭什么最终一致（§5-6）。
 
-**本章设定**：平台版本 K8S v1.37 / JobSet v0.13.1 / NVSentinel v1.33.0 / NPD v1.37.0 / KEDA v2.21.1 / verl v0.9.1（与前九 Part 各章一致）。fleet 数值照 3.4 的教学设定： $n_{\mathrm{GPU}} = 16384$、 $n_{\mathrm{node}} = 2048$（每节点 8 卡）、 $\mathrm{MTBF} \approx 10^{4}$ s、 $R = 295$ s（教学六环）。控制面吞吐取官方披露：kube-scheduler 默认 `--kube-api-qps=50` → 绑定约 70 pods/s（agent-sandbox docs 同一测量条件披露）、JobSet 故障恢复调度吞吐 290 pods/s @ 15k 节点（[JobSet, repo](../references.md)）。本章实测数字均引官方披露；跨组件传播 hop 的 watch lag / reconcile 周期为教学构造值，表中已注明。
-
-**符号区分**（本书符号约定 §4.3）： $R$ = 恢复总成本、 $R_{\mathrm{detect}} \ldots R_{\mathrm{rebuild}}$ = 六个恢复环（3.4 式 (2) 已推导，这里直接用）； $\mathrm{MTBF}$ = 平均故障间隔、 $T^{\ast}$ = 最优存档间隔（training 7.4 已讲）； $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet 的 GPU / 节点数（全书 $n$ 表示 rank 数，fleet 规模加下标，与裸 $n$ 区分）； $u_{\mathrm{GPU}}$ = GPU 利用率（加下标，与裸 $u$ 区分）； $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐不同）； $p_{\mathrm{fail}} / \lambda_{\mathrm{fail}}$ = 作业故障率 / 故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）； $\lambda$ = 到达率、 $\rho$ = 排队利用率（inference 1.3/9.1 已讲，这里是排队语义，M/M/1 不重推）；容量写 $C_{\mathrm{cap}}$、配额写 $q_{\mathrm{quota}}$，加下标，与裸 $C$、裸 $q$ 区分。
-
-本章另用几个局部符号： $n_{\mathrm{comp}}$ = 控制面组件数；本书 $N$ 表示参数量，「HPA 1↔N」里的 N 是 K8S 副本区间的记法，不是数学符号； $r_i$ = 第 $i$ 个控制面组件的处理率； $T_{\mathrm{loop}}$ = 联动闭环总时延； $T_{\mathrm{wire}}$ = 跨组件传播附加时延； $L$ = watch lag； $p_{\mathrm{rec}}$ = reconcile 周期； $a$ = 单 hop 动作时间。
-
-前九 Part 的组件接口与公式前面都已讲过，本章只接线、不重新推导：device plugin allocatable（1.1）、gang all-or-nothing（2.1）、Kueue 配额准入（2.2）、JobSet failurePolicy（3.1）、rendezvous membership change（3.2）、checkpoint 加载（3.3）、R 六环（3.4 式 (2)）、KubeRay 四 CRD（4.1）、weight sync 编排（4.3）、RL 数据管线 min 吞吐（4.4 §6）、KServe 双轨 CRD（5.1）、KEDA 0↔1 / HPA 1↔N（5.2）、GIE EPP ext_proc（6.1）、混部 reclaim（7.1）、DCGM 观测流水线（8.1）、fleet goodput 聚合（8.2）、warm pool（9.2）、RL 沙箱吞吐（9.3）。本章要算的是接线全景、接口数据流闭环、三条跨组件联动案例，以及闭环时延的串联瓶颈、跨组件传播、依赖图故障传播与控制面最终一致收敛。
+本章平台按 K8S v1.37 讲（JobSet v0.13.1 / NVSentinel v1.33.0 / NPD v1.37.0 / KEDA v2.21.1 / verl v0.9.1，与前九 Part 各章一致，2026-11-29 核实）；前九 Part 的组件接口与公式前面都已讲过，本章只接线、不重新推导。实测数字均引官方披露；跨组件传播 hop 的 watch lag / reconcile 周期为教学构造值，表中已注明。本章要算的是接线全景、接口数据流闭环、三条跨组件联动案例，以及闭环时延的串联瓶颈、跨组件传播、依赖图故障传播与控制面最终一致收敛。
 
 ## 2. 控制面与数据面：谁决策、谁执行
 
@@ -115,7 +109,7 @@
 
 弹性闭环（5.2 + 3.2 已讲）：推理引擎 metrics（inflight / queue / saturation）→ Prometheus → KEDA ScaledObject（Prometheus scaler 直查，无需 adapter）→ 生成并拥有 HPA → 副本数变更 → 新 Pod 调度 → 训练侧 rendezvous 重建。
 
-两个接口分工必注（5.2 已讲）：**KEDA 管 0↔1（activation phase，scaler IsActive），HPA 管 1↔N**；CPU/memory trigger 不支持 scale-to-zero（源码 always-active）。KEDA 默认 pollingInterval 30 s、cooldownPeriod 300 s（仅 scale-to-0）——这两个周期是弹性闭环的决策环时延来源（§5）。
+两个接口分工必注（5.2 已讲）：**KEDA 管 0↔1（activation phase，scaler IsActive），HPA 管 1↔N**（本书 $N$ 表示参数量，「HPA 1↔N」里的 N 是 K8S 副本区间的记法，不是数学符号）；CPU/memory trigger 不支持 scale-to-zero（源码 always-active）。KEDA 默认 pollingInterval 30 s、cooldownPeriod 300 s（仅 scale-to-0）——这两个周期是弹性闭环的决策环时延来源（§5）。
 
 训练侧弹性的关键边界（3.2 已讲）：torch elastic **membership change（scale up/down）均全 worker 停止、新 WorkerGroup、新 RANK/WORLD_SIZE**——所以弹性不是「加一个 Pod 就完事」，而是触发整组 rendezvous 重建（ $R_{\mathrm{rebuild}}$ 环）。KEDA 把副本从 N 调到 N+1，下游不是平滑扩容而是一次全停重启。
 
@@ -148,7 +142,7 @@ RL 联动闭环（回指 4.4 数据管线 + 9.3 沙箱 + 4.3 weight sync）
 
 ### 5.1 恢复六环，与最慢组件决定的重调度速率
 
-3.4 式 (2)（已推导，直接用）： $R = R_{\mathrm{detect}} + R_{\mathrm{locate}} + R_{\mathrm{isolate}} + R_{\mathrm{replace}} + R_{\mathrm{reload}} + R_{\mathrm{rebuild}}$，教学六环 15/30/60/120/10/60 s，合 $R = 295$ s ≈ 4.9 min； $R/\mathrm{MTBF} = 2.95\text{％}$、 $2R/T^{\ast} \approx 7.6$（R 主导故障损失，3.4 式 (3)）。这是数据面恢复时间。而控制面组件链的**串联吞吐瓶颈**决定重调度环的实际速率。
+3.4 式 (2)（已推导，直接用）： $R = R_{\mathrm{detect}} + R_{\mathrm{locate}} + R_{\mathrm{isolate}} + R_{\mathrm{replace}} + R_{\mathrm{reload}} + R_{\mathrm{rebuild}}$，教学六环 15/30/60/120/10/60 s，合 $R = 295$ s ≈ 4.9 min； $R/\mathrm{MTBF} = 2.95\text{％}$、 $2R/T^{\ast} \approx 7.6$（R 主导故障损失，3.4 式 (3)）。fleet 数值照 3.4 的教学设定： $n_{\mathrm{GPU}} = 16384$ / $n_{\mathrm{node}} = 2048$ （每节点 8 卡；全书 $n$ 表示 rank 数，fleet 规模加下标）， $\mathrm{MTBF} \approx 10^{4}$ s、 $T^{\ast}$ 为最优存档间隔（training 7.4 已讲）。这是数据面恢复时间。而控制面组件链的**串联吞吐瓶颈**决定重调度环的实际速率。
 
 **命题 1**（控制面串联吞吐瓶颈）： $n_{\mathrm{comp}}$ 个控制面组件串联成联动链，各组件处理率 $r_i$，则稳态闭环处理率 $r_{\mathrm{loop}} = \min_i r_i$；重调度 $n_{\mathrm{pod}}$ 个 Pod 的时间下界 $T \ge n_{\mathrm{pod}} / \min_i r_i$。**证明**（路线：串联队列稳态各级速率相等，否则队列无界涨或饿死，关键一步是认出瓶颈级定整链速率）：稳态下相邻组件间队列长度有界，故进入率 = 离开率逐级相等，整链速率 = 最慢级速率 $\min_i r_i$； $n_{\mathrm{pod}}$ 个 Pod 以该速率通过，时间下界 $n_{\mathrm{pod}} / \min_i r_i$。证毕。完整展开留作练习 3。
 

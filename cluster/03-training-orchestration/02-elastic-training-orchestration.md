@@ -1,24 +1,12 @@
 # 3.2 弹性训练编排（Elastic Training Orchestration）
 
-> 一块卡被抢占、一个节点被维护驱逐，训练作业一定要全停重来吗？本章回答五个问题：torch elastic 的 rendezvous / agent / scale 事件机制到底怎么工作（training 7.4 只给过一句定位）；成员变化后恢复训练的时间怎么分解、弹性比全重启省在哪一段（时间界命题）；K8S 上弹性的现成路径为什么是 v1 elasticPolicy 与 Ray Train 而**不是 Trainer v2**（torch.go:135 断层）；min/max 副本的配额、gang 准入、运行占用三个数各值多少卡（break-even 命题）；缩容时数据游标怎么保全 | 前置：3.1（Trainer 双轨 / JobSet failurePolicy / gang 注入）、2.1（gang 原子准入，本章用结论不重推）、2.2（配额与 cohort 借用）、training 7.4 §5/§6（续训语义与 elastic 一句，本章用结论不重推）；下游 3.3（checkpoint 编排与存储路径）、3.4（故障检测→编排动作）、5.2（serving 弹性对照） | 锚点：PyTorch elastic / torchrun 官方 docs 2.15（[PyTorch, elastic](../references.md)，[C] 官方规格披露·一手权威）、pytorch/pytorch v2.15.0（[PyTorch, repo](../references.md)，教学参照）、Kubeflow Trainer docs + v1.9.4/v2.4.0 repo（[Kubeflow, docs](../references.md)，[C]；[Kubeflow, repo](../references.md)，教学参照）、JobSet v0.13.1（[JobSet, repo](../references.md)，教学参照）、Ray Train docs 2.60.1（[Ray, docs](../references.md)，[C]）、Horovod v0.28.1 已归档（[Horovod, repo](../references.md)，教学参照，历史对照）、K8S HPA docs（[Kubernetes, HPA](../references.md)，[C]）——版本与 gate 状态 2026-11-29 一手核实
+> 一块卡被抢占、一个节点被维护驱逐，训练作业一定要全停重来吗？本章把成员变化后的恢复时间逐段分解，算清弹性比全重启省在哪一段，再算伸缩多频繁才划算、配额与运行占用各值多少卡。 | 前置：3.1（Trainer 双轨 / JobSet failurePolicy / gang 注入）、2.1（gang 原子准入，本章用结论不重推）、2.2（配额与 cohort 借用）、training 7.4 §5/§6（续训语义与 elastic 一句，本章用结论不重推）；下游 3.3（checkpoint 编排与存储路径）、3.4（故障检测→编排动作）、5.2（serving 弹性对照） | 锚点：PyTorch elastic / torchrun 官方 docs 2.15（[PyTorch, elastic](../references.md)，[C] 官方规格披露·一手权威）、pytorch/pytorch v2.15.0（[PyTorch, repo](../references.md)，教学参照）、Kubeflow Trainer docs + v1.9.4/v2.4.0 repo（[Kubeflow, docs](../references.md)，[C]；[Kubeflow, repo](../references.md)，教学参照）、JobSet v0.13.1（[JobSet, repo](../references.md)，教学参照）、Ray Train docs 2.60.1（[Ray, docs](../references.md)，[C]）、Horovod v0.28.1 已归档（[Horovod, repo](../references.md)，教学参照，历史对照）、K8S HPA docs（[Kubernetes, HPA](../references.md)，[C]）——版本与 gate 状态 2026-11-29 一手核实
 
 ## 1. 一块卡被抢占，作业一定要全停吗
 
 一块卡被抢占、一个节点被维护驱逐，作业一定要全停重来吗？training 7.4 §6 末尾给过一句弹性训练（elastic training）的定位：「PyTorch 的 elastic 配套（`torch.distributed.elastic` / torchrun 的 rendezvous 机制）支持 worker 增删不终止整个作业；它与 §3 的并行度无关格式组合才是完整闭环——成员变化后按新网格加载、全局游标不动，续训语义逐字成立。」
 
 那句定位只有一行；rendezvous 怎么达成成员一致、agent 怎么监控 worker、scale 事件触发什么动作，本章逐层讲清。平台侧还要回答另一半：K8S 上谁来增删 Pod、按什么信号增删、增删的代价怎么算。
-
-**本章的计算前提**：平台版本 PyTorch **2.15**（docs stable 实测重定向 2.15）/ Kubeflow Trainer v1.9.4 与 v2.4.0 / JobSet v0.13.1 / Ray **2.60.1** / Horovod v0.28.1（已归档），均 2026-11-29 核实。贯穿本章的例子是 8B 模型、bf16 + AdamW 的 PyTorch 数据并行作业，每节点 8 卡，节点数 $n_{\mathrm{node}} \in [1, 4]$，rank 数 $n = 8 n_{\mathrm{node}} \in [8, 32]$；对照 3.1 的 16 rank 即 $n_{\mathrm{node}} = 2$ 一档。池规模 $n_{\mathrm{GPU}} = 64$（8 节点）。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数； $n_{\mathrm{node}}$ 节点数； $n_{\mathrm{GPU}}$ 池/fleet GPU 总数； $\mathrm{MTBF}$ / $\delta$（单次存档 GPU 停顿）/ $R$（重启成本）/ $T^{\ast}$（最优存档间隔）与 training 7.4 章首声明一致，本章直接引用。
-
-几个容易撞车的符号，先区分清楚：
-
-- $G$ = goodput（**有效训练时间占比**；inference 的 $\mathcal{G}$ 指 per-GPU 吞吐，training 的 $G$ 指 GRPO 组大小，8.2 再区分）。
-- $u_{\mathrm{GPU}}$ = GPU 利用率（有效计算占占用时间的比例，**不是分配率**；本章写带下标的形式，与裸 $u$ 区分）。
-- $\tau_{\mathrm{ckpt}}$ = checkpoint 间隔（序列长仍用 $T$，两者不混）。
-- $\lambda_{\mathrm{scale}}$ = 编排伸缩事件率（负载/抢占驱动，与硬件故障率 $p_{\mathrm{fail}}$ 不同源）。
-- 配额记 $q_{\mathrm{quota}}$ 或写文字（裸 $q$ 在 inference 指 TTFT 预算，配额的 $q$ 带下标区分）。
 
 先把「弹性」这个词说清楚。所谓弹性训练，是指**作业成员数可在运行中变化、且变化后训练语义仍精确续接**的能力。它不等于「自动扩缩容」——后者只是触发机制。弹性要成立，必须同时满足三件事：
 
@@ -59,7 +47,7 @@ local worker group（每节点 nproc-per-node 个训练进程）
       RANK / WORLD_SIZE / LOCAL_RANK / LOCAL_WORLD_SIZE 由 agent 注入
 ```
 
-backend 三选一的现状要讲清（run 页逐字）：**c10d 是推荐档**，用 TCPStore，无第三方依赖；etcd-v2 与 etcd 都要求 etcd 服务器开启 v2 API（官方测试用 etcd v3.4.3）。官方对两者的措辞有明确差别：「For etcd-based rendezvous we recommend using etcd-v2 over etcd which is functionally equivalent, but uses a revised implementation. **etcd is in maintenance mode and will be removed in a future version.**」
+backend 三选一的现状要讲清（run 页逐字；docs stable 实测重定向 2.15，2026-11-29 核实）：**c10d 是推荐档**，用 TCPStore，无第三方依赖；etcd-v2 与 etcd 都要求 etcd 服务器开启 v2 API（官方测试用 etcd v3.4.3）。官方对两者的措辞有明确差别：「For etcd-based rendezvous we recommend using etcd-v2 over etcd which is functionally equivalent, but uses a revised implementation. **etcd is in maintenance mode and will be removed in a future version.**」
 
 所以在 PyTorch 2.15 里 etcd 档已标 **Legacy**，新部署不应选它。v1 elasticPolicy 的 `rdzvBackend` 枚举仍保留 `c10d` / `etcd` / `etcd-v2` 三值（`pytorch_types.go` L146-150）——这是 API 兼容性与推荐实践的落差，选型时以 docs 为准。
 
@@ -96,7 +84,7 @@ rendezvous 的超时参数有官方默认值，是 §4 时间计算的输入（r
 
 ## 4. rendezvous 重建时间：弹性省在哪一段
 
-成员变化后恢复训练要花多少时间？把恢复路径逐段拆开，才能看出弹性相对全重启究竟省了什么。路线：先写恢复时间的一般分解式，再按「是否新增 Pod」与「是否凑齐 max」两个开关代入三类事件，最后给出弹性的时间下界命题。
+成员变化后恢复训练要花多少时间？把恢复路径逐段拆开，才能看出弹性相对全重启究竟省了什么。本章例子取 8B 模型、bf16 + AdamW 的 PyTorch 数据并行作业，每节点 8 卡，节点数 $n_{\mathrm{node}} \in [1, 4]$、rank 数 $n = 8 n_{\mathrm{node}} \in [8, 32]$（对照 3.1 的 16 rank 即 $n_{\mathrm{node}} = 2$ 一档）。路线：先写恢复时间的一般分解式，再按「是否新增 Pod」与「是否凑齐 max」两个开关代入三类事件，最后给出弹性的时间下界命题。
 
 一次成员变化事件的恢复时间分解为
 
@@ -139,7 +127,7 @@ $$
 
 **结论的边界要讲清**：弹性省的是「存量 Pod 不重建」这一段；扩容事件仍须为新节点付 $t_{\mathrm{pod}}$，此时弹性与全重启同量级（表中 113.6 s 对 113.6 s）。所以「弹性 = 零成本伸缩」是错的，弹性的收益集中在缩容与存量故障。
 
-恢复时间之外还有**丢失工作**。成员变化等价一次中断，上次 checkpoint 以来的进度要重算；均匀故障位置假设下平均丢失 $\tau_{\mathrm{ckpt}} / 2$（即 training 7.4 式 (3) 的 $T/2$ 项，本章不重推）。于是事件率 $\lambda_{\mathrm{scale}}$ 下的浪费率与 goodput 为
+恢复时间之外还有**丢失工作**。成员变化等价一次中断，上次 checkpoint 以来的进度要重算；均匀故障位置假设下平均丢失 $\tau_{\mathrm{ckpt}} / 2$（ $\tau_{\mathrm{ckpt}}$ 为 checkpoint 间隔，序列长仍用 $T$、两者不混；即 training 7.4 式 (3) 的 $T/2$ 项，本章不重推）。goodput 记 $G$ ，指**有效训练时间占比**（inference 的 $\mathcal{G}$ 指 per-GPU 吞吐、training 的 $G$ 指 GRPO 组大小，8.2 再区分）。于是编排伸缩事件率 $\lambda_{\mathrm{scale}}$（负载/抢占驱动，与硬件故障率 $p_{\mathrm{fail}}$ 不同源）下的浪费率与 goodput 为
 
 $$
 1 - G = \left( R_{\mathrm{event}} + \frac{\tau_{\mathrm{ckpt}}}{2} \right) \lambda_{\mathrm{scale}} \qquad (4)
@@ -155,7 +143,7 @@ $$
 
 若缩容是**可预知**的（host maintenance 提前通知），编排侧先触发一次 checkpoint 再缩容，丢失工作从 $\tau_{\mathrm{ckpt}}/2 = 150$ s 降到近 0，浪费率只剩 $48.6/3600 = 1.35\text{％}$， $G = 98.65\text{％}$。这条「预知事件先存档」的规则，是弹性与 checkpoint 编排（3.3）的第一个联动点。
 
-> **提点**：式 (4) 里 $R_{\mathrm{event}}$ 与 $\tau_{\mathrm{ckpt}}/2$ 是两项独立的成本——前者是「恢复动作占用的时间」，后者是「重算丢失进度的时间」。压 $R$ 靠免 Pod 重建（弹性）与备机池（3.4），压丢失工作靠缩短 $\tau_{\mathrm{ckpt}}$（training 7.4 式 (4) 的 $T^{\ast}$ 计算，3.3 给平台实例）。两个旋钮各管一项，不能互相替代。
+> **提点**：式 (4) 里 $R_{\mathrm{event}}$ 与 $\tau_{\mathrm{ckpt}}/2$ 是两项独立的成本——前者是「恢复动作占用的时间」，后者是「重算丢失进度的时间」。压 $R$（重启成本，沿 training 7.4 的定义）靠免 Pod 重建（弹性）与备机池（3.4），压丢失工作靠缩短 $\tau_{\mathrm{ckpt}}$（training 7.4 式 (4) 的 $T^{\ast}$ 计算，3.3 给平台实例）。两个旋钮各管一项，不能互相替代。
 
 ## 5. K8S 弹性编排：四条路径与一个断层
 
@@ -269,11 +257,11 @@ $$
 q_{\mathrm{lend}} = (a_{\max} - a) \cdot g \qquad (5)
 $$
 
-代入本章例子：池 $n_{\mathrm{GPU}} = 64$，A 区间 $[1, 4]$ 节点（8–32 卡）、B 固定 4 节点（32 卡）。配额上 A 按 max 预留 32 卡 + B 32 卡 = 64 卡，恰好等于池容量；gang 准入上 A 的 minMember 对应 1 节点 8 卡；运行态 A 当前 2 节点 16 卡、B 32 卡，合计占用 48 卡、空闲 16 卡，分配率 $48/64 = 0.75$。按式 (5)，A 的可借额度 $= (4-2) \times 8 = 16$ 卡——与池空闲量一致（因为 B 占满了自己的额度）。
+代入本章例子：池 $n_{\mathrm{GPU}} = 64$（8 节点， $n_{\mathrm{GPU}}$ 为池/fleet GPU 总数），A 区间 $[1, 4]$ 节点（8–32 卡）、B 固定 4 节点（32 卡）。配额上 A 按 max 预留 32 卡 + B 32 卡 = 64 卡，恰好等于池容量；gang 准入上 A 的 minMember 对应 1 节点 8 卡；运行态 A 当前 2 节点 16 卡、B 32 卡，合计占用 48 卡、空闲 16 卡，分配率 $48/64 = 0.75$。按式 (5)，A 的可借额度 $= (4-2) \times 8 = 16$ 卡——与池空闲量一致（因为 B 占满了自己的额度）。
 
 **弹性在资源上的价值就是把「按 max 预留」换成「按实际占用」**：非弹性作业 A 须固定占 32 卡，即使它此刻只需要 8 卡。
 
-这份价值可以算成利用率。设 A 的负载曲线为一半时间只需 $a_{\min}$（8 卡）、一半时间需 $a_{\max}$（32 卡），平均需求 $\bar{a} g = 20$ 卡。非弹性按 max 固定占 32 卡时， $u_{\mathrm{GPU}}(A) = 20/32 = 0.625$（有效计算占占用时间）；弹性即时跟随需求时占用等于需求， $u_{\mathrm{GPU}}(A) = 1$（这是理想即时跟随、无伸缩滞后的上界；滞后与事件成本由下面的 break-even 计入），平均释放 $32 - 20 = 12$ 卡给池。但伸缩不是免费的——每次事件要付 §4 的 $R_{\mathrm{event}}$ 与丢失工作。于是有一个 break-even。
+这份价值可以算成利用率。设 A 的负载曲线为一半时间只需 $a_{\min}$（8 卡）、一半时间需 $a_{\max}$（32 卡），平均需求 $\bar{a} g = 20$ 卡。非弹性按 max 固定占 32 卡时， $u_{\mathrm{GPU}}(A) = 20/32 = 0.625$（有效计算占占用时间，**不是分配率**；写带下标的 $u_{\mathrm{GPU}}$ 以区别于裸 $u$）；弹性即时跟随需求时占用等于需求， $u_{\mathrm{GPU}}(A) = 1$（这是理想即时跟随、无伸缩滞后的上界；滞后与事件成本由下面的 break-even 计入），平均释放 $32 - 20 = 12$ 卡给池。但伸缩不是免费的——每次事件要付 §4 的 $R_{\mathrm{event}}$ 与丢失工作。于是有一个 break-even。
 
 **命题 2**（伸缩频率的 break-even）：设弹性平均释放 $\bar g_{\mathrm{rel}} = (a_{\max} - \bar{a}) g$ 卡（ $\bar{a}$ 为平均需求节点数），每次伸缩事件成本为 $n (R_{\mathrm{event}} + \tau_{\mathrm{ckpt}}/2)$ GPU·s（ $n$ 为事件时的 rank 数），事件率 $k$ 次/小时。在「释放的卡立即被其他作业用上」的满负荷池前提下，弹性净收益为正当且仅当
 
@@ -323,7 +311,7 @@ $$
 
 scale 事件本身**不触发重新 gang 准入**（存量 Pod 不删，只重启 worker 进程），这正是 §4 命题 1 里弹性免付 $t_{\mathrm{pod}}$ 的机制根源；只有扩容新增 Pod 时才走一次调度器准入。
 
-弹性与 checkpoint 的联动除了「预知事件先存档」，还有频率耦合一条： $\tau_{\mathrm{ckpt}}$ 越短，式 (4) 的丢失工作项越小，但存档开销 $\delta / \tau_{\mathrm{ckpt}}$ 越大（training 7.4 式 (3) 的两项成本，最优间隔 $T^{\ast} = \sqrt{2 \delta \cdot \mathrm{MTBF}}$ 即 training 7.4 式 (4)，本章不重推）。弹性事件的频率 $\lambda_{\mathrm{scale}}$ 进的是「故障损失」那一侧的等效中断率——编排侧若把伸缩事件压到 $k^{\ast}$ 以下（§6），等价于降低有效中断率，从而允许更长的 $\tau_{\mathrm{ckpt}}$、更低的存档开销。两个旋钮的联合调优归 3.3 与 8.2，本章只讲耦合关系。
+弹性与 checkpoint 的联动除了「预知事件先存档」，还有频率耦合一条： $\tau_{\mathrm{ckpt}}$ 越短，式 (4) 的丢失工作项越小，但存档开销 $\delta / \tau_{\mathrm{ckpt}}$ 越大（training 7.4 式 (3) 的两项成本； $\delta$ 为单次存档 GPU 停顿、 $\mathrm{MTBF}$ 为平均故障间隔，最优间隔 $T^{\ast} = \sqrt{2 \delta \cdot \mathrm{MTBF}}$ 即 training 7.4 式 (4)，符号均沿该章定义，本章不重推）。弹性事件的频率 $\lambda_{\mathrm{scale}}$ 进的是「故障损失」那一侧的等效中断率——编排侧若把伸缩事件压到 $k^{\ast}$ 以下（§6），等价于降低有效中断率，从而允许更长的 $\tau_{\mathrm{ckpt}}$、更低的存档开销。两个旋钮的联合调优归 3.3 与 8.2，本章只讲耦合关系。
 
 本章只讲弹性编排这一段，其余内容的去处见下表：
 

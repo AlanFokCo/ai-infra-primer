@@ -1,33 +1,12 @@
 # 5.2 Serving 弹性与 Autoscaling（Serving Autoscaling and Elasticity）
 
-> inference 8.5 已经算清「该有多少机在线」，本章回答平台侧的问题：这些「该」由谁、按什么接线变成 K8S 的副本数？HPA/KEDA 怎么消费 serving 指标（TTFT/TPOT/KV util/queue depth），KEDA 0↔1 与 HPA 1↔N 怎么分工，scale-to-zero 值不值（冷启动盈亏平衡 $I^{\ast}=t_{\mathrm{cold}}+P/(u_P n)$），冷启动时间怎么分解、官方数字怎么读，多机推理（LWS）、优雅终止（PDB）、Dynamo planner 又怎么在 K8S 落地 | 前置：5.1（KServe 双轨 CRD/部署模式）、1.1（GPU 资源模型）、2.2（配额准入）；inference 8.5（触发计算/SLO 伸缩/grace/冗余 quota）、inference 9.1（成本/时价）、inference 8.4 §4.3（Dynamo planner 双模）已讲过；下游 5.3（PD 分离部署）、7.3（潮汐调度）、8.3（fleet 容量成本） | 锚点：KEDA v2.21.1（[KEDA, keda-docs](../references.md)，[C] 官方规格披露·一手权威）、K8S HPA（[Kubernetes, k8s-hpa](../references.md)，[C]）、KServe v0.21.0（[KServe, kserve-docs](../references.md)，[C]）、llm-d v1.0.0（[llm-d, llmd-docs](../references.md)，[C]）、LWS v1.0.0（[Kubernetes SIGs, lws-repo](../references.md)，教学参照）、Dynamo v1.7.0（[NVIDIA, dynamo-docs](../references.md)，[C]）——版本与数值 2026-11-29 一手核实
+> inference 8.5 算清了「该有多少机在线」，但那份计算默认信号直接变成机数。真实 K8S 上，信号要穿过指标→autoscaler→副本数的接线，「缩到零」还要单独算冷启动的成本。本章把盈亏平衡间隙与冷启动四段分解算到实数。 | 前置：5.1（KServe 双轨 CRD/部署模式）、1.1（GPU 资源模型）、2.2（配额准入）；inference 8.5（触发计算/SLO 伸缩/grace/冗余 quota）、inference 9.1（成本/时价）、inference 8.4 §4.3（Dynamo planner 双模）已讲过；下游 5.3（PD 分离部署）、7.3（潮汐调度）、8.3（fleet 容量成本） | 锚点：KEDA v2.21.1（[KEDA, keda-docs](../references.md)，[C] 官方规格披露·一手权威）、K8S HPA（[Kubernetes, k8s-hpa](../references.md)，[C]）、KServe v0.21.0（[KServe, kserve-docs](../references.md)，[C]）、llm-d v1.0.0（[llm-d, llmd-docs](../references.md)，[C]）、LWS v1.0.0（[Kubernetes SIGs, lws-repo](../references.md)，教学参照）、Dynamo v1.7.0（[NVIDIA, dynamo-docs](../references.md)，[C]）——版本与数值 2026-11-29 一手核实
 
-## 1. 从「该有多少机」到副本数：本章设定与符号
+## 1. 从「该有多少机」到副本数
 
 inference 8.5 已经算清「该有多少机在线」：prefill 按 non-cached token 定机数、decode 按 running request 调机数、quota 利用率高于 0.8 不许缩容。但那份计算默认信号直接变成机数。真实 K8S 上，信号要穿过一条接线（引擎指标 → Prometheus → autoscaler → 副本数），每一段都有采样窗、稳定窗、tolerance、激活阈值；「缩到零」这个决策本身还要单独算冷启动的成本。
 
-平台层要回答的就是这些接线问题：指标怎么接（§3/§4）、缩到零值不值（§5）、冷启动多大（§6）、多机/优雅终止/planner 怎么编排（§7/§8/§9）。
-
-**本章设定**：平台版本 K8S **v1.37** / KEDA **v2.21.1** / KServe **v0.21.0** / llm-d **v1.0.0** / LWS **v1.0.0** / Dynamo **v1.7.0**，均 2026-11-29 一手核实。成本沿用 inference 9.1 的教学价 **$u_P = u_D = 2$ USD/GPU-hour**（教学假设，非市场报价）；break-even 算例取 **单副本 $n=1$ GPU、 $t_{\mathrm{cold}}=60$ s**（通用教学值）；冷启动分解另取 8B/70B 两实例（§6，教学构造值，逐处标注）。凡实测数字一律引官方/厂商披露并标明测量条件；**厂商自报数字各自只在自身测量条件下有效，不跨表横比**（§6）。
-
-符号声明（本书符号约定 §4.3；本章同时用到 quota、成本、排队三种语义，逐个带下标区分）：
-
-- **GPU 利用率** $u_{\mathrm{GPU}}$ = 有效计算占占用时间的比例；
-- **quota 利用率** $u_{\mathrm{quota}}$ = 计算需求占在线容量的比例（inference 8.5 的 $u$ 在这里译作 $u_{\mathrm{quota}}$； $u_{\max}=0.8$ 以上不许缩容）；
-- **GPU 时价** $u_P/u_D$ = 两池每 GPU 每小时价格（USD/GPU-hour，inference 9.1 的原记号；单池 $u_P=u_D$）；break-even 式里的价格项写作 $u_P n$；
-- **KV cache 利用率** $u_{\mathrm{KV}}$ = KV cache 占用比例（引擎指标 `vllm:gpu_cache_usage_perc`）；
-- **排队利用率** $\rho$ = 排队负载因子（inference 1.3/9.1 已讲，这里是排队语义，M/M/1 与 Kingman 公式不重推）；
-- **配额** $q_{\mathrm{quota}}$ = 租户/队列获准使用的资源上限；
-- **副本 GPU 数** $n$ = 每副本 GPU 数（TP rank 数）；**fleet 规模**写 $n_{\mathrm{GPU}}$；
-- **goodput** $G$ = 有效时间占比（cluster 的定义）vs inference $\mathcal{G}$ = per-GPU goodput（req/s/GPU，attainment 约束下）——本章以成本计算为主， $G/\mathcal{G}$ 只出现在指路句里；
-- **冷启动** $t_{\mathrm{cold}} = t_{\mathrm{sched}} + t_{\mathrm{image}} + t_{\mathrm{load}} + t_{\mathrm{warm}}$（调度+拉镜像+加载权重+预热，§6）；
-- **break-even** $I$ = 空闲间隙长、 $I^{\ast}$ = 盈亏平衡间隙、 $f$ = 冷启动频率（次/h）、 $f_{\mathrm{peak}}$ = 频率峰值（**与 8.5 命题 4 的故障比例 $f_{\max}$ 不同**，§5 区分）、 $\lambda$ = 到达率（req/s）、 $t_{\mathrm{grace}}$ = 缩容到零前的空闲窗、 $P$ = 每次冷启动的 SLO 罚（USD，教学货币化）； $H$ = 观测时长、 $I_{\mathrm{tot}}$ = 总空闲时间、 $\bar{I} = I_{\mathrm{tot}}/f$ = 平均空闲间隙； $n_{\mathrm{inst}}$ = provisioned 副本数（§4 credit 用，区别于 $n$ = 每副本 GPU 数）。
-
-符号区分： $u$ 按语义带下标—— $u_{\mathrm{GPU}}$ 是 GPU 利用率、 $u_{\mathrm{quota}}$ 是 quota 利用率、 $u_P$ 是时价；配额写 $q_{\mathrm{quota}}$，因为 $q$ 在 inference 9.1 是 TTFT 排队分量预算； $n$ 表示每副本 GPU 数（TP rank 数），fleet 规模写 $n_{\mathrm{GPU}}$，两者粒度不同。
-
-**两个 grace 不是一回事**： $t_{\mathrm{grace}}$（缩容空闲窗）**与 inference 8.5 的 grace period 不同**——后者是 decode 机收到 shutdown 后转发剩余 KV 的 1 min 缓冲（请求迁移），前者是「空闲多久才缩到零」的计时窗（KEDA cooldownPeriod / KPA scale-to-zero-grace）。两者同名不同物，§8 优雅终止再把它们放在一起对照。
-
-inference 8.5 的触发计算（式 (1)-(5)）、SLO 双路线（命题 2）、grace 迁移（式 (6)）、冗余 quota（式 (7) 命题 4）前面都已推导过，本章只翻译符号、接到平台上，**不重推导**；inference 9.1 的成本式 (12) 与 $u_P/u_D$、inference 8.4 §4.3 的 planner 双模结构同样只取结论。本章讲四件事：HPA/KEDA 接线、scale-to-zero 的盈亏平衡、冷启动分解、LWS/PDB/planner 的 K8S 落地。
+平台层要回答的就是这些接线问题：指标怎么接（§3/§4）、缩到零值不值（§5）、冷启动多大（§6）、多机/优雅终止/planner 怎么编排（§7/§8/§9）。inference 8.5 的触发计算、SLO 双路线、grace 迁移与冗余 quota 前面都已推导过，本章只翻译符号、接到平台上，不重推导；inference 9.1 的成本式与 inference 8.4 §4.3 的 planner 双模结构同样只取结论。
 
 ## 2. 前面算好的触发计算，翻译成平台接线
 
@@ -124,7 +103,9 @@ HPA 对「指标缺失/未就绪 pod」有保守规则（[Kubernetes, k8s-hpa](.
 
 **llm-d KEDA+EPP 推荐路径**（[llm-d, llmd-docs](../references.md)，[C]，architecture/autoscaling/keda-epp 页）：EPP metrics → Prometheus（ServiceMonitor）→ KEDA Prometheus scaler → External Metrics API → KEDA-owned HPA → Deployment。信号四族：in-flight load（默认 `llm_d_epp_inflight_requests`）/ queue depth / pool saturation（0-1+ 归一）/ token backlog（inflight tokens + per-pod KV occupancy → prefill queue wait）。saturation/queue 信号仅 flowControl feature gate 开启时 emit。
 
-**SLO-aware 控制律**（llm-d slo-aware-keda 页，[C]，K8S 实现层）：原始信号 $s_{\mathrm{raw}}=\max(\mathrm{P90\ TTFT}/S_{\mathrm{ttft}}, \mathrm{P90\ TPOT}/S_{\mathrm{tpot}})$（recording rule 每 15 s，predicted histogram 优先 fallback actual），clamp $C=2.0$ + 45 s 平滑；**hysteresis $\theta_{\mathrm{up}}=0.55 / \theta_{\mathrm{dn}}=0.40$**（升缩阈值分离防抖）；scale-up credit $c=r/n_{\mathrm{inst}}$（ $r$ = ready 副本数、 $n_{\mathrm{inst}}$ = provisioned 副本数，**区别于章首 $n$ = 每副本 GPU 数**，防 warmup 期过扩）；HPA behavior scale-up max(100%, 4 pods)/60 s + 30 s stabilization，scale-down 1 pod/120 s + 180 s window。这套是 8.5「SLO 信号直接闭环」路线（命题 2）在 K8S 上的具体控制律——hysteresis 与 credit 是平台层新加的，8.5 只给「负载 vs 延迟」的结构对照。
+**SLO-aware 控制律**（llm-d slo-aware-keda 页，[C]，K8S 实现层）。原始信号取 P90 TTFT 与 P90 TPOT 各自相对 SLO 目标的比值的较大者： $s_{\mathrm{raw}}=\max(\mathrm{P90\ TTFT}/S_{\mathrm{ttft}}, \mathrm{P90\ TPOT}/S_{\mathrm{tpot}})$ 。recording rule 每 15 s 算一次，predicted histogram 优先、缺失时 fallback actual。信号先 clamp 到 $C=2.0$ ，再经 45 s 平滑。
+
+升降阈值分离防抖（**hysteresis**）： $\theta_{\mathrm{up}}=0.55$ 触发扩容、缩容须 $\theta_{\mathrm{dn}}=0.40$ 。扩容再按 credit $c=r/n_{\mathrm{inst}}$ 折扣（ $r$ = ready 副本数、 $n_{\mathrm{inst}}$ = provisioned 副本数，**区别于 $n$ = 每副本 GPU 数（§2 翻译注）**，防 warmup 期过扩）。HPA behavior 配 scale-up max(100%, 4 pods)/60 s 加 30 s stabilization，scale-down 1 pod/120 s 加 180 s window。这套是 8.5「SLO 信号直接闭环」路线（命题 2）在 K8S 上的具体控制律：hysteresis 与 credit 是平台层新加的，8.5 只给「负载 vs 延迟」的结构对照。
 
 **控制律数值代入**（教学构造，SLO 目标取 §9 的 $S_{\mathrm{ttft}}=500$ ms、 $S_{\mathrm{tpot}}=50$ ms）：设实测 P90 TTFT = 400 ms、P90 TPOT = 45 ms，则 $s_{\mathrm{raw}}=\max(400/500, 45/50)=\max(0.8, 0.9)=0.9$（TPOT 项主导），clamp 2.0 后仍 0.9。 $0.9 > \theta_{\mathrm{up}}=0.55$ → 触发扩容信号。若负载回落使 $s$ 降到 0.45，仍 $> \theta_{\mathrm{dn}}=0.40$ → **不缩**；须 $s < 0.40$ 才缩。区间 $[0.40, 0.55]$ 就是 hysteresis 死区——升降阈值分离，信号在死区内抖动时不动作，防 flap。scale-up credit $c=r/n_{\mathrm{inst}}$ 再折扣：若 provisioned 8 副本（ $n_{\mathrm{inst}}=8$）但只 4 个 ready（ $r=4$，其余在预热）， $c=4/8=0.5$，扩容信用减半，避免「预热期看起来满载→继续扩→更多预热」的正反馈过扩。这正是 §3 冷启动 pod 保守处理的控制律版本。
 
@@ -159,7 +140,7 @@ $$
 
 **符号**： $\Delta$ = 长时 $H$ 内 scale-to-zero 相对常驻的节省（USD）； $\bar{I}=I_{\mathrm{tot}}/f$ = 平均空闲间隙。式 (3) 右端把节省写成「频率 × 每 cycle 净省」，与 per-cycle 形式等价（ $\bar{I}$ 对 $I^{\ast}$）。 $\Delta>0$ 当且仅当 $\bar{I}>I^{\ast}$——与命题 1 同判据。**可行性约束**（数值代入须满足）： $f\bar{I}=I_{\mathrm{tot}}\le H$（总空闲不超观测窗，频率×平均间隙≤每小时秒数），故 $\Delta\le u_P n H$（节省不超常驻总成本——省不出比常驻更多的钱）。
 
-**代入本章设定**（ $u_P=2$ USD/GPU-hour $=2/3600$ USD/GPU-s， $n=1$， $t_{\mathrm{cold}}=60$ s）：
+**代入 break-even 算例**（成本沿用 inference 9.1 的教学价，教学假设、非市场报价；单副本与冷启动时长取通用教学值）： $u_P = u_D = 2$ USD/GPU-hour $=2/3600$ USD/GPU-s， $n=1$， $t_{\mathrm{cold}}=60$ s：
 
 | SLO 罚 $P$（USD） | $P/(u_P n)$（s） | $I^{\ast}$（s） | 读数 |
 | --- | --- | --- | --- |
@@ -177,7 +158,7 @@ $P=1$ 时 $I^{\ast}=1860$ s，其中 1800 s（96.8%）来自 SLO 罚——**brea
 
 **与冗余 quota 的冲突**（8.5 结论在平台上的落地）。8.5 的冗余 quota 要求 $u_{\mathrm{quota}}\le 0.8$（在线容量至少需求的 1.25 倍），这 25% 余量是故障落点与伸缩缓冲。scale-to-zero 把在线容量缩到 0， $u_{\mathrm{quota}}$ 瞬时为 0、冗余无从谈起——所以**冗余 quota 与 scale-to-zero 互斥**：要冗余就不能缩到零，要缩到零就得放弃冗余。break-even 因此不只是成本对比，还是「这个 workload 要不要冗余」的决策：高 SLO/高可用 workload（ $P$ 重、要冗余）常驻；低 SLO/可中断 workload（ $P\approx 0$、不需冗余）才考虑缩到零。minReplicas 下界（§4）正是冗余 quota 在 autoscaler 上的硬落地。
 
-**冷启动频率的 Poisson 间隙模型**。 $f$ 由到达率与空闲窗定。设到达 Poisson（率 $\lambda$ req/s）、空闲窗 $t_{\mathrm{grace}}$，则一个请求到达时服务已缩到零的概率为 $e^{-\lambda t_{\mathrm{grace}}}$（5.1 式 (1)），每小时冷启动次数
+**冷启动频率的 Poisson 间隙模型**。 $f$ 由到达率与空闲窗定。设到达 Poisson（率 $\lambda$ req/s）、空闲窗 $t_{\mathrm{grace}}$——它是「空闲多久才缩到零」的计时窗（KEDA cooldownPeriod / KPA scale-to-zero-grace），**与 inference 8.5 的 grace period 不同**：后者是 decode 机收到 shutdown 后转发剩余 KV 的 1 min 缓冲（请求迁移），两者同名不同物，§8 优雅终止再放在一起对照。一个请求到达时服务已缩到零的概率为 $e^{-\lambda t_{\mathrm{grace}}}$（5.1 式 (1)），每小时冷启动次数
 
 $$
 f(\lambda) = 3600 \thinspace \lambda \thinspace e^{-\lambda \thinspace t_{\mathrm{grace}}} \qquad (4)

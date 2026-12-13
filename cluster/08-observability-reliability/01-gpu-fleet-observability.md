@@ -1,8 +1,8 @@
 # 8.1 GPU Fleet 可观测性（GPU Fleet Observability）
 
-> 4096 张卡、每 15 秒抓一次——监控系统自己要吃掉多少存储？告警响了，GPU 真坏了吗，还是噪声越限？本章把 DCGM exporter 4.9.0 的指标族按 field-ID 主键列全（利用率/显存/温度/功耗/ECC/XID/NVLink），算清采集→存储→告警流水线的存储成本，讲清 NPD「指标路径 vs 事件路径」的分工，再给 MFU 的 fleet 加权聚合与告警阈值的误报率 | 前置：1.4（DCGM exporter 部署形态与基数下界）、3.4（故障信号→编排动作）、5.2（serving 指标接线）；gpu 11.2 §9（DCGM 语义/采样）、gpu 11.3 §3/§6/§7（ECC/XID/NVLink 诊断）、training 4.4 §5（MFU 定义）、training 7.3 §3（监控六量）、inference 1.1（TTFT/TPOT/goodput）的结论本章直接引用；下游 8.2（fleet goodput）、8.3（容量成本） | 锚点：dcgm-exporter 4.9.0（[NVIDIA, dcgm-exporter-repo](../references.md)，教学参照+官方实现）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C] 官方规格披露·一手权威）、Prometheus docs（[Prometheus, prometheus-docs](../references.md)，[C]）、NPD v1.37.0（[Kubernetes, npd-repo](../references.md)，教学参照，org kubernetes）、NVSentinel v1.33.0（[NVIDIA, nvsentinel-repo](../references.md)，教学参照）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）——field-ID 与 CSV 2026-11-30 经 NVIDIA/DCGM dcgm_fields.h 与 dcgm-exporter 4.9.0 default-counters.csv 一手核实
+> 4096 张卡、每 15 秒抓一次——监控系统自己要吃掉多少存储？告警响了，GPU 真坏了吗，还是噪声越限？本章算清采集→存储→告警流水线的存储成本，再算阈值告警的误报率。 | 前置：1.4（DCGM exporter 部署形态与基数下界）、3.4（故障信号→编排动作）、5.2（serving 指标接线）；gpu 11.2 §9（DCGM 语义/采样）、gpu 11.3 §3/§6/§7（ECC/XID/NVLink 诊断）、training 4.4 §5（MFU 定义）、training 7.3 §3（监控六量）、inference 1.1（TTFT/TPOT/goodput）的结论本章直接引用；下游 8.2（fleet goodput）、8.3（容量成本） | 锚点：dcgm-exporter 4.9.0（[NVIDIA, dcgm-exporter-repo](../references.md)，教学参照+官方实现）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C] 官方规格披露·一手权威）、Prometheus docs（[Prometheus, prometheus-docs](../references.md)，[C]）、NPD v1.37.0（[Kubernetes, npd-repo](../references.md)，教学参照，org kubernetes）、NVSentinel v1.33.0（[NVIDIA, nvsentinel-repo](../references.md)，教学参照）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）——field-ID 与 CSV 2026-11-30 经 NVIDIA/DCGM dcgm_fields.h 与 dcgm-exporter 4.9.0 default-counters.csv 一手核实
 
-## 1. 三个问题与本章前提
+## 1. 三个问题：认指标、算成本、信告警
 
 把 4096 张卡的全部指标每 15 秒抓进 Prometheus，监控本身要付多少代价？这不是免费的——序列基数、采样速率、存储保留三者相乘就是磁盘开销，而 DCGM 侧的硬件计数器还有 multiplexing 共采限制，不是想采多快就多快。本章先列出指标族（§2），再算流水线开销（§3），然后讲信号怎么分流到告警与治理（§4），最后把训练/serving 作业指标聚合成 fleet 读数并算告警误报率（§5-7）。
 
@@ -12,21 +12,11 @@
 2. **监控多贵**——采集→存储→告警流水线的开销，采样频率/指标数/保留期怎么乘出磁盘（§3）；
 3. **告警可信吗**——MFU 怎么聚合成 fleet 读数，阈值告警的误报率怎么算、`for` 怎么压误报又拖慢真告警（§5-7）。
 
-**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}} = 4096$ 、 $n_{\mathrm{node}} = 512$ （每节点 8 卡，与 7.3 同一个 fleet）。平台版本：dcgm-exporter **4.9.0**（独立版本系）/ DCGM **v4.7.0** / K8S **v1.37** / NPD **v1.37.0** / NVSentinel **v1.33.0**，2026-11-29 核实；field-ID 与 CSV 启用清单 2026-11-30 经 NVIDIA/DCGM `dcgm_fields.h` 与 dcgm-exporter 4.9.0 `etc/default-counters.csv` 一手核实。本章把教学假设与一手数字分开标注：噪声分布参数、存储字节单价、MFU 算例的作业配置都是教学假设；一手数字（MegaScale 55.2% MFU、Llama3 38-43% MFU、Prometheus 1-2 字节/样本）都带出处。
-
-符号声明（本书符号约定 §4.3）：
-
-- $u_{\mathrm{GPU}}$ = GPU 利用率（按 SM activity 统计；全书 $u$ 另指 inference 的 quota 利用率与 GPU 时价，故利用率带下标以区分）。
-- $n_{\mathrm{GPU}} / n_{\mathrm{node}}$ = fleet GPU/节点数（全书 $n$ 表示 rank 数，故 fleet 规模带下标以区分）。
-- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐区分；详见 8.2）。
-- $\rho$ = 排队利用率（按 inference 的排队语义）。
-- $\mathrm{MFU}$ = model FLOPs utilization、 $P_{\mathrm{peak}}$ = 硬件峰值（定义见 training 4.4 §5，本章不重推）。
-- $k_{\mathrm{fields}}$ = 每设备启用 field 数、 $t_{\mathrm{scrape}}$ = 抓取间隔、 $S$ = 序列基数下界（1.4 式 (3) 给过）。
-- 本章局部： $b$ = 每样本存储字节、 $p_{\mathrm{fa}}$ = 单样本误报概率（与作业故障率 $p_{\mathrm{fail}}$ 不是一回事）、 $x_{\mathrm{th}}$ = 告警阈值、 $m_0 / s_0$ = 正常噪声均值/标准差（不是 inference 排队服务率 $\mu$ ）、 $z$ = 标准分、 $\theta$ = attainment 目标（inference 1.1 讲过）。
+本章平台按 K8S v1.37 讲（2026-11-29 核实）；field-ID 与 CSV 启用清单 2026-11-30 经 NVIDIA/DCGM `dcgm_fields.h` 与 dcgm-exporter 4.9.0 `etc/default-counters.csv` 一手核实。教学假设与一手数字分开标注：噪声分布参数、存储字节单价、MFU 算例的作业配置都是教学假设；一手数字（MegaScale 55.2% MFU、Llama3 38-43% MFU、Prometheus 1-2 字节/样本）都带出处。
 
 ## 2. DCGM exporter 4.9.0 指标族：field-ID 主键注册表
 
-升级 DCGM 3.x→4.x 后，硬编码旧指标名的 dashboard 为什么静默缺数？因为 4.x 把名字全面改成带单位后缀，旧名被弃用或替换。1.4 §5 讲过的部署形态这里直接引用：exporter 以 DaemonSet 每节点一 Pod 部署、NGC 镜像、须与配对 DCGM 版本运行、指标清单由 CSV 配置、默认启用 5 个 DCP profiling 指标。本节把核心七族（利用率/显存/温度/功耗/ECC/XID/NVLink）加辅助 field 按 field-ID 主键列全（26 个启用指标），并说清两种漂移模式。
+升级 DCGM 3.x→4.x 后，硬编码旧指标名的 dashboard 为什么静默缺数？因为 4.x 把名字全面改成带单位后缀，旧名被弃用或替换。1.4 §5 讲过的部署形态这里直接引用：exporter 以 DaemonSet 每节点一 Pod 部署、NGC 镜像、须与配对 DCGM 版本运行（当前 exporter 4.9.0 / DCGM v4.7.0，两者独立版本系）、指标清单由 CSV 配置、默认启用 5 个 DCP profiling 指标。本节把核心七族（利用率/显存/温度/功耗/ECC/XID/NVLink）加辅助 field 按 field-ID 主键列全（26 个启用指标），并说清两种漂移模式。
 
 **field-ID 是稳定主键，名字随版本漂移**——但漂移分两种模式，处置不同（NVIDIA/DCGM `dcgm_fields.h` 2026-11-30 核实）：
 
@@ -114,7 +104,7 @@ $$
 
 **符号**： $t_{\mathrm{retention}}$ = 保留期（s）； $b$ = 每样本字节（官方 1-2 B，教学取 1.5）；其余符号见 1.4。量纲核对：[s] × [样本/s] × [B/样本] = B ✓。注意： $S$ 是设备×field 下界，pod/namespace 等 label 维度会再乘（1.4 已注）；式 (1) 是下界估算。
 
-全数字代入（本章前提）： $n_{\mathrm{GPU}} = 4096$ 、 $k_{\mathrm{fields}} = 26$ （默认启用指标数）、 $t_{\mathrm{scrape}} = 15$ s： $S = 4096 \times 26 = 106496$ 序列， $\mathrm{rate} = 106496/15 \approx 7100$ 样本/s。保留 30 天、 $b = 1.5$ B： $\mathrm{Disk} = 30 \times 86400 \times 7100 \times 1.5 \approx 27.6$ GB。field 数翻倍（52）或抓取间隔减半（7.5 s）都使磁盘翻倍到 55.2 GB——式 (1) 对四个因子各线性。
+全数字代入（本章算例：fleet $n_{\mathrm{GPU}} = 4096$ / $n_{\mathrm{node}} = 512$ ，每节点 8 卡，与 7.3 同一个 fleet；fleet 规模写带下标形式，全书 $n$ 表示 rank 数）： $k_{\mathrm{fields}} = 26$ （默认启用指标数）、 $t_{\mathrm{scrape}} = 15$ s： $S = 4096 \times 26 = 106496$ 序列， $\mathrm{rate} = 106496/15 \approx 7100$ 样本/s。保留 30 天、 $b = 1.5$ B： $\mathrm{Disk} = 30 \times 86400 \times 7100 \times 1.5 \approx 27.6$ GB。field 数翻倍（52）或抓取间隔减半（7.5 s）都使磁盘翻倍到 55.2 GB——式 (1) 对四个因子各线性。
 
 **降磁盘优先减序列，不是放慢采样**。官方同页逐字：「reducing the number of series is likely more effective, due to compression of samples within a series」——同一序列内的样本压缩率高，减序列比放慢间隔更省。所以基数控制（metric_relabel_configs 丢弃高基数 label、按需用 recording rule 预聚合）是第一杠杆。
 
@@ -130,7 +120,7 @@ XID gauge 有损（§2），那故障怎么一个不漏地检？靠事件路径�
 | 事件路径 | kernel log → NPD → Event/NodeCondition | 离散事件、日志驱动 | 对 XID 完整（逐条 log） | Descheduler / NHC / 故障告警 |
 | 健康直连 | DCGM health → NVSentinel | health incident、poll 15s | fatal=action≠NONE | cordon/drain/reset（3.4） |
 
-所谓指标路径，是指把计数器搬进时序库做趋势与容量；所谓事件路径，是指把离散故障报成 K8S API 对象做检测与治理。两者互补：**指标看趋势（ECC 计数缓慢上涨、温度漂移），事件抓故障（XID 逐条不漏）**。XID 检测走事件路径（NPD CustomPlugin grep kernel log，或 NVSentinel 直连 DCGM health），不走 XID gauge——这正是 §2「gauge 有损」的编排后果。NVSentinel 直连 DCGM 而非 dcgm-exporter（3.4 讲过，[NVIDIA, nvsentinel-repo](../references.md)，教学参照），因为治理要的是 health incident 的推荐动作，不是 Prometheus 里的数值。
+所谓指标路径，是指把计数器搬进时序库做趋势与容量；所谓事件路径，是指把离散故障报成 K8S API 对象做检测与治理。两者互补：**指标看趋势（ECC 计数缓慢上涨、温度漂移），事件抓故障（XID 逐条不漏）**。XID 检测走事件路径（NPD CustomPlugin grep kernel log，或 NVSentinel 直连 DCGM health），不走 XID gauge——这正是 §2「gauge 有损」的编排后果。NVSentinel 直连 DCGM 而非 dcgm-exporter（3.4 讲过，[NVIDIA, nvsentinel-repo](../references.md)，教学参照，v1.33.0），因为治理要的是 health incident 的推荐动作，不是 Prometheus 里的数值。
 
 > **坑**：把 NPD 的 org 写成 kubernetes-sigs（3.4 讲过）。触发条件：按 SIG 项目惯例拼 URL；现象：kubernetes-sigs/node-problem-detector 404，正确是 kubernetes/node-problem-detector；规避：引用与 clone 一律 kubernetes org。
 
@@ -152,7 +142,7 @@ $$
 
 实测锚点：MegaScale 55.2% MFU @ 12288 GPU（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]）；Llama3 405B 预训练 38-43% BF16 MFU（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]，Table 4）。两者都是单作业读数，fleet 聚合须按式 (2) 加权，不可直接平均。
 
-**MFU ≠ $u_{\mathrm{GPU}}$ ≠ $G$**。SM activity（ $u_{\mathrm{GPU}}$ ）按时间统计（warp 驻留周期），MFU 按算力统计（有效 FLOPs/峰值）：通信 kernel 占 SM 但不产模型 FLOPs，让 $u_{\mathrm{GPU}}$ 高而 MFU 低（training 4.4 §5 讲过 DeepSeek 划 20 SM 跑通信）。集群真实吞吐还要在 MFU 上再乘有效时间占比 $G$ （training 4.4 §5 末段「集群级真实吞吐还要在 MFU 上再乘这一层」）—— $G$ 的故障/restart/straggler 分解归 8.2，本章只立边界。
+**MFU ≠ $u_{\mathrm{GPU}}$ ≠ $G$**。SM activity（ $u_{\mathrm{GPU}}$ ，下标区别于 inference 的 quota 利用率与 GPU 时价）按时间统计（warp 驻留周期），MFU 按算力统计（有效 FLOPs/峰值）：通信 kernel 占 SM 但不产模型 FLOPs，让 $u_{\mathrm{GPU}}$ 高而 MFU 低（training 4.4 §5 讲过 DeepSeek 划 20 SM 跑通信）。集群真实吞吐还要在 MFU 上再乘有效时间占比 $G$ （cluster 约定，区别于 inference 的 $\mathcal{G}$ = per-GPU 吞吐；training 4.4 §5 末段「集群级真实吞吐还要在 MFU 上再乘这一层」）—— $G$ 的故障/restart/straggler 分解归 8.2，本章只立边界。
 
 **作业指标怎么到平台**。训练框架暴露 Prometheus endpoint（grad norm/loss/吞吐），经 pod label 与设备指标 join。监控六量见 training 7.3 §3（grad norm / param norm / update ratio / logit max / attention entropy / LR），基线原则前面讲过：**不存在跨模型通用正常区间，每指标按本模型自身历史分位数定基线**。平台侧要做的是把这条原则接到 fleet 告警——§7 的阈值不是全局常数，而是逐作业基线。非有限检查（NaN/Inf）是唯一硬判据、零误报（training 7.3 §4），应最先架。
 
@@ -175,7 +165,7 @@ SLO 告警的形态是**症状优先**：attainment $\theta$ （inference 1.1 �
 
 阈值定在 80°C，4096 卡每 15 秒抓一次，一天会误报多少？分三步：先建正常噪声模型算单样本越限概率，再用期望线性性算 fleet 日误报数，最后给 `for` 持续判据的压误报效果与代价。关键一步是「fleet 规模 × 采样次数」把小概率放大成告警风暴。
 
-**模型**（教学）：设正常状态下某指标读数服从均值 $m_0$ 、标准差 $s_0$ 的正态分布，告警阈值 $x_{\mathrm{th}}$ ，单样本误报概率
+**模型**（教学）：设正常状态下某指标读数服从均值 $m_0$ 、标准差 $s_0$ 的正态分布（ $m_0/s_0$ 是噪声参数，不是 inference 的排队服务率 $\mu$ ），告警阈值 $x_{\mathrm{th}}$ ，单样本误报概率记 $p_{\mathrm{fa}}$ （与作业故障率 $p_{\mathrm{fail}}$ 不是一回事）：
 
 $$
 p_{\mathrm{fa}} = 1 - \Phi(z), \qquad z = \frac{x_{\mathrm{th}} - m_0}{s_0} \qquad (3)
@@ -191,7 +181,7 @@ $$
 
 **证明**（路线：指示变量 → 期望线性性，2 步）。每个（序列, 采样） pair 越限即一次误报，指示变量期望 $p_{\mathrm{fa}}$ ；共 $n_{\mathrm{series}} \cdot H/t_{\mathrm{scrape}}$ 个 pair，期望线性性求和即式 (4)（不依赖独立性，独立性只在推论用）。∎
 
-全数字代入（本章前提，温度告警）： $m_0 = 70$ °C、 $s_0 = 3$ °C、 $x_{\mathrm{th}} = 80$ °C → $z = 3.33$ 、 $p_{\mathrm{fa}} = 4.29 \times 10^{-4}$ 。 $n_{\mathrm{series}} = 4096$ （每卡一条温度序列）、每序列日采样 $86400/15 = 5760$ 次： $E = 4096 \times 5760 \times 4.29 \times 10^{-4} \approx 10123$ 次/天——**告警风暴**。阈值抬到 85°C（ $z = 5$ 、 $p_{\mathrm{fa}} = 2.87 \times 10^{-7}$ ）降到 6.76 次/天，但仍非零。单看单样本概率很小，乘上 fleet × 采样次数就放大成灾。
+全数字代入（本章算例，温度告警，噪声参数为教学假设）： $m_0 = 70$ °C、 $s_0 = 3$ °C、 $x_{\mathrm{th}} = 80$ °C → $z = 3.33$ 、 $p_{\mathrm{fa}} = 4.29 \times 10^{-4}$ 。 $n_{\mathrm{series}} = 4096$ （每卡一条温度序列）、每序列日采样 $86400/15 = 5760$ 次： $E = 4096 \times 5760 \times 4.29 \times 10^{-4} \approx 10123$ 次/天——**告警风暴**。阈值抬到 85°C（ $z = 5$ 、 $p_{\mathrm{fa}} = 2.87 \times 10^{-7}$ ）降到 6.76 次/天，但仍非零。单看单样本概率很小，乘上 fleet × 采样次数就放大成灾。
 
 **`for` 持续判据压误报**。Prometheus alerting rule 的 `for` 子句（官方逐字，2026-11-30 核实）：「causes Prometheus to wait for a certain duration between first encountering a new expression output vector element and counting an alert as firing」，未满足前是 pending 态。设 `for` 覆盖 $k$ 个连续评估样本，要求全部越限才 firing。
 

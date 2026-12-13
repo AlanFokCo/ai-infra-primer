@@ -1,16 +1,10 @@
 # 5.1 KServe 与 Serving CRD（KServe and Serving CRDs）
 
-> 同一个 LLM，写 InferenceService 还是 LLMInferenceService，决定的不是语法偏好，而是你能不能拿到 Gateway、智能路由、PD 分离与多机编排。本章讲清 KServe v0.21.0 的双轨 CRD、内置 runtime 的边界、Knative 与 Standard 两种部署模式、canary 流量切分怎么守住错误预算，并核实「内置 generative runtime 只有 vLLM、SGLang 须自定义」这条常被记错的边界 | 前置：1.1（device plugin / GPU 资源模型）、2.2（配额准入）；inference 8.4 §4（Dynamo 编排层定位）、inference 9.1（成本计算）已讲过；下游 5.2（autoscaling 接线与冷启动 break-even）、5.3（PD 分离部署）、6.1/6.2（Gateway API Inference Extension 与 EPP 路由） | 锚点：KServe v0.21.0（[KServe, kserve-docs](../references.md)，[C] 官方规格披露·一手权威）、kserve/kserve v0.21.0（[KServe, kserve-repo](../references.md)，教学参照+官方实现）、llm-d v1.0.0（[llm-d, llmd-docs](../references.md)，[C]）、GIE v1.6.2（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）——版本与数值 2026-11-29 一手核实
+> 同一个 LLM，写 InferenceService 还是 LLMInferenceService，决定的不是语法偏好，而是你能不能拿到 Gateway、智能路由、PD 分离与多机编排。本章把双轨 CRD 与两种部署模式的边界讲清，再算 canary 切流量怎么守住错误预算。 | 前置：1.1（device plugin / GPU 资源模型）、2.2（配额准入）；inference 8.4 §4（Dynamo 编排层定位）、inference 9.1（成本计算）已讲过；下游 5.2（autoscaling 接线与冷启动 break-even）、5.3（PD 分离部署）、6.1/6.2（Gateway API Inference Extension 与 EPP 路由） | 锚点：KServe v0.21.0（[KServe, kserve-docs](../references.md)，[C] 官方规格披露·一手权威）、kserve/kserve v0.21.0（[KServe, kserve-repo](../references.md)，教学参照+官方实现）、llm-d v1.0.0（[llm-d, llmd-docs](../references.md)，[C]）、GIE v1.6.2（[Kubernetes SIGs, gie-docs](../references.md)，[C]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）——版本与数值 2026-11-29 一手核实
 
 ## 1. 一个 KServe，为什么两种 CRD
 
-predictive 时代的 API 假设「一个模型 = 一个无状态推理容器」，而 LLM serving 的真实形态是「引擎 + 智能路由 + KV 复用 + PD 分离 + 多机并行」的组合体。把这些塞进 InferenceService，会让传统 API 背上它不需要的复杂度；KServe 的选择是双轨——传统 CRD 保持简洁，LLM 专用 CRD 直接建在 llm-d 架构上（[KServe, kserve-docs](../references.md)，[C]，llmisvc-overview 页，2026-11-29 核实）。所以选哪条 CRD，选的是能力集合，不是写法。
-
-**本章设定**：平台版本 KServe **v0.21.0**（release 2026-09-25）/ K8S v1.37 / Gateway API Inference Extension（GIE）**v1.6.2** / llm-d **v1.0.0** / LWS v1.0.0，均 2026-11-29 一手核实。贯穿算例的 workload 取 **Llama-3.1-8B bf16、单节点 H100（1 GPU）**，与 inference 8.5/9.1 的 8B 教学设定同源，5.2 可以接着往下算。canary 算例的错误率/attainment 为**教学构造值**（逐处标注），非实测；凡实测数字一律引官方/厂商披露并标明测量条件。
-
-符号声明（本书符号约定 §4.3）： $w$ = canary 流量比例（新版占总流量的份额，0 到 1）； $e_{\mathrm{old}}/e_{\mathrm{new}}/e_{\max}$ = 旧版/新版/预算上限的每请求错误率； $a$ = SLO attainment（达标请求占比，inference 1.1 已定义）； $\lambda$ = 到达率（req/s）； $t_{\mathrm{grace}}$ = scale-to-zero 空闲窗（**与 inference 8.5 的 grace period 不同——那是请求迁移的 1 min 缓冲，这里指缩容到零前的空闲等待**）； $t_{\mathrm{cold}}$ = 冷启动时间（精确分解见 5.2）。符号区分：GPU 利用率写 $u_{\mathrm{GPU}}$、配额写 $q_{\mathrm{quota}}$，都带下标—— $q$ 在 inference 9.1 是 TTFT 排队分量预算，下标把配额 $q_{\mathrm{quota}}$ 与它区分开； $u$ 在 inference 8.5 是 quota 利用率，同理带下标。参数量 $N$ 与 rank 数 $n$ 在本书另有专属含义，本章提到 fleet 规模时写 $n_{\mathrm{GPU}}$。
-
-本章讲 KServe 的 CRD 与部署形态（平台编排层）。引擎内部机制（continuous batching / PagedAttention / 投机解码）在 inference 5–7 章；PD goodput 与 xPyD 配比的数学在 inference 8.2；Dynamo 成本模型在 inference 8.4 §4；Gateway API 的 InferencePool/EPP 路由细节在 6.1/6.2，本章只点到接口，不展开。
+predictive 时代的 API 假设「一个模型 = 一个无状态推理容器」，而 LLM serving 的真实形态是「引擎 + 智能路由 + KV 复用 + PD 分离 + 多机并行」的组合体。把这些塞进 InferenceService，会让传统 API 背上它不需要的复杂度；KServe 的选择是双轨——传统 CRD 保持简洁，LLM 专用 CRD 直接建在 llm-d 架构上（[KServe, kserve-docs](../references.md)，[C]，v0.21.0，release 2026-09-25，llmisvc-overview 页，2026-11-29 核实）。所以选哪条 CRD，选的是能力集合，不是写法。本章平台按 K8S v1.37 讲（2026-11-29 一手核实）；canary 算例的错误率/attainment 为教学构造值（逐处标注），非实测，凡实测数字一律引官方/厂商披露并标明测量条件。
 
 ## 2. InferenceService v1beta1：predictive 与基础单节点 LLM
 
@@ -28,7 +22,7 @@ InferenceService 也能服务 LLM，但只到「基础单节点」为止。llmis
 
 runtime 的解析有一层间接，值得单独说清：InferenceService 的 `modelFormat.name`（如 sklearn/xgboost/vLLM）不直接指定镜像，而是由 controller 去匹配一个 ServingRuntime——按 modelFormat 与协议版本选中对应容器。所谓推理协议（inference protocol），是指请求/响应的 wire 格式，KServe 有 V1（REST，predictive 传统）与 V2（gRPC/REST，KServe 原生）两套；runtime 声明自己支持哪套协议，controller 据此接线。这层间接是「模型格式」与「容器实现」解耦的关键：换引擎只需换 runtime，不改 InferenceService。LLM 主线则把这层封装进 llm-d（§3），用户不再手工挑 runtime。
 
-配置片段（教学用，非生产配置）：
+配置片段（教学用，非生产配置；贯穿算例的 workload 取 Llama-3.1-8B bf16、单节点 H100 1 GPU，与 inference 8.5/9.1 的 8B 教学设定同源，5.2 可以接着往下算）：
 
 ```yaml
 # InferenceService v1beta1：单节点 LLM（基础形态，无智能路由/PD 分离）
@@ -53,7 +47,7 @@ spec:
 
 ## 3. LLMInferenceService v1alpha2：LLM 主线，建在 llm-d 上
 
-LLMInferenceService 能做智能路由，不是因为它从头造了一套路由，而是因为它把 llm-d 的架构封装成一个原生 K8S CRD。llmisvc-overview 页逐字（[KServe, kserve-docs](../references.md)，[C]）：「Built on the foundation of llm-d ... By integrating llm-d's architecture through a native Kubernetes CRD, KServe makes these advanced patterns accessible.」llm-d 提供 vLLM 引擎 + K8S 编排 + 智能路由的组合（KV-cache aware scheduling / disaggregated prefill-decode / distributed inference），LLMInferenceService 把这套架构变成声明式 API。
+LLMInferenceService 能做智能路由，不是因为它从头造了一套路由，而是因为它把 llm-d 的架构封装成一个原生 K8S CRD。llmisvc-overview 页逐字（[KServe, kserve-docs](../references.md)，[C]）：「Built on the foundation of llm-d ... By integrating llm-d's architecture through a native Kubernetes CRD, KServe makes these advanced patterns accessible.」llm-d（v1.0.0）提供 vLLM 引擎 + K8S 编排 + 智能路由的组合（KV-cache aware scheduling / disaggregated prefill-decode / distributed inference），LLMInferenceService 把这套架构变成声明式 API。
 
 **API 版本**（版本漂移注）：CRD 当前 **v1alpha2 为 storage 版本、v1alpha1 为 served 版本**（kserve/kserve v0.21.0 tarball 核实，[KServe, kserve-repo](../references.md)，教学参照）；docs 示例 v1alpha1/v1alpha2 混用（迁移中）。本章以 **v1alpha2** 为当前写法。
 
@@ -101,7 +95,7 @@ KServe 没有内置 SGLang runtime——这是高频记错点。核实结论（[
 
 > **坑**：以为 KServe 内置 SGLang runtime，直接写 `modelFormat: SGLang` 期待开箱即用。触发条件：凭「vLLM/SGLang 都是主流引擎」的印象推断 KServe 两者都内置；现象：v0.14/v0.21 config/runtimes 均无 sglang runtime，CRD 调谐不出对应容器。规避：**SGLang 须自定义 ServingRuntime**（自己声明镜像与启动命令），或经 llm-d 层 / Dynamo / AIBrix 服务（这些平台引擎中立，5.3/5.4）。vLLM 是 KServe 内置 generative runtime 的唯一底座（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]；引擎内部机制见 inference 5.x）。
 
-多节点路径也分两条，互不通用（multi-node 页，[C]）：**InferenceService 的多节点用 Ray cluster**（head pod + workers，`workerSpec.tensorParallelSize/pipelineParallelSize`），且**仅 Standard 模式、无 autoscaling、RWX PVC 必需、autoscaler=none、仅 nccl**；而 **LLMInferenceService 的多节点用 LWS**（§3）。两条多节点路径不通用——前者是 predictive 生态的 Ray 接线，后者是 LLM 主线的 LWS 接线（5.2/5.3）。
+多节点路径也分两条，互不通用（multi-node 页，[C]）：**InferenceService 的多节点用 Ray cluster**（head pod + workers，`workerSpec.tensorParallelSize/pipelineParallelSize`），且**仅 Standard 模式、无 autoscaling、RWX PVC 必需、autoscaler=none、仅 nccl**；而 **LLMInferenceService 的多节点用 LWS**（v1.0.0，§3）。两条多节点路径不通用——前者是 predictive 生态的 Ray 接线，后者是 LLM 主线的 LWS 接线（5.2/5.3）。
 
 ## 5. Knative vs Standard（Raw Deployment）
 
@@ -124,7 +118,7 @@ KServe 没有内置 SGLang runtime——这是高频记错点。核实结论（[
 
 Knative 的请求路径多两个组件，正是冷启动与 queuing 的来源。**queue-proxy** 是每个 pod 里的 sidecar，负责上报并发指标给 KPA、并按 containerConcurrency 做硬限流；**activator** 是集群级组件，当服务缩到零时接管请求——请求先到 activator 缓冲，activator 触发 KPA 把副本从 0 拉到 1，pod 就绪后再把缓冲的请求转发过去。所以零副本期的请求不是被拒绝，而是被 activator 排队等待激活，这段等待 + pod 冷启动就是 Knative 的冷启动延迟。Standard 模式没有 activator/queue-proxy，请求直达常驻 pod，无排队也无冷启动——这是 §5 表里 Queuing 与 Cold Start 两轴差异的机制根源。
 
-**冷启动/伸缩差异的定量形态**。Knative 能缩到零，代价是空闲后第一个请求要付冷启动。设到达为 Poisson（率 $\lambda$）、缩容到零前的空闲窗为 $t_{\mathrm{grace}}$，则一个请求到达时服务已缩到零的概率（即它要付冷启动的比例）为
+**冷启动/伸缩差异的定量形态**。Knative 能缩到零，代价是空闲后第一个请求要付冷启动。设到达为 Poisson（率 $\lambda$）、缩容到零前的空闲窗为 $t_{\mathrm{grace}}$（注意与 inference 8.5 的 grace period 不同：那是请求迁移的 1 min 缓冲，这里指缩容到零前的空闲等待），则一个请求到达时服务已缩到零的概率（即它要付冷启动的比例）为
 
 $$
 p_{\mathrm{cold}} = e^{-\lambda \thinspace t_{\mathrm{grace}}} \qquad (1)
@@ -132,7 +126,7 @@ $$
 
 **符号**： $p_{\mathrm{cold}}$ = 请求撞上零副本（须冷启动）的比例； $\lambda$ = 到达率（req/s）； $t_{\mathrm{grace}}$ = 空闲窗（s）。这是 Poisson 间隙模型（间隔 $\sim \mathrm{Exp}(\lambda)$，PASTA），**近似模型**——真实缩容受 KPA 稳定窗/panic 窗约束，非纯空闲计时；完整频率与成本计算见 5.2 §5。代入两组（ $t_{\mathrm{grace}}=30$ s，教学值）：
 
-- 稀疏流量 $\lambda = 0.01$ req/s： $p_{\mathrm{cold}} = e^{-0.3} \approx 0.741$，**74.1% 的请求撞冷启动**。若 $t_{\mathrm{cold}}=60$ s，每请求平均额外延迟 $\approx 0.741 \times 60 \approx 44.5$ s——对交互式 SLO 是灾难。
+- 稀疏流量 $\lambda = 0.01$ req/s： $p_{\mathrm{cold}} = e^{-0.3} \approx 0.741$，**74.1% 的请求撞冷启动**。若冷启动时间 $t_{\mathrm{cold}}=60$ s（精确分解见 5.2），每请求平均额外延迟 $\approx 0.741 \times 60 \approx 44.5$ s——对交互式 SLO 是灾难。
 - 稠密流量 $\lambda = 1$ req/s： $p_{\mathrm{cold}} = e^{-30} \approx 9.4 \times 10^{-14}$，几乎不撞冷启动。
 
 **读数**：scale-to-zero 只适合稀疏/突发流量；稠密 LLM 流量下 Knative 的冷启动暴露趋零，但稠密流量本就不需要缩到零——这正是 LLM 推荐 Standard（常驻 minReplicas $\ge 1$、无冷启动）的定量理由。冷启动值不值，5.2 用盈亏平衡间隙来算（式 (1) 只给延迟暴露，不给成本）。
@@ -168,7 +162,7 @@ $$
 
 若 $e_{\mathrm{new}} \le e_{\mathrm{old}}$（新版不差于旧版），错误预算不约束 $w$（任意比例均不抬错误率）。**证明留作练习 3**（路线：式 (2) 对 $w$ 线性，解 $e(w) \le e_{\max}$；分 $e_{\mathrm{new}} > e_{\mathrm{old}}$ 与 $\le$ 两情形，后者 $e(w)$ 对 $w$ 非增）。
 
-代入本章设定（教学构造值）： $e_{\mathrm{old}} = 0.001$（0.1%）、 $e_{\mathrm{new}} = 0.02$（2%，新版有回归）、 $e_{\max} = 0.002$（0.2% 预算）。则 $w_{\max} = (0.002 - 0.001)/(0.02 - 0.001) = 0.001/0.019 \approx 0.0526$，即 **canary 最多给 5.26% 流量**。若按 9:1（ $w=0.1$）切： $e(0.1) = 0.9 \times 0.001 + 0.1 \times 0.02 = 0.0029$，即 0.29%，大于 0.2% 预算，**撞穿**。要保住 9:1，须新版错误率压到 $e_{\mathrm{new}} \le (e_{\max} - 0.9 \thinspace e_{\mathrm{old}})/0.1 = (0.002 - 0.0009)/0.1 = 0.011$（1.1%）以下。
+代入 canary 算例（教学构造值）： $e_{\mathrm{old}} = 0.001$（0.1%）、 $e_{\mathrm{new}} = 0.02$（2%，新版有回归）、 $e_{\max} = 0.002$（0.2% 预算）。则 $w_{\max} = (0.002 - 0.001)/(0.02 - 0.001) = 0.001/0.019 \approx 0.0526$，即 **canary 最多给 5.26% 流量**。若按 9:1（ $w=0.1$）切： $e(0.1) = 0.9 \times 0.001 + 0.1 \times 0.02 = 0.0029$，即 0.29%，大于 0.2% 预算，**撞穿**。要保住 9:1，须新版错误率压到 $e_{\mathrm{new}} \le (e_{\max} - 0.9 \thinspace e_{\mathrm{old}})/0.1 = (0.002 - 0.0009)/0.1 = 0.011$（1.1%）以下。
 
 **同一线性结构也管 attainment**。若新版以概率 $p_{\mathrm{bad}}$ 违反 TTFT SLO，fleet attainment $a(w) = (1-w) \thinspace a_{\mathrm{old}} + w \thinspace a_{\mathrm{new}}$（ $a$ = 达标占比，inference 1.1 已定义），结构与式 (2) 相同——错误率与 attainment 都是「按流量加权的每请求指标」，所以 canary 对两者的影响用同一个线性式来算。
 
@@ -205,7 +199,7 @@ $$
 
 KServe 把 serving 与网关接起来有两条路，都通向 6.1/6.2 讲的网关层：
 
-1. **LLMInferenceService 自动建 Gateway + InferencePool + EPP**（§3）：声明 `router` 即落地网关链路。InferencePool（`inference.networking.k8s.io/v1`，**GIE GA since v1.0.0 = 2025-09-09**，[Kubernetes SIGs, gie-docs](../references.md)，[C]）替代 Service 作 Gateway backend，selector 选引擎 pod；EPP 经 Envoy ext-proc 做智能端点选择。**这是 serving 与网关的主接口**——serving CRD 声明 workload，网关 CRD 自动成型。
+1. **LLMInferenceService 自动建 Gateway + InferencePool + EPP**（§3）：声明 `router` 即落地网关链路。InferencePool（`inference.networking.k8s.io/v1`，**GIE GA since v1.0.0 = 2025-09-09**，[Kubernetes SIGs, gie-docs](../references.md)，[C]，v1.6.2）替代 Service 作 Gateway backend，selector 选引擎 pod；EPP 经 Envoy ext-proc 做智能端点选择。**这是 serving 与网关的主接口**——serving CRD 声明 workload，网关 CRD 自动成型。
 2. **Envoy AI Gateway 集成**（envoy-ai-gateway 页，[C]；该产品 2026-09-10 入 AAIF 更名 Agent Router，CRD/API group/CLI 不改名，KServe 0.21 docs prose 仍旧名）：token-per-second（TPS）backend 限流 / API key 认证 / 多 upstream provider 转换。限流排队的计算在 6.3（inference 1.3 的 $W_q$）。
 
 **一处容易记错的边界**（6.1 详展）：GIE 本体只定义 API/协议/conformance，其 lwepp 仅 round-robin 参考实现（非生产）；**生产 prefix-cache/KV/queue-depth scoring 插件在 llm-d-router**；InferenceModel 已移除→llm-d InferenceObjective。本章不展开 scoring，只点明 KServe LLM 主线消费的是这套标准 API + llm-d 生产实现。

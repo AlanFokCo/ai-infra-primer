@@ -1,8 +1,8 @@
 # 3.4 集群级故障检测与恢复编排（Fault Detection and Recovery Orchestration）
 
-> gpu 11.3 已经讲清「单卡 XID/ECC 怎么读、该做什么处置」，training 7.3 已经算过「中断有多频繁（466/419/78% 硬件）」；本章回答平台侧的新问题：谁把硬件诊断信号翻译成集群编排动作（NPD 只报不治 → NVSentinel cordon/drain/reset 全链）、恢复总时间 $R$ 由哪些环组成、每环平台时延多少、备机池要备多少才够 | 前置：3.3（checkpoint 与续训加载）、1.1（device plugin 健康上报）、1.4（DCGM exporter）、2.1（gang）；training 7.3 §2.4 / 7.4 §6、gpu 11.3 §4/§7/§8、gpu 9.3 §7 的结论本章直接引用；下游 8.2（fleet goodput 聚合） | 锚点：NVIDIA/NVSentinel v1.33.0（[NVIDIA, NVSentinel](../references.md)，教学参照+官方实现）、kubernetes/node-problem-detector v1.37.0（[Kubernetes, npd](../references.md)，教学参照，org 纠正 kubernetes-sigs 404）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C] 官方规格披露·一手权威）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]）、Unicron（[He et al., 2024](../references.md)，arXiv:2401.00134，[B]）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，[A]，中断统计）——版本与数值 2026-11-29 一手核实
+> gpu 11.3 讲清了单卡 XID 怎么读、该做什么处置，但机群上谁去做？四万卡的部署每月数千万健康事件，靠人读 dmesg 再敲 kubectl 不可能。本章把信号到动作做成流水线，分解恢复总时间 R 的六环，算清备机要备多少。 | 前置：3.3（checkpoint 与续训加载）、1.1（device plugin 健康上报）、1.4（DCGM exporter）、2.1（gang）；training 7.3 §2.4 / 7.4 §6、gpu 11.3 §4/§7/§8、gpu 9.3 §7 的结论本章直接引用；下游 8.2（fleet goodput 聚合） | 锚点：NVIDIA/NVSentinel v1.33.0（[NVIDIA, NVSentinel](../references.md)，教学参照+官方实现）、kubernetes/node-problem-detector v1.37.0（[Kubernetes, npd](../references.md)，教学参照，org 纠正 kubernetes-sigs 404）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C] 官方规格披露·一手权威）、MegaScale（[Jiang et al., 2024](../references.md)，arXiv:2402.15627，[B]）、Unicron（[He et al., 2024](../references.md)，arXiv:2401.00134，[B]）、Llama3 herd（[Grattafiori et al., 2024](../references.md)，[A]，中断统计）——版本与数值 2026-11-29 一手核实
 
-## 1. 三个问题与本章前提
+## 1. 诊断结论之后，谁去做
 
 gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺什么？缺「谁去做」。诊断结论是一张处置建议表，但机群上没有人照着表手动操作——NVSentinel 最大部署（>1,100 节点 / 约 40,000 GPU）每月处理数千万健康事件（官方披露，约合百万级/日），靠人读 dmesg 再敲 kubectl 不可能。平台侧要做的是把「信号 → 决策 → 执行 → 回服务」做成自动流水线，并算清这条流水线每环多快、备多少资源才接得住。
 
@@ -11,17 +11,6 @@ gpu 11.3 已经把「XID 48 是 DBE、该 reset」讲清楚了，平台层还缺
 1. **信号怎么变成动作**——NPD 报 Event/NodeCondition 但不治，治理靠谁；GPU 专用整链 NVSentinel 怎么把 DCGM 信号接到 cordon/drain/reset（§3-4）。
 2. **恢复要多久**——总时间 $R$ 逐环分解，每环平台时延的来源与压缩手段（§7）。
 3. **备多少才够**——备机池容量与恢复 SLO 的计算（§5）。
-
-**本章的计算前提**：fleet 取 $n_{\mathrm{GPU}}=16384$ 、 $n_{\mathrm{node}}=2048$ （每节点 8 卡，与 3.3 同一个 405B 作业）； $\mathrm{MTBF}\approx 10^{4}$ s、 $T^{\ast}\approx 77.5$ s（异步 $\delta_0=0.3$ s，见 training 7.4）。平台版本：K8S v1.37 / NVSentinel v1.33.0 / NPD v1.37.0，2026-11-29 核实。**本章数字分两类**：逐环时延（ $R$ 分解）、节点 drainage 率 $\Lambda$ 、修复时间 $T_{\mathrm{repair}}$ 为教学假设；检测 <10 min、追平 <15 min、55.2% MFU、68 min 人工恢复为论文实测。
-
-符号声明（本书符号约定 §4.3）： $R$ = 重启/恢复总成本、 $\mathrm{MTBF}$ = 平均故障间隔、 $\delta$ = 单次存档 GPU 停顿、 $T^{\ast}$ = 最优存档间隔——来自 training 7.4 式 (2)-(4)，本章不重推。其余符号按用途区分：
-
-- $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 专指 rank，fleet 规模记 $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ ）。
-- $p_{\mathrm{fail}}/\lambda_{\mathrm{fail}}$ = 作业故障率/故障到达率（与 gpu 11.3 的 per-flit 误码率 $p$ 不是一回事）。
-- $\Lambda$ = fleet 节点 drainage 率（节点/时间）、 $T_{\mathrm{repair}}$ = 单节点修复/重供给时间、 $n_{\mathrm{spare}}$ = 备机数、 $n_{\mathrm{occ}}$ = 被占用备机数。
-- $G$ = goodput 有效时间占比（与 inference 的 $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU 区分；fleet 聚合见 8.2，此处不展开）。
-
-> **说明**：中断统计（466/419/78%/3 次人工）、SDC 间接检出、XID 码表与 recovery action 五档、ECC/row remap 语义、straggler 的 max 语义见 training 7.3/7.4、gpu 11.3/9.3，本章直接用结论，不重推；恢复总时间 $R$ 的逐环分解与备机池容量是本章的计算重点。
 
 ## 2. 信号侧：诊断结论给编排层什么
 
@@ -43,7 +32,7 @@ SDC 是特例（training 7.3 讲过）：硬件状态正常、输出错，健康
 
 ## 3. NPD：只报不治的信号层
 
-node-problem-detector（NPD，v1.37.0，[Kubernetes, npd](../references.md)，教学参照+官方实现）把节点问题暴露给上层。
+node-problem-detector（NPD，v1.37.0，[Kubernetes, npd](../references.md)，教学参照+官方实现；本章平台 K8S v1.37，2026-11-29 核实）把节点问题暴露给上层。
 
 > **坑**：把 NPD 的 org 写成 kubernetes-sigs。触发条件：按旧记忆或多数 SIG 项目的惯例拼 URL；现象：kubernetes-sigs/node-problem-detector 404，正确 org 是 **kubernetes/node-problem-detector**。规避：引用与 clone 一律用 kubernetes org（2026-11-29 核实）。
 
@@ -139,7 +128,7 @@ $$
 
 **证明（路线）**：每个 drainage 事件占用一台备机时长 $T_{\mathrm{repair}}$ ，事件速率 $\Lambda$ ；对时间取平均，占用数 = 单位时间进入的事件数 × 每事件占用时长 = $\Lambda T_{\mathrm{repair}}$ （期望线性性，逐事件指示函数积分）。完整证明留作练习 3。
 
-式 (1) 是备机容量的下界锚： $n_{\mathrm{spare}} \ge \lceil \Lambda T_{\mathrm{repair}} \rceil$ 是期望意义上的最低配置。但期望不够——Poisson 有尾，要保证「备机不够用」的概率足够小，得加 margin 覆盖方差。代入两组教学假设（ $\Lambda$ 、 $T_{\mathrm{repair}}$ 为教学值，非披露值）：
+式 (1) 是备机容量的下界锚：备机数 $n_{\mathrm{spare}} \ge \lceil \Lambda T_{\mathrm{repair}} \rceil$ 是期望意义上的最低配置。但期望不够——Poisson 有尾，要保证「备机不够用」的概率足够小，得加 margin 覆盖方差。代入两组教学假设（ $\Lambda$ 、 $T_{\mathrm{repair}}$ 为教学值，非披露值）：
 
 | $\Lambda$ （节点/h） | $T_{\mathrm{repair}}$ （h） | $E[n_{\mathrm{occ}}]$ | $n_{\mathrm{spare}}=6$ | $n_{\mathrm{spare}}=8$ | $n_{\mathrm{spare}}=10$ |
 | --- | --- | --- | --- | --- | --- |
@@ -166,7 +155,7 @@ straggler 与硬故障的编排差异在检测环：硬故障有显式信号（X
 
 ## 7. 恢复总时间 R 逐环分解
 
-training 7.4 式 (3) 的故障损失项 $(T/2 + R)/\mathrm{MTBF}$ 里， $R$ 是重启成本，但 training 侧只给「压缩启动时间」的方向，未拆环。本章把 $R$ 拆成平台可观测、可压缩的六环。
+training 7.4 式 (3) 的故障损失项 $(T/2 + R)/\mathrm{MTBF}$ 里， $R$ 是重启成本，但 training 侧只给「压缩启动时间」的方向，未拆环。本章把 $R$ 拆成平台可观测、可压缩的六环。例子与 3.3 同一个 405B 作业：fleet 取 $n_{\mathrm{GPU}} = 16384$ / $n_{\mathrm{node}} = 2048$ （每节点 8 卡；fleet 规模写带下标形式， $n$ 专指 rank 数）， $\mathrm{MTBF}\approx 10^{4}$ s、 $T^{\ast}\approx 77.5$ s（异步 $\delta_0 = 0.3$ s，见 training 7.4）。
 
 $$
 R = R_{\mathrm{detect}} + R_{\mathrm{locate}} + R_{\mathrm{isolate}} + R_{\mathrm{replace}} + R_{\mathrm{reload}} + R_{\mathrm{rebuild}} \qquad (2)
@@ -193,7 +182,7 @@ $$
 
 R 项约 2.95%、丢失工作项约 0.39%，比值 $2R/T^{\ast} \approx 7.6$ 。**R 是故障损失的主导项**——丢失工作（ $T/2$ ）只占小头。training 7.4 说「 $R$ 不进最优间隔 $T^{\ast}$ 」（它在式 (3) 里是可加常数），平台侧的读法是： $R$ 虽不决定多久存一次，却决定浪费率的大头，**编排优化的主攻方向是压 $R$ ，不是压 $T$ **。若用 InPlaceRestart + 本地存档把 $R$ 压到 60 s（节点健康故障，跳过 replace + fabric reload），R 项降到 0.60%、比值降到 1.55——主导性大幅削弱。
 
-> **注意**：MegaScale「追平 <15 min」含丢失工作的重算（按 $T/2$ 计），不是纯 $R$ ；本章 $R$ 是纯恢复开销，丢失工作另计（training 7.4 式 (3) 的算法）。两者不可直接比大小。goodput 连接： $G \approx 1 - C(T^{\ast})$ 的时间占比形态（fleet 聚合 → 8.2），MegaScale/Llama3 的 >90% effective training time 是 $G$ 的一手锚；注意 MFU（55.2%）是算力利用率、effective time（>90%）是时间占比，两个维度不可混（§8）。
+> **注意**：MegaScale「追平 <15 min」含丢失工作的重算（按 $T/2$ 计），不是纯 $R$ ；本章 $R$ 是纯恢复开销，丢失工作另计（training 7.4 式 (3) 的算法）。两者不可直接比大小。goodput 连接： $G \approx 1 - C(T^{\ast})$ 的时间占比形态—— $G$ 是 goodput 有效时间占比，区别于 inference 的 $\mathcal{G}$ = per-GPU 吞吐 req/s/GPU（fleet 聚合见 8.2，此处不展开）。MegaScale/Llama3 的 >90% effective training time 是 $G$ 的一手锚；注意 MFU（55.2%）是算力利用率、effective time（>90%）是时间占比，两个维度不可混（§8）。
 
 ## 8. MegaScale 与 Unicron：诊断流水线一手数据
 

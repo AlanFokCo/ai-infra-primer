@@ -1,14 +1,14 @@
 # 8.3 容量规划与成本（Capacity Planning and Cost）
 
-> 两个租户的峰值需求各是 100 和 80 张卡，fleet 要备 180 还是 160？自建集群每 GPU-hour 的全成本是多少，利用率低到多少时不如直接租？本章回答四个问题：多作业峰值叠加与统计复用差多少（方差合并 + 节点量子化）；集群 TCO 怎么拆成五项、怎么折成有效时价并接回 inference 9.1 的 USD/M；配额总和能不能超过物理容量、超了谁排队（双约束 + 排队计算）；固定成本下单位成本为什么反比于利用率，采购窗口怎么由增长率与 lead time 反解 | 前置：8.2（goodput 分解、备机池与 $R_{\mathrm{eff}}$）、2.2（cohort 守恒与借用）、2.4（DRF 主导份额）、6.3（限流配额与成本归属）、7.1/7.3（reclaim 与利用率）；inference 9.1（单负载 sizing 与 USD/M 式 (12)）、inference 1.3（ $W_q$ 排队计算）、gpu 11.1 §8（电力 TCO 式 (4)）的结论直接引用；下游 10.2（参考架构资源/成本计算）| 锚点：Kueue 官方 docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威）、Koordinator 官方 docs（[Koordinator, docs](../references.md)，[C]）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C]）；inference 9.1 / gpu 11.1 为纯文字指引——平台版本与数值 2026-11-29 一手核实
+> 两个租户的峰值需求各是 100 和 80 张卡，fleet 要备 180 还是 160？自建集群每 GPU-hour 的全成本是多少，利用率低到多少时不如直接租？本章把统计复用红利、TCO 五项分解与配额双约束都算到实数。 | 前置：8.2（goodput 分解、备机池与 $R_{\mathrm{eff}}$）、2.2（cohort 守恒与借用）、2.4（DRF 主导份额）、6.3（限流配额与成本归属）、7.1/7.3（reclaim 与利用率）；inference 9.1（单负载 sizing 与 USD/M 式 (12)）、inference 1.3（ $W_q$ 排队计算）、gpu 11.1 §8（电力 TCO 式 (4)）的结论直接引用；下游 10.2（参考架构资源/成本计算）| 锚点：Kueue 官方 docs（[Kueue, docs](../references.md)，[C] 官方规格披露·一手权威）、Koordinator 官方 docs（[Koordinator, docs](../references.md)，[C]）、NVIDIA DCGM docs（[NVIDIA, DCGM](../references.md)，[C]）；inference 9.1 / gpu 11.1 为纯文字指引——平台版本与数值 2026-11-29 一手核实
 
-## 1. 问题与本章前提
+## 1. 必须备 180 张卡吗
 
-租户 A 的峰值需求 100 张卡、租户 B 的峰值 80 张，fleet 是不是必须备 180 张？不是——只要两者的峰值不同时到，160 张就够，省 11.1%。但这个「省」有三个前提：需求独立、分位选择一致、向上取整的量子化不吃掉红利。本章把三个前提逐个算清，再把省下的卡折成美元。
+租户 A 的峰值需求 100 张卡、租户 B 的峰值 80 张，fleet 是不是必须备 180 张？不是——只要两者的峰值不同时到，160 张就够，省 11.1%。但这个「省」有三个前提：需求独立、分位选择一致、向上取整的量子化不吃掉红利。本章把三个前提逐个算清，再把省下的卡折成美元。平台按 K8S v1.37 / Kueue v0.20.8 / Koordinator v1.8.0 讲（2026-11-29 核实）；教学假设（需求分布、分位倍数、TCO 单价、电价、租金、增长率等）逐处显式标注、非市场报价或官方披露，实测数字（电力 11616 USD/节点/年、利用率 23%→60% 等企业披露）都引来源并注明统计方式。货币一律 USD；GB 按 $10^{9}$ B。
 
-**前面讲过的结果（inference 9.1，本章不重推）**：单负载的容量与成本计算已给出，本章直接用。三 $\rho$ 上界取最小定 $\rho_P=0.72$（attainment 0.722 < 均值余量 0.877 < Kingman 0.891，percentile 约束是硬闸）；本章负载 $\lambda=100$ req/s 两段混合得 $n_P=4$ 、 $n_D=45$ 、 $n_{\mathrm{GPU}}=49$ ；per-GPU goodput $\mathcal{G}=\lambda/(n_P+n_D)=2.04$ req/s/GPU（attainment 约束下的操作点，**不是裸吞吐**）；成本通式 USD/M tokens $=(u_P n_P+u_D n_D)/(\dot{T}/10^6)$（9.1 式 (12)），教学时价 $u_P=u_D=2$ USD/GPU-hour，全 token 统计 0.0578 USD/M、仅输出统计 0.443 USD/M（差 7.67 倍）。**9.1 的成本只计 GPU 租金，存储/网络/运维另项不计**——这正是本章要补的缺口。排队计算 $W_{\mathrm{soj}}=1/(\mu-\lambda)$ 、 $W_q=\rho/(\mu-\lambda)$ （inference 1.3 式 (8)(9)）同样直接代入，不重推 M/M/1。
+**前面讲过的结果（inference 9.1，本章不重推）**：单负载的容量与成本计算已给出，本章直接用。三 $\rho$ 上界取最小定 $\rho_P=0.72$（attainment 0.722 < 均值余量 0.877 < Kingman 0.891，percentile 约束是硬闸）；本章负载 $\lambda=100$ req/s 两段混合得 $n_P=4$ 、 $n_D=45$ 、 $n_{\mathrm{GPU}}=49$ ；per-GPU goodput $\mathcal{G}=\lambda/(n_P+n_D)=2.04$ req/s/GPU（attainment 约束下的操作点，**不是裸吞吐**）。注意 $\mathcal{G}$ 与 goodput 时间占比 $G$ （8.2 讲过）同章出现、含义不同： $G$ 无量纲、 $\mathcal{G}$ 单位 req/s/GPU；training 的 $G$ = GRPO 组大小又是另一个含义。成本通式 USD/M tokens $=(u_P n_P+u_D n_D)/(\dot{T}/10^6)$（9.1 式 (12)），教学时价 $u_P=u_D=2$ USD/GPU-hour，全 token 统计 0.0578 USD/M、仅输出统计 0.443 USD/M（差 7.67 倍）。**9.1 的成本只计 GPU 租金，存储/网络/运维另项不计**——这正是本章要补的缺口。排队计算 $W_{\mathrm{soj}}=1/(\mu-\lambda)$ 、 $W_q=\rho/(\mu-\lambda)$ （inference 1.3 式 (8)(9)）同样直接代入，不重推 M/M/1。
 
-**本章的计算前提**：fleet 取 **24 节点 × 8 GPU = 192 GPU**（ $C_{\mathrm{cap}}=192$ 、 $n_{\mathrm{node}}=24$ ），DGX H100 形态（gpu 11.1 讲过：整机铭牌 10.2 kW、8 GPU/节点）。其中**在线可分配 176 GPU（22 节点）**、**备机 16 GPU（2 节点）**（备机计算见 8.2 §7，本章不重推）。两个在线租户的 GPU 需求（教学假设，非披露值）：
+本章算例 fleet 取 **24 节点 × 8 GPU = 192 GPU**（集群总容量 $C_{\mathrm{cap}}=192$ 、节点数 $n_{\mathrm{node}}=24$ ），DGX H100 形态（gpu 11.1 讲过：整机铭牌 10.2 kW、8 GPU/节点）。其中**在线可分配 176 GPU（22 节点）**、**备机 16 GPU（2 节点）**（备机计算见 8.2 §7，本章不重推）。记号护栏：全书 $C$ 另指 inference 9.1 的并发，故容量带 cap 下标；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章的集群总容量含义不同，不能互相代入；全书 $n$ 只指 rank 数，fleet 规模写 $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ 带下标。两个在线租户的 GPU 需求（教学假设，非披露值）：
 
 | 租户 | 负载类型 | 平均需求 $D_i$ （GPU） | 标准差 $\sigma_i$ （GPU） | 峰值读数 $D_i+2\sigma_i$ |
 | --- | --- | --- | --- | --- |
@@ -49,26 +49,11 @@ fleet 容量-成本全链（本章统一锚点设定 C_cap = 192 GPU = 24 节点
         +--> 采购窗口 k_hit − t_lead = 3.224 − 3 = 0.224 月 ≈ 6.7 天
 ```
 
-平台版本：K8S v1.37 / Kueue v0.20.8 / Koordinator v1.8.0，2026-11-29 核实。本章的教学假设：需求分布（正态近似）、分位倍数 $z=2$ 、TCO 五项单价（购置 250000 USD/节点、折旧 4 年、网络存储 2000、运维 1500、机房 800 USD/年/GPU）、电价 0.1 USD/kWh、PUE 1.3、租金 2 USD/GPU-hour、需求月增长率 3%、采购 lead time 3 个月——全部为教学假设，非市场报价或官方披露。实测数字（电力 11616 USD/节点/年、利用率 23%→60% 等企业披露）都引来源并注明统计方式。
-
-符号声明（本书符号约定 §4.3）：
-
-- $G$ = goodput 时间占比（8.2 讲过）； $\mathcal{G}$ = **per-GPU goodput（req/s/GPU，attainment 约束下）**，inference 9.1 §3 讲过。**两者同章出现，含义不同**： $G$ 无量纲、 $\mathcal{G}$ 单位 req/s/GPU。training 的 $G$ = GRPO 组大小，与本章的时间占比义不同。
-- $u_{\mathrm{GPU}}$ = GPU 利用率（全书 $u$ 另有含义，故带下标）； $u_P/u_D$ = GPU 时价 USD/GPU-hour（保留 inference 9.1 记号）； $u_{\mathrm{eff}}$ = **自建全成本有效时价**； $u_{\mathrm{quota}}$ = inference 8.5 的 quota 利用率（ $u_{\max}=0.8$ ）。四者不同义，这里先说清。
-- $C_{\mathrm{cap}}$ = 集群总容量、 $C_{\mathrm{online}}$ = 在线可分配容量（全书 $C$ 另指 inference 9.1 的并发 $C$ ，故容量带下标；7.1/7.3 混部章的 $C_{\mathrm{cap}}$ = 在线 request 容量，与本章含义不同）。
-- $q_{\mathrm{quota},i}$ = 队列/租户 $i$ 的 nominalQuota（全书 $q$ 另指 inference 的 TTFT 排队分量预算 $q$ ，故配额带下标）； $a_i$ = 已准入用量。
-- $\rho$ = **排队利用率**（按 inference 1.3/9.1 的语义）； $\lambda$ = 到达率、 $\mu$ = 服务率、 $W_q$ = 纯排队等待。注意 $\rho$ 不用于收敛比（gpu 10.1 语义）或相关系数——本章相关系数写 $r_{\mathrm{corr}}$ 。
-- $D_i$ = 租户 $i$ 的平均 GPU 需求、 $\sigma_i$ = 需求标准差、 $z$ = 峰值分位倍数、 $r_{\mathrm{corr}}$ = 需求相关系数（本章局部）。
-- $\dot{T}$ = token 计数速率（M tokens/h，按 inference 9.1 式 (12) 的记号，**不是序列长 $T$**）； $c_{\mathrm{fix}}$ = fleet 固定成本（USD/h）。
-- $P_{\mathrm{IT}}/\mathrm{PUE}/h_{\mathrm{year}}/c_{\mathrm{elec}}/C_{\mathrm{elec}}$ = IT 功率/电源使用效率/年小时数/电价/年电费（gpu 11.1 式 (4)，不重推）； $n_{\mathrm{GPU}}/n_{\mathrm{node}}$ = fleet GPU/节点数（ $n$ 只指 rank）； $\Lambda/T_{\mathrm{repair}}/n_{\mathrm{spare}}/R_{\mathrm{eff}}$ = drainage 率/修复时间/备机数/有效恢复成本（8.2 §7）。货币一律 USD；GB 按 $10^{9}$ B。
-
-单负载 sizing 的三 $\rho$ 上界与 $n_P/n_D$ 两闸沿用 inference 9.1。
-
 ## 2. fleet 容量聚合：峰值叠加 vs 统计复用
 
 180 和 160 差在哪？差在「两个租户的峰值是否同时到」。本节先给聚合命题，再算相关性怎么吃掉红利，最后算节点量子化怎么再吃一口。
 
-**路线**（四步）：先把「峰值」定义成分位数而非最大值；再推独立需求的方差合并式，得统计复用容量；然后把相关系数引入，看红利怎么随 $r_{\mathrm{corr}}$ 消失；最后向上取整到节点边界，算量子化代价。关键一步是第二步——**标准差按平方和开根号合并，不是直接相加**，这是全部红利的来源。
+**路线**（四步）：先把「峰值」定义成分位数而非最大值；再推独立需求的方差合并式，得统计复用容量；然后把相关系数引入，看红利怎么随 $r_{\mathrm{corr}}$ 消失；最后向上取整到节点边界，算量子化代价。关键一步是第二步——**标准差按平方和开根号合并，不是直接相加**，这是全部红利的来源。记号： $D_i$ / $\sigma_i$ 为租户 $i$ 的平均 GPU 需求 / 需求标准差， $z$ 为峰值分位倍数，相关系数写 $r_{\mathrm{corr}}$ （ $\rho$ 专归排队利用率，不用于收敛比或相关系数）。
 
 **定义**（峰值容量）：所谓峰值容量，是指**以分位倍数 $z$ 覆盖需求分布的容量** $D+z\sigma$ ，不是历史最大值。正例： $z=2$ 在正态近似下覆盖约 97.7% 的时间（单侧）。边界反例：取历史最大值作峰值容量会被单次异常尖峰永久抬高配置，且无法回答「覆盖率多少」——按分位定义才可判定。本章 $z=2$ 是教学选择，生产须按 SLO 目标反解（与 inference 9.1 的 attainment 上界同思路，但统计对象不同：那是排队延迟分位，这是容量需求分位）。
 
@@ -88,7 +73,7 @@ $$
 \Delta_{\mathrm{mux}} = z\Big(\sum_{i=1}^{m}\sigma_i-\sqrt{\sum_{i=1}^{m}\sigma_i^{2}}\Big) \qquad (2)
 $$
 
-代入本章前提（ $z=2$ 、 $\sigma_A=20$ 、 $\sigma_B=15$ ）： $\sigma_{\mathrm{tot}}=\sqrt{400+225}=\sqrt{625}=25$ ，峰值 $110+2\times 25=160$ GPU；逐租户峰值叠加 $100+80=180$ GPU；红利 $2\times(35-25)=20$ GPU，**省 11.1%**。三租户扩展（加 C： $D_C=30$ 、 $\sigma_C=10$ ）： $\sigma_{\mathrm{tot}}=\sqrt{725}=26.93$ ，峰值 193.85 vs 叠加 230，省 15.7%——**租户越多、方差越分散，红利越大**（ $\sqrt{\sum\sigma^2}$ 相对 $\sum\sigma$ 越小）。
+代入本章算例（ $z=2$ 、 $\sigma_A=20$ 、 $\sigma_B=15$ ）： $\sigma_{\mathrm{tot}}=\sqrt{400+225}=\sqrt{625}=25$ ，峰值 $110+2\times 25=160$ GPU；逐租户峰值叠加 $100+80=180$ GPU；红利 $2\times(35-25)=20$ GPU，**省 11.1%**。三租户扩展（加 C： $D_C=30$ 、 $\sigma_C=10$ ）： $\sigma_{\mathrm{tot}}=\sqrt{725}=26.93$ ，峰值 193.85 vs 叠加 230，省 15.7%——**租户越多、方差越分散，红利越大**（ $\sqrt{\sum\sigma^2}$ 相对 $\sum\sigma$ 越小）。
 
 **相关性吃掉红利**（式 (1) 的直接代入，两租户）：
 
@@ -119,7 +104,7 @@ $$
 
 inference 9.1 算出 0.0578 USD/M tokens，但那只计 GPU 租金。自建集群的真实成本还要加折旧、电力、网络存储、运维、机房——这五项加起来是多少，怎么折回 USD/M？
 
-**路线**（四步）：先引用 gpu 11.1 的电力计算（不重推）；再把 TCO 拆成五项并折成每 GPU 年成本；然后除以年小时数得有效时价 $u_{\mathrm{eff}}$ ；最后把 $u_{\mathrm{eff}}$ 代回 9.1 式 (12) 得全成本 USD/M，并声明与租金算法的差。关键一步是第三步——**固定成本除以「实际有效产出」而不是「装机容量」**，这一步把利用率引入成本计算（§6 展开）。
+**路线**（四步）：先引用 gpu 11.1 的电力计算（不重推）；再把 TCO 拆成五项并折成每 GPU 年成本；然后除以年小时数得有效时价 $u_{\mathrm{eff}}$ （自建全成本有效时价）；最后把 $u_{\mathrm{eff}}$ 代回 9.1 式 (12) 得全成本 USD/M，并声明与租金算法的差。关键一步是第三步——**固定成本除以「实际有效产出」而不是「装机容量」**，这一步把利用率引入成本计算（§6 展开）。
 
 **电力计算**（gpu 11.1 式 (4)，不重推）： $C_{\mathrm{elec}}=P_{\mathrm{IT}}\cdot\mathrm{PUE}\cdot h_{\mathrm{year}}\cdot c_{\mathrm{elec}}$ 。代入 DGX H100 教学假设（ $P_{\mathrm{IT}}=10.2$ kW 铭牌 max、 $\mathrm{PUE}=1.3$ 风冷、 $h_{\mathrm{year}}=8760$ h、 $c_{\mathrm{elec}}=0.1$ USD/kWh）：年电费 11616 USD/节点、**1452 USD/GPU**（gpu 11.1 §8 表值）。注意：铭牌 max 是供电设计上界，实际平均功率低于此（gpu 11.1 已声明）；本章按上界计算，故电费是保守估计。
 
@@ -150,7 +135,7 @@ $$
 
 fleet 年 TCO $=192\times 13564.5=2604384$ USD ≈ **2.60 M USD/年**；fleet 小时固定成本 $c_{\mathrm{fix}}=192\times u_{\mathrm{eff}}=297.30$ USD/h。**舍入注**：以下计算均用精确值 $u_{\mathrm{eff}}=13564.5/8760$ （≈1.548459），式 (4) 的 1.5485 是显示舍入——按显示值直乘得 192×1.5485=297.312、176×1.5485=272.536，与精确值差 0.008/0.007 属显示舍入非计算错，下同。**注意**： $u_{\mathrm{eff}}$ 是「装机即付费」的固定成本时价，与 inference 9.1 的租金 $u_P/u_D=2$ USD/GPU-hour（教学假设，用多少付多少）统计方式不同——前者不随利用率变，后者随用量变。这个差是 §6 break-even 的全部来源。
 
-**接回 USD/M（9.1 式 (12) 在 fleet 层的扩展）**。通式 USD/M $=(u_P n_P+u_D n_D)/(\dot{T}/10^6)$ 只计租金；fleet 全成本算法把分子换成 $c_{\mathrm{fix}}$ （含备机与 headroom 的全部装机），分母换成**实际** token 产率。先算容量产率（9.1 给过 $\mathcal{G}=2.04$ req/s/GPU 与每请求 4710.4 token 的全 token 统计）：
+**接回 USD/M（9.1 式 (12) 在 fleet 层的扩展）**。通式 USD/M $=(u_P n_P+u_D n_D)/(\dot{T}/10^6)$ 只计租金（ $\dot{T}$ 是 token 计数速率，M tokens/h，按 9.1 式 (12) 记号，不是序列长 $T$ ）；fleet 全成本算法把分子换成 $c_{\mathrm{fix}}$ （fleet 固定成本 USD/h，含备机与 headroom 的全部装机），分母换成**实际** token 产率。先算容量产率（9.1 给过 $\mathcal{G}=2.04$ req/s/GPU 与每请求 4710.4 token 的全 token 统计）：
 
 $$
 \dot{T}_{\mathrm{cap}} = C_{\mathrm{online}}\cdot\mathcal{G}\cdot 4710.4 \cdot 3600/10^{6} = 176\times 2.0408\times 4710.4\times 3600/10^{6} \approx 6090.8 \thinspace \text{M tokens/h} \qquad (5)
@@ -172,7 +157,7 @@ $$
 
 **命题 2**（双约束取紧）：准入量同时受配额守恒与物理容量约束，故式 (6) 成立；当 $\sum q_{\mathrm{quota}} \gt C_{\mathrm{online}}$ 时**物理约束绑定**，配额超卖部分只是「允许排队/借用的额度」，不是可交付容量。**证明**（一步）：两个约束都是准入的必要条件（2.2 命题 1 给配额侧，调度器无法把 Pod 绑到不存在的节点给物理侧），故取交即取 min。证毕。∎
 
-代入本章前提： $q_{\mathrm{quota},A}=100$ 、 $q_{\mathrm{quota},B}=80$ ， $\sum q_{\mathrm{quota}}=180 \gt C_{\mathrm{online}}=176$ 。**超卖 4 GPU（2.27%）**，物理约束绑定。超卖是否安全取决于需求撞穿 176 的概率：独立正态近似下 $D_{\mathrm{tot}}=110$ 、 $\sigma_{\mathrm{tot}}=25$ ， $z=(176-110)/25=2.64$ ， $\Pr(\text{需求}\gt 176)=0.41\text{％}$ ；完全相关时 $\sigma_{\mathrm{tot}}=35$ 、 $z=1.886$ ，概率升到 **2.97%**（7.2 倍）。**读数**：超卖 2.27% 的额度，独立时撞穿概率 0.41%、相关时 2.97%——超卖安全性由相关性决定，不由超卖比例单独决定。
+代入本章算例：租户 $i$ 的 nominalQuota 记 $q_{\mathrm{quota},i}$ （全书 $q$ 另指 inference 的 TTFT 排队分量预算，故配额带下标）、已准入用量记 $a_i$ 。 $q_{\mathrm{quota},A}=100$ 、 $q_{\mathrm{quota},B}=80$ ， $\sum q_{\mathrm{quota}}=180 \gt C_{\mathrm{online}}=176$ 。**超卖 4 GPU（2.27%）**，物理约束绑定。超卖是否安全取决于需求撞穿 176 的概率：独立正态近似下 $D_{\mathrm{tot}}=110$ 、 $\sigma_{\mathrm{tot}}=25$ ， $z=(176-110)/25=2.64$ ， $\Pr(\text{需求}\gt 176)=0.41\text{％}$ ；完全相关时 $\sigma_{\mathrm{tot}}=35$ 、 $z=1.886$ ，概率升到 **2.97%**（7.2 倍）。**读数**：超卖 2.27% 的额度，独立时撞穿概率 0.41%、相关时 2.97%——超卖安全性由相关性决定，不由超卖比例单独决定。
 
 **撞穿后谁排队**（6.3 讲过，不重推）。物理约束绑定时，新作业进 pending；gang 的 all-or-nothing（2.1 讲过）意味着**凑不齐整组就不启动**，所以批侧排队不是「部分服务」而是「全等或全拒」。持续过载下流体积压线性发散（6.3 命题 3： $d \gt r$ 时 $B(t)=(d-r)t$ ，无稳态），故超卖撞穿若持续，必须靠抢占或拒绝消解，不能靠排队消化。
 
@@ -183,7 +168,9 @@ $$
 | 给 nominal quota $q_{\mathrm{quota},C}=64$ | 2.2 配额准入 | 需求 $0.5\times 64\times 4=128$ GPU 等效 $\gt 64$ quota，**持续过载** | 拒绝分数 $1-64/128=50\text{％}$ （6.3 式 (4)）；积压 64 GPU/h 线性涨 |
 | 跑 reclaim 资源（无 nominal） | 7.1 reclaim = request − usage（前面讲过，不重推） | 可用谷 $=176-$ 在线实际用量，均值 66 GPU； $\Pr(\text{谷}\lt 64)=\Pr(\text{在线}\gt 112)=46.8\text{％}$ | 近半时间放不下 64-gang；在线一涨即被抢占，训练须 checkpoint 兜底（3.3） |
 
-**排队计算代入**（inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，另取教学到达率 $\lambda=0.2$ /h（独立 Poisson 假设下的另取值，与上表 0.5 作业/h 无关）、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 的算法：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s——**不要把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
+**排队计算代入**（inference 1.3 式 (9)，不重推 M/M/1）。**假设声明**：以下用 M/M/1 基线，须**作业到达为独立 Poisson 过程、服务时间独立指数**——批训练提交若成簇（同一团队一次投多个作业）则到达非独立， $W_q$ 须换 Kingman 方差修正（inference 1.3 式 (10)，本章不重推）。把 64-GPU quota 当一个服务台，另取教学到达率 $\lambda=0.2$ /h（独立 Poisson 假设下的另取值，与上表 0.5 作业/h 无关）、服务率 $\mu=1/4=0.25$ /h： $\rho=\lambda/\mu=0.8$ ， $W_q=\rho/(\mu-\lambda)=0.8/0.05=16$ h， $W_{\mathrm{soj}}=1/0.05=20$ h。
+
+**读数**：批训练能接受 16 h 排队（作业本身跑 4 h，排队是运行时间的 4 倍），在线推理不能（**排队延迟预算 $q=0.2$ s**，inference 9.1 的算法：TTFT SLO 是 0.5 s，扣除 prefill 计算与 KV 取回/传输暴露份额 0.3 s 后留给排队的只有 0.2 s：**不要把 0.2 s 当 TTFT SLO**）。**同一套排队公式，两类负载的可接受 $\rho$ 与等待差 5 个数量级**——这是 quota 规划必须按负载类型分池的数学理由，不是管理偏好。若 $\lambda$ 升到 0.4 /h， $\rho=1.6\gt 1$ ，系统无稳态（6.3 命题 3），排队时间发散，须扩 quota 或拒载。
 
 > **说明**：quota 规划的三角是「容量 $C_{\mathrm{online}}$ — 配额 $\sum q_{\mathrm{quota}}$ — 可接受等待」。给定前两个，第三个由排队计算定；给定可接受等待与负载，反解所需容量就是 inference 9.1 的 sizing。fleet 层只是把单负载换成多负载聚合（§2），排队数学本身不变。
 
@@ -217,7 +204,7 @@ $$
 
 ## 6. 利用率-成本反比律与采购决策
 
-利用率从 0.8 掉到 0.4，单位成本涨多少？相对满载涨 2.5 倍，但相对原来的 0.8 只涨 2.0 倍。本节先证反比律，再解自建-租用的 break-even 利用率，最后用增长率与 lead time 反解采购窗口。
+利用率从 0.8 掉到 0.4，单位成本涨多少？相对满载涨 2.5 倍，但相对原来的 0.8 只涨 2.0 倍。本节先证反比律，再解自建-租用的 break-even 利用率，最后用增长率与 lead time 反解采购窗口。利用率写 $u_{\mathrm{GPU}}$ （带下标，区别于 inference 8.5 的 quota 利用率与 9.1 的 GPU 时价 $u_P/u_D$ ）。
 
 **命题 4**（固定成本下单位成本反比于利用率）：设 fleet 小时固定成本 $c_{\mathrm{fix}}$ 与利用率无关，token 产率 $`\dot{T}=u_{\mathrm{GPU}}\cdot\dot{T}_{\mathrm{cap}}`$ （ $`\dot{T}_{\mathrm{cap}}`$ 为满载产率），则
 
@@ -225,9 +212,9 @@ $$
 \text{USD/M} = \frac{c_{\mathrm{fix}}}{u_{\mathrm{GPU}}\cdot\dot{T}_{\mathrm{cap}}} \propto \frac{1}{u_{\mathrm{GPU}}} \qquad (8)
 $$
 
-**证明**（一步）： $c_{\mathrm{fix}}$ 与 $`\dot{T}_{\mathrm{cap}}`$ 均为常数（硬件已购、容量已定），代入 9.1 式 (12) 的通式即得反比。证毕。∎ 代入本章前提： $u_{\mathrm{GPU}}=1$ 时 0.04881 USD/M；0.8 时 0.06101；0.6 时 0.08135；0.4 时 0.12203——**0.4 相对 1.0 是 2.5 倍**（ $=1/0.4$ ）。
+**证明**（一步）： $c_{\mathrm{fix}}$ 与 $`\dot{T}_{\mathrm{cap}}`$ 均为常数（硬件已购、容量已定），代入 9.1 式 (12) 的通式即得反比。证毕。∎ 代入本章算例： $u_{\mathrm{GPU}}=1$ 时 0.04881 USD/M；0.8 时 0.06101；0.6 时 0.08135；0.4 时 0.12203——**0.4 相对 1.0 是 2.5 倍**（ $=1/0.4$ ）。
 
-**边界声明**：式 (8) 假设产率与利用率线性。真实 serving 在低负载下仍有基线开销（权重常驻、KV 预留），且高负载下排队延迟撞 SLO 使**有效**产率（按 goodput 统计）低于线性——inference 9.1 的 attainment 上界 0.722 正是这个非线性。所以式 (8) 是「固定成本摊薄」的结构结论，不是全区间精确式；高负载端须用 $\mathcal{G}$（attainment 约束下的 per-GPU goodput）替代裸吞吐。
+**适用边界**：式 (8) 假设产率与利用率线性。真实 serving 在低负载下仍有基线开销（权重常驻、KV 预留），且高负载下排队延迟撞 SLO 使**有效**产率（按 goodput 统计）低于线性——inference 9.1 的 attainment 上界 0.722 正是这个非线性。所以式 (8) 是「固定成本摊薄」的结构结论，不是全区间精确式；高负载端须用 $\mathcal{G}$（attainment 约束下的 per-GPU goodput）替代裸吞吐。
 
 **自建 vs 租用 break-even**。两边算法须先对齐：**自建**装机即付费，年成本 $=C_{\mathrm{cap}}\cdot c_{\mathrm{TCO}}$ （192 GPU 全付，含备机与 headroom），与利用率无关；**租用**按需付费，年成本 $=C_{\mathrm{online}}\cdot u_P\cdot h_{\mathrm{year}}\cdot u_{\mathrm{GPU}}$ （只为在线需求租卡，备机与 headroom 由云的弹性吸收，不常驻付费）。两者相等时解出 $u_{\mathrm{GPU}}$ ，即 break-even 利用率。先看无冗余的特例（ $C_{\mathrm{cap}}=C_{\mathrm{online}}$ ）：
 

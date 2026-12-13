@@ -1,6 +1,6 @@
 # 6.1 Gateway API Inference Extension（Gateway API Inference Extension）
 
-> 同一条请求，落在「前缀 KV 已在本地」的实例上比落在冷实例省约 98 ms prefill，落在积压 8192 token 的实例上比落在空实例多等约 248 ms——K8S Service 的轮转看不见这两件事。GIE 把「选哪个实例」做成 Gateway API 上的标准扩展点：本章讲清 InferencePool/EPP 的配置与协议，纠正两处常见误解（lwepp 只是 round-robin 参考实现、InferenceModel 已移除），并算两个收益：路由决策开销值多少 token 的命中、网关级 prefix-aware 省多少 TTFT | 前置：5.1（KServe LLMInferenceService 自动建 Gateway+InferencePool+EPP）、1.1（K8S 资源模型）；inference 8.4 §4（Dynamo KV-aware 成本模型与命题 1-2，取结论不重推）、inference 2.2（prefix cache 节省计算，只代入）；下游 6.2（路由策略权衡）、6.3（限流与配额） | 锚点：GIE v1.6.2（[Kubernetes SIGs, GIE docs](../references.md)，[C] 官方规格披露·一手权威；[Kubernetes SIGs, GIE repo](../references.md)，教学参照）、llm-d-router v1.0.0（[llm-d, router repo](../references.md)，教学参照）、llm-d v1.0.0（[llm-d, docs](../references.md)，[C]）、Gateway API（[Kubernetes SIGs, Gateway API](../references.md)，[C]）——版本/GA 状态 2026-11-29 独立核实（GitHub API + 官方 docs + CRD@v1.6.2）
+> 同一条请求，落在「前缀 KV 已在本地」的实例上比冷实例省约 98 ms prefill，落在积压 8192 token 的实例上比空实例多等约 248 ms——K8S Service 的轮转看不见这两件事。本章把「选哪个实例」做成 Gateway API 上的标准扩展点，再算路由开销与前缀命中收益。 | 前置：5.1（KServe LLMInferenceService 自动建 Gateway+InferencePool+EPP）、1.1（K8S 资源模型）；inference 8.4 §4（Dynamo KV-aware 成本模型与命题 1-2，取结论不重推）、inference 2.2（prefix cache 节省计算，只代入）；下游 6.2（路由策略权衡）、6.3（限流与配额） | 锚点：GIE v1.6.2（[Kubernetes SIGs, GIE docs](../references.md)，[C] 官方规格披露·一手权威；[Kubernetes SIGs, GIE repo](../references.md)，教学参照）、llm-d-router v1.0.0（[llm-d, router repo](../references.md)，教学参照）、llm-d v1.0.0（[llm-d, docs](../references.md)，[C]）、Gateway API（[Kubernetes SIGs, Gateway API](../references.md)，[C]）——版本/GA 状态 2026-11-29 独立核实（GitHub API + 官方 docs + CRD@v1.6.2）
 
 ## 1. 同一条请求，落在不同实例差 100 ms
 
@@ -10,33 +10,9 @@ K8S Service 的 round-robin 假设后端同质——任何实例处理任何请�
 
 GIE（Gateway API Inference Extension，Gateway API 推理扩展）做的事不是发明新代理，而是把「选 endpoint」做成既有 Gateway API 上的标准扩展点：InferencePool CRD 声明「一组模型服务实例」，EPP（Endpoint Picker，端点选择器）经 ext_proc 协议做逐请求决策，网关按决策转发。它是 WG-Serving + SIG-Network 下的官方 Kubernetes 项目；截至 2026-11-29 最新 release v1.6.2，InferencePool API 为 v1 GA（since v1.0.0，2025-09-09，GitHub release 元数据核实）。
 
-**本章设定**（平台与负载在此一次说清，全章算例都用这一组数字）：
+inference 8.4 §4.2 的 Dynamo KV-aware 成本模型（命题 1 cache-hot 不保证选中、命题 2 零信用退化为纯负载均衡）与 inference 2.2 的 prefix cache 节省计算前面已给出，本章取结论代入，不重推成本模型与节省公式，只讲 Gateway API 侧的接线（InferencePool/EPP/ext_proc 协议）、scoring 插件配置，以及决策延迟与命中放大两个收益。代码只到配置级（InferencePool yaml、EPP 配置），引擎内部实现见 inference 维度；数值例均为教学假设（显式标注）并经独立 Python 重算核对，教学配置片段标「教学用，非生产配置」，凡称「实测」均指官方披露，生产数字一律引官方/厂商披露并说明测量条件，不与教学算例混算。 $\rho/\lambda/\mu/W_q$ 的排队含义见 6.2（inference 1.3/9.1 已讲），本章只用确定性积压计算，不引入排队公式。
 
-| 项目 | 取值 | 来源 |
-| --- | --- | --- |
-| 平台 | K8S v1.37 / Gateway API v1.6.2 / GIE v1.6.2 / llm-d v1.0.0 + llm-d-router v1.0.0 / Istio v1.28.0+（conformance 推荐版本） | 官方 docs 与 release 元数据 |
-| 模型 | Llama-3.1-8B： $N = 7.50 \times 10^{9}$ （matmul 计）、 $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $\kappa L = 128$ KiB/token | inference 2.2 的负载设定 |
-| 实例 | vLLM TP=1 单卡 H100 SXM × 8（ $n_{\mathrm{inst}} = 8$ ）， $F_{\mathrm{eff}} = 494.75$ TFLOPS（50% × 989.5） | inference 8.5 的教学有效算力 |
-| 请求 | 多轮对话 $T_{\mathrm{in}} = 4096$ 、共享前缀 $T_{\mathrm{hit}} = 3072$ （命中率 $h = 0.75$ ） | inference 2.2 §4 例 |
-| 教学假设 | $t_{\mathrm{epp}} = 2$ ms（决策总开销）、 $t_{\mathrm{hop}} = 1$ ms（ext_proc 往返）；scoring 权重与队列归一化上界取教学值，非官方默认 | 本章显式标注 |
-
-生产数字一律引官方/厂商披露并说明测量条件，不与教学算例混算。
-
-符号区分（本章用到的字母在此集中交代）：
-
-- $n_{\mathrm{inst}}$ = 池内实例数（本章局部；全书 $n$ 表示 rank 数、 $n_{\mathrm{GPU}}$ 表示 fleet GPU 总数，实例数一律带下标）。
-- $T_{\mathrm{hit}}$ = 命中前缀 token 数。inference 2.2 用 $\delta$ 表示命中前缀长度，而 cluster 的 $\delta$ 表示 checkpoint 停顿成本，本章译为 $T_{\mathrm{hit}}$ ，同一字母不再承载两种含义。
-- $T_{\mathrm{be}}$ = break-even 命中长度； $t_{\mathrm{epp}}$ = EPP 决策开销。
-- $C_P$ = 单实例 prefill non-cached token 容量。本章实例是 TP=1 单卡， $C_P = F_{\mathrm{eff}}/(2N)$ ；inference 8.5 的 $C_P$ 按 8 卡机计，差 $g_P$ 倍，两者不可互代。
-- $D_{\mathrm{queue}}$ = 等待队列请求数、 $D_{\mathrm{tok}}$ = 等待队列 non-cached token 积压（ $D$ 本章局部声明，区别于 $d_{\mathrm{model}}$ ）。
-- $u_{\mathrm{KV}}$ = KV cache 占用率，按 HBM KV 预算被占的比例计，与 GPU 算力利用率 $u_{\mathrm{GPU}}$ 是两件事；裸字母 $u$ 在本书另有归属，本章一律带下标。
-- $k$ = 持有目标前缀的实例数； $h$ = 命中率（token 加权，与 inference 2.2 同一算法）。
-
-$\rho/\lambda/\mu/W_q$ 的排队含义见 6.2 章首声明，本章只用确定性积压计算，不引入排队公式。
-
-> **说明**：inference 8.4 §4.2 已给出 Dynamo KV-aware 成本模型（block 当量 cost = prefill 项（命中信用折减）+ decode 项 + 活跃请求项）与命题 1（cache-hot 不保证选中）、命题 2（零信用退化为纯负载均衡）；inference 2.2 已给出 prefix cache 机制与节省计算。本章取这两处结论代入，不重推成本模型与节省公式，只讲 Gateway API 侧的接线（InferencePool/EPP/ext_proc 协议）、scoring 插件配置，以及网关级决策延迟与命中放大两个收益。代码只到配置级（InferencePool yaml / EPP 配置），引擎内部实现见 inference 维度。本章数值例均为教学假设（显式标注）并经独立 Python 重算核对；教学配置片段标「教学用，非生产配置」，凡称「实测」均指官方披露。
-
-Gateway API 本身只需一段速览：它是 K8S 标准流量入口 API 三件套——GatewayClass 声明由哪个 controller 实现，Gateway 是监听入口（端口/TLS/证书），HTTPRoute 按 host/path/header 匹配后转发到 backendRef（[Kubernetes SIGs, Gateway API](../references.md)，[C]）。GIE 的增量只有一件事：**HTTPRoute 的 backendRef 可以指向 InferencePool 而非 Service**，网关转发前先问 InferencePool 引用的 EPP「这条请求该去哪个 podIP:port」。Gateway/HTTPRoute 自身的匹配与权重语义不变，本章不展开。
+Gateway API 本身只需一段速览（本章平台 K8S v1.37、Gateway API v1.6.2，conformance 推荐 Istio v1.28.0+）：它是 K8S 标准流量入口 API 三件套——GatewayClass 声明由哪个 controller 实现，Gateway 是监听入口（端口/TLS/证书），HTTPRoute 按 host/path/header 匹配后转发到 backendRef（[Kubernetes SIGs, Gateway API](../references.md)，[C]）。GIE 的增量只有一件事：**HTTPRoute 的 backendRef 可以指向 InferencePool 而非 Service**，网关转发前先问 InferencePool 引用的 EPP「这条请求该去哪个 podIP:port」。Gateway/HTTPRoute 自身的匹配与权重语义不变，本章不展开。
 
 ## 2. InferencePool：把「一组模型实例」做成一等 backend
 
@@ -55,7 +31,7 @@ InferencePool 与 Service 的差别在「谁做决定」。Service 是同构负�
 
 `targetPorts` 的 CRD 逐字：「Every port will be treated as a distinctive endpoint by EPP, addressable as a 'podIP:portNumber' combination.」这句是 wide-EP rank 级路由的 API 依据：llm-d 的 DeepSeek-R1 wide-EP 部署给每个 DP rank 独立 API server 端口（8000–8007），InferencePool `targetPorts` 列出全部 rank 端口，router 选 podIP:port（rank 而非仅 pod）（[llm-d, docs](../references.md)，[C]）。每 pod 8 端口恰在 maxItems 8 之内。
 
-教学 yaml（教学用，非生产配置；本章设定的 8 实例 vLLM 池）：
+教学 yaml（教学用，非生产配置；本章算例池取 vLLM TP=1 单卡 H100 SXM × 8，池内实例数 $n_{\mathrm{inst}} = 8$ ——全书 $n$ 表示 rank 数、 $n_{\mathrm{GPU}}$ 表示 fleet GPU 总数，实例数一律带下标）：
 
 ```yaml
 apiVersion: inference.networking.k8s.io/v1
@@ -135,7 +111,7 @@ Client ──HTTP──► Gateway（Envoy / Istio / agentgateway ...）
 
 llm-d-router 的 EPP 另限定 ext_proc body mode 仅 FULL_DUPLEX_STREAMED（docs 逐字：「the only supported request_body_mode and response_body_mode is FULL_DUPLEX_STREAMED」）——流式 body 处理是前缀解析的前提，集成配置也因此固定。
 
-网关 controller 对 InferencePool endpoints 有两种选项（implementers 页）：**Shadow Service**——建一个 headless Service 镜像 InferencePool 的 endpoints，复用既有 Service backend 处理逻辑；**直接 track**——controller 自己 watch InferencePool selector 维护 endpoints。所有权模型是**共享所有权**：多个 controller 可同时管理同一 InferencePool，不得用 ownerReferences 独占——这是「标准 API + 差异化 EPP」多实现共存的 API 前提。
+网关 controller 对 InferencePool endpoints 有两种选项（implementers 页）：**Shadow Service**：建一个 headless Service 镜像 InferencePool 的 endpoints，复用既有 Service backend 处理逻辑；**直接 track**——controller 自己 watch InferencePool selector 维护 endpoints。所有权模型是**共享所有权**：多个 controller 可同时管理同一 InferencePool，不得用 ownerReferences 独占——这是「标准 API + 差异化 EPP」多实现共存的 API 前提。
 
 **一处常见误解要纠正**：GIE repo 本体只定义 API、协议与 conformance 测试；它附带的 lwepp（Lightweight EPP）**只是 round-robin 参考实现**，不是生产 router。lwepp README 逐字：「Simple Load Balancing: Performs basic round-robin load balancing across available pods in the target pool」；它额外实现的两个行为（`test-epp-endpoint-selection` header 过滤、`x-conformance-test-served-endpoint` 上报）都服务 conformance 测试，README 明示测试 header「should not be present in production traffic」。生产 prefix-cache/KV/queue-depth scoring 插件在 **llm-d-router**（[llm-d, router repo](../references.md)，教学参照，v1.0.0）。GIE FAQ 逐字迁移计划：API（InferencePool/InferencePoolImport）+ conformance → Gateway API 主 repo；reference EPP + plugins + benchmarks → llm-d-router；BBR（Body-Based Routing）+ Latency Predictor → llm-d org 独立 repo。
 
@@ -168,7 +144,7 @@ EPP 拿到请求后做什么？llm-d-router 的答案是三段插件流水线，
 
 KV-Cache Indexer 是 tier-aware（HBM/DRAM/NVMe/shared），multimodal content hash 入 block key——prefix scoring 的「命中」不止 HBM 驻留，还含低层缓存信用（这是 inference 8.4 §4.2 overlap_credit 四级信用 device/host/disk/shared 的网关侧对应物，机制相同，不重推）。
 
-**加权 scoring 数值例**（教学权重，非官方默认；本章请求 $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{hit}} = 3072$ ）：设 $w_{\mathrm{prefix}} = 0.5$ 、 $w_{\mathrm{kv}} = 0.3$ 、 $w_{\mathrm{queue}} = 0.2$ ， $s_{\mathrm{prefix}} = T_{\mathrm{hit}}/T_{\mathrm{in}}$ 、 $s_{\mathrm{kv}} = 1 - u_{\mathrm{KV}}$ 、 $s_{\mathrm{queue}} = 1 - D_{\mathrm{queue}}/D_{\max}$ （ $D_{\max} = 16$ 教学归一化上界）， $\mathrm{score} = \sum_i w_i s_i$ 。两候选：
+**加权 scoring 数值例**（教学权重，非官方默认；本章请求 $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{hit}} = 3072$ ）：设 $w_{\mathrm{prefix}} = 0.5$ 、 $w_{\mathrm{kv}} = 0.3$ 、 $w_{\mathrm{queue}} = 0.2$ ， $s_{\mathrm{prefix}} = T_{\mathrm{hit}}/T_{\mathrm{in}}$ 、 $s_{\mathrm{kv}} = 1 - u_{\mathrm{KV}}$ 、 $s_{\mathrm{queue}} = 1 - D_{\mathrm{queue}}/D_{\max}$ 。这里 $u_{\mathrm{KV}}$ 是 KV cache 占用率（按 HBM KV 预算被占的比例计，与 GPU 算力利用率 $u_{\mathrm{GPU}}$ 是两件事；裸字母 $u$ 在本书另有归属，本章一律带下标）， $D_{\mathrm{queue}}$ 是等待队列请求数（ $D$ 本章局部声明，区别于 $d_{\mathrm{model}}$ ）， $D_{\max} = 16$ 为教学归一化上界。 $\mathrm{score} = \sum_i w_i s_i$ 。两候选：
 
 - 实例 A（cache-hot 但重载）： $s_{\mathrm{prefix}} = 3072/4096 = 0.75$ 、 $u_{\mathrm{KV}} = 0.9$ 、 $D_{\mathrm{queue}} = 8$ → score = 0.5×0.75 + 0.3×0.1 + 0.2×0.5 = **0.505**。
 - 实例 B（cache-cold 但轻载）： $s_{\mathrm{prefix}} = 0$ 、 $u_{\mathrm{KV}} = 0.3$ 、 $D_{\mathrm{queue}} = 0$ → score = 0 + 0.3×0.7 + 0.2×1 = **0.410**。
@@ -185,15 +161,15 @@ EPP 在请求关键路径上加了一段：ext_proc 往返 + body 解析/hash + 
 
 教学分解（显式标教学假设，非实测）： $t_{\mathrm{hop}} = 1$ ms（gateway↔EPP gRPC 往返，同集群短路径），解析 + index + scoring 合计 1 ms（8 候选，approx rolling hash + LRU 查找）→ $t_{\mathrm{epp}} = 2$ ms。量级参照：Latency Predictor pod 的 18 vCPU 资源披露（§4）说明决策层的计算成本真实存在；precise 模式另加 token-producer 调用与 ZMQ 事件处理， $t_{\mathrm{epp}}$ 更高——approx/precise 的取舍（§4 表）因此多一条延迟轴。
 
-前缀节省计算取 inference 2.2 式 (2)（符号翻译 $\delta \to T_{\mathrm{hit}}$ ，不重推）：
+前缀节省计算取 inference 2.2 式 (2)，不重推。符号翻译：inference 2.2 用 $\delta$ 表示命中前缀长度，而 cluster 的 $\delta$ 表示 checkpoint 停顿成本，本章译为 $T_{\mathrm{hit}}$ （命中前缀 token 数），同一字母不再承载两种含义。算例负载沿 inference 2.2 的设定：Llama-3.1-8B， $N = 7.50 \times 10^{9}$ （matmul 计）、 $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $\kappa L = 128$ KiB/token：
 
 $$
 \Delta\mathrm{FLOPs} = 2N \thinspace T_{\mathrm{hit}} + 2L \thinspace d_{\mathrm{model}} \thinspace T_{\mathrm{hit}}^{2} \qquad (1)
 $$
 
-**符号**： $N$ = 参数量（matmul 计）； $L$ 、 $d_{\mathrm{model}}$ = 层数、hidden 宽； $T_{\mathrm{hit}}$ = 命中前缀 token 数。代入本章设定（ $T_{\mathrm{hit}} = 3072$ ）：线性项 46.08 TFLOP + attention 项 2.47 TFLOP = 48.55 TFLOP；按 $F_{\mathrm{eff}} = 494.75$ TFLOPS 折 **98.14 ms**（线性项 93.14 ms）。全量 prefill（4096 token）65.84 TFLOP ≈ 133.07 ms，节省比例 73.75%——与 inference 2.2 §4 的 73.7% 一致（该章按 989.5 TFLOPS 理想算力折 49 ms，本章按 50% 有效算力，时间翻倍、比例不变）。
+**符号**： $N$ = 参数量（matmul 计）； $L$ 、 $d_{\mathrm{model}}$ = 层数、hidden 宽； $T_{\mathrm{hit}}$ = 命中前缀 token 数。代入本章算例（ $T_{\mathrm{hit}} = 3072$ ，命中率 $h = 0.75$ ，token 加权、与 inference 2.2 同一算法，inference 2.2 §4 例）：线性项 46.08 TFLOP + attention 项 2.47 TFLOP = 48.55 TFLOP；按 $F_{\mathrm{eff}} = 494.75$ TFLOPS（50% × 989.5，inference 8.5 的教学有效算力）折 **98.14 ms**（线性项 93.14 ms）。全量 prefill（4096 token）65.84 TFLOP ≈ 133.07 ms，节省比例 73.75%——与 inference 2.2 §4 的 73.7% 一致（该章按 989.5 TFLOPS 理想算力折 49 ms，本章按 50% 有效算力，时间翻倍、比例不变）。
 
-短上下文极限（ $L \thinspace d_{\mathrm{model}} T_{\mathrm{in}} \ll N$ ，本章 4096 满足： $5.4 \times 10^{8} \ll 7.5 \times 10^{9}$ ）下节省 ≈ 线性项，prefill 时间节省 $\approx T_{\mathrm{hit}}/C_P$ ，其中 $C_P = F_{\mathrm{eff}}/(2N) = 32{,}983$ token/s。令决策开销 $t_{\mathrm{epp}}$ 被命中节省覆盖，break-even 命中长度：
+短上下文极限（ $L \thinspace d_{\mathrm{model}} T_{\mathrm{in}} \ll N$ ，本章 4096 满足： $5.4 \times 10^{8} \ll 7.5 \times 10^{9}$ ）下节省 ≈ 线性项，prefill 时间节省 $\approx T_{\mathrm{hit}}/C_P$ ，其中 $C_P = F_{\mathrm{eff}}/(2N) = 32{,}983$ token/s 是单实例 prefill non-cached token 容量（本章实例是 TP=1 单卡，故 $C_P = F_{\mathrm{eff}}/(2N)$ ；inference 8.5 的 $C_P$ 按 8 卡机计，差 $g_P$ 倍，两者不可互代）。令决策开销 $t_{\mathrm{epp}}$ 被命中节省覆盖，break-even 命中长度 $T_{\mathrm{be}}$ ：
 
 $$
 T_{\mathrm{be}} = t_{\mathrm{epp}} \cdot C_P = t_{\mathrm{epp}} \cdot \frac{F_{\mathrm{eff}}}{2N} \qquad (2)
@@ -234,7 +210,7 @@ $$
 
 **证明**（要点）：期望线性，两种放置的节省只差落点概率（命中条件下单请求节省同为 $\Delta t_{\mathrm{hit}}$ ），差值 $= (1 - k/n_{\mathrm{inst}}) \Delta t_{\mathrm{hit}}$ ； $k = n_{\mathrm{inst}}$ 时两概率均为 1，增量为零。完整证明与驱逐边界留作练习 2。证毕。
 
-代入本章设定（ $k = 1$ 、 $n_{\mathrm{inst}} = 8$ ）：RR 期望节省 $= 98.14/8 = 12.27$ ms，prefix-aware ≈ 98.14 ms，**增量 85.87 ms**；减 $t_{\mathrm{epp}} = 2$ ms 净收益 83.87 ms。毛增量/开销比 ≈ 42.9×（85.87/2），净收益/开销比 ≈ 41.9（83.87/2），两个比值不要混用。只计线性项时增量 81.50 ms，结论不变。
+代入本章算例（ $k = 1$ 、 $n_{\mathrm{inst}} = 8$ ）：RR 期望节省 $= 98.14/8 = 12.27$ ms，prefix-aware ≈ 98.14 ms，**增量 85.87 ms**；减 $t_{\mathrm{epp}} = 2$ ms 净收益 83.87 ms。毛增量/开销比 ≈ 42.9×（85.87/2），净收益/开销比 ≈ 41.9（83.87/2），两个比值不要混用。只计线性项时增量 81.50 ms，结论不变。
 
 **边界反例**（ $k = n_{\mathrm{inst}}$ ）：共享存储路线（任何实例可取任何前缀 KV，DeepInfer 3FS，见 inference 2.2 §6）或广播预热（warmup）让全部实例持有前缀——落点概率恒 1，prefix-aware 路由增量为零，只剩 $t_{\mathrm{epp}}$ 开销。**路由价值来自局部性不对称**；不对称被共享存储消除时，路由问题退化为纯负载均衡（这是 DeepInfer「no prefix-affinity routing」披露成立的结构性原因）。
 
@@ -272,7 +248,7 @@ $$
 
 ## 练习
 
-1.（计算 · [10]）break-even 命中长度代入（式 (2)，本章设定）：(a) 单实例 prefill 容量 $C_P$ ；(b) $t_{\mathrm{epp}} = 2$ ms 的 $T_{\mathrm{be}}$ ；(c) precise 模式 + 跨 AZ 使 $t_{\mathrm{epp}} = 5$ ms， $T_{\mathrm{be}}$ 变多少，3072 token 历史仍远高于它吗？校验：(a) 32,983 token/s；(b) ≈66 token；(c) ≈165 token，3072/165 ≈ 18.6×。
+1.（计算 · [10]）break-even 命中长度代入（式 (2)，本章算例）：(a) 单实例 prefill 容量 $C_P$ ；(b) $t_{\mathrm{epp}} = 2$ ms 的 $T_{\mathrm{be}}$ ；(c) precise 模式 + 跨 AZ 使 $t_{\mathrm{epp}} = 5$ ms， $T_{\mathrm{be}}$ 变多少，3072 token 历史仍远高于它吗？校验：(a) 32,983 token/s；(b) ≈66 token；(c) ≈165 token，3072/165 ≈ 18.6×。
 
 2.（推导 · [20]）证明命题 2（网关级命中放大）：(a) 写出均匀放置落点概率 $k/n_{\mathrm{inst}}$ 与期望节省式 (4)；(b) prefix-aware 落点概率 ≈1，推增量 $(1-k/n_{\mathrm{inst}})\Delta t_{\mathrm{hit}}$ ；(c) 代入 $k=1$ 、 $n_{\mathrm{inst}}=8$ 、 $\Delta t_{\mathrm{hit}}=98.14$ ms 求增量与净收益（减 2 ms）；(d) 边界： $k=n_{\mathrm{inst}}$ 时增量多少；若引擎驱逐使 prefix-aware 实际落点概率 $p \lt 1$ ，增量公式怎么改？校验：(c) 85.87 / 83.87 ms；(d) $k=n$ 增量 0；驱逐情形增量 $(p - k/n_{\mathrm{inst}})\Delta t_{\mathrm{hit}}$ ， $p \le k/n_{\mathrm{inst}}$ 时智能路由反而负收益。
 
