@@ -18,7 +18,8 @@ test('H1 拆编号/中英标题', () => {
 test('metadata 块三段切分', () => {
   const src = chapter('02-transformer-anatomy/03-attention-mechanism.md');
   const meta = parseChapter(src, 'models/02-transformer-anatomy/03-attention-mechanism.md');
-  assert.ok(meta.metaLine.positioning.startsWith('本章把一个公式拆到底'));
+  // hook 文案随 W-E 人话重写演进，断言结构而非具体措辞：非空、不含裸 |、三格前缀齐全
+  assert.ok(meta.metaLine.positioning.length > 0 && !meta.metaLine.positioning.includes('|'));
   assert.ok(meta.metaLine.prerequisites.startsWith('前置：'));
   assert.ok(meta.metaLine.anchors.startsWith('锚点：'));
 });
