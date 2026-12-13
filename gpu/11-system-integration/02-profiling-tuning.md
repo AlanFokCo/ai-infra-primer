@@ -1,18 +1,14 @@
 # 11.2 Profiling 与调优方法论（Profiling and Tuning Methodology）
 
-> 每个 kernel 的带宽利用率都有 85%，端到端墙钟里却有 33% 的时间不属于任何 kernel——损失在 kernel 内、kernel 间隙，还是 CPU 侧？本章给出 profiling 全流程与调优方法论：Nsight Systems 系统级 timeline（kernel launch / copy / API trace、CPU-GPU 重叠、NVTX 标注）先把端到端时间拆成三段并归因，Nsight Compute 五面板（SpeedOfLight / roofline / stall reason / memory chart / occupancy）再读 kernel 内部，bottleneck 三区判定（见 2.4）接 stall 签名逐层下钻，调优决策树（coalescing 4.1 → bank conflict 4.2 → tiling 4.3 → occupancy 3.4 → fusion 5.4 → 精度 6.1）选手段，调优前后带宽/吞吐核对（命题 1 四因子分解 + 命题 2 带宽饱和加速上界）确认收益，achieved roofline 逐 kernel 绘制与端到端 MFU 核对，profiling 开销与采样偏差的读表约定，nvbandwidth / nccl-tests 通信基准（见 2.4/10.2）与 DCGM 机群监控 | 前置：models 2.4 §6（roofline 入口，经 2.4，推导见该章）、2.4（三区判定式 (6)(7) / 测量约定式 (8)(9) / 实测点上界式 (10)(11)）、1.4（Little's law 与 stall reason 四分类）、3.4（occupancy 精确计算与 NCU 读法）、3.3（stream / graph 与 launch 摊销）、4.1–4.3 / 5.4 / 6.1（调优手段机制章）、7.2 / 10.2（通信带宽计算与 nccl-tests 方法）；下游 11.3（DCGM diag 健康检查与故障归因）、inference 9.1（serving 操作点校准） | 锚点：Nsight Systems UserGuide v2026.6（[NVIDIA, Nsight Systems](../references.md)，[C] 官方规格披露·一手权威）、Nsight Compute ProfilingGuide（[NVIDIA, Nsight Compute](../references.md)，[C]）、nvbandwidth（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现）、nccl-tests（[NVIDIA, nccl-tests](../references.md)，教学参照 + 官方实现）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Best Practices（[NVIDIA, Best Practices](../references.md)，[C]）、NCCL repo 与 2.4 blog（[NVIDIA, NCCL](../references.md) / [NVIDIA, NCCL 2.4 blog](../references.md)，教学参照 / [C]）——官方文档 2026-11-26 一手核实
+> 每个 kernel 的带宽利用率都有 85%，端到端墙钟里却有 33% 的时间不属于任何 kernel——损失在 kernel 内、kernel 间隙，还是 CPU 侧？本章给 profiling 全流程：先拆端到端时间并归因，再读 kernel 内部、逐层下钻、核对调优收益。 | 前置：models 2.4 §6（roofline 入口，经 2.4，推导见该章）、2.4（三区判定式 (6)(7) / 测量约定式 (8)(9) / 实测点上界式 (10)(11)）、1.4（Little's law 与 stall reason 四分类）、3.4（occupancy 精确计算与 NCU 读法）、3.3（stream / graph 与 launch 摊销）、4.1–4.3 / 5.4 / 6.1（调优手段机制章）、7.2 / 10.2（通信带宽计算与 nccl-tests 方法）；下游 11.3（DCGM diag 健康检查与故障归因）、inference 9.1（serving 操作点校准） | 锚点：Nsight Systems UserGuide v2026.6（[NVIDIA, Nsight Systems](../references.md)，[C] 官方规格披露·一手权威）、Nsight Compute ProfilingGuide（[NVIDIA, Nsight Compute](../references.md)，[C]）、nvbandwidth（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现）、nccl-tests（[NVIDIA, nccl-tests](../references.md)，教学参照 + 官方实现）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Best Practices（[NVIDIA, Best Practices](../references.md)，[C]）、NCCL repo 与 2.4 blog（[NVIDIA, NCCL](../references.md) / [NVIDIA, NCCL 2.4 blog](../references.md)，教学参照 / [C]）——官方文档 2026-11-26 一手核实
 
 ## 1. 33% 的时间不属于任何 kernel：三个问题与本章设定
 
 一个推理 step 有 330 个 kernel（见 inference 3.4 §3 的 8B decode kernel 数，经 3.3 §5 中转），GPU 上执行时间合计 3.96 ms，墙钟却走了 5.93 ms——多出的 1.97 ms 不属于任何 kernel，Nsight Compute 看不见它，因为它是 kernel 之间的间隙。把这段间隙归因清楚，再谈 kernel 内优化，否则优化方向从一开始就错。
 
-本章回答三个问题：
+下面先回答端到端时间怎么拆成 kernel / 间隙 / CPU 三段并归因（§2–§3），再看 kernel 的瓶颈落在 compute / memory / latency 哪一区、该选哪个调优手段（§4–§5），最后看调优前后的带宽/吞吐怎么核对、实测 roofline 怎么画、测量本身的开销与偏差怎么控制（§6–§9）。
 
-1. 端到端时间怎么拆成 kernel / 间隙 / CPU 三段并归因（§2–§3）？
-2. kernel 的瓶颈落在 compute / memory / latency 哪一区、该选哪个调优手段（§4–§5）？
-3. 调优前后的带宽/吞吐怎么核对、实测 roofline 怎么画、测量本身的开销与偏差怎么控制（§6–§9）？
-
-**本章设定**：本章是方法章，主线平台 H100 SXM，通信与精度设定见下表，全文数值都用这一套设定。
+本章是方法章，主线平台 H100 SXM，通信与精度设定见下表，全文数值都用这一套设定。
 
 | 角色 | SKU 与参数 | 来源 |
 | --- | --- | --- |
@@ -22,9 +18,9 @@
 
 **读数来源**（本书验证约定 §6.2）：本章「实测」项给出的是**测量方法 + 官方披露/已发表数值**，不是新跑的 benchmark。凡未引官方披露/已发表基准的自算数值，一律标**教学假设**。工具行为约定：Nsight Systems v2026.6 UserGuide、Nsight Compute ProfilingGuide（2026-11-26 一手核实）；profiler 选项与默认行为随版本漂移，命令以安装版本文档为准。
 
-**符号区分**（本书符号约定 §4.3，本章同用 roofline 与 occupancy）： $R$ = ridge， $R_{\mathrm{th}}$ = registers/thread，两者勿混。符号声明： $I$ = 算术强度（FLOP/byte）、 $R$ = ridge、 $F_{\mathrm{peak}}$ = 峰值算力、 $\mathrm{BW}$ = 带宽、 $u_B$ / $u_F$ = 带宽/算力利用率、 $F_{\mathrm{ach}}$ / $I_{\mathrm{ach}}$ = 实测算力/强度、 $\mathrm{loss}$ = 利用率损失、 $C$ = 提供的在飞并发（sector 计）、 $L_{\mathrm{req}}$ = 所需并发（以上见 2.4）； $n_{\mathrm{SM}}$ = SM 数、 $\mathcal{O}$ = occupancy、 $W_{\mathrm{active}}$ = active warps、 $\mathrm{ILP}$ = 每 warp 在飞独立指令数、 $s_{\mathrm{warp}}$ = 每条 warp load 的 sector 数、 $L_{\mathrm{SM}}$ = 每 SM 所需在飞 sector 并发（见 1.4/3.4）； $n_{\mathrm{kernel}}$ = 每 step kernel 数、 $t_{\mathrm{launch}}$ = 每 kernel CPU 提交开销（见 3.3）；本章用到的时间符号 $t_{\mathrm{busy}}$ / $t_{\mathrm{wall}}$ / $t_{\mathrm{gap}}$ = step 的 kernel 忙碌/墙钟/间隙时间、 $t_{\mathrm{dispatch}}$ = CPU 侧每 kernel 提交间隔、 $\mathrm{duty}$ = GPU 忙碌占比、 $\eta$ = coalescing 效率（有用字节 ÷ 实际 sector 流量，见 4.1）、 $k$ = 融合链算子数（5.4 约定；4.2 的 bank 冲突路数也记 $k$，本章引其结论不重算，两个量分别出现在不同节的式子里）。通信基准节（§8）： $n$ = rank/GPU 数、 $M$ = 消息总字节、 $\alpha$ = 每消息固定延迟、 $\beta$ = 每字节传输时间（本章 $\alpha$ = 消息延迟，非 inference 接受率）。 $n/N/B/T$ 沿用全书语义（ $n$ = rank 数 §8、 $B$ = batch / $T$ = 序列长，§5 fusion 见前文）；时间一律用带下标的 $t/\tau$ 表示， $T$ 在全书只表示序列长。
+本章同用 roofline 与 occupancy 符号，沿用 2.4/1.4/3.4/3.3（本书符号约定 §4.3）： $R$ = ridge、 $R_{\mathrm{th}}$ = registers/thread，两者勿混；利用率、并发、occupancy 各符号的定义见对应章，本章直接引用。时间一律用带下标的 $t/\tau$ 表示， $T$ 在全书只表示序列长；step 的忙碌/墙钟/间隙时间在 §2 就地定义。注意 $k$ 在不同节有两个含义：融合链算子数（5.4 约定）与 bank 冲突路数（4.2），本章引其结论不重算，两个量分别出现在不同节的式子里。通信基准节（§8）沿用 8.1： $n$ = rank/GPU 数、 $M$ = 消息总字节、 $\alpha$ = 每消息固定延迟（本章指消息延迟，非 inference 接受率）、 $\beta$ = 每字节传输时间。 $n/N/B/T$ 沿用全书语义（ $n$ = rank 数 §8、 $B$ = batch / $T$ = 序列长，§5 fusion 见前文）。
 
-**边界与读法**： $I$/吞吐上限/ridge 的推导见 models 2.4 §6（经 2.4），本章直接用结论；三区判定与 latency-bound 上界见 2.4 §5，本章把 NCU 读数接进判定的每个输入；stall reason 语义见 1.4 §7、occupancy 计算见 3.4，本章只导读法；coalescing / bank conflict / tiling / fusion / 精度的机制与推导各见 4.1 / 4.2 / 4.3 / 5.4 / 6.1，本章给出**选择与核对**；通信消息量计算见 8.1/10.2；ECC / XID / 故障诊断见 11.3；serving 调度与引擎编排见 inference。K8S 编排归 cluster：device plugin 与 GPU 共享策略见 cluster 第 1 章、调度见第 2 章（与 11.1 §7 同一边界）；训练作业编排（cluster 3.1）与 serving 平台编排（cluster 5.1）是另一层，本章不展开。
+本章直接用前章结论： $I$/吞吐上限/ridge 的推导见 models 2.4 §6（经 2.4）；三区判定与 latency-bound 上界见 2.4 §5，本章把 NCU 读数接进判定的每个输入；stall reason 语义见 1.4 §7、occupancy 计算见 3.4，本章只导读法；coalescing / bank conflict / tiling / fusion / 精度的机制与推导各见 4.1 / 4.2 / 4.3 / 5.4 / 6.1，本章给出**选择与核对**；通信消息量计算见 8.1/10.2；ECC / XID / 故障诊断见 11.3；serving 调度与引擎编排见 inference。K8S 编排归 cluster：device plugin 与 GPU 共享策略见 cluster 第 1 章、调度见第 2 章（与 11.1 §7 同一边界）；训练作业编排（cluster 3.1）与 serving 平台编排（cluster 5.1）是另一层，本章不展开。
 
 ## 2. Nsight Systems：先把端到端时间拆成三段
 
@@ -66,7 +62,7 @@ cudaProfilerStop();
 nsys profile --trace=cuda,nvtx --cuda-graph-trace=graph -o step python app.py
 ```
 
-全数字实例（**教学假设**；kernel 数见 inference 3.4 §3，时长与间隔为教学假设，非 8B 权重字节计算——权重-only 理想步时 4.79 ms 见 2.4 §7，两套数勿混）：330 个 kernel、每个 GPU 时长 12 μs、CPU 侧提交间隔 18 μs（含框架 dispatch，其中 driver 提交约 5 μs 按 inference 3.4 §3 教学值）。间隔大于 kernel 时长，CPU 喂不饱 GPU，属 CPU-bound。三段计算：
+全数字实例（**教学假设**；kernel 数见 inference 3.4 §3，时长与间隔为教学假设，非 8B 权重字节计算——权重-only 理想步时 4.79 ms 见 2.4 §7，两套数勿混）：330 个 kernel、每个 GPU 时长 12 μs、CPU 侧提交间隔 18 μs（含框架 dispatch，其中 driver 提交约 5 μs 按 inference 3.4 §3 教学值）。间隔大于 kernel 时长，CPU 喂不饱 GPU，属 CPU-bound。三段计算（kernel 忙碌时间 $t_{\mathrm{busy}}$、墙钟 $t_{\mathrm{wall}}$、间隙 $t_{\mathrm{gap}}$）：
 
 $$
 t_{\mathrm{busy}} = n_{\mathrm{kernel}} \cdot t_{\mathrm{kernel}} = 330 \times 12 = 3960 \ \mathrm{\mu s} \qquad (1)
@@ -80,7 +76,9 @@ $$
 \mathrm{duty} = \frac{t_{\mathrm{busy}}}{t_{\mathrm{wall}}} = \frac{3960}{5934} = 0.667 \qquad (3)
 $$
 
-**符号**： $t_{\mathrm{kernel}}$ = 单 kernel GPU 时长； $t_{\mathrm{dispatch}}$ = CPU 侧相邻两次提交的间隔。**读数注**：式 (2) 取 CPU-bound、无同步、等长 kernel——第 $i$ 个 kernel 在 $(i-1) t_{\mathrm{dispatch}}$ 时刻开始、末尾 kernel 的尾巴再加一个 $t_{\mathrm{kernel}}$；若 GPU-bound（间隔小于时长），间隙被队列填平， $t_{\mathrm{wall}} \approx t_{\mathrm{busy}}$，式 (2) 不适用。间隙 $t_{\mathrm{gap}} = 5934 - 3960 = 1974$ μs，占墙钟 33.3%。signature 核对：GPU 行有隙、CPU 行连轴转、无 sync API——CPU-bound 确诊。修法是 CUDA Graph（见 3.3 §5：整段录图一次重放，抹掉逐 kernel 的 CPU dispatch）：重放后 kernel 背靠背， $t_{\mathrm{wall}} \approx 3960 + 5 = 3965$ μs（graph launch 约 5 μs，教学假设、与单 kernel launch 同量级），加速 $5934/3965 = 1.50$。**这 1.50 倍不来自任何 kernel 变快**——kernel 一个没动，动的是提交路径。下钻顺序由此定：先修占比最大的损失段（此处间隙 33.3%），再进 kernel 内部。
+**符号**： $t_{\mathrm{kernel}}$ = 单 kernel GPU 时长； $t_{\mathrm{dispatch}}$ = CPU 侧相邻两次提交的间隔。
+
+**读数注**：式 (2) 取 CPU-bound、无同步、等长 kernel：第 $i$ 个 kernel 在 $(i-1) t_{\mathrm{dispatch}}$ 时刻开始、末尾 kernel 的尾巴再加一个 $t_{\mathrm{kernel}}$。若 GPU-bound（间隔小于时长），间隙被队列填平， $t_{\mathrm{wall}} \approx t_{\mathrm{busy}}$，式 (2) 不适用。间隙 $t_{\mathrm{gap}} = 5934 - 3960 = 1974$ μs，占墙钟 33.3%。signature 核对：GPU 行有隙、CPU 行连轴转、无 sync API，CPU-bound 确诊。修法是 CUDA Graph（见 3.3 §5：整段录图一次重放，抹掉逐 kernel 的 CPU dispatch）：重放后 kernel 背靠背， $t_{\mathrm{wall}} \approx 3960 + 5 = 3965$ μs（graph launch 约 5 μs，教学假设、与单 kernel launch 同量级），加速 $5934/3965 = 1.50$。**这 1.50 倍不来自任何 kernel 变快**：kernel 一个没动，动的是提交路径。下钻顺序由此定：先修占比最大的损失段（此处间隙 33.3%），再进 kernel 内部。
 
 ## 3. Nsight Compute：kernel 内部的五组面板
 

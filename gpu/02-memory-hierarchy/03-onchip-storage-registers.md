@@ -1,22 +1,18 @@
 # 2.3 片上存储与 register（On-Chip Storage and Registers）
 
-> register file 每 SM 256 KB，比 shared 的 228 KB 还大——最快的一层同时也是片上最大的一层，因为它要常驻全部线程的架构状态。kernel 的 register 预算不够时，被挤出去的数据要花带宽与延迟买回来。本章讲清 register file 的容量/分区与 bank/operand collector 机制（教学模型）、shared 的 32 bank 结构与容量配置（opt-in / carveout）、常量内存 64 KB 与 broadcast、纹理/surface 路径及其现代边界、register spill 到 local memory 的带宽-延迟双代价（命题 1），并给出片上存储层级总结表 | 前置：1.2（RF 256 KB / 4 分区、operand 带宽计算式 (1)(2)、shared/L1 carveout 228/227/256、occupancy 上界式 (3)）、2.2（延迟表实测、常量/纹理路径在层级中的位置）、1.4（延迟隐藏与 ILP）；下游 4.2（bank conflict 判定与 swizzle）、3.4（occupancy 精确计算与 launch bounds）、2.4（层级带宽-延迟-容量全表与 roofline）、4.3（tile↔shared/register 预算） | 锚点：CUDA Programming Guide device memory 节与 legacy archive（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA .local 状态空间（[NVIDIA, PTX ISA](../references.md)，[C]）、Hopper whitepaper Table 3/4 + Fig 7（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md) / [NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测）、Nsight Compute memory chart / spill metrics（[NVIDIA, Nsight Compute](../references.md)，[C]）、Best Practices 延迟定性（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> register file 每 SM 256 KB，比 shared 还大——最快的一层同时也是片上最大的一层。但预算按线程切死：每线程多占几个 register，挤出去的数据就要花带宽与延迟从 HBM 买回来。本章算清 spill 的双代价与片上各层的放置判据。 | 前置：1.2（RF 256 KB / 4 分区、operand 带宽计算式 (1)(2)、shared/L1 carveout 228/227/256、occupancy 上界式 (3)）、2.2（延迟表实测、常量/纹理路径在层级中的位置）、1.4（延迟隐藏与 ILP）；下游 4.2（bank conflict 判定与 swizzle）、3.4（occupancy 精确计算与 launch bounds）、2.4（层级带宽-延迟-容量全表与 roofline）、4.3（tile↔shared/register 预算） | 锚点：CUDA Programming Guide device memory 节与 legacy archive（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA .local 状态空间（[NVIDIA, PTX ISA](../references.md)，[C]）、Hopper whitepaper Table 3/4 + Fig 7（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md) / [NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测）、Nsight Compute memory chart / spill metrics（[NVIDIA, Nsight Compute](../references.md)，[C]）、Best Practices 延迟定性（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 256 KB 对 228 KB：片上存储的库存与边界
 
-每 SM 的 register file 有 256 KB，比 shared memory 最大档 228 KB 还大（1.2 §1 库存表已列）——片上最快的一层同时也是容量最大的一层。这不是巧合：register 要常驻全部 2048 个线程的架构状态，容量必须按线程数配，就像每个工位都要配一套随手工具，工位越多工具总量越大。但 register 的容量是按线程切死的：每线程上限 255 个 32-bit register，预算不够时编译器把值 spill 到 local memory——物理上就是 HBM。本章讲三件事：
+每 SM 的 register file 有 256 KB，比 shared memory 最大档 228 KB 还大（1.2 §1 库存表已列）——片上最快的一层同时也是容量最大的一层。这不是巧合：register 要常驻全部 2048 个线程的架构状态，容量必须按线程数配，就像每个工位都要配一套随手工具，工位越多工具总量越大。但 register 的容量是按线程切死的：每线程上限 255 个 32-bit register，预算不够时编译器把值 spill 到 local memory——物理上就是 HBM。下面先看 register file 的端口/bank 怎么组织、operand collector 解决什么矛盾（§2），再看 shared 的 bank 结构与容量配置各有哪些档位与上限（§3），最后算 spill 的带宽与延迟代价、什么时候「压 register 提 occupancy」反而得不偿失（§6）。
 
-1. register file 的端口/bank 怎么组织，operand collector 解决什么矛盾（§2）。
-2. shared 的 bank 结构与容量配置各有哪些档位与上限（§3）。
-3. spill 的带宽与延迟代价怎么算，什么时候「压 register 提 occupancy」反而得不偿失（§6）。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1/1.2）；B200 CC 10.0 资源库存相同（64K regs / 228 KB shared / 256 KB combined，见 1.2），本章结论跨两代相同。单位沿用前章：片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；显存 GB = $10^{9}$ B、带宽 GB/s 按 $10^{9}$ B/s（2.1 单位）。
 
-本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1/1.2）；B200 CC 10.0 资源库存相同（64K regs / 228 KB shared / 256 KB combined，见 1.2），本章结论跨两代相同。单位约定：片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；显存 GB = $10^{9}$ B、带宽 GB/s 按 $10^{9}$ B/s（2.1 单位）。
+> **说明**：精确延迟 cycles（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B]），不是 H100 官方规格。周期 ↔ 时间换算取 TC-boost 1830 MHz（BF16 kernel，同 1.4）；register operand 带宽计算按 1.2 的 FP32-boost 1980 MHz。两个 clock 各归其精度类，不混用（1.1 §3 坑注）。shared 峰值 GB/s 换算按 1.2 的 1.98 GHz（§7 表 253 GB/s），最坏例与延迟换算同取 1.83 GHz（§3 stride-32 例 7.3 GB/s）；两 clock 下最坏 shared 均低于 HBM 每 SM 份额 25.4 GB/s，结论同向。
 
-> **说明**：精确延迟 cycles（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B]），不是 H100 官方规格。周期 ↔ 时间换算取 TC-boost 1830 MHz（BF16 kernel，同 1.4），register operand 带宽计算按 1.2 的 FP32-boost 1980 MHz——两个 clock 各归其精度类，不混用（1.1 §3 坑注）。shared 峰值 GB/s 换算按 1.2 的 1.98 GHz（§7 表 253 GB/s），最坏例与延迟换算同取 1.83 GHz（§3 stride-32 例 7.3 GB/s）——两 clock 下最坏 shared 均低于 HBM 每 SM 份额 25.4 GB/s，结论同向。
+本章符号沿用 1.2（本书符号约定 §4.3），在首次用到时就地定义；B/KB/MB/GB 是单位符号，不占变量字母。
 
-符号声明（本书符号约定 §4.3，见 1.2）： $R_{\mathrm{th}}$ = registers/thread； $R_{\mathrm{file}}$ = 每 SM register file 容量（65536 个 32-bit register）； $S_{\mathrm{sh}}$ = shared bytes/block； $S_{\mathrm{total}}$ = 每 SM shared 总量（carveout 最大档 228 KB = 233472 B）； $M_{\mathrm{spill}}$ = spill 总流量字节（本章局部符号，读写合计）； $n_{\mathrm{spill}}$ = 单 warp 每轮 spill load 条数； $\mathrm{MLP}$ = memory-level parallelism，每 warp 在飞独立 load 数（1.4 $\mathrm{ILP}$ 的访存说法）； $k$ = bank 冲突重数； $t_{\mathrm{HBM}}$ = 478.8 cycles（实测 [B]）。bytes 不占字母，B/KB/MB/GB 是单位符号豁免。
-
-> **说明**：本章只讲片上存储的容量、机制与 spill 代价。shared bank conflict 的完整判定规则与 swizzle 规避归 4.2（本章只立 bank 结构与一个最坏实例）；occupancy 的编程模型侧精确计算（分配粒度、launch bounds、occupancy API）归 3.4；层级带宽-延迟-容量全表（加 HBM/NVLink/PCIe）与带宽测量归 2.4；常量/纹理路径在缓存层级中的位置已在 2.2 §7 介绍，本章给其容量与编程语义；TMA/异步拷贝与 DSMEM 的 kernel 用法归 4.4。代码 scope：机制片段级（§3 shared 配置片段）。各处去向见章末 lookup 表。
+> **说明**：本章只讲片上存储的容量、机制与 spill 代价，代码到机制片段级（§3 shared 配置片段）为止。bank conflict 完整判定与 swizzle 归 4.2，occupancy 精确计算归 3.4，层级全表与测量归 2.4，TMA/DSMEM 的 kernel 用法归 4.4；常量/纹理路径在层级中的位置已在 2.2 §7 介绍，本章给其容量与编程语义。各处去向见章末 lookup 表。
 
 ## 2. register file：容量、分区与 operand 供给
 
@@ -24,7 +20,7 @@ register 访问不算「访存延迟」：register 读出不是一条 load 指�
 
 容量与分区见 1.2 §3（不重推）：每 SM $R_{\mathrm{file}} = 65536$ 个 32-bit register = 256 KB；按 4 个 processing block 分区，每 block 16384 × 32-bit = 64 KB（whitepaper Fig 7 逐字「Register File (16,384 × 32-bit)」，[NVIDIA, Hopper whitepaper](../references.md)，[C]）；全 GPU $132 \times 256$ KB = 33792 KB ≈ 33 MB（Table 3 逐字）；每线程上限 255（Table 4），分配以 warp 为粒度。分区的机制理由见 1.2 §2：每个 block 的 register 分区就近喂自己的 32 个 FP32 lane，operand 不跨 block 搬运。
 
-端口与 bank 结构官方未披露（闭源细节，见 1.2 §3）。本节给**机制层教学模型**（教学模型描述 bank 分区与 operand 收集的一般机制，不是对 Hopper 具体 bank 数/collector 实现的断言；官方披露值只有容量与分区）。register bank 冲突指一条指令的多个源操作数落在同一 bank，而一个 bank 每周期只能服务一个操作数读出，operand 读出被串行化。operand collector（操作数收集器）是 register file 与执行管线之间的缓冲结构，跨多个周期把一条指令所需的 operand 收集齐——收集期间调度器可以先发射 operand 已就绪的其他指令，把「收集 operand」与「发射指令」解耦。没有 collector 时，一条指令的 bank 冲突会卡住发射槽；有 collector 时，冲突的代价被缓冲吸收，发射侧尽量不空转。
+端口与 bank 结构官方未披露（闭源细节，见 1.2 §3）。本节给**机制层教学模型**：它描述 bank 分区与 operand 收集的一般机制，不是对 Hopper 具体 bank 数/collector 实现的断言，官方披露值只有容量与分区。register bank 冲突指一条指令的多个源操作数落在同一 bank，而一个 bank 每周期只能服务一个操作数读出，operand 读出被串行化。operand collector（操作数收集器）是 register file 与执行管线之间的缓冲结构，跨多个周期把一条指令所需的 operand 收集齐。收集期间调度器可以先发射 operand 已就绪的其他指令，把「收集 operand」与「发射指令」解耦：没有 collector 时，一条指令的 bank 冲突会卡住发射槽；有 collector 时，冲突的代价被缓冲吸收，发射侧尽量不空转。
 
 ```
 register file operand 供给（教学模型，bank 数为假设值）
@@ -42,9 +38,9 @@ register file operand 供给（教学模型，bank 数为假设值）
                        ▼ operand 齐 → dispatch → 执行管线
 ```
 
-教学实例（**假设 4 bank**，bank 号 = register 号除 4 的余数；Hopper 实际 bank 数未披露）：FMA 读 r1、r2、r3 三个源——bank 1/2/3 各一个，无冲突，operand 一拍取齐；改读 r4、r8、r12——三个都在 bank 0，3 路冲突，读出要 3 拍。这就是 1.2 式 (2) 注里「需求上界假设无冲突」的含义：2048 B/cycle 是 4 条 FMA 满发射的 operand 需求，bank 冲突把有效供给压到其下，发射侧表现为 stall（1.4 依赖追踪说法）。Hopper 在指令侧给了一条已披露的减压路径：wgmma 的 B 操作数直接从 shared 经描述符喂 Tensor Core、跳过 register 中转（见 1.3 §4，PTX ISA 逐字，[NVIDIA, PTX ISA](../references.md)，[C]）——operand 压力从 register 堆转给 shared，MMA 每 FLOP 的 register 字节降到约 0.25 B/FLOP（1.3 §4）。
+教学实例（**假设 4 bank**，bank 号 = register 号除 4 的余数；Hopper 实际 bank 数未披露）：FMA 读 r1、r2、r3 三个源，bank 1/2/3 各一个，无冲突，operand 一拍取齐；改读 r4、r8、r12，三个都在 bank 0，3 路冲突，读出要 3 拍。这就是 1.2 式 (2) 注里「需求上界假设无冲突」的含义：2048 B/cycle 是 4 条 FMA 满发射的 operand 需求，bank 冲突把有效供给压到其下，发射侧表现为 stall（1.4 依赖追踪说法）。Hopper 在指令侧给了一条已披露的减压路径：wgmma 的 B 操作数直接从 shared 经描述符喂 Tensor Core、跳过 register 中转（见 1.3 §4，PTX ISA 逐字，[NVIDIA, PTX ISA](../references.md)，[C]）。operand 压力从 register 堆转给 shared，MMA 每 FLOP 的 register 字节降到约 0.25 B/FLOP（1.3 §4）。
 
-register 与 shared 的容量-延迟权衡：register 线程私有、operand 读出零 load 延迟，但容量按线程切死，且多占一个 register 就少装一个 block（1.2 式 (3) register 项）；shared block 内共享、一份数据服务全 block，但访问要显式 load/store（29.0 cycles [B]）。全数字对照：32 个线程各需要同一个 128 B 的 tile 片段——放 register 是 32 份副本共 $32 \times 128 = 4096$ B = 4 KB 的 RF 占用；放 shared 是 1 份 128 B，代价是每次访问 29 cycles。**线程私有的热数据放 register，线程共享的数据放 shared**——这条放置原则的根据就是「副本数 × 容量」对「一份容量 + 访问延迟」的权衡（tiling 的预算约束归 4.3）。
+register 与 shared 的容量-延迟权衡：register 线程私有、operand 读出零 load 延迟，但容量按线程切死，且多占一个 register 就少装一个 block（1.2 式 (3) register 项）；shared block 内共享、一份数据服务全 block，但访问要显式 load/store（29.0 cycles [B]）。全数字对照：32 个线程各需要同一个 128 B 的 tile 片段。放 register 是 32 份副本共 $32 \times 128 = 4096$ B = 4 KB 的 RF 占用；放 shared 是 1 份 128 B，代价是每次访问 29 cycles。**线程私有的热数据放 register，线程共享的数据放 shared**。这条放置原则的根据就是「副本数 × 容量」对「一份容量 + 访问延迟」的权衡（tiling 的预算约束归 4.3）。
 
 ## 3. shared memory：bank 结构与容量配置
 
@@ -82,7 +78,7 @@ cudaFuncSetAttribute(tile_kernel,
 tile_kernel<<<grid, block, maxbytes>>>(out);
 ```
 
-全数字 occupancy 落点（1.2 式 (3) shared 项，理想情形）：opt-in 96 KB = 98304 B，carveout 须切到不小于 96 KB 的档位 → 100 KB 档（ $S_{\mathrm{total}} = 102400$ B），shared 项 $\lfloor 102400/98304 \rfloor = 1$ block/SM——大 tile 把 occupancy 压到 1 个 block；对照 48 KB（1.2 案例 C3）的 $\lfloor 233472/49152 \rfloor = 4$ blocks。**shared 切得大，tile 大、复用好，但能装的 block 少**——这是 1.2 §4 零和切分的 occupancy 侧代价，最优 carveout 选择归 3.4/4.3。含 1 KB 预留核对： $98304 + 1024 = 99328 \le 102400$，单 block 装得下，与 227 KB 上限自洽。
+全数字 occupancy 落点（1.2 式 (3) shared 项，理想情形）：opt-in 96 KB = 98304 B，carveout 须切到不小于 96 KB 的档位 → 100 KB 档（每 SM shared 总量 $S_{\mathrm{total}} = 102400$ B），shared 项 $\lfloor 102400/98304 \rfloor = 1$ block/SM——大 tile 把 occupancy 压到 1 个 block；对照 48 KB（1.2 案例 C3）的 $\lfloor 233472/49152 \rfloor = 4$ blocks。**shared 切得大，tile 大、复用好，但能装的 block 少**。这是 1.2 §4 零和切分的 occupancy 侧代价，最优 carveout 选择归 3.4/4.3。含 1 KB 预留核对： $98304 + 1024 = 99328 \le 102400$，单 block 装得下，与 227 KB 上限自洽。
 
 Hopper 增量：CC 9.0 的 thread block cluster 让 block 访问同 cluster 内其他 block 的 shared——distributed shared memory（DSMEM，PG §2.3.3.8 逐字，[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。实测 SM-to-SM DSMEM 延迟 180 cycles（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B]），是本地 shared 29.0 的约 6.2 倍——跨 SM 共享仍比 HBM（478.8）快得多，但比本地 shared 贵；cluster 与 TMA 的 kernel 用法归 4.4，本章只立库存与延迟量级。
 
@@ -104,17 +100,17 @@ broadcast 机制（legacy Programming Guide 逐字：「A request is then split 
 - **过滤模式**：Point（取最近 texel）或 Linear（硬件插值）——1D 线性、2D 双线性、3D 三线性，官方说法是「low-precision interpolation」（低精度插值，非 FP32 精确算术）。插值由 Tex 单元硬件完成（每 SM 4 个 Tex，见 1.2 Fig 7），一条 fetch 指令出插值结果，不占 CUDA Core。
 - **对象 API**：`cudaCreateTextureObject` 创建纹理对象；surface 是其可读写对应物——CUDA array 带 `cudaArraySurfaceLoadStore` 标志后经 `cudaCreateSurfaceObject` 创建，`surf2Dread`/`surf2Dwrite` 读写，**字节寻址**（纹理按元素寻址，surface 的 x 坐标要乘元素字节数，legacy PG 逐字）。
 
-现代边界（现行 Programming Guide 逐字，必须说清）：「On all currently supported GPUs … use of texture and surface memory instructions no longer provides any performance benefit for non-texture loads.」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）——在 H100/Blackwell 上，把普通 global 数据伪装成纹理去读**没有性能收益**；AI kernel 的只读数据走 `__ldg` / `ld.global.nc` 只读缓存路径（见 2.2 §7），不走纹理采样。纹理/surface 指令的现存适用区是真纹理数据（渲染、OptiX hit shader 类负载）与需要硬件插值/边界处理的场景。所以本节给的是机制库存与历史路径的现代表述：旧代码里的「纹理加速」说法在 Hopper 上不成立，迁移时按只读路径重写。
+现代边界（现行 Programming Guide 逐字，必须说清）：「On all currently supported GPUs … use of texture and surface memory instructions no longer provides any performance benefit for non-texture loads.」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。也就是说，在 H100/Blackwell 上，把普通 global 数据伪装成纹理去读**没有性能收益**；AI kernel 的只读数据走 `__ldg` / `ld.global.nc` 只读缓存路径（见 2.2 §7），不走纹理采样。纹理/surface 指令的现存适用区是真纹理数据（渲染、OptiX hit shader 类负载）与需要硬件插值/边界处理的场景。所以本节给的是机制库存与历史路径的现代表述：旧代码里的「纹理加速」说法在 Hopper 上不成立，迁移时按只读路径重写。
 
 ## 6. register spill：local memory 的带宽-延迟双代价
 
-register 预算不够时，数据被写到 local memory。Programming Guide 逐字定义：「Register spilling means that values currently stored on-chip in registers must be written out to global memory and then read back later to make space for other values.」local memory 是线程私有存储，「The 'local' label refers to its logical scope, not its physical location」——物理位置在 global memory 空间（HBM backing），「local memory accesses have the same latency and bandwidth as global memory accesses」（均 PG §2.3.3 逐字，[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。触发条件三类（PG 逐字）：编译期无法确定常量索引的数组、过大的结构/数组、register 超预算（即 spill）。每线程 local memory 上限 512 KB（PG compute capabilities 表逐字）。
+register 预算不够时，数据被写到 local memory。Programming Guide 逐字定义：「Register spilling means that values currently stored on-chip in registers must be written out to global memory and then read back later to make space for other values.」local memory 是线程私有存储，「The 'local' label refers to its logical scope, not its physical location」——物理位置在 global memory 空间（HBM backing），且「local memory accesses have the same latency and bandwidth as global memory accesses」（均 PG §2.3.3 逐字，[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。触发条件三类（PG 逐字）：编译期无法确定常量索引的数组、过大的结构/数组、register 超预算（即 spill）。每线程 local memory 上限 512 KB（PG compute capabilities 表逐字）。
 
 spill 的访存是 coalesced 的：local memory 按「连续 32-bit 字由连续 thread ID 访问」排布，warp 内各线程访问同一相对地址（同一数组下标/结构成员）时完全合并（PG 逐字）——一条 warp spill load 搬 $32 \times 4 = 128$ B = 4 sector，与 coalesced global load 形式相同（4.1）。所以 spill 的代价不在散乱访存，而在**流量本身**：本来零 HBM 流量的 register 数据，现在每次用都要走一遍 L1/L2/HBM 路径。
 
-检测与控制的官方手段：编译侧用 `-ptx`/`-keep` 看 PTX 汇编——spill 变量以 `.local` 声明、以 `ld.local`/`st.local` 访问（legacy PG 逐字；PTX 指令语义见 [NVIDIA, PTX ISA](../references.md)，[C]）；profiling 侧 Nsight memory chart 的 local 路径与 spill 请求计数器（`derived__shared_spilling_requests` 是 shared spill 计数器，local spill 看 memory chart local 流量，[NVIDIA, Nsight Compute](../references.md)，[C]）。控制旋钮：`-maxrregcount`、`__launch_bounds__`、`__maxnreg__`（PG 逐字）——三者都是压 $R_{\mathrm{th}}$，方向与 occupancy 收益一致、与 spill 风险相反（1.2 §3 权衡）。
+检测与控制的官方手段分两侧。编译侧用 `-ptx`/`-keep` 看 PTX 汇编：spill 变量以 `.local` 声明、以 `ld.local`/`st.local` 访问（legacy PG 逐字；PTX 指令语义见 [NVIDIA, PTX ISA](../references.md)，[C]）。profiling 侧看 Nsight memory chart 的 local 路径与 spill 请求计数器（`derived__shared_spilling_requests` 是 shared spill 计数器，local spill 看 memory chart local 流量，[NVIDIA, Nsight Compute](../references.md)，[C]）。控制旋钮：`-maxrregcount`、`__launch_bounds__`、`__maxnreg__`（PG 逐字），三者都是压 $R_{\mathrm{th}}$（registers/thread），方向与 occupancy 收益一致、与 spill 风险相反（1.2 §3 权衡）。
 
-代价计算分三步，不跳步：先数 spill 流量得带宽侧时间，再数在飞批次得延迟侧暴露，最后说明两侧独立、实际耗时取其大者。关键一步是**延迟按批次计**——MLP 条独立 load 同批在飞、一批一个 $t_{\mathrm{HBM}}$，不是每条 load 各付一个全程延迟（1.4 Little's law 说法）。
+代价计算分三步，不跳步：先数 spill 流量得带宽侧时间，再数在飞批次得延迟侧暴露，最后说明两侧独立、实际耗时取其大者。关键一步是**延迟按批次计**。每 warp 在飞的独立 load 数记作 MLP（memory-level parallelism，即 1.4 $\mathrm{ILP}$ 的访存说法）：MLP 条独立 load 同批在飞、一批一个 $t_{\mathrm{HBM}}$（478.8 cycles，实测 [B]），不是每条 load 各付一个全程延迟（1.4 Little's law 说法）。
 
 **命题 1**（spill 双代价）。(a) 带宽侧：设到达 HBM 的 spill 总流量为 $M_{\mathrm{spill}}$ 字节（读写合计），则其占用 HBM 的时间 $t_{\mathrm{BW}} = M_{\mathrm{spill}}/\mathrm{BW}$（按整芯片算；按每 SM 算则除以份额 $\mathrm{BW}/n_{\mathrm{SM}}$）。(b) 延迟侧：单 warp 每轮 $n_{\mathrm{spill}}$ 条 spill load、每 warp 至多 $\mathrm{MLP}$ 条独立 load 在飞，全 miss 最坏情形下暴露延迟为
 
@@ -157,7 +153,7 @@ $$
 
 （常量缓存工作集 8 KB/SM、纹理路径见 §4/§5；HBM 行与 NVLink/PCIe 行、各层带宽的归一化对比与测量方法归 2.4 全表。）
 
-读表的方式同 2.2 §4：每往下一层，容量大一个量级以上（256 KB → 50 MB → 80 GB），延迟逐级抬升（管线内 → 29 → 263 → 478.8 cycles），没有「又快又大」的层。数据放置的决策因此是：**线程私有热数据 → register；block 内共享 → shared；全 warp uniform 只读 → 常量；流式只读 → L1/L2 主路径或只读旁路；其余 → HBM**。spill 是这条放置链的失败模式——register 装不下的值被强制降到 HBM backing 的 local，跨越整个层级（§6 双代价）。tiling 把 HBM 访问换成 shared/register 访问（4.3），本质是把工作集往这张表的上层搬；搬动的预算约束（tile 几何 ↔ $S_{\mathrm{sh}}$ / $R_{\mathrm{th}}$）与收益计算（强度 $O(1) \to O(T)$）归 4.3，occupancy 侧的精确取舍归 3.4。
+读表的方式同 2.2 §4：每往下一层，容量大一个量级以上（256 KB → 50 MB → 80 GB），延迟逐级抬升（管线内 → 29 → 263 → 478.8 cycles），没有「又快又大」的层。数据放置的决策因此是：**线程私有热数据 → register；block 内共享 → shared；全 warp uniform 只读 → 常量；流式只读 → L1/L2 主路径或只读旁路；其余 → HBM**。spill 是这条放置链的失败模式：register 装不下的值被强制降到 HBM backing 的 local，跨越整个层级（§6 双代价）。tiling 把 HBM 访问换成 shared/register 访问（4.3），本质是把工作集往这张表的上层搬。搬动的预算约束（tile 几何 ↔ 每 block shared 字节 $S_{\mathrm{sh}}$ / 每线程 register 数 $R_{\mathrm{th}}$）与收益计算（强度 $O(1) \to O(T)$）归 4.3，occupancy 侧的精确取舍归 3.4。
 
 本章给出的内容（后面章节会用到）：register 容量/分区与 bank/operand collector 教学模型（§2）、shared bank 结构与配置三旋钮（§3）、常量 64 KB broadcast 判据（§4）、纹理/surface 机制与现代边界（§5）、spill 双代价式 (1)(2) + 命题 1（§6）、片上层级总结表（§7）。4.2 回顾 §3 bank 几何作 conflict 判定的硬件侧；3.4 回顾 §3 配置旋钮与 §6 spill 风险作 occupancy 精确计算的输入；2.4 回顾 §7 表作层级全表的片上部分；4.3 回顾 §2 放置原则作 tile 预算的出发点。
 

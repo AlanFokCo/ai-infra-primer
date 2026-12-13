@@ -1,20 +1,14 @@
 # 8.2 Ring 算法（Ring Algorithms）
 
-> ring all-reduce 每 rank 发 $2(n-1)/n \cdot M$ 字节——本章证明这个数压不下去。先回顾 training 4.1 §2.2 式 (2)(3)（消息量 + α-β 模型， $d \to n$ 翻译，归纳证明已给出不重推），再讲四块 GPU 侧新内容：**带宽最优性下界证明**（命题 1 总流量 $\ge 2(n-1)M$，chunk 归约树 + 广播树两类不相交传输；推论负载均衡每 rank $\ge 2(n-1)/n \cdot M$，ring 达到下界；单阶段界 $(n-1)/n \cdot M$ 单独归属、勿与总量混 2×；弱界 $S_r \ge M$ 不足闭合）、ring 构造（逻辑环 → 物理拓扑，NVLink 域内 ring 回顾 7.2）、latency-bandwidth 计算（chunking/pipelining 摊薄延迟项 + 多 ring 并行带宽聚合）、ring vs 星型 / recursive halving 对照与万卡可扩展论证 + NVLink-aware 分层 ring | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、8.1（原语语义与 regime 临界 $M_c$）、7.2（有效带宽 370.8 GB/s、ring 映射 NVLink 域、节点内 vs 机间 9×）、7.1 §6（NVLS 网内归约对照）；下游 8.3（tree 延迟与 ring/tree 交叉 $M^{\ast}$）、8.4（NCCL 环构建与 cost model 模块讲解）、10.2（分层 ring 与 fabric 工程） | 锚点：Patarasuk-Yuan 2009（[Patarasuk et al., 2009](../references.md)，[B] 老经典无 arXiv，JPDC 69(2):117-124，ring 带宽最优出处支撑）、Rabenseifner 2004（[Rabenseifner, 2004](../references.md)，[B] 老经典无 arXiv，LNCS 3036，recursive halving 对照）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，rings.cc ncclBuildRings + tuning_general.cc ncclTuningGetTime）——经典 Crossref 2026-11-25 再核、代码 fresh tarball 核实
+> ring all-reduce 每 rank 发 2(n−1)/n·M 字节——本章证明这个数压不下去：任何正确算法的总流量都有紧下界，ring 恰好达到。大消息带宽项与 n 无关，这是撑到万卡的核心性质；延迟项却随 rank 数线性涨，tree 与分层 ring 由此而来。 | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、8.1（原语语义与 regime 临界 $M_c$）、7.2（有效带宽 370.8 GB/s、ring 映射 NVLink 域、节点内 vs 机间 9×）、7.1 §6（NVLS 网内归约对照）；下游 8.3（tree 延迟与 ring/tree 交叉 $M^{\ast}$）、8.4（NCCL 环构建与 cost model 模块讲解）、10.2（分层 ring 与 fabric 工程） | 锚点：Patarasuk-Yuan 2009（[Patarasuk et al., 2009](../references.md)，[B] 老经典无 arXiv，JPDC 69(2):117-124，ring 带宽最优出处支撑）、Rabenseifner 2004（[Rabenseifner, 2004](../references.md)，[B] 老经典无 arXiv，LNCS 3036，recursive halving 对照）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，rings.cc ncclBuildRings + tuning_general.cc ncclTuningGetTime）——经典 Crossref 2026-11-25 再核、代码 fresh tarball 核实
 
 ## 1. 三个问题与本章设定
 
-ring all-reduce 每 rank 发送 $2(n-1)/n \cdot M$ 字节（training 4.1 式 (2)）。本章证明这个系数压不下去：任何正确算法的总流量、以及负载均衡下的每 rank 发送，都有紧下界，ring 恰好达到（带宽最优）。单阶段（reduce-scatter 或 all-gather）的 $(n-1)/n \cdot M$ 和 all-reduce 总量的 $2(n-1)/n \cdot M$ 差一个 2 倍因子，下界证明里分开标注、不混。大消息下 ring 的带宽项与 $n$ 无关，这是撑到万卡的核心性质；延迟项却随 rank 数线性涨，万卡下成为新瓶颈——tree 与分层 ring 由此而来。
+ring all-reduce 每 rank 发送 $2(n-1)/n \cdot M$ 字节（training 4.1 式 (2)）。本章证明这个系数压不下去：任何正确算法的总流量、以及负载均衡下的每 rank 发送，都有紧下界，ring 恰好达到（带宽最优）。单阶段（reduce-scatter 或 all-gather）的 $(n-1)/n \cdot M$ 和 all-reduce 总量的 $2(n-1)/n \cdot M$ 差一个 2 倍因子，下界证明里分开标注、不混。大消息下 ring 的带宽项与 $n$ 无关，这是撑到万卡的核心性质；延迟项却随 rank 数线性涨，万卡下成为新瓶颈，tree 与分层 ring 由此而来。下面先证 all-reduce 总流量与每 rank 发送的紧下界、ring 为什么达到下界（§3），再看逻辑环怎么落到物理拓扑、延迟项怎么摊薄、多 ring 怎么聚合带宽（§4–§5），最后对照 ring vs 星型 / recursive halving、万卡可扩展的边界、分层 ring 怎么把跨域字节压到最小（§6–§7）。
 
-本章讲三件事：
+本章主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度精度与回顾源一致）。只有万卡论证段用 $n = 10000$ 展示系数趋 2 的极限，其余段落都用 n = 8。
 
-1. all-reduce 总流量与每 rank 发送的紧下界是什么、ring 为什么达到下界（§3）。
-2. 逻辑环怎么落到物理拓扑、延迟项怎么摊薄、多 ring 怎么聚合带宽（§4–§5）。
-3. ring vs 星型 / recursive halving 差在哪、万卡可扩展的边界在哪、分层 ring 怎么把跨域字节压到最小（§6–§7）。
-
-**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度精度与回顾源一致）。只有万卡论证段用 $n = 10000$ 展示系数趋 2 的极限，其余段落都用 n = 8。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约向量总字节（分片恒 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $S_r$ = rank $r$ 的发送字节数、 $C_{\mathrm{rank}}$ = 每 rank 发送量、 $k$ = 并行 ring（channel）数（本章局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{ring}}$ / $T_{\mathrm{comm}}$，下标区分 ring 与一般通信。
+记号沿用 training 4.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference 的 $N$ = 参数量、training 的 $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）， $M$ = 被归约向量总字节（分片恒 $M/n$）。 $\alpha$ = 每消息固定延迟（本章指消息延迟，非 inference 接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{ring}}$ / $T_{\mathrm{comm}}$，下标区分 ring 与一般通信。其余符号（每 rank 发送量、并行 ring 数等）在首次用到时就地定义。
 
 **回顾范围**（本书约定 §4.2）：ring 每 rank 消息量 $2(d-1)/d \cdot M$ 与 α-β 模型在 training 4.1 §2.2 已推导并给出归纳证明，本章做 $d \to n$ 翻译后直接取结论；ring/tree 延迟交叉临界 $M^{\ast}$ 在 8.3 解出。
 
@@ -170,7 +164,7 @@ $$
 T_{\mathrm{ring}}(k) = 2(n-1)\thinspace \alpha + 2 \thinspace \frac{n-1}{n} \cdot M \cdot \frac{\beta}{k} \qquad (6)
 $$
 
-**符号**： $k$ = 并行 ring/channel 数； $\beta/k$ = 聚合带宽 $`k \cdot \mathrm{BW}_{\mathrm{eff}}`$ 的每字节时间。代入 $n=8$、 $M=1$ GB、 $\alpha=2$ μs： $k=1$ 带宽项 4.72 ms； $k=4$ 带宽项 1.18 ms（延迟项仍 0.028 ms）； $k=8$ 带宽项 0.59 ms。NCCL 的 channel 上限 MAXCHANNELS = 64（src/include/device.h L80，版本锚 2.32.7-1），多 channel 把域内聚合带宽吃满。计算约定：式 (6) 假设 $k$ 个 ring 的带宽可线性聚合（NVSwitch 非阻塞、各 channel 走不同 link 子集），实际受每 GPU 注入带宽上限约束—— $k$ 增大到注入带宽饱和后不再增益（7.2 §3 注入带宽约定）。多 channel 的图构建与 kernel 调度归 8.4。
+**符号**： $k$ = 并行 ring/channel 数； $\beta/k$ = 聚合带宽 $`k \cdot \mathrm{BW}_{\mathrm{eff}}`$ 的每字节时间。代入 $n=8$、 $M=1$ GB、 $\alpha=2$ μs： $k=1$ 带宽项 4.72 ms； $k=4$ 带宽项 1.18 ms（延迟项仍 0.028 ms）； $k=8$ 带宽项 0.59 ms。NCCL 的 channel 上限 MAXCHANNELS = 64（src/include/device.h L80，版本锚 2.32.7-1），多 channel 把域内聚合带宽吃满。计算约定：式 (6) 假设 $k$ 个 ring 的带宽可线性聚合（NVSwitch 非阻塞、各 channel 走不同 link 子集），实际受每 GPU 注入带宽上限约束。 $k$ 增大到注入带宽饱和后不再增益（7.2 §3 注入带宽约定）。多 channel 的图构建与 kernel 调度归 8.4。
 
 ## 6. ring vs 星型 / recursive halving
 

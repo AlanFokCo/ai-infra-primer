@@ -1,26 +1,18 @@
 # 9.3 拥塞控制与传输可靠性（Congestion Control and Transport Reliability）
 
-> 链路层不丢包不等于不拥塞：交换机队列涨起来，排队延迟与 pause 反压照样让 all-reduce 时间翻倍。本章讲清 PFC 队列守恒与 pause 触发/传播条件（命题 1/2）、DCQCN 完整机制（RP/CP/NP 三角色 + 论文式 (1)-(4) + fast recovery 闭式命题 3）、IB IBTA CC（FECN→BECN→CCT 包间延迟）、传输可靠性（CRC/retry/RC 重传超时/链路降级），以及拥塞怎么经 $\beta$ 恶化一步步落到集合通信延迟上，最后给调参旋钮与 NIC 卸载 | 前置：9.1（RC/UC/UD 与 QP 状态机、IB credit 流控 vs RoCE PFC、LID/GID）、9.2（GDR 路径与 NIC→HBM 带宽计算、多 NIC 聚合）、8.1/8.2（α-β 模型与 ring 带宽项，前置来源）、7.2（机间 50 GB/s 设定）；下游 10.1（fabric 拓扑与收敛比）、10.2（大规模 fabric 调优与拓扑感知集合）、10.3（a2a incast 拥塞） | 锚点：DCQCN Zhu SIGCOMM 2015（[Zhu et al., 2015](../references.md)，[B] 老经典无 arXiv，pp 523-536，式 (1)-(4) 逐字）、IB CC whitepaper（[Crupnicoff et al., IB QoS/CC whitepaper](../references.md)，[C] 官方规格披露·一手权威，IBTA CC Annex 机制逐字）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED ECN/PFC/RoCE/Programming 页）、rdma-core（[linux-rdma, rdma-core](../references.md)，教学参照 + 官方实现，v67.0，TIMEOUT/RETRY_CNT 属性）、NCCL（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，2.32.7-1 / 351f33fd，net_ib IB_TIMEOUT=20/RETRY_CNT=7）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]，硬件拥塞控制）——官方规格与论文 2026-11-25 一手核实
+> 链路层不丢包不等于不拥塞：交换机队列涨起来，排队延迟与 pause 反压照样让 all-reduce 时间翻倍。本章推出 PFC 的 pause 触发/传播条件与 DCQCN 的速率反馈回路，算清拥塞怎么落到集合通信延迟上。 | 前置：9.1（RC/UC/UD 与 QP 状态机、IB credit 流控 vs RoCE PFC、LID/GID）、9.2（GDR 路径与 NIC→HBM 带宽计算、多 NIC 聚合）、8.1/8.2（α-β 模型与 ring 带宽项，前置来源）、7.2（机间 50 GB/s 设定）；下游 10.1（fabric 拓扑与收敛比）、10.2（大规模 fabric 调优与拓扑感知集合）、10.3（a2a incast 拥塞） | 锚点：DCQCN Zhu SIGCOMM 2015（[Zhu et al., 2015](../references.md)，[B] 老经典无 arXiv，pp 523-536，式 (1)-(4) 逐字）、IB CC whitepaper（[Crupnicoff et al., IB QoS/CC whitepaper](../references.md)，[C] 官方规格披露·一手权威，IBTA CC Annex 机制逐字）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED ECN/PFC/RoCE/Programming 页）、rdma-core（[linux-rdma, rdma-core](../references.md)，教学参照 + 官方实现，v67.0，TIMEOUT/RETRY_CNT 属性）、NCCL（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，2.32.7-1 / 351f33fd，net_ib IB_TIMEOUT=20/RETRY_CNT=7）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]，硬件拥塞控制）——官方规格与论文 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
-PFC 已经让以太网链路层不丢包，RoCE 为什么还要再叠一层 DCQCN？一条流被降速一半，跨机 all-reduce 的时间会恶化多少——是只慢那条流，还是整个集合一起慢？本章按三个问题往下讲：
-
-1. 无损网络里拥塞以什么形式存在，PFC 的 pause 怎么触发与传播（§2–§3）。
-2. DCQCN 与 IBTA CC 各用什么反馈回路把发送端速率压下来（§4–§5）。
-3. 误码与丢包靠哪几层可靠性机制兜住，拥塞最终怎么落到 GPU 通信延迟上（§6–§7），调参调什么（§8）。
+PFC 已经让以太网链路层不丢包，RoCE 为什么还要再叠一层 DCQCN？一条流被降速一半，跨机 all-reduce 的时间会恶化多少——是只慢那条流，还是整个集合一起慢？下面先看无损网络里拥塞以什么形式存在、PFC 的 pause 怎么触发与传播（§2–§3），再看 DCQCN 与 IBTA CC 各用什么反馈回路把发送端速率压下来（§4–§5），最后看误码与丢包靠哪几层可靠性机制兜住、拥塞最终怎么落到 GPU 通信延迟上（§6–§7），以及调参调什么（§8）。
 
 本章的硬件设定是 **ConnectX-7 NDR 400G 单口**（线速 400 Gb/s = 50 GB/s 单向，按 $10^{9}$ B 计，9.1 §7 已列）加 **RoCEv2（DCQCN）与 InfiniBand（IBTA CC）两套机制**；贯穿实例取 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（与前置章节同一设定）。
 
 DCQCN 部署参数取论文披露值（CNP 间隔 50 μs、权重 timer 55 μs、fast recovery 迭代 5 次）；标记阈值、缓冲大小、反应时间等未披露分量逐处标**教学假设**。真正可靠的结论是结构——触发条件、收敛形式、传播链，而不是某个阈值恰好多少 KB。
 
-符号声明（本书符号约定 §4.3）。全局符号： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s）。
+记号沿用 7.2/9.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）， $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，不是 inference 的接受率）， $\beta$ = 每字节传输时间，即有效带宽的倒数。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；时间量均带 T 下标。DCQCN 的速率/权重符号与论文原名的翻译在 §4 就地注明（论文降速权重 $\alpha$ 本章译 $w$），队列与注入符号在 §3/§5 命题处就地定义。
 
-DCQCN 局部符号： $\mathrm{RC}$ / $\mathrm{RT}$ = 当前速率 / 目标速率（论文原名保留）； $w$ = 降速权重（**论文原符号 $\alpha$，本章译 $w$—— $\alpha$ 在本章专指消息延迟，译名注见 §4**）； $g$ = 权重增益； $\mathrm{RAI}$ = 加性增量； $F$ = fast recovery 迭代次数阈值（无量纲计数）； $T_{\mathrm{rec}}$ / $\mathrm{BC}$ = 恢复阶段 timer / byte counter 双触发计数（论文原符号 T/BC，无量纲计数，本章译作 T 下标）； $T_{\mathrm{CNP}}$ / $T_{w}$ = CNP 生成间隔 / 权重 timer（论文原符号 N/K，本章译作 T 下标，与参数量 $N$ 区分）。
-
-队列与注入局部符号： $A$ / $C$ = 端口聚合到达率 / 服务率； $Q$ / $Q_{\mathrm{th}}$ = 队列占用 / pause 阈值； $\mathrm{IPD}$ = 包间延迟。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；时间量均带 T 下标。
-
-> **说明**：本章讲拥塞控制与可靠性的硬件/协议机制，代码只到机制片段级（rdma-core QP 属性 + NCCL net_ib 超时锚）。fabric 拓扑与收敛比见 10.1，大规模 fabric 调优工程与拓扑感知集合见 10.2，a2a incast 的 transport 级展开见 10.3；GDR 带宽计算见 9.2，ring 消息量与 α-β 模型见 8.1/8.2（training 4.1 源），本章不再重复推导。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）。数值按 7.2 的同一设定推导，是 Python 独立重算加官方/论文披露值，不是新跑的 benchmark。
+> **说明**：本章只讲拥塞控制与可靠性的硬件/协议机制，代码到机制片段级（rdma-core QP 属性 + NCCL net_ib 超时锚）为止。fabric 拓扑与收敛比见 10.1，大规模 fabric 调优工程与拓扑感知集合见 10.2，a2a incast 的 transport 级展开见 10.3；GDR 带宽计算见 9.2，ring 消息量与 α-β 模型见 8.1/8.2（training 4.1 源），本章不再重复推导。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）。数值按 7.2 的同一设定推导，是 Python 独立重算加官方/论文披露值，不是新跑的 benchmark。
 
 ## 2. 无损网络为什么还需要拥塞控制
 
@@ -48,7 +40,7 @@ GPU 侧的影响链先立起来，后面逐节填机制：
 
 ## 3. PFC：链路层无损的代价
 
-PFC（Priority Flow Control，IEEE 802.1Qbb）按优先级（802.1p 的 8 个 traffic class）逐类发送 pause 帧，让上游暂停该类发送：接收侧缓冲快满时向发送侧发 pause，发送侧停发对应优先级，队列得以排空——不丢包由此造出来（OFED Flow Control 页逐字：「applies pause functionality to specific classes of traffic ... lossless service for the RoCE traffic and best-effort service for the standard Ethernet traffic」，[NVIDIA, networking docs](../references.md)，[C]）。RoCE 部署把 RDMA 流量放在一个专用无损优先级，其余优先级走 best-effort。
+PFC（Priority Flow Control，IEEE 802.1Qbb）按优先级（802.1p 的 8 个 traffic class）逐类发送 pause 帧，让上游暂停该类发送：接收侧缓冲快满时向发送侧发 pause，发送侧停发对应优先级，队列得以排空，不丢包由此造出来（OFED Flow Control 页逐字：「applies pause functionality to specific classes of traffic ... lossless service for the RoCE traffic and best-effort service for the standard Ethernet traffic」，[NVIDIA, networking docs](../references.md)，[C]）。RoCE 部署把 RDMA 流量放在一个专用无损优先级，其余优先级走 best-effort。
 
 **命题 1**（队列守恒与 pause 触发）：设端口聚合到达率 $A$、服务率（线速） $C$、队列占用 $Q$。若 $A$ 持续大于 $C$，则队列按差率增长；当 $Q$ 达到 pause 阈值 $Q_{\mathrm{th}}$ 时，该端口向上游发 pause：
 
@@ -103,7 +95,7 @@ PFC pause 传播（拥塞点在 leaf 出口，逐跳反压）：
 
 DCQCN（Data Center Quantized Congestion Notification）是 RoCE 部署的端到端拥塞控制：交换机用 ECN 标记拥塞包、接收 NIC 回 CNP 通知、发送 NIC 按权重乘性降速再逐步恢复。它基于 QCN 与 DCTCP 的组合，交换机只需标准 RED + ECN 能力，速率调节全在 NIC 硬件实现（[Zhu et al., 2015](../references.md)，[B]，SIGCOMM 2015，无 arXiv）。
 
-ECN（Explicit Congestion Notification，显式拥塞通知）指交换机在 IP 头标记拥塞、接收端把标记反馈给发送端、**不丢包**即通知拥塞的机制（OFED ECN 页逐字：「notifying all ends ... when congestion occurs ... without dropping packets」，该实现指 RoCEv2，[NVIDIA, networking docs](../references.md)，[C]）。相当于在包裹上盖一个「路上堵」的章，包裹照送，收件人看到章再回头通知寄件人慢点发。
+ECN（Explicit Congestion Notification，显式拥塞通知）指交换机在 IP 头标记拥塞、接收端把标记反馈给发送端、**不丢包**即通知拥塞的机制（OFED ECN 页逐字：「notifying all ends ... when congestion occurs ... without dropping packets」，该实现指 RoCEv2，[NVIDIA, networking docs](../references.md)，[C]）。这相当于在包裹上盖一个「路上堵」的章：包裹照送，收件人看到章再回头通知寄件人慢点发。
 
 三角色分工（论文 RP/CP/NP）：
 

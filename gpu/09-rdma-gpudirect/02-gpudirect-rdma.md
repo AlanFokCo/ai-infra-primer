@@ -1,20 +1,16 @@
 # 9.2 GPUDirect RDMA（GPUDirect RDMA）
 
-> 单口 400G ConnectX-7 线速 50 GB/s、PCIe Gen5 x16 单向 64 GB/s——NIC 直访 GPU HBM 的有效带宽取两者较小者，瓶颈在 NIC 不在 PCIe；换 800G ConnectX-8 瓶颈才移到 PCIe。本章讲清 GDR 硬件路径与 peer memory 注册、NIC→HBM 带宽计算（命题 1 min 与瓶颈判定）、多 NIC 聚合（命题 2）、GDR 相对 bounce 省下的带宽与延迟、GDR 限制（ACS/IOMMU/BAR1，命题 3）与 NCCL NET/DeepEP 集成；KV 传输语义见 inference 8.3，本章不再重复推导 | 前置：9.1（RDMA verbs/QP/单边语义）、7.2（PCIe Gen5 x16 = 64 GB/s、NUMA、节点出口计算）、7.3（GPUDirect 家族、bounce 两跳半谐波均值命题 1、PCIe 三道门）、8.4（NCCL NET transport 与 proxy 线程）、inference 8.3（KV 传输语义，前置来源）；下游 10.1（fabric/rail）、10.2（拓扑感知集合）、10.3（DeepEP a2a 讲解，引用本章 GDR） | 锚点：GPUDirect RDMA docs（[NVIDIA, gpudirect-rdma-docs](../references.md)，[C] 官方规格披露·一手权威，root complex/IOMMU/BAR1/nvidia-peermem 逐字）、open-gpu-kernel-modules（[NVIDIA, open-gpu-kernel-modules](../references.md)，教学参照 + 官方实现，tag 620.73.04，nvidia-peermem.c file:line）、gdrcopy（[NVIDIA, gdrcopy](../references.md)，教学参照 + 官方实现，master 0d85ee38，gdr_copy_to_mapping）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、NCCL（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，2.32.7-1 / 351f33fd）、DeepEP（[DeepSeek-AI, deepep](../references.md)，教学参照 + 官方实现，双锚 v1.2.1 / main V2.5）、Hopper whitepaper + datasheet（[NVIDIA, hopper-whitepaper](../references.md) / [nvidia-datasheet](../references.md)，[C]，PCIe Gen5 / HBM 3.35 TB/s）——官方规格与代码锚 2026-11-25 一手核实
+> 单口 400G ConnectX-7 线速 50 GB/s、PCIe Gen5 x16 单向 64 GB/s——NIC 直访 GPU HBM 的有效带宽取两者较小者，瓶颈在 NIC 不在 PCIe；换 800G ConnectX-8 瓶颈才移到 PCIe。本章算清 min 带宽、多 NIC 聚合与绕过 bounce 的节省。 | 前置：9.1（RDMA verbs/QP/单边语义）、7.2（PCIe Gen5 x16 = 64 GB/s、NUMA、节点出口计算）、7.3（GPUDirect 家族、bounce 两跳半谐波均值命题 1、PCIe 三道门）、8.4（NCCL NET transport 与 proxy 线程）、inference 8.3（KV 传输语义，前置来源）；下游 10.1（fabric/rail）、10.2（拓扑感知集合）、10.3（DeepEP a2a 讲解，引用本章 GDR） | 锚点：GPUDirect RDMA docs（[NVIDIA, gpudirect-rdma-docs](../references.md)，[C] 官方规格披露·一手权威，root complex/IOMMU/BAR1/nvidia-peermem 逐字）、open-gpu-kernel-modules（[NVIDIA, open-gpu-kernel-modules](../references.md)，教学参照 + 官方实现，tag 620.73.04，nvidia-peermem.c file:line）、gdrcopy（[NVIDIA, gdrcopy](../references.md)，教学参照 + 官方实现，master 0d85ee38，gdr_copy_to_mapping）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、NCCL（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，2.32.7-1 / 351f33fd）、DeepEP（[DeepSeek-AI, deepep](../references.md)，教学参照 + 官方实现，双锚 v1.2.1 / main V2.5）、Hopper whitepaper + datasheet（[NVIDIA, hopper-whitepaper](../references.md) / [nvidia-datasheet](../references.md)，[C]，PCIe Gen5 / HBM 3.35 TB/s）——官方规格与代码锚 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
-一张 400G NIC 线速 50 GB/s，一条 PCIe Gen5 x16 单向 64 GB/s。NIC 直接 DMA 到 GPU HBM，有效带宽是 50 还是 64，瓶颈在哪一段？换 800G NIC（100 GB/s）瓶颈为什么反而移到 PCIe？不经 host bounce buffer 省掉的两跳，值多少带宽、多少延迟？本章按三个问题往下讲：
+一张 400G NIC 线速 50 GB/s，一条 PCIe Gen5 x16 单向 64 GB/s。NIC 直接 DMA 到 GPU HBM，有效带宽是 50 还是 64，瓶颈在哪一段？换 800G NIC（100 GB/s）瓶颈为什么反而移到 PCIe？不经 host bounce buffer 省掉的两跳，值多少带宽、多少延迟？下面先算 GDR 的 NIC→HBM 带宽怎么得出、瓶颈怎么判（§4–§5），再看 GDR 相对 bounce 省在哪、稳态带宽为什么可能持平（§6），最后看 peer memory 怎么注册、BAR1 与 PCIe 三道门各卡什么（§3/§7）。
 
-1. GDR 的 NIC→HBM 带宽怎么算、瓶颈怎么判（§4–§5）。
-2. GDR 相对 bounce 省在哪，稳态带宽为什么可能持平（§6）。
-3. peer memory 怎么注册，BAR1 与 PCIe 三道门各卡什么（§3/§7）。
-
-本章的硬件设定是 **H100 SXM**（HBM 3.35 TB/s = 3350 GB/s，[NVIDIA, nvidia-datasheet](../references.md)，[C]）加 **单口 ConnectX-7 NDR 400G**（线速 50 GB/s 单向）加 **PCIe Gen5 x16 = 64 GB/s 单向**（Hopper whitepaper p.49 逐字，7.2 §5 已列）；贯穿实例取 $M = 1$ GB = $10^{9}$ B。
+本章的硬件设定是 **H100 SXM**（HBM 3.35 TB/s = 3350 GB/s，[NVIDIA, nvidia-datasheet](../references.md)，[C]）加 **单口 ConnectX-7 NDR 400G**（线速 50 GB/s 单向）加 **PCIe Gen5 x16 = 64 GB/s 单向**（Hopper whitepaper p.49 逐字，7.2 §5 已列）。贯穿实例取 $M = 1$ GB = $10^{9}$ B。
 
 带宽计算取 **raw 峰值**：有效折扣两边同扣，比值结论不变（与 7.3 §1 同一设定）。对照设定是 ConnectX-8 800G（100 GB/s）加主机 PCIe Gen5/Gen6 两代——瓶颈判定须注明主机代际（§4）；多 NIC 聚合取 rail-optimized 每 GPU 一张 NIC（§5）。KV 容量对照引 inference 8.3 的 4.295 GB（32768-token），不再重复推导。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s），下标 NIC / PCIe / HBM / GDR / D2H / H2D / serial / pipe / pool 标各段与各设定。局部符号： $n_{\mathrm{NIC}}$ = 参与聚合的 NIC 数（§5）。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；inference 8.3 的 $\kappa/L/T$ 几何本章不展开，KV 容量以文字数值引用。
+记号沿用 7.2/9.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**）， $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，不是 inference 的接受率）， $\beta$ = 每字节传输时间，即有效带宽的倒数。带宽下标 NIC / PCIe / HBM / GDR / D2H / H2D / serial / pipe / pool 标各段与各设定；参与聚合的 NIC 数在 §5 就地定义。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；inference 8.3 的 $\kappa/L/T$ 几何本章不展开，KV 容量以文字数值引用。
 
 > **说明**：inference 8.3 已讲过的 KV 传输语义（粒度/方向/时序三自由度、push/pull、layer-wise 暴露时间计算、egress/ingress 公式）本章只引用 + 指针，不再重复推导；本章增量是 **GDR 硬件路径**（NIC 直访 HBM、peer memory、带宽计算、BAR1）。代码只到机制片段级（nvidia-peermem/gdrcopy/NCCL net_ib 关键片段，DeepEP 全量讲解见 10.3）。数值按 7.2 的同一设定推导，是 Python 独立重算加官方披露值，不是新跑的 benchmark。
 
@@ -51,7 +47,7 @@ GDR 路径（NIC 经 PCIe 直访 HBM）：
 
 bounce 像快递中转仓：货先从 GPU 仓库搬到楼下中转仓，再装车发走；GDR 是货车直接开进 GPU 仓库装货，中转仓整个不用。
 
-GDR（GPUDirect RDMA）指第三方 PCIe 设备（NIC / 视频 / 存储）经 PCIe 直接读写 GPU HBM，不经 host bounce buffer 与 CPU 拷贝。GDR docs 逐字：「a technology ... that enables a **direct path for data exchange between the GPU and a third-party peer device** using standard features of PCI Express」（[NVIDIA, gpudirect-rdma-docs](../references.md)，[C]）。它是 7.3 GPUDirect 家族四成员之一（P2P / RDMA / Storage / Video），与 P2P 共享同一套 PCIe 拓扑约束（§7）。H100 + ConnectX-7 同 root complex、IOMMU 关时，NIC 凭注册的 GPU MR 直 DMA HBM；IOMMU 开且非 1:1 翻译时 GDR 不成立（§7），退回 bounce。
+GDR（GPUDirect RDMA）指第三方 PCIe 设备（NIC / 视频 / 存储）经 PCIe 直接读写 GPU HBM，不经 host bounce buffer 与 CPU 拷贝。GDR docs 逐字：「a technology ... that enables a **direct path for data exchange between the GPU and a third-party peer device** using standard features of PCI Express」（[NVIDIA, gpudirect-rdma-docs](../references.md)，[C]）。它是 7.3 GPUDirect 家族四成员之一（P2P / RDMA / Storage / Video），与 P2P 共享同一套 PCIe 拓扑约束（§7）。H100 + ConnectX-7 同 root complex、IOMMU 关时，NIC 凭注册的 GPU MR 直 DMA HBM。IOMMU 开且非 1:1 翻译时 GDR 不成立（§7），退回 bounce。
 
 **peer memory 机制：GPU 页怎么注册给 NIC**。NIC 要 DMA 到 GPU HBM，须先拿到 GPU 物理页的 DMA 地址，这由 **nvidia-peermem** 内核模块桥接（R470+ 内置于 GPU 驱动；legacy off-tree 模块 = Mellanox/nv_peer_memory，R470+ deprecated；Mellanox/peer-memory 与 NVIDIA/peer-memory 这两个 repo 名则不存在，404）。
 

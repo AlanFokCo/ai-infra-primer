@@ -1,20 +1,14 @@
 # 11.3 故障与可靠性（Faults and Reliability）
 
-> 凌晨训练作业中断，kernel log 里一行 XID 48——该重启进程、reset 这张卡，还是走 RMA 换卡？故障处置为什么必须先分类再动作？本章把 GPU 硬件故障还原成可判定的诊断计算：ECC 错误从 SECDED（见 2.1 §4）走到生产计数与 row remapping（512 对 legacy 64、GPU reset 生效、RMA 阈值 8 UE rows/bank）；XID 错误码逐码分类（31/43/48/63/64/74/79，**74 在 Blackwell 不适用 → 149 NETIR**）；thermal throttle 吞吐上界计算（HW slowdown 核心频率减半 → compute-bound 吞吐上界减半）；NVLink/IB 链路错误计数器（CRC flit / replay / recovery）与降级带宽计算（18 link 断 1 → 94.4%）；健康检查分层（DCGM diag r1-r4 / nvidia-smi / DCGM 字段监控）与预防性维护三趋势 | 前置：2.1 §4（ECC SECDED/Sideband，结论来源）、1.1 §3（峰值频率计算）、2.4（roofline）、7.1（NVLink 18 link × 25 GB/s 单向）、9.3 §6-7（CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；跨维度只引结论：inference 8.5（弹性容错）、training 7.4（checkpoint 续训）、training 7.3（故障分类）——均直接用结论 + 指引 | 锚点：NVIDIA XID Errors Release 620（[NVIDIA, XID docs](../references.md)，[C] 官方规格披露·一手权威）、GPU Memory Error Management（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi docs](../references.md)，[C]）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、Hopper whitepaper p.38（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell Ultra blog](../references.md)，[C] 开放技术博客）——官方文档 2026-11-26 一手核实
+> 凌晨训练作业中断，kernel log 里一行 XID 48——该重启进程、reset 这张卡，还是走 RMA 换卡？差别不在错误码本身，而在错误落在哪个子系统、影响是否限于单个 app、备用行还剩多少。本章把故障处置还原成可判定的分类与阈值计算。 | 前置：2.1 §4（ECC SECDED/Sideband，结论来源）、1.1 §3（峰值频率计算）、2.4（roofline）、7.1（NVLink 18 link × 25 GB/s 单向）、9.3 §6-7（CRC/retry/链路降级/straggler）、11.1（供电散热与 PCIe 拓扑）、11.2（DCGM 监控与通信基准）；跨维度只引结论：inference 8.5（弹性容错）、training 7.4（checkpoint 续训）、training 7.3（故障分类）——均直接用结论 + 指引 | 锚点：NVIDIA XID Errors Release 620（[NVIDIA, XID docs](../references.md)，[C] 官方规格披露·一手权威）、GPU Memory Error Management（[NVIDIA, GPU Memory Error Management](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi docs](../references.md)，[C]）、DCGM（[NVIDIA, DCGM](../references.md)，教学参照 + 官方实现）、Hopper whitepaper p.38（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell Ultra blog](../references.md)，[C] 开放技术博客）——官方文档 2026-11-26 一手核实
 
 ## 1. 三个问题与本章设定
 
 同一张卡报 XID 48，处置可能是「重启遭遇错误的 app、方便时再 reset」，也可能是「立即 reset」，还可能是「Field Diagnostic 判定 RMA 换卡」——差别不在错误码本身，而在错误落在哪个子系统、影响是否被限制在单个 app、备用行还剩多少。
 
-本章回答三个问题：
+下面先回答 GPU 硬件故障怎么分类与定位——ECC 计数、XID 语义、链路计数器（§3-6），再算故障对频率/吞吐/带宽的定量代价（§5-6），最后看健康检查与预防性维护怎么把「事后救火」变成「事前换卡」（§7-8）。系统层弹性容错（inference 8.5 / training 7.4）前面已经讲过，本章直接用它们的结论并给出指引。
 
-1. GPU 硬件故障怎么分类与定位——ECC 计数、XID 语义、链路计数器（§3-6）？
-2. 故障对频率/吞吐/带宽的定量代价怎么算（§5-6）？
-3. 健康检查与预防性维护怎么把「事后救火」变成「事前换卡」（§7-8）？
-
-系统层弹性容错（inference 8.5 / training 7.4）前面已经讲过，本章直接用它们的结论并给出指引。
-
-**本章设定**：主线是 H100（Hopper），Blackwell 作对比、ConnectX-7 作 IB 对照，见下表。
+本章主线是 H100（Hopper），Blackwell 作对比、ConnectX-7 作 IB 对照，见下表。
 
 | 角色 | SKU 与世代 | 来源 |
 | --- | --- | --- |
@@ -24,9 +18,9 @@
 
 数值算例中未披露的分量（flit 错误概率、throttle 时间占比）逐处标**教学假设**；本章给出的是可判定的分类、阈值与上界。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（全书 $n$ 都表示 rank 数，本章沿用）； $M$ = 被传输消息总字节（§6 算例）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）； $n_{\mathrm{link}}$ = link 数； $I$ = 算术强度、 $F_{\mathrm{peak}}$ = 峰值 FLOPS、 $n_{\mathrm{SM}}$ = SM 数、 $c_{\mathrm{prec}}$ / $f_{\mathrm{prec}}$ = 每 SM 每周期 FLOPs / 精度类 boost 频率（见 1.1 式 (1)）。局部符号： $p$ = 每 flit 出错概率（§6 教学模型）； $\phi$ = throttle 时间占比（§5）； $k$ = 失效 link 数（§6）； $X$ = 无 throttle 吞吐（§5）。 $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长，沿用全书语义； $\alpha/\beta$ 通信模型见 9.3，本章不用。
+记号沿用全书（本书符号约定 §4.3）： $n$ = rank/GPU 数（全书 $n$ 都表示 rank 数，本章沿用）， $N$ 表示参数量、 $B$ 表示 batch、 $T$ 表示序列长；峰值乘法链符号（ $I$、 $F_{\mathrm{peak}}$、 $n_{\mathrm{SM}}$、 $c_{\mathrm{prec}}$ / $f_{\mathrm{prec}}$）见 1.1 式 (1)，链路符号见 7.1， $\alpha/\beta$ 通信模型见 9.3，本章不用。throttle 与链路误码的局部符号在 §5/§6 命题处就地定义。
 
-**边界与数据来源**：本章讲 **GPU 硬件故障怎么诊断**——ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族计算（SECDED Hamming 界、Sideband 带宽不变）的推导见 2.1 §4；弹性容错系统设计见 inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC）；IB CRC/retry/链路降级带宽后果见 9.3 §6——这几处本章都直接用结论。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）**——本章给出单卡/子系统级的诊断与处置动作，编排层不展开。本章数值为官方披露值或独立复算的教学值。
+本章只讲 **GPU 硬件故障怎么诊断**：ECC 生产计数与 remap/RMA 阈值、XID 分类与处置、链路错误计数器、健康检查与预防性维护。ECC 码族计算（SECDED Hamming 界、Sideband 带宽不变）的推导见 2.1 §4；弹性容错系统设计见 inference 8.5（serving 侧冗余 quota 与 rerouting）/ training 7.4（checkpoint 与续训）/ training 7.3（故障四分类与 SDC）；IB CRC/retry/链路降级带宽后果见 9.3 §6——这几处本章都直接用结论。**集群级故障编排（节点 drain、备机池管理、作业重调度、K8S device plugin 健康上报）归 cluster 3.4（故障检测恢复编排）/8.2（fleet 可靠性）**——本章给出单卡/子系统级的诊断与处置动作，编排层不展开。本章数值为官方披露值或独立复算的教学值。
 
 ## 2. 系统层已经兜住什么：弹性容错三层
 
@@ -63,7 +57,7 @@
 
 所谓 CE（correctable error，可纠正错误），是指 SECDED 能纠正的单 bit 错（SBE，single-bit error）——数据被硬件修正、无 corruption，计数累加但作业无感；所谓 UE（uncorrectable error，不可纠正错误），是指超出纠错能力的错误（DBE，double-bit error 为其典型）——**检得出、纠不了**，数据不可信，驱动报 XID 48（Desc 逐字「Double Bit ECC Error」，[NVIDIA, XID docs](../references.md)，[C]）。分界的生产意义：CE 是趋势信号（预防性维护的输入，§8），UE 是事件信号（处置流程的触发，§4）。
 
-计数约定（[NVIDIA, nvidia-smi docs](../references.md)，[C]）：**volatile** 计数自 driver load 起算（Linux 无 persistence mode 时每次 compute app 重置），**aggregate** 计数终身持久（存 Inforom）。位置 breakdown 分 Device Memory（HBM）/ Register File / L1 / L2 / Texture / Total；Turing+ 分 SRAM 与 DRAM 两路 Correctable/Uncorrectable；Ampere+ SRAM 再分 parity 与 SEC-DED 两种保护，并给 per-unit histogram（L2 / SM / Microcontroller[PMU/GSP] / PCIE / Other）与 threshold exceeded flag。查 SRAM UE 时先看 histogram 定位单元，再查 threshold flag——XID 48 的 catalog 指引（Trigger 列转述）：错误报在 SRAM 侧（excludes framebuffer）时查 sram_threshold_exceeded flag，置位则 CONTACT_SUPPORT。
+计数约定（[NVIDIA, nvidia-smi docs](../references.md)，[C]）：**volatile** 计数自 driver load 起算（Linux 无 persistence mode 时每次 compute app 重置），**aggregate** 计数终身持久（存 Inforom）。位置 breakdown 分 Device Memory（HBM）/ Register File / L1 / L2 / Texture / Total；Turing+ 分 SRAM 与 DRAM 两路 Correctable/Uncorrectable；Ampere+ SRAM 再分 parity 与 SEC-DED 两种保护，并给 per-unit histogram（L2 / SM / Microcontroller[PMU/GSP] / PCIE / Other）与 threshold exceeded flag。查 SRAM UE 时先看 histogram 定位单元，再查 threshold flag。XID 48 的 catalog 指引（Trigger 列转述）：错误报在 SRAM 侧（excludes framebuffer）时查 sram_threshold_exceeded flag，置位则 CONTACT_SUPPORT。
 
 ### 3.2 Error containment 与 page offlining：UE 的影响半径
 
@@ -85,7 +79,7 @@ RMA（Return Merchandise Authorization，返厂授权）由 NVIDIA Field Diagnos
 
 **命题 1**（RMA 触发是析取，8 行不是必要条件）。row-remap failure flag 在以下任一事件触发：① 某 bank 已 remap 8 个 UE row 后再尝试 remap；② 对已 remap 的 row 再尝试 remap（可在总 remap 数少于 8 时发生）；③ UE remap 总数达 512 后再尝试 remap。特别地，「8 UE rows/bank」是充分路径而非必要条件。**证明**（要点）：官方条文以「Any of the following events will trigger」列出三条件，析取语义；条件②逐字注明「can occur with less than eight total remaps to the same bank」。边界反例：某 row 第 1 次 remap 后再次 UE（总 remap 数 1），条件②已触发 flag——不必等满 8 行。∎
 
-SRAM 侧另有 **SRAM Threshold Exceeded** flag：parity 保护 SRAM 每 address bank 超过 **4** 个 UCE Unique Count，或 SECDED 保护 SRAM 每 bank 超过 **2** 个（逐字「More than 4 / More than 2」）。flag 经 in-band（NVML/nvidia-smi）与 out-of-band（SMBPBI）两路可读。全数字实例：某 bank 累计 8 个 UE row remap 后第 9 次 UE 尝试 remap → 条件①触发 → Field Diagnostic 验证 → RMA 评估；Blackwell 上同 bank 第 3 次 UE 先走 RAS Repair（§3.3），repair 失败才继续 remap 直至 flag。overview 另披露「Uncorrectable error to correctable error coverage improved by 10%」——Ampere+ 相对前代把更多错误落在可纠正侧（约定：覆盖改善的官方披露值，具体码参数未披露）。
+SRAM 侧另有 **SRAM Threshold Exceeded** flag：parity 保护 SRAM 每 address bank 超过 **4** 个 UCE Unique Count，或 SECDED 保护 SRAM 每 bank 超过 **2** 个（逐字「More than 4 / More than 2」）。flag 经 in-band（NVML/nvidia-smi）与 out-of-band（SMBPBI）两路可读。全数字实例：某 bank 累计 8 个 UE row remap 后第 9 次 UE 尝试 remap → 条件①触发 → Field Diagnostic 验证 → RMA 评估；Blackwell 上同 bank 第 3 次 UE 先走 RAS Repair（§3.3），repair 失败才继续 remap 直至 flag。overview 另披露「Uncorrectable error to correctable error coverage improved by 10%」：Ampere+ 相对前代把更多错误落在可纠正侧（约定：覆盖改善的官方披露值，具体码参数未披露）。
 
 ## 4. XID 错误分类：读驱动的错误报告
 

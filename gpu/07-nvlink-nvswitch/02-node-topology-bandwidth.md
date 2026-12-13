@@ -1,24 +1,20 @@
 # 7.2 节点内拓扑与带宽计算（Node-Internal Topology and Bandwidth Accounting）
 
-> 单对 P2P 拷贝的峰值是 450 GB/s 单向，不是头条 900——带宽矩阵的每个格子该按哪个方向读？8-GPU ring all-reduce 每 rank 发 $2(n-1)/n \cdot M$ 字节，除以哪个带宽才得到时间？本章回顾 7.1（NVLink/NVSwitch 几何与域聚合恒等式）+ 2.4 §6（nvbandwidth 测量约定）+ training 4.1 式 (2)(3)（ring 消息量与 α-β 模型， $d \to n$ 替换，不重推），交付五块增量：HGX 8-GPU 拓扑与 18 links 聚合清点、P2P 带宽/延迟计算（命题 1 每对上界 + read/write 语义 + 有效带宽折扣）、ring 映射 NVLink 域、PCIe 拓扑与 NUMA affinity 的 min 瓶颈计算、nvbandwidth P2P 矩阵测量方法与节点内 vs 机间数量级差 | 前置：7.1（NVLink 五代/方向约定/域聚合）、2.4（层级带宽表与 nvbandwidth 约定）、1.1（SKU 约定）、training 4.1 §2.2（本章回顾的来源）；下游 7.3（GPUDirect P2P API 与 ACS/IOMMU）、8.2/8.4（ring 带宽最优性与 NCCL 环构建）、9.2（GDR 与 NIC 瓶颈）、10.2（分层 ring 与 fabric）、11.1（服务器形态） | 锚点：NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、HGX 规格（[NVIDIA, HGX/DGX](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、nvbandwidth（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现）、PCIe 规范（[PCI-SIG, PCIe](../references.md)，[C]）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1）——官方规格 2026-11-25 一手核实
+> 单对 P2P 拷贝的峰值是 450 GB/s 单向，不是头条 900——带宽矩阵的每个格子该按哪个方向读？8-GPU ring all-reduce 每 rank 发 2(n−1)/n·M 字节，除以哪个带宽才得到时间？本章算清 P2P 上界、有效带宽折扣与拓扑的 min 瓶颈。 | 前置：7.1（NVLink 五代/方向约定/域聚合）、2.4（层级带宽表与 nvbandwidth 约定）、1.1（SKU 约定）、training 4.1 §2.2（本章回顾的来源）；下游 7.3（GPUDirect P2P API 与 ACS/IOMMU）、8.2/8.4（ring 带宽最优性与 NCCL 环构建）、9.2（GDR 与 NIC 瓶颈）、10.2（分层 ring 与 fabric）、11.1（服务器形态） | 锚点：NVLink/NVSwitch blog（[NVIDIA, NVLink/NVSwitch blog](../references.md)，[C] 开放技术博客）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、HGX 规格（[NVIDIA, HGX/DGX](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、nvbandwidth（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现）、PCIe 规范（[PCI-SIG, PCIe](../references.md)，[C]）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1）——官方规格 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
 nvbandwidth 跑出一张 8×8 的 P2P 带宽矩阵，NVLink 域内非对角格子大约四百 GB/s——这个数是单向还是双向？为什么不是头条 900？ring all-reduce 每 rank 发送 $2(n-1)/n \cdot M$ 字节（training 4.1 式 (2)），除以 900 还是 450 还是别的数才得到通信时间？跨 socket 的 H2D（host-to-device，host 内存到 GPU 显存）拷贝为什么可能比本地慢一截？
 
-本章回答三个问题：
+下面先回答单对 P2P 的带宽上界由什么决定、方向怎么约定（§3），再看拓扑（NVSwitch 全互连 / PCIe / NUMA）怎么进入集合通信的时间计算（§4–§5），最后看带宽矩阵怎么测、怎么读（§6–§7）。
 
-1. 单对 P2P 的带宽上界由什么决定，方向怎么约定（§3）？
-2. 拓扑（NVSwitch 全互连 / PCIe / NUMA）怎么进入集合通信的时间计算（§4–§5）？
-3. 带宽矩阵怎么测、怎么读（§6–§7）？
+本章主线是 **HGX H100 8-GPU**（H100 SXM，NVLink4 + 4 颗第三代 NVSwitch，7.1 §3 几何）；B200（NVLink5）只作对比行。方向按 7.1 的方向约定（本书符号约定 §4.3）：头条 900 GB/s / 1.8 TB/s 为双向总和，per-link 25 / 50 GB/s 为单向，per-GPU 单向 = 450 / 900 GB/s。
 
-**本章设定**：主线是 **HGX H100 8-GPU**（H100 SXM，NVLink4 + 4 颗第三代 NVSwitch，7.1 §3 几何）；B200（NVLink5）只作对比行。方向按 7.1 的方向约定（本书符号约定 §4.3）：头条 900 GB/s / 1.8 TB/s 为双向总和，per-link 25 / 50 GB/s 为单向，per-GPU 单向 = 450 / 900 GB/s。
+记号沿用 training 4.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference 的 $N$ = 参数量严格区分；回顾 training 4.1 时 $d \to n$ 翻译）， $M$ = 被归约/传输消息总字节。带宽下标 uni / bidir / eff 标单向 / 双向 / 有效； $N$ 专归参数量、 $B$ 专归 batch，本章均不占用。其余符号在首次用到时就地定义。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量严格区分；回顾 training 4.1 时 $d \to n$ 翻译）； $M$ = 被归约/传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s），下标 uni / bidir / eff 标单向 / 双向 / 有效； $\eta$ = 协议效率（本章局部符号）； $n_{\mathrm{NIC}}$ = 节点 NIC 数。 $N$ 专归参数量、 $B$ 专归 batch，本章均不占用。
+实测声明（同 2.4，本书验证约定 §6.2）：测量项给出的是方法 + 官方披露值，不是新跑 benchmark；凡未引官方披露/已发表基准的数值一律标**教学假设**。
 
-**实测声明**（同 2.4，本书验证约定 §6.2）：测量项给出的是方法 + 官方披露值，不是新跑 benchmark；凡未引官方披露/已发表基准的数值一律标**教学假设**。
-
-**边界声明**：P2P API（cudaDeviceEnablePeerAccess / cudaMemcpyPeer）与 PCIe ACS/IOMMU 限制归 7.3；ring 带宽最优性下界证明归 8.2；NCCL 环构建与 cost model 代码逐行讲解归 8.4；GDR 与 NIC→HBM 瓶颈计算归 9.2；机间 fabric 归 10.x。training 4.1 §2.2 留下的问题——节点内 NVLink 与跨节点 IB 的有效带宽差一个量级——硬件侧计算归本章（机间归 9.x/10.x），§3 给出有效带宽的硬件侧计算。
+本章只算节点内硬件侧：P2P API（cudaDeviceEnablePeerAccess / cudaMemcpyPeer）与 PCIe ACS/IOMMU 限制归 7.3，ring 带宽最优性下界证明归 8.2，NCCL 环构建与 cost model 代码逐行讲解归 8.4，GDR 与 NIC→HBM 瓶颈计算归 9.2，机间 fabric 归 10.x。training 4.1 §2.2 留下的问题——节点内 NVLink 与跨节点 IB 的有效带宽差一个量级——硬件侧计算归本章（机间归 9.x/10.x），§3 给出有效带宽的硬件侧计算。
 
 ## 2. HGX 8-GPU 拓扑：18 links 去哪了
 
@@ -77,7 +73,7 @@ $$
 
 **符号**： $`\mathrm{BW}_{\mathrm{link,model}}`$ = NCCL 带宽模型的 per-link 单向值（含协议/编码折扣）； $\eta$ = 模型效率。两个数分开用：硬件 raw 25 GB/s（7.1 规格值）vs NCCL 模型 20.6 GB/s（库内有效值，8.4 逐行讲解 cost model）——不是矛盾，是两层计算；本章时间计算代入用模型值，规格核对用 raw 值。B200 模型值：18 × 40.1 = 721.8 GB/s 单向（对比行）。
 
-延迟计算：NVLink P2P 延迟官方未披露精确值，测量方法 = nvbandwidth `device_to_device_latency_sm`（pointer chasing，§6）。量级对照（**教学假设**，供 α-β 代入）：取 $\alpha = 2$ μs（μs 量级假设）；对比 HBM load-to-use 478.8 cycles @1.83 GHz ≈ 0.26 μs（2.4 §4 实测 [B]）——P2P 访问比本地 HBM 高约一个量级，因为多了互连往返与协议处理。PCIe 路径经 root complex/switch、协议开销更大，延迟更高（定性；精确值测量归 §6）。
+延迟计算：NVLink P2P 延迟官方未披露精确值，测量方法 = nvbandwidth `device_to_device_latency_sm`（pointer chasing，§6）。量级对照（**教学假设**，供 α-β 代入；这里的 $\alpha$ 是每消息固定延迟，非 inference 的接受率）：取 $\alpha = 2$ μs（μs 量级假设）；对比 HBM load-to-use 478.8 cycles @1.83 GHz ≈ 0.26 μs（2.4 §4 实测 [B]）——P2P 访问比本地 HBM 高约一个量级，因为多了互连往返与协议处理。PCIe 路径经 root complex/switch、协议开销更大，延迟更高（定性；精确值测量归 §6）。
 
 α-β 时间计算代入（推导见 training 4.1 式 (3)，符号作 $d \to n$ 替换，不重推）：
 

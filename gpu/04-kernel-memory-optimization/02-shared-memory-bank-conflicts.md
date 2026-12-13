@@ -1,24 +1,16 @@
 # 4.2 Shared memory 与 bank conflict（Shared Memory and Bank Conflicts）
 
-> shared 延迟 29 cycles、比 HBM 快 16.5 倍，但一个 transpose kernel 的 shared 访问能慢过 HBM——32 路 bank conflict 把 128 B/cycle 峰值压到 4 B/cycle，@1.83 GHz 合 7.3 GB/s，低于 HBM 每 SM 份额 25.4 GB/s。本章给出 bank 结构与冲突判定（命题 1： $k$ 路冲突串行 $k$ 周期，broadcast 同址例外）、stride 的 gcd 定律与 padding 消除（命题 2： $k = \mathrm{gcd}(s, 32)$，+1 列 padding 使列访问跨 bank 无冲突）、swizzle 异或映射（命题 3：双射且对合，保 16 B 对齐）、ldmatrix 与 128 B swizzle 的 Tensor Core 路径、教学 transpose 的 naive 对 padded 冲突计算、shared vs register 权衡 | 前置：2.3（32 banks × 4 B 结构、stride-32 最坏例 7.3 GB/s、配置三旋钮、放置原则）、2.2（延迟表实测定义、全程 load-to-use 对服务周期两种计算）、4.1（global sector 计算与 stride 饱和律，两套粒度对照）、1.3（MMA operand 路径）；下游 4.3（tiling 的 shared 预算）、4.4（TMA swizzle 模式与 cp.async）、5.1（shuffle 免 shared）、5.2（CUTLASS swizzle layout 逐行讲解）、6.3（FA tile 布局） | 锚点：CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、CUTLASS swizzle.hpp（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现，版本锚 4.9.0）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> shared 延迟 29 cycles、比 HBM 快 16.5 倍，但 32 路 bank conflict 能把峰值压到 4 B/cycle——比 HBM 每 SM 份额还慢。本章推出冲突判定与 stride 的 gcd 定律，再给 padding 与 swizzle 两种消除法及其代价。 | 前置：2.3（32 banks × 4 B 结构、stride-32 最坏例 7.3 GB/s、配置三旋钮、放置原则）、2.2（延迟表实测定义、全程 load-to-use 对服务周期两种计算）、4.1（global sector 计算与 stride 饱和律，两套粒度对照）、1.3（MMA operand 路径）；下游 4.3（tiling 的 shared 预算）、4.4（TMA swizzle 模式与 cp.async）、5.1（shuffle 免 shared）、5.2（CUTLASS swizzle layout 逐行讲解）、6.3（FA tile 布局） | 锚点：CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、CUTLASS swizzle.hpp（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现，版本锚 4.9.0）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 7.3 GB/s 对 25.4 GB/s：片上存储的最坏反例
 
 shared 是片上 SRAM，延迟 29.0 cycles（实测 [B]，见 2.2 延迟表），比 HBM 全 miss 478.8 cycles 快 16.5 倍；峰值带宽 128 B/cycle/SM（32 banks × 4 B，见 2.3 §3）。但 2.3 §3 的最坏例把这两个优势同时击穿：stride-32 列访问让全 warp 落同一 bank，32 路冲突串行，有效带宽 4 B/cycle，@1.83 GHz 合 7.3 GB/s——**低于 HBM 每 SM 份额 25.4 GB/s**（3352/132，按 2.4 定义）。把数据搬进 shared 不等于变快，访问模式决定拿到峰值的几成。这就像把货从楼下仓库搬到手边书架，本该更快，可如果 32 个人同时挤向同一个格子取书，反而比各自下楼还慢。
 
-本章讲三件事：
+下面先回答 bank conflict 怎么判定、串行化因子怎么算（§2），再看 padding 与 swizzle 各怎么消除冲突、代价各是什么（§3–§4），最后把 transpose 这类「行列换向」访问的冲突算到周期（§5）。
 
-1. bank conflict 怎么判定，串行化因子怎么算（§2）。
-2. padding 与 swizzle 各怎么消除冲突，代价各是什么（§3–§4）。
-3. transpose 这类「行列换向」访问的冲突怎么算到周期（§5）。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（与 2.3/4.1 相同）；bank 几何自 CC 5.x 起不变（BP 逐字，§2），结论跨代相同。running example 为 32×32 fp32 tile 的 transpose（§5，教学配置 block 32×32 = 1024 threads）与 BP 官方 C = A·A^T 教学例（§3，V100 实测锚）。
 
-**本章基准**：**H100 SXM，Compute Capability 9.0**（与 2.3/4.1 相同）；bank 几何自 CC 5.x 起不变（BP 逐字，§2），结论跨代相同。running example 为 32×32 fp32 tile 的 transpose（§5，教学配置 block 32×32 = 1024 threads）与 BP 官方 C = A·A^T 教学例（§3，V100 实测锚）。
-
-shared 峰值 128 B/cycle 的 GB/s 换算按 2.3 §7 的 1.98 GHz（253 GB/s）；服务周期与最坏例的时间换算取 1.83 GHz（与 2.3 §3 相同）——两个 clock 各归其定义，不混用（2.3 章首已说明）。延迟 29.0 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)，arXiv:2402.13499），非 H100 官方规格。V100 实测带宽（12.8 / 140.2 / 199.4 GB/s）是 BP 教学例时代数值，机制跨代、绝对值不代入 H100。
-
-符号约定： $k$ = bank 冲突重数（见 2.3，服务周期数）； $u_b$ = bank $b$ 内被请求的 distinct 32-bit 字数（同址 broadcast 计 1，§2）； $s$ = stride（以 32-bit 字计，与 4.1 相同；本章不用 4.1 的 sector 数符号 $n_{\mathrm{sec}}$）； $w$ = shared tile 宽度（以字计，本章局部；tile 维不用裸字母 T——T 专归序列长）； $p$ = 每行 padding 字数（§3）； $a$ = shared 字节地址； $\mathrm{bank}(a)$ = 地址 $a$ 的 bank 号； $\mathrm{off}$ = shared 内字节偏移（§4 swizzle）； $S_{\mathrm{sh}}$ = shared bytes/block（见 2.3）。B/KB 是容量单位，不是变量符号（片上 KB = 1024 B，与 1.2 相同）。
-
-**本章范围**：本章给出 shared 侧的冲突判定与消除。global 侧 sector 计算归 4.1（两套粒度对照见 §2 末）；tiling 的复用与预算计算归 4.3；TMA/cp.async 的异步搬运与 descriptor 计算归 4.4；CUTLASS swizzle layout 的模块逐行讲解归 5.2（本章只到机制片段级）；occupancy 的 shared 项精确计算归 3.4。代码范围：机制片段级（§3 padding 声明、§5 transpose），不做模块逐行讲解。
+shared 峰值 128 B/cycle 的 GB/s 换算按 2.3 §7 的 1.98 GHz（253 GB/s）；服务周期与最坏例的时间换算取 1.83 GHz（与 2.3 §3 相同）。两个 clock 各归其定义，不混用（2.3 章首已说明）。延迟 29.0 cycles 为 H800 微基准实测 [B]（[Luo et al., 2024](../references.md)，arXiv:2402.13499），非 H100 官方规格。V100 实测带宽（12.8 / 140.2 / 199.4 GB/s）是 BP 教学例时代数值，机制跨代、绝对值不代入 H100。符号沿用 2.3/4.1，在首次用到时就地定义；B/KB 是容量单位（片上 KB = 1024 B，与 1.2 相同），不是变量符号。
 
 ## 2. bank 结构与冲突判定：k 路冲突串行 k 周期
 
@@ -39,9 +31,9 @@ bank:   0   1   2 ...  31 |   0   1 ...  31 |   0 ...
 例外：同一 bank 的同一字 → broadcast 一拍送全部请求 lane
 ```
 
-冲突判定的官方语义（BP 逐字）：「if multiple addresses of a memory request map to the same memory bank, the accesses are serialized. The hardware splits a memory request that has bank conflicts into as many separate conflict-free requests as necessary, decreasing the effective bandwidth by a factor equal to the number of separate memory requests.」例外逐字：「The one exception here is when multiple threads in a warp address the same shared memory location, resulting in a broadcast. In this case, multiple broadcasts from different banks are coalesced into a single multicast」——同址读 broadcast 免冲突，多 bank 各自的 broadcast 合成一次 multicast；同址写由其中一个线程写入、哪个线程写 undefined（见 2.3 §3，PG 定义）。
+冲突判定的官方语义（BP 逐字）：「if multiple addresses of a memory request map to the same memory bank, the accesses are serialized. The hardware splits a memory request that has bank conflicts into as many separate conflict-free requests as necessary, decreasing the effective bandwidth by a factor equal to the number of separate memory requests.」例外逐字：「The one exception here is when multiple threads in a warp address the same shared memory location, resulting in a broadcast. In this case, multiple broadcasts from different banks are coalesced into a single multicast」。即同址读 broadcast 免冲突，多 bank 各自的 broadcast 合成一次 multicast；同址写由其中一个线程写入、哪个线程写 undefined（见 2.3 §3，PG 定义）。
 
-**命题 1**（冲突判定与串行化因子）。warp 内每 lane 请求一个 32-bit 字（允许同址），设 $u_b$ 为 bank $b$ 内被请求的 distinct 字数（同址计 1），则服务周期数
+**命题 1**（冲突判定与串行化因子）。warp 内每 lane 请求一个 32-bit 字（允许同址），设 $u_b$ 为 bank $b$ 内被请求的 distinct 32-bit 字数（同址 broadcast 计 1），bank 冲突重数（服务周期数）为 $k$，则
 
 $$
 k = \max_{0 \le b \le 31} u_b \qquad (2)
@@ -74,7 +66,7 @@ shared 与 global 的两套粒度对照（4.1 §5 末预告的展开）：BP 逐
 
 一列 padding 就能消掉全部冲突，原因在 stride 访问的冲突重数有一个闭式。推导路线：lane $i$ 的字地址是等差数列 $si + c$，bank 号是它对 32 取余——余数序列的像集大小与每个像点的重数由 $\mathrm{gcd}(s, 32)$ 决定；关键一步是「 $i$ 与 $i + 32/g$ 同余」（ $g = \mathrm{gcd}(s, 32)$ ）给出碰撞周期。
 
-**命题 2**（stride 的 gcd 定律）。全 warp 32 lane、lane $i$ 请求字 $si + c$（ $s \ge 1$ 整数、 $c$ 常数），冲突重数
+**命题 2**（stride 的 gcd 定律）。全 warp 32 lane、lane $i$ 请求字 $si + c$（stride $s$ 以 32-bit 字计，与 4.1 相同； $s \ge 1$ 整数、 $c$ 常数），冲突重数
 
 $$
 k = \mathrm{gcd}(s, 32) \qquad (3)
@@ -84,7 +76,7 @@ $$
 
 代入核对： $s = 1$ 给 $k = 1$； $s = 2$ 给 2； $s = 16$ 给 16； $s = 32$ 给 32——与 §2 表逐行一致。注意与 4.1 的差异：global stride 利用率在 $s \ge 8$ 饱和（sector 地板），shared 的 $k$ 随 $\mathrm{gcd}(s, 32)$ 走、 $s = 32$ 时最坏 32——**shared 没有饱和地板，只有数论结构**。
 
-**推论**（+1 列 padding 消除列访问冲突）。 $w = 32$ 的 tile 列访问 stride 为 $w$；每行 pad $p = 1$ 字后 stride 变 $w + 1 = 33$， $\mathrm{gcd}(33, 32) = 1$， $k = 1$——列访问跨 bank 无冲突。**证明**（一步）：33 除 32 余 1，lane $i$ 的 bank 号即 $i + c$ 除 32 的余数，取遍 32 个 bank，等价 unit stride。∎ BP 官方逐字（§10.2.3.3）：「The simple remedy is to pad the shared memory array so that it has an extra column」，「This padding eliminates the conflicts entirely, because now the stride between threads is w+1 banks (i.e., 33 for current devices), which, due to modulo arithmetic used to compute bank indices, is equivalent to a unit stride.」官方代码同结构：
+**推论**（+1 列 padding 消除列访问冲突）。设 shared tile 宽度为 $w$ 字（tile 维不用裸字母 T，T 专归序列长）， $w = 32$ 的 tile 列访问 stride 为 $w$；每行 pad $p = 1$ 字（padding 字数）后 stride 变 $w + 1 = 33$， $\mathrm{gcd}(33, 32) = 1$， $k = 1$——列访问跨 bank 无冲突。**证明**（一步）：33 除 32 余 1，lane $i$ 的 bank 号即 $i + c$ 除 32 的余数，取遍 32 个 bank，等价 unit stride。∎ BP 官方逐字（§10.2.3.3）：「The simple remedy is to pad the shared memory array so that it has an extra column」，「This padding eliminates the conflicts entirely, because now the stride between threads is w+1 banks (i.e., 33 for current devices), which, due to modulo arithmetic used to compute bank indices, is equivalent to a unit stride.」官方代码同结构：
 
 ```cpp
 __shared__ float transposedTile[TILE_DIM][TILE_DIM+1];   // BP 官方 padding 声明（TILE_DIM = 32）
@@ -92,7 +84,7 @@ __shared__ float transposedTile[TILE_DIM][TILE_DIM+1];   // BP 官方 padding �
 
 边界反例（padding 不是越多越好）： $p = 2$ 给 stride 34， $\mathrm{gcd}(34, 32) = 2$，仍 2 路冲突——**padding 有效的条件是 $\mathrm{gcd}(w+p, 32) = 1$**， $w = 32$ 时即 $p$ 为奇数， $p = 1$ 是最省容量的选择。一般 $w$ 同理（练习 3(b)）。
 
-官方实测锚（BP §10.2.3.3，C = A·A^T 教学例，V100 时代数值）：无优化 12.8 GB/s（global 侧 stride 访问，4.1 饱和律的受害者）→ shared tile 140.2 GB/s（global 合并了，但 shared 列写冲突）→ padding 后 199.4 GB/s。两级收益 10.95 倍与 1.42 倍。注意官方例的冲突在**列写**侧：global 读要 coalesced，被迫按列写 shared tile，stride $w = 32$ 全 warp 同 bank（BP 逐字「this results in a stride between threads of w banks - every thread of the warp hits the same bank」）；§5 的教学 transpose 冲突在**列读**侧——同一个 bank 计算，读写两侧都适用命题 2。
+官方实测锚（BP §10.2.3.3，C = A·A^T 教学例，V100 时代数值）：无优化 12.8 GB/s（global 侧 stride 访问，4.1 饱和律的受害者）→ shared tile 140.2 GB/s（global 合并了，但 shared 列写冲突）→ padding 后 199.4 GB/s。两级收益 10.95 倍与 1.42 倍。注意官方例的冲突在**列写**侧：global 读要 coalesced，被迫按列写 shared tile，stride $w = 32$ 全 warp 同 bank（BP 逐字「this results in a stride between threads of w banks - every thread of the warp hits the same bank」）。§5 的教学 transpose 冲突在**列读**侧；同一个 bank 计算，读写两侧都适用命题 2。
 
 padding 有两项代价：容量 +3.125%（32×33×4 = 4224 B 对 32×32×4 = 4096 B，每行多 1 字）；**对齐破坏**——行距变 132 B，不是 16 的倍数，行首的 16 B 对齐逐行轮换（132 除 16 余 4），float4 与 ldmatrix 的向量化路径失效（4.1 §4 自然对齐是正确性边界）。标量 fp32 访问用 padding 最省；向量化与 Tensor Core 路径要保对齐，得用下一节的 swizzle。
 
@@ -118,7 +110,7 @@ $$
 
 swizzle 对读侧透明：写入用式 (4) 置换，读取用同一公式再置换一次即还原（对合），逻辑坐标不变——**swizzle 是布局变换不是数据变换**，正确性由双射保证，收益由 bank 散布保证。
 
-Tensor Core 路径的官方接口：ldmatrix（[NVIDIA, PTX ISA](../references.md) §9.7.16.5.15，[C]）逐字「Collectively load one or more matrices across all threads in a warp from the location indicated by the address operand p, from .shared state space into destination register r.」——warp 集体从 shared 搬矩阵进 register，喂 mma 指令（1.3 的 operand 路径）。几何：`.m8n8` 为 8×8 16-bit 矩阵，`.num` = `.x1/.x2/.x4`，`.trans` 可选转置；地址逐字「The eight addresses required for each matrix are provided by eight threads」，「Each address corresponds to the start of a matrix row」，且「Consecutive instances of row need not be stored contiguously in memory.」——**行不必连续存放**，这句是 swizzle 布局的官方许可。
+Tensor Core 路径的官方接口：ldmatrix（[NVIDIA, PTX ISA](../references.md) §9.7.16.5.15，[C]）逐字「Collectively load one or more matrices across all threads in a warp from the location indicated by the address operand p, from .shared state space into destination register r.」——warp 集体从 shared 搬矩阵进 register，喂 mma 指令（1.3 的 operand 路径）。几何：`.m8n8` 为 8×8 16-bit 矩阵，`.num` = `.x1/.x2/.x4`，`.trans` 可选转置。地址逐字「The eight addresses required for each matrix are provided by eight threads」，「Each address corresponds to the start of a matrix row」，且「Consecutive instances of row need not be stored contiguously in memory.」——**行不必连续存放**，这句是 swizzle 布局的官方许可。
 
 全数字冲突计算（教学定义：8×8 bf16 矩阵，行 16 B，shared 行距 128 B）：无 swizzle 时行 $r$ 的字偏移 $32r + c$（ $c = 0, \ldots, 3$），bank 号恒等于 $c$——8 行全落 bank 0–3，每 bank 8 个 distinct 字， $k = 8$（命题 1）；`Swizzle<3,4,3>` 后行 $r$ 落 chunk $r$，8 行 × 4 字覆盖 32 个 bank 各 1 字， $k = 1$。**8 倍服务周期差**，且行距仍 128 B、16 B 对齐完好——padding 做不到这点（§3 坑注）。ldmatrix 的 shared 访问按同一 bank 规则判定（教学定义：式 (2) 对 ldmatrix 提供的行地址同样适用）。
 

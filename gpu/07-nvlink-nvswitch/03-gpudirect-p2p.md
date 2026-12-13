@@ -1,22 +1,18 @@
 # 7.3 GPUDirect P2P（GPUDirect Peer-to-Peer）
 
-> 同一条 cudaMemcpyPeer，为什么在一台机器上 1 GB 拷 2.22 ms、另一台要 31.25 ms——差的不是 API，是路径走没走 host 内存？cudaDeviceEnablePeerAccess 启用之后，驱动到底映射了什么，指针为什么两边通用？PCIe P2P 被 IOMMU 与 ACS 各挡在哪一层，后果是变慢还是别的？GDS 把 NVMe 直连 HBM，省下的两跳值多少带宽？本章交付四块：GPUDirect 家族定位与 P2P 形式定义、peer access 的 API 语义与地址映射（含 8-peer 上限与一致性范围）、P2P vs host bounce buffer 的带宽计算（命题 1：串行半谐波均值 / 流水 min）、PCIe P2P 限制清单与 GDS cuFile 接口及 min 带宽计算 | 前置：7.1（NVLink/NVSwitch 几何与方向约定）、7.2（P2P 带宽计算、PCIe 拓扑与 NUMA、nvbandwidth 测量约定）、3.2（fence 与 memory model scope）；下游 8.1/8.4（NCCL p2p transport 建立在 peer 映射上）、9.2（GPUDirect RDMA 与 BAR1）、10.2（compute fabric transport 与 MNNVL） | 锚点：CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威，13.5 §3.4.2 P2P 节）、GPUDirect docs（[NVIDIA, GPUDirect docs](../references.md)，[C] 官方规格披露·一手权威，家族页 + GDR docs）、GDS docs（[NVIDIA, GDS docs](../references.md)，[C] 官方规格披露·一手权威，cuFile API v1.20）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现，simpleP2P）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]，PCIe Gen5 数值）——官方文档 2026-11-25 一手核实
+> 同一条 cudaMemcpyPeer，一台机器 1 GB 拷 2.22 ms、另一台要 31.25 ms——差的不是 API，是路径走没走 host 内存。启用 peer access 后驱动到底映射了什么？本章算清两条路径的带宽与 PCIe P2P 的三道门。 | 前置：7.1（NVLink/NVSwitch 几何与方向约定）、7.2（P2P 带宽计算、PCIe 拓扑与 NUMA、nvbandwidth 测量约定）、3.2（fence 与 memory model scope）；下游 8.1/8.4（NCCL p2p transport 建立在 peer 映射上）、9.2（GPUDirect RDMA 与 BAR1）、10.2（compute fabric transport 与 MNNVL） | 锚点：CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威，13.5 §3.4.2 P2P 节）、GPUDirect docs（[NVIDIA, GPUDirect docs](../references.md)，[C] 官方规格披露·一手权威，家族页 + GDR docs）、GDS docs（[NVIDIA, GDS docs](../references.md)，[C] 官方规格披露·一手权威，cuFile API v1.20）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现，simpleP2P）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]，PCIe Gen5 数值）——官方文档 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
 两台机器都跑 cudaMemcpyPeer 拷 1 GB，一台报 2.2 ms、一台报 31 ms，差 14 倍——API 相同，差在哪？cudaDeviceEnablePeerAccess 之后，一个在 GPU 1 上分配的指针为什么能被 GPU 0 的 kernel 直接解引用？Linux 服务器上某个 BIOS 选项开着，PCIe P2P 就不是变慢而是根本不能用——是哪个选项、后果是什么？
 
-本章回答三个问题：
+下面先回答 P2P 的「直接」到底直接在哪（路径与地址映射，§2–§3），再算不经 P2P 的拷贝多付哪两跳、各值多少带宽（§4），最后看 PCIe 路径上 IOMMU/ACS/root complex 三道门各挡什么（§5–§6）。
 
-1. P2P 的「直接」到底直接在哪（路径与地址映射，§2–§3）？
-2. 不经 P2P 的拷贝多付哪两跳、各值多少带宽（§4）？
-3. PCIe 路径上 IOMMU/ACS/root complex 三道门各挡什么（§5–§6）？
+本章主线是 **HGX H100 8-GPU**（NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1 §3 / 7.2 §2）；**PCIe Gen5 x16 = 64 GB/s 单向**作同机对比路径（Hopper wp p.49 逐字「128 GB/sec total bandwidth (64 GB/sec in each direction)」，见 7.2 §5）。带宽计算取 **raw 峰值**（有效带宽折扣见 7.2 式 (2)，两边同扣协议效率、比值结论不变）；贯穿实例 $M = 1$ GB = $10^{9}$ B。方向按 7.1 的方向约定：头条 900 GB/s 为双向总和，单向拷贝峰值 450 GB/s。
 
-**本章设定**：主线是 **HGX H100 8-GPU**（NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1 §3 / 7.2 §2）；**PCIe Gen5 x16 = 64 GB/s 单向**作同机对比路径（Hopper wp p.49 逐字「128 GB/sec total bandwidth (64 GB/sec in each direction)」，见 7.2 §5）。带宽计算取 **raw 峰值**（有效带宽折扣见 7.2 式 (2)，两边同扣协议效率、比值结论不变）；贯穿实例 $M = 1$ GB = $10^{9}$ B。方向按 7.1 的方向约定：头条 900 GB/s 为双向总和，单向拷贝峰值 450 GB/s。
+记号沿用 7.2（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，取一 GPU 一 rank）， $M$ = 被传输消息总字节。带宽下标 uni / serial / pipe 标单向 / 串行端到端 / 流水稳态； $N$ 专归参数量、 $B$ 专归 batch，本章均不占用。其余符号在首次用到时就地定义。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，取一 GPU 一 rank）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s），下标 uni / serial / pipe 标单向 / 串行端到端 / 流水稳态； $T_{\mathrm{serial}}$ = 串行两跳端到端总时间（§4 证明）。 $N$ 专归参数量、 $B$ 专归 batch，本章均不占用。
-
-**边界声明**：GPUDirect RDMA（NIC 直访 HBM、nvidia-peermem、BAR1 注册机制）归 9.2；NCCL p2p transport 模块逐行讲解归 8.4；ring 带宽最优性归 8.2；NVLink 硬件几何与有效带宽模型归 7.1/7.2，本章只引其结论。**测量约定**同 7.2：测量项给出方法 + 官方披露值，不是新跑 benchmark，非一手来源数值一律标**教学假设**。
+本章只引 NVLink 硬件几何与有效带宽模型的结论（归 7.1/7.2）：GPUDirect RDMA（NIC 直访 HBM、nvidia-peermem、BAR1 注册机制）归 9.2，NCCL p2p transport 模块逐行讲解归 8.4，ring 带宽最优性归 8.2。测量约定同 7.2：测量项给出方法 + 官方披露值，不是新跑 benchmark，非一手来源数值一律标**教学假设**。
 
 ## 2. GPUDirect 家族：P2P 是哪个成员
 
@@ -62,7 +58,7 @@ cudaMemcpy(g1, g0, buf_size, cudaMemcpyDefault);   // 运行时从指针自判�
 
 NULL stream 上的跨设备拷贝有强排序语义：PG 逐字，隐式 NULL stream 的跨设备拷贝「does not start until all commands previously issued to either device have completed」，且跑完之前两设备后续命令都不能开始——要重叠须用显式 stream（3.3 异步执行）。
 
-**地址映射：指针为什么两边通用**。UVA 给所有设备一个统一虚拟地址空间，PG 逐字「A unified virtual address space is used for both devices ... so the same pointer can be used to address memory from both devices」。机制层图景：启用 peer access 后，peer 设备上的分配被映射进当前设备的地址空间——§3.4.2.6 逐字「Peer-to-peer memory access reaches a peer allocation through a virtual address that the issuing process has reserved and mapped」。于是同一个指针值在两张卡上都指向同一份物理数据：kernel 解引用时，地址翻译落到 peer HBM，事务经 NVLink/PCIe 送达（机制级描述；页表/TLB 的逐层结构闭源，本书不推定）。
+**地址映射：指针为什么两边通用**。UVA 给所有设备一个统一虚拟地址空间，PG 逐字「A unified virtual address space is used for both devices ... so the same pointer can be used to address memory from both devices」。机制层图景：启用 peer access 后，peer 设备上的分配被映射进当前设备的地址空间，§3.4.2.6 逐字「Peer-to-peer memory access reaches a peer allocation through a virtual address that the issuing process has reserved and mapped」。于是同一个指针值在两张卡上都指向同一份物理数据：kernel 解引用时，地址翻译落到 peer HBM，事务经 NVLink/PCIe 送达（机制级描述；页表/TLB 的逐层结构闭源，本书不推定）。
 
 ```
 启用前：GPU0 kernel 解引用 p1 ──► 无效（p1 不在 GPU0 地址空间）
@@ -113,7 +109,7 @@ $$
 2. 流水下每个 chunk 须依次过两跳，稳态吞吐由较慢一跳决定——快跳的产出在中间缓冲堆积，慢跳喂不满则整条线速降到慢跳，即 min。
 3. P2P 路径只有一跳， $M$ 字节只占该路径一次，时间 $`M/\mathrm{BW}_{\mathrm{P2P}}`$。∎
 
-全数字代入（两跳均 Gen5 x16 = 64 GB/s， $M = 1$ GB，raw 峰值）：串行 $1/(1/64 + 1/64) = 32$ GB/s，耗时 $10^{9}/(32 \times 10^{9}) = 31.25$ ms；流水 $\min(64, 64) = 64$ GB/s，耗时 15.625 ms。NVLink P2P 单向 raw 450 GB/s（7.1 式 (2)），耗时 $10^{9}/(450 \times 10^{9}) \approx 2.22$ ms——**对串行 bounce 快 14.06 倍，对流水 bounce 快 7.03 倍**。PCIe P2P（同 root complex、ACS 关，§5）64 GB/s，耗时 15.625 ms——对串行 bounce 快 2 倍，与流水 bounce 稳态持平。
+全数字代入（两跳均 Gen5 x16 = 64 GB/s， $M = 1$ GB，raw 峰值）：串行 $1/(1/64 + 1/64) = 32$ GB/s，耗时 $10^{9}/(32 \times 10^{9}) = 31.25$ ms；流水 $\min(64, 64) = 64$ GB/s，耗时 15.625 ms。NVLink P2P 单向 raw 450 GB/s（7.1 式 (2)），耗时 $10^{9}/(450 \times 10^{9}) \approx 2.22$ ms，**对串行 bounce 快 14.06 倍，对流水 bounce 快 7.03 倍**。PCIe P2P（同 root complex、ACS 关，§5）64 GB/s，耗时 15.625 ms：对串行 bounce 快 2 倍，与流水 bounce 稳态持平。
 
 所以 P2P 的增益分两层：**路径增益**（NVLink 换 PCIe，450/64 ≈ 7×）与**跳数增益**（单跳换两跳，串行读法 2×）；PCIe P2P 只拿跳数增益，NVLink P2P 两层都拿。不等跳例（命题 1 代入）：跨 socket H2D 有效 40 GB/s（7.2 §5 教学假设）、D2H 64 GB/s，串行半谐波均值 $1/(1/64 + 1/40) \approx 24.62$ GB/s，流水 $\min = 40$ GB/s。
 

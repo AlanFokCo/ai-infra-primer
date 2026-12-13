@@ -1,20 +1,16 @@
 # 9.1 RDMA 原理（RDMA Fundamentals）
 
-> 同一份 1 GB 数据，TCP 每消息要 CPU 忙几十微秒，RDMA 提交请求后几乎不占 CPU。本章讲清 RDMA 绕过了哪三步、verbs 四对象怎么分工、单边与双边操作差在哪、QP 类型与 IB/RoCE 链路层怎么选 | 前置：7.2（PCIe Gen5 x16 = 64 GB/s 单向、NUMA、节点内与机间的数量级差）、7.3（GPUDirect 家族定位、bounce buffer 两跳计算）、8.4（NCCL NET transport 与 proxy 线程）；下游 9.2（GPUDirect RDMA 与 NIC→HBM 带宽计算）、9.3（拥塞控制与传输可靠性）、10.1（机间 fabric 与拓扑） | 锚点：RDMA Aware Programming Manual v1.7（[NVIDIA, RDMA programming manual](../references.md)，[C] 官方规格披露·一手权威，RDMA 定义/RC-UC-UD/操作×传输表/QP bringup 逐字）、rdma-core（[linux-rdma, rdma-core](../references.md)，教学参照 + 官方实现，v67.0 master 4b7b208c，verbs.h file:line）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C] 官方规格披露，Vol 1/2 Release 2.1）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE 页）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]，datasheet + HW manual SKU 表）、Hopper whitepaper（[NVIDIA, hopper-whitepaper](../references.md)，[C]，PCIe Gen5 p.49）——官方规格与代码锚 2026-11-25 一手核实
+> 同一份 1 GB 数据，TCP 每消息要 CPU 忙几十微秒，RDMA 提交请求后几乎不占 CPU。RDMA 绕过了哪三步、verbs 四对象怎么分工？本章把机制层讲清。 | 前置：7.2（PCIe Gen5 x16 = 64 GB/s 单向、NUMA、节点内与机间的数量级差）、7.3（GPUDirect 家族定位、bounce buffer 两跳计算）、8.4（NCCL NET transport 与 proxy 线程）；下游 9.2（GPUDirect RDMA 与 NIC→HBM 带宽计算）、9.3（拥塞控制与传输可靠性）、10.1（机间 fabric 与拓扑） | 锚点：RDMA Aware Programming Manual v1.7（[NVIDIA, RDMA programming manual](../references.md)，[C] 官方规格披露·一手权威，RDMA 定义/RC-UC-UD/操作×传输表/QP bringup 逐字）、rdma-core（[linux-rdma, rdma-core](../references.md)，教学参照 + 官方实现，v67.0 master 4b7b208c，verbs.h file:line）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C] 官方规格披露，Vol 1/2 Release 2.1）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE 页）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]，datasheet + HW manual SKU 表）、Hopper whitepaper（[NVIDIA, hopper-whitepaper](../references.md)，[C]，PCIe Gen5 p.49）——官方规格与代码锚 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
-TCP socket 发一条消息，内核要拷两次、上下文切换两次、走一遍协议栈；RDMA 提交一个请求后，数据由 NIC 直接搬走，远端 CPU 甚至不知道这次访问发生过。NIC 手里没有远端的页表，也没有远端 OS 的配合，这件事凭什么成立？本章按三个问题往下讲：
-
-1. RDMA 的三语义各省掉哪一步开销，延迟怎么算（§2）。
-2. verbs 四对象与单边/双边操作，怎么把「直接」落到 API（§3–§4）。
-3. QP 类型、状态机与 IB/RoCE 链路层怎么选（§5–§6），NIC 里哪些硬件模块实现这些语义（§7）。
+TCP socket 发一条消息，内核要拷两次、上下文切换两次、走一遍协议栈；RDMA 提交一个请求后，数据由 NIC 直接搬走，远端 CPU 甚至不知道这次访问发生过。NIC 手里没有远端的页表，也没有远端 OS 的配合，这件事凭什么成立？下面先看 RDMA 的三语义各省掉哪一步开销、延迟怎么算（§2），再看 verbs 四对象与单边/双边操作怎么把「直接」落到 API（§3–§4），最后看 QP 类型、状态机与 IB/RoCE 链路层怎么选（§5–§6），以及 NIC 里哪些硬件模块实现这些语义（§7）。
 
 本章的硬件设定是 **ConnectX-7 NDR 400G 单口**（线速 400 Gb/s = 50 GB/s 单向，按 $10^{9}$ B 计）加 **PCIe Gen5 x16 = 64 GB/s 单向** 主机接口（Hopper whitepaper p.49 逐字，7.2 §5 已列）；贯穿实例取 $M = 1$ GB = $10^{9}$ B。
 
 延迟计算里的分量值（单次拷贝、上下文切换、协议栈、doorbell）都是**教学假设**，逐处标注。真正可靠的结论是结构——省掉了哪些项，而不是某一项恰好多少微秒。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**，§5 建连计算用）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ 指消息延迟，不是 inference 的接受率**）； $\beta$ = 每字节传输时间，即有效带宽的倒数； $\mathrm{BW}$ = 带宽（GB/s，按 $10^{9}$ B/s）。局部符号： $t_{\mathrm{copy}}$ = 单次内核拷贝时间、 $t_{\mathrm{ctx}}$ = 单次上下文切换、 $t_{\mathrm{stack}}$ = 协议栈处理、 $t_{\mathrm{db}}$ = 单次 doorbell 写（§2 命题 1）。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分。
+记号沿用 7.2（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专指 rank 数**，§5 建连计算用）， $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，不是 inference 的接受率）， $\beta$ = 每字节传输时间，即有效带宽的倒数。 $N$ 专指参数量、 $B$ 专指 batch，与本章 n（rank 数）、M（消息字节）区分；数据路径各分量时间在 §2 命题 1 就地定义。
 
 > **说明**：本章只讲 verbs 机制层，代码只到机制片段级（rdma-core verbs.h 接口片段 + 教学骨架）。机间 fabric 工程（拓扑族 / SM / 路由 / 收敛比 / rail）见 10.1；GDR（NIC 直访 GPU HBM、peer memory、BAR1、带宽计算）见 9.2；拥塞控制（DCQCN / PFC / ECN）与传输可靠性见 9.3；NCCL NET transport 模块讲解见 8.4。数值按 7.2 的同一设定推导，是结构推导加教学假设分量，不是新跑的 benchmark。
 

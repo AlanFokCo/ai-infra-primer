@@ -1,6 +1,6 @@
 # 3.1 线程层级与 SIMT（Thread Hierarchy and SIMT）
 
-> 一行 launch 配置把 1677 万个线程跑在 132 个 SM 上——thread/warp/block/grid 四级抽象各映射到什么硬件，divergence 为什么把有效吞吐砍半、且代价与分支人数比例无关？本章讲清层级语义与索引公式（命题 1 双射）、SIMT vs SIMD 与 Volta 独立 PC、divergence 的代价计算（命题 2：等代价 k 路径吞吐 1/k）、block 调度与波次量化（GigaThread 术语时代注）、cooperative groups 共驻留命题与 warp 原语预告 | 前置：1.2（warp = 32、block 驻留单 SM、资源库存与 occupancy 上界式 (3)）、1.4（warp scheduler 单发射、延迟隐藏）；下游 3.2（内存模型与同步）、3.3（stream/event/graph）、3.4（occupancy 精确计算）、4.1（coalescing）、5.1（shuffle/vote 与 reduction/scan） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、Fermi whitepaper（GigaThread 一手出处，[NVIDIA, Fermi whitepaper](../references.md)，[C]）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）——全部 2026-11-25 一手核实
+> 一行 launch 配置把 1677 万个线程跑在 132 个 SM 上——硬件只有 27 万个座位，怎么装得下？四级层级与索引公式给出答案；本章还算清为什么 1 对 31 的分支分裂和 16 对 16 一样贵。 | 前置：1.2（warp = 32、block 驻留单 SM、资源库存与 occupancy 上界式 (3)）、1.4（warp scheduler 单发射、延迟隐藏）；下游 3.2（内存模型与同步）、3.3（stream/event/graph）、3.4（occupancy 精确计算）、4.1（coalescing）、5.1（shuffle/vote 与 reduction/scan） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、Fermi whitepaper（GigaThread 一手出处，[NVIDIA, Fermi whitepaper](../references.md)，[C]）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）——全部 2026-11-25 一手核实
 
 ## 1. 四级层级：1677 万个线程怎么装进 132 个 SM
 
@@ -8,15 +8,9 @@
 
 答案是：线程并不全部同时驻留。grid/block/warp/thread 四级层级把「逻辑线程总数」与「物理驻留线程数」拆开——block 是驻留与调度的单位，warp 是执行的单位，逻辑上无限的 grid 按波次流过物理有限的 SM。就像一家只有 27 万个座位的餐厅要接待 1677 万名食客：座位不变，人分批进来，吃完一批换下一批。
 
-本章回答三个问题：
+下面先回答四级层级各是什么语义、索引怎么算（§1–§2），再看 SIMT 与 SIMD 差在哪、divergence 的代价怎么算（§3–§4），最后看 block 怎么分到 SM、编程模型给了什么保证、没给什么保证（§5–§6）。
 
-1. 四级层级各是什么语义、索引怎么算（§1–§2）？
-2. SIMT 与 SIMD 差在哪、divergence 的代价怎么算（§3–§4）？
-3. block 怎么分到 SM、编程模型给了什么保证、没给什么保证（§5–§6）？
-
-本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1）；running example 为 elementwise 向量 kernel，向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素，launch 配置 65536 blocks × 256 threads/block（1D）；cycle ↔ 时间换算取 1.83 GHz（同 1.4/2.2）。资源设定：该 kernel 设 $R_{\mathrm{th}} = 32$、 $S_{\mathrm{sh}} = 0$（教学假设，elementwise 典型形态），代入 1.2 式 (3) 得每 SM 驻留 min(32, 8, 8, $\infty$) = 8 blocks、 $\mathcal{O} = 1.0$——此假设只用于 §5 的调度波次计算，不作一般性结论。
-
-符号声明： $n_{\mathrm{vec}}$ = 向量元素数（本章局部符号；归约/扫描元素数 $n_{\mathrm{el}}$ 归 5.1，此处不占用）； $n_{\mathrm{blk}}$ = grid 的 block 数（65536）； $w_b$ = warps/block（同 1.2）； $n_{\mathrm{SM}}$ = SM 数； $\mathcal{O}$ = occupancy； $R_{\mathrm{th}}$ = registers/thread； $S_{\mathrm{sh}}$ = shared bytes/block；warp size = 32 为常量。divergence 计算用的 $k$、 $m_j$、 $c_j$、 $\eta$ 在 §4 定义。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 1.1）。running example 是一个 elementwise 向量 kernel：向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素（归约/扫描的元素数 $n_{\mathrm{el}}$ 归 5.1，此处不占用），launch 配置 65536 blocks × 256 threads/block（1D）；cycle ↔ 时间换算取 1.83 GHz（同 1.4/2.2）。该 kernel 设 $R_{\mathrm{th}} = 32$、 $S_{\mathrm{sh}} = 0$（教学假设，elementwise 典型形态），代入 1.2 式 (3) 得每 SM 驻留 min(32, 8, 8, $\infty$) = 8 blocks、 $\mathcal{O} = 1.0$。此假设只用于 §5 的调度波次计算，不作一般性结论；其余符号沿用 1.2，divergence 计算用的符号在 §4 就地定义。
 
 CUDA 把一次 kernel launch 的全部线程组织成 grid → thread block → warp → thread 四级嵌套，称为线程层级（thread hierarchy，[NVIDIA, CUDA Programming Guide](../references.md) Thread Hierarchy 节，[C]）。各级语义与硬件映射：
 
@@ -46,7 +40,7 @@ warp 是 block 内连续 32 个线程构成的硬件调度单位：threadIdx 编
 
 warp 不是编程对象：CUDA C++ 没有 warp 类型，threadIdx 也不直接给 warp 编号——它是硬件调度粒度向编程模型的「泄漏」，warp 级原语（§6）全部建立在这个泄漏之上。
 
-两个例子。正例：256 threads/block → $w_b = 8$，65536 blocks → 全 grid 共 $65536 \times 8 = 524288$ 个 warp。边界反例：257 threads/block → $w_b = \lceil 257/32 \rceil = 9$，最后一个 warp 只有 1 个活跃线程、其余 31 个 lane 生来空转——block 大小不是 32 的倍数时，多出的 warp slot 照占、lane 白占。这是「block 尺寸取 32 倍数」的定量理由。
+两个例子。正例：256 threads/block → $w_b = 8$，65536 blocks → 全 grid 共 $65536 \times 8 = 524288$ 个 warp。边界反例：257 threads/block → $w_b = \lceil 257/32 \rceil = 9$，最后一个 warp 只有 1 个活跃线程、其余 31 个 lane 生来空转。block 大小不是 32 的倍数时，多出的 warp slot 照占、lane 白占——这是「block 尺寸取 32 倍数」的定量理由。
 
 线程块（thread block）是能用 shared memory 与 block 级 barrier 协作的一组线程。PG 逐字「all threads of a block are expected to reside on the same streaming multiprocessor core」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）——**block 不可跨 SM**，每 block 至多 1024 线程（PG）。
 
@@ -68,7 +62,7 @@ $$
 
 **符号**： $t_{\mathrm{global}}$ = 全局线程号； $b_x$ = blockIdx.x； $t_x$ = threadIdx.x； $D_x$ = blockDim.x。
 
-全数字代入： $b_x = 100$、 $t_x = 37$、 $D_x = 256$ → $t_{\mathrm{global}} = 100 \times 256 + 37 = 25637$，即该线程处理向量第 25637 个元素。2D 代入：block 尺寸 (16, 16)、线程 (5, 3) → 式 (1) 给 $t = 5 + 3 \times 16 = 53$；grid 尺寸 (4, 4)、block (2, 1) → block 线性号 $2 + 1 \times 4 = 6$，全局号 $6 \times 256 + 53 = 1589$。
+全数字代入： $b_x = 100$、 $t_x = 37$、 $D_x = 256$ → $t_{\mathrm{global}} = 100 \times 256 + 37 = 25637$，即该线程处理向量第 25637 个元素。2D 代入：block 尺寸 (16, 16)、线程 (5, 3) → 式 (1) 给 $t = 5 + 3 \times 16 = 53$；grid 尺寸 (4, 4)、block (2, 1) → block 线性号 $2 + 1 \times 4 = 6$，全局号 $6 \times 256 + 53 = 1589$。记 grid 的 block 数为 $n_{\mathrm{blk}}$（本章设定 65536）。
 
 **命题 1**（索引双射）。1D 配置下，映射 $(b_x, t_x) \mapsto b_x D_x + t_x$ 是 $\lbrace 0, \ldots, n_{\mathrm{blk}} - 1 \rbrace \times \lbrace 0, \ldots, D_x - 1 \rbrace$ 到 $\lbrace 0, \ldots, n_{\mathrm{blk}} D_x - 1 \rbrace$ 的双射。**证明**（带余除法）：任一整数 $t_{\mathrm{global}}$ 除以 $D_x$ 的商与余数唯一（带余除法），商即 $b_x$、余数即 $t_x$，故映射既单又满。∎
 
@@ -92,9 +86,9 @@ grid-stride loop 让每个线程处理多个元素：launch 配置与问题规�
 
 ## 3. SIMT vs SIMD：独立 PC 与 divergence 语义
 
-同样是「一条指令驱动多路数据」，SIMT 与 CPU 的 SIMD 差在哪？一句话：SIMD 把向量宽度暴露给软件，SIMT 把宽度藏在硬件里——你写标量代码，硬件把 32 个线程拼成一条 warp 指令。PG 的对照逐字：「SIMT instructions specify the execution and branching behavior of a single thread」，而「SIMD vector organizations expose the SIMD width to the software」（[NVIDIA, CUDA Programming Guide](../references.md) SIMT Execution Model 节，[C]）。SIMD 程序显式操作向量 lane，分支要软件自己管 mask；SIMT 程序按单线程写分支，硬件管分歧与汇合。
+同样是「一条指令驱动多路数据」，SIMT 与 CPU 的 SIMD 差在哪？一句话：SIMD 把向量宽度暴露给软件，SIMT 把宽度藏在硬件里——你写标量代码，硬件把 32 个线程拼成一条 warp 指令。PG 的对照逐字：「SIMT instructions specify the execution and branching behavior of a single thread」，而「SIMD vector organizations expose the SIMD width to the software」（[NVIDIA, CUDA Programming Guide](../references.md) SIMT Execution Model 节，[C]）。所以 SIMD 程序显式操作向量 lane，分支要软件自己管 mask；SIMT 程序按单线程写分支，硬件管分歧与汇合。
 
-SIMT（单指令多线程）是以 warp 为单位发射一条公共指令、32 个线程各自维护执行状态的执行模型。Volta 起每线程有独立程序计数器与调用栈，PG 逐字「the GPU maintains execution state per thread, including a program counter and call stack」，且「A schedule optimizer determines how to group active threads from the same warp together into SIMT units」，「threads can now diverge and reconverge at sub-warp granularity」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。
+SIMT（单指令多线程）是以 warp 为单位发射一条公共指令、32 个线程各自维护执行状态的执行模型。Volta 起每线程有独立程序计数器与调用栈，PG 逐字「the GPU maintains execution state per thread, including a program counter and call stack」。调度侧，「A schedule optimizer determines how to group active threads from the same warp together into SIMT units」，且「threads can now diverge and reconverge at sub-warp granularity」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。
 
 Volta 之前全 warp 共享一个 PC，分歧只能整 warp 锁步；Volta 之后调度优化器把活跃线程重新拼成 SIMT 单元，分歧与汇合可以发生在 sub-warp 粒度。独立 PC 改变的是**正确性边界**不是免费午餐：分歧路径依旧串行执行（§4），且旧式 warp-synchronous 代码（隐式假设 32 线程永远锁步、不加显式同步）在 Volta+ 不再安全，必须补 `__syncwarp`（3.2 §4）。
 
@@ -110,7 +104,7 @@ divergence（分支分歧）的官方语义，PG 逐字（[NVIDIA, CUDA Programm
 2. 数据依赖分支使 warp 分歧时，**每条被走到的路径各执行一遍**，不在该路径上的线程被 disable（mask 掉）。
 3. 分歧只发生在 warp 内部，warp 之间无论走相同还是不同路径都独立执行——warp 间「分歧」不付代价。
 
-PTX 侧对应定义（[NVIDIA, PTX ISA](../references.md) Divergence of Threads 节，[C]）：「If threads execute down different control flow paths, the threads are called divergent. If all of the threads act in unison and follow a single control flow path, the threads are called uniform.」且「All control constructs are assumed to be divergent points unless the control-flow instruction is marked as uniform, using the .uni suffix. For divergent control flow, the optimizing code generator automatically determines points of re-convergence.」——除非显式标 `.uni`，一切控制构造默认按分歧点处理；汇合点由编译器决定，程序员不能假设「if/else 一出就汇合」。
+PTX 侧对应定义（[NVIDIA, PTX ISA](../references.md) Divergence of Threads 节，[C]）：「If threads execute down different control flow paths, the threads are called divergent. If all of the threads act in unison and follow a single control flow path, the threads are called uniform.」且「All control constructs are assumed to be divergent points unless the control-flow instruction is marked as uniform, using the .uni suffix. For divergent control flow, the optimizing code generator automatically determines points of re-convergence.」。也就是说，除非显式标 `.uni`，一切控制构造默认按分歧点处理；汇合点由编译器决定，程序员不能假设「if/else 一出就汇合」。
 
 分歧时序图（if/else 两侧，warp 内 m 个线程条件为真）：
 
@@ -181,7 +175,7 @@ divergence 与 coalescing 是两类独立的损失：前者折计算槽（本节
 
 65536 个 block、同时只驻留 1056 个——谁决定哪个 block 上哪个 SM？PG 给机制描述但不给名字：「When a CUDA program on the host CPU invokes a kernel grid, the blocks of the grid are enumerated and distributed to multiprocessors with available execution capacity.」且「As thread blocks terminate, new blocks are launched on the vacated multiprocessors.」（[NVIDIA, CUDA Programming Guide](../references.md) Hardware Implementation 节，[C]）。
 
-拆成三条：block 被枚举后分发到**有空闲执行容量**的 SM；block 内线程在单个 SM 上并发执行；block 终止腾出资源，新 block 补位。调度器不保证任何顺序，PG 逐字「The details of which thread blocks are scheduled to execute on which SMs cannot be controlled or queried by the application and no ordering guarantees are made by the scheduler」——所以不能假设 block 0 先跑、不能按 blockIdx 推断 SM 编号、不能在同一 kernel 内做 block 间生产者-消费者（除非 §6 cooperative groups 或 3.2 的 atomic flag 模式）。
+拆成三条：block 被枚举后分发到**有空闲执行容量**的 SM；block 内线程在单个 SM 上并发执行；block 终止腾出资源，新 block 补位。调度器不保证任何顺序，PG 逐字「The details of which thread blocks are scheduled to execute on which SMs cannot be controlled or queried by the application and no ordering guarantees are made by the scheduler」。所以不能假设 block 0 先跑、不能按 blockIdx 推断 SM 编号、不能在同一 kernel 内做 block 间生产者-消费者（除非 §6 cooperative groups 或 3.2 的 atomic flag 模式）。
 
 这个 chip 级分发机制的历史名字是 GigaThread。Fermi whitepaper 逐字「The GigaThread global scheduler distributes thread blocks to SM thread schedulers.」，并描述两级分布式调度：「At the chip level, a global work distribution engine schedules thread blocks to various SMs, while at the SM level, each warp scheduler distributes warps of 32 threads to its execution units.」（[NVIDIA, Fermi whitepaper](../references.md)，[C]）。
 
@@ -200,9 +194,9 @@ SM 0 [8 blocks]   SM 1 [8 blocks]   ...   SM 131 [8 blocks]
 波次 1（1056）→ 波次 2 → ... → 波次 62 → 尾部 64 blocks
 ```
 
-block 不可跨 SM（§1 PG 逐字）的另一面是资源约束：block 驻留期间独占 block slot / warp slot / register / shared 四类资源（1.2 §1 已介绍，不重推），装不下至少一个 block 时 kernel 直接 launch 失败——PG 逐字「If there are not enough registers or shared memory available per multiprocessor to process at least one block, the kernel will fail to launch.」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]），1.2 案例 C5（255 registers/thread × 1024 threads）即此情形。
+block 不可跨 SM（§1 PG 逐字）的另一面是资源约束：block 驻留期间独占 block slot / warp slot / register / shared 四类资源（1.2 §1 已介绍，不重推）。装不下至少一个 block 时 kernel 直接 launch 失败，PG 逐字「If there are not enough registers or shared memory available per multiprocessor to process at least one block, the kernel will fail to launch.」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。1.2 案例 C5（255 registers/thread × 1024 threads）即此情形。
 
-波次量化（本章设定，全数字）：驻留容量 132 × 8 = 1056 blocks，65536 / 1056 = 62.06 → 62 个满波次 + 尾部 64 blocks（65536 − 62×1056 = 64）。尾部波次只有 64 / 1056 ≈ 6.1% 的驻留容量在干活，其余 SM 空转等尾——grid 尺寸不是驻留容量整数倍时的**尾波量化损失**。两条缓解路：grid-stride loop 把 block 数压到驻留容量（§2，每线程 63 次迭代），或把 grid 尺寸凑成驻留容量的倍数（配置取舍归 3.4 / 11.2）。warp 视角同结果：524288 warps ÷ 8448 驻留 warps = 62.06，两种算法一致。
+波次量化（本章设定，全数字）：驻留容量 132 × 8 = 1056 blocks，65536 / 1056 = 62.06 → 62 个满波次 + 尾部 64 blocks（65536 − 62×1056 = 64）。尾部波次只有 64 / 1056 ≈ 6.1% 的驻留容量在干活，其余 SM 空转等尾。这就是 grid 尺寸不是驻留容量整数倍时的**尾波量化损失**。两条缓解路：grid-stride loop 把 block 数压到驻留容量（§2，每线程 63 次迭代），或把 grid 尺寸凑成驻留容量的倍数（配置取舍归 3.4 / 11.2）。warp 视角同结果：524288 warps ÷ 8448 驻留 warps = 62.06，两种算法一致。
 
 > **说明**：逻辑总量与物理驻留的分离，是「编程模型承诺无限线程、硬件只提供有限槽位」的机制——grid 尺寸是程序员的策略，波次调度是硬件的机制，两者互不绑定。
 
@@ -234,7 +228,7 @@ cooperative launch 的共驻留要求是 PG 逐字「it is necessary to use, ins
 
 正例：本章设定 1056 blocks 恰等于驻留容量，可 cooperative launch；反例：65536 blocks 超容量 62 倍，launch 即失败（API 在 launch 时检查，不会跑起来再死锁）。
 
-两个边界须说清。其一，`coalesced_threads()` 是机会主义组：PG 逐字「returns the set of active threads at that point in time, and makes no guarantee...」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）——它返回当下活跃线程集合、不保证成员稳定，只能作优化提示，不能作正确性依赖的同步单位。其二，Hopper 的 thread block cluster 是另一条跨 block 协作路：cluster 内 block 可互访 shared（DSMEM），不要求全 grid 共驻留，kernel 用法（TMA multicast 流量计算）归 5.2，本章不展开。
+两个边界须说清。其一，`coalesced_threads()` 是机会主义组：PG 逐字「returns the set of active threads at that point in time, and makes no guarantee...」（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）。它返回当下活跃线程集合、不保证成员稳定，只能作优化提示，不能作正确性依赖的同步单位。其二，Hopper 的 thread block cluster 是另一条跨 block 协作路：cluster 内 block 可互访 shared（DSMEM），不要求全 grid 共驻留，kernel 用法（TMA multicast 流量计算）归 5.2，本章不展开。
 
 warp 原语预告：warp 内寄存器级交换（`__shfl_down_sync` 等 shuffle 族）与投票（`__ballot_sync` 等 vote 族）让 32 线程不经过 shared 直接交换数据——32 线程的 warp 内归约用 shuffle 走 $\log_2 32 = 5$ 步蝶形，免 shared 读写与 bank conflict 风险；树形归约/扫描的完整实现与带宽最优性证明归 5.1，`_sync` 后缀的 mask 与内存排序语义归 3.2 §4。
 

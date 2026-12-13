@@ -1,26 +1,16 @@
 # 4.1 访存合并与向量化（Coalescing and Vectorization）
 
-> 同一个 3.35 TB/s 的 HBM，一个 copy kernel 40 μs 跑完，另一个要 320 μs——差的 8 倍全在地址模式：warp 触及几个 32 B sector，sector 数决定实际流量，标称带宽只是分母。本章给出 coalescing 判定规则（命题 1：transaction 数 = distinct sector 数，跨度公式双向反例 63 对 32、4 对 5）、stride 饱和律（命题 2：fp32 利用率 $\eta = 1/\min(s, 8)$，不是无界 $1/s$）、向量化加载（ld.global.v4 / float4，128-bit 上限与自然对齐）、AoS vs SoA 布局对比、misaligned 的两层代价、Nsight 两代指标（legacy efficiency 对 Sectors/Req）与教学 kernel strideCopy 对 coalesced copy 的带宽对比 | 前置：2.2（line 128 B / sector 32 B、流量 = distinct sector × 32 B 命题 2、 $\eta$ 带宽计算）、2.1（HBM 3352 GB/s 式 (1)）、3.1（warp = 32、running example 向量长）、2.4（带宽计算与测量方法）；下游 4.2（shared 侧重排）、4.3（tiling 的 coalesced 装载）、4.4（cp.async 16 B 粒度）、5.2/6.3（GEMM/FA 的 global 侧流量计算）、11.2（实测 drill-down） | 锚点：CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、cuda-samples alignedTypes（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
+> 同一个 3.35 TB/s 的 HBM，一个 copy kernel 40 μs 跑完，另一个要 320 μs——差的 8 倍全在地址模式。本章推出 coalescing 判定规则与 stride 饱和律，再算清向量化与数据布局各改变哪一项。 | 前置：2.2（line 128 B / sector 32 B、流量 = distinct sector × 32 B 命题 2、 $\eta$ 带宽计算）、2.1（HBM 3352 GB/s 式 (1)）、3.1（warp = 32、running example 向量长）、2.4（带宽计算与测量方法）；下游 4.2（shared 侧重排）、4.3（tiling 的 coalesced 装载）、4.4（cp.async 16 B 粒度）、5.2/6.3（GEMM/FA 的 global 侧流量计算）、11.2（实测 drill-down） | 锚点：CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、cuda-samples alignedTypes（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）——官方规格 2026-11-25 一手核实
 
 ## 1. 40 μs 对 320 μs：流量由地址模式决定
 
 拷贝 16777216 个 fp32 元素（读 64 MiB + 写 64 MiB = 128 MiB 有用流量），按 HBM 标称 3352 GB/s 算，带宽下界 40.04 μs；同一个 kernel 把访问改成 stride-16，时间变 320.33 μs——8 倍。标称带宽没变、FLOPs 没变、元素数没变，变的只有一件事：每条 warp load 触及的 sector 数。这就像 32 个人去仓库取货：每人各跑一趟远路，和顺路拼车一次取回，搬的货一样多，路上花的时间差一个数量级。
 
-本章讲三件事：
+下面先回答一条 warp global 访问的 transaction 数怎么判定、为什么不能按地址跨度算（§2），再算 strided 访问把有用带宽折到几成、折扣在哪里饱和（§3），最后看向量化、数据布局（AoS/SoA）与对齐各改变哪一项计算（§4–§6）。
 
-1. 一条 warp global 访问的 transaction 数怎么判定，为什么不能按地址跨度算（§2）。
-2. strided 访问把有用带宽折到几成，折扣在哪里饱和（§3）。
-3. 向量化、数据布局（AoS/SoA）与对齐各改变哪一项计算（§4–§6）。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（与 3.1/3.2 相同）。running example 为向量拷贝 c[i] = a[i]，向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素（与 3.1 的 elementwise 向量基准相同，add 改 copy：流量只计读 + 写两项），launch 65536 blocks × 256 threads。strided 版本按 Best Practices 的 strideCopy 教学 kernel（§6），buffer 按 stride 扩到 $s \cdot n_{\mathrm{vec}}$ 元素（stride 以 32-bit 字计，fp32 即元素数；教学假设， $s = 16$ 时每侧 1 GiB 地址空间，H100 80 GB 装得下）。 $\mathrm{BW} = 3352$ GB/s（2.1 式 (1)，GB/s 按 $10^{9}$ B/s；MiB 按 $2^{20}$ B）。copy 是流式访问、每 sector 只触及一次、无缓存复用，sector 流量即 HBM 流量（教学基准；缓存命中的延迟计算归 2.2，本章不重复）。章内出现的 V100 实测值（790 GB/s、4/5 吞吐）是 BP 官方教学例的时代数值，机制跨代相同、绝对值不代入 H100。B/KB/MB/GB/MiB 是容量单位，不是变量符号；其余符号在首次用到时就地定义。
 
-**本章基准**：**H100 SXM，Compute Capability 9.0**（与 3.1/3.2 相同）；running example 为向量拷贝 c[i] = a[i]，向量长 $n_{\mathrm{vec}} = 16777216$（ $2^{24}$ ）个 fp32 元素（与 3.1 的 elementwise 向量基准相同，add 改 copy：流量只计读 + 写两项），launch 65536 blocks × 256 threads。
-
-strided 版本按 Best Practices 的 strideCopy 教学 kernel（§6），buffer 按 stride 扩到 $s \cdot n_{\mathrm{vec}}$ 元素（教学假设， $s = 16$ 时每侧 1 GiB 地址空间，H100 80 GB 装得下）。 $\mathrm{BW} = 3352$ GB/s（2.1 式 (1)，GB/s 按 $10^{9}$ B/s；MiB 按 $2^{20}$ B）。copy 是流式访问、每 sector 只触及一次、无缓存复用，sector 流量即 HBM 流量（教学基准；缓存命中的延迟计算归 2.2，本章不重复）。章内出现的 V100 实测值（790 GB/s、4/5 吞吐）是 BP 官方教学例的时代数值，机制跨代相同、绝对值不代入 H100。
-
-符号约定： $s$ = stride（以 32-bit 字计，fp32 即元素数；**翻译约定**：2.2 的 $s$ = distinct sector 数在本章写作 $n_{\mathrm{sec}}$， $s$ 专归 stride，两章符号不混用）； $n_{\mathrm{sec}}$ = 一条 warp 访问触及的 distinct 32 B sector 数； $a_i$ = lane $i$ 的访问字节地址（ $i = 0, \ldots, 31$ ）； $\eta$ = 有用字节占比（**计算约定**：按 2.2 式 (2) 的带宽定义 = 有用字节 ÷ 下层流量；3.1 式 (3) 的 $\eta$ 是指令槽定义，两者各量一类损失，不要混用）； $n_{\mathrm{vec}}$ = 向量元素数（见 3.1）； $\mathrm{bytes}$ = 每元素字节数（fp32 取 4）； $\mathrm{BW}$ = HBM 标称带宽； $t_{\mathrm{copy}}$ = copy 的带宽计算时间（§6）； $n_{\mathrm{v4}}$ = float4 向量个数（§4）。B/KB/MB/GB/MiB 是容量单位，不是变量符号。
-
-**本章范围**：本章给出 global 侧的访问模式计算。shared 侧的 bank conflict 归 4.2（global 按 32 B sector 计流量、shared 按 4 B bank 计冲突，两套粒度两条定律，§5 末对照）；tiling 复用计算归 4.3；cp.async/TMA 归 4.4；L1/L2 命中延迟计算归 2.2；带宽测量方法归 2.4/11.2。代码范围：机制片段级（§4 float4 copy、§6 strideCopy），不做模块逐行讲解。
-
-粒度机制在 2.2 §3 已讲透（推导见该章），本章直接取用：L1/L2 的 cache line 128 B 是 tag 管理粒度，sector 32 B 是数据搬运粒度，一条 line 含 4 个 sector；miss 按需要的 sector 取数、不搬整条 line；一条 warp load 的下层流量 = 32 B × distinct sector 数（2.2 命题 2）。本节回答 2.2 留下的判定问题：**给定地址模式，distinct sector 数怎么数**。
+粒度机制在 2.2 §3 已讲透（推导见该章），本章直接取用：L1/L2 的 cache line 128 B 是 tag 管理粒度，sector 32 B 是数据搬运粒度，一条 line 含 4 个 sector；miss 按需要的 sector 取数、不搬整条 line；一条 warp load 的下层流量 = 32 B × distinct sector 数（2.2 命题 2）。注意符号翻译：2.2 的 $s$ 指 distinct sector 数，本章写作 $n_{\mathrm{sec}}$， $s$ 专归 stride，两章符号不混用。本节回答 2.2 留下的判定问题：**给定地址模式，distinct sector 数怎么数**。
 
 ## 2. coalescing 判定：transaction 数 = distinct sector 数
 
@@ -28,7 +18,7 @@ strided 版本按 Best Practices 的 strideCopy 教学 kernel（§6），buffer 
 
 > the concurrent accesses of the threads of a warp will coalesce into a number of transactions equal to the number of 32-byte transactions necessary to service all of the threads of the warp.
 
-即 transaction 数 = 服务 warp 全部线程所需的 32 B transaction 数——每个被触及的 sector 整体搬一次，数的是 **distinct sector 个数**。访问单位与 L1 缓存是否启用无关：「the data access unit is 32-byte regardless of whether global loads are cached in L1 or not」（BP 逐字）。PG 侧同定义：「device memory is accessed via 32-, 64-, or 128-byte memory transactions. These memory transactions must be naturally aligned」（[NVIDIA, CUDA Programming Guide](../references.md) Device Memory Accesses 节，archive/13.0.0 §8.3.2，[C]），并给最坏例逐字「if a 32-byte memory transaction is generated for each thread's 4-byte access, throughput is divided by 8」——每线程 4 B 各占一个 sector 时吞吐折 8 倍，这正是 §3 饱和律的官方预告。
+即 transaction 数 = 服务 warp 全部线程所需的 32 B transaction 数——每个被触及的 sector 整体搬一次，数的是 **distinct sector 个数**。访问单位与 L1 缓存是否启用无关：「the data access unit is 32-byte regardless of whether global loads are cached in L1 or not」（BP 逐字）。PG 侧同定义：「device memory is accessed via 32-, 64-, or 128-byte memory transactions. These memory transactions must be naturally aligned」（[NVIDIA, CUDA Programming Guide](../references.md) Device Memory Accesses 节，archive/13.0.0 §8.3.2，[C]）。PG 并给最坏例逐字「if a 32-byte memory transaction is generated for each thread's 4-byte access, throughput is divided by 8」：每线程 4 B 各占一个 sector 时吞吐折 8 倍，这正是 §3 饱和律的官方预告。
 
 **命题 1**（coalescing transaction 数）。CC 6.0+ 上，一条 warp global 访问的 transaction 数为
 
@@ -38,7 +28,7 @@ $$
 
 **符号**： $a_i$ = lane $i$ 的访问字节地址； $n_{\mathrm{sec}}$ = distinct sector 数； $\lfloor \cdot \rfloor$ 向下取整。**证明**（两步）：sector 是最小搬运粒度，每个被触及的 sector 整体搬 32 B 一次（2.2 命题 2 已给出），故下层流量 $32 n_{\mathrm{sec}}$ 字节；官方规则把 transaction 数定义为「number of 32-byte transactions necessary to service all of the threads」，一个 transaction 服务一个 sector，故 transaction 数 = $n_{\mathrm{sec}}$。∎
 
-正例（BP 逐字）：「if the threads of a warp access adjacent 4-byte words (e.g., adjacent float values), four coalesced 32-byte transactions will service that memory access」——32 线程 × 4 B = 128 B 连续，恰 4 个 sector， $\eta = 1$。两条不变量把规则的边界限定清楚（BP 逐字）：「If from any of the four 32-byte segments only a subset of the words are requested ... the full segment is fetched anyway. Furthermore, if accesses by the threads of the warp had been permuted within or across the four segments, still only four 32-byte transactions would have been performed」——**只请求 sector 内部分字，仍搬整个 sector；lane 顺序任意置换，transaction 数不变**。coalescing 关心的是触及 sector 的集合，不是哪个 lane 触及哪个字，也不是 sector 内每个字是否都被用到。
+正例（BP 逐字）：「if the threads of a warp access adjacent 4-byte words (e.g., adjacent float values), four coalesced 32-byte transactions will service that memory access」——32 线程 × 4 B = 128 B 连续，恰 4 个 sector， $\eta = 1$。两条不变量把规则的边界限定清楚（BP 逐字）：「If from any of the four 32-byte segments only a subset of the words are requested ... the full segment is fetched anyway. Furthermore, if accesses by the threads of the warp had been permuted within or across the four segments, still only four 32-byte transactions would have been performed」。即**只请求 sector 内部分字，仍搬整个 sector；lane 顺序任意置换，transaction 数不变**。coalescing 关心的是触及 sector 的集合，不是哪个 lane 触及哪个字，也不是 sector 内每个字是否都被用到。
 
 反例两个方向，说明「为什么不能按跨度算」。设跨度 = 最大地址 − 最小地址 + 访问宽度， naive 公式 $\lceil \text{跨度}/32 \rceil$ 两头都错：
 
@@ -67,7 +57,7 @@ s=16（64 B stride）：
 
 ## 3. stride 饱和律：利用率 1/min(s, 8)
 
-strided 访问把有用带宽折到几成，折扣有一个地板。BP 给定性方向（§10.2.1.4 逐字）：「A stride of 2 results in a 50% of load/store efficiency since half the elements in the transaction are not used and represent wasted bandwidth. As the stride increases, the effective bandwidth decreases until the point where 32 32-byte segments are loaded for the 32 threads in a warp」——注意终点：**降到 32 个 sector 为止**，不是无限降。本节把这句话变成公式。
+strided 访问把有用带宽折到几成，折扣有一个地板。BP 给定性方向（§10.2.1.4 逐字）：「A stride of 2 results in a 50% of load/store efficiency since half the elements in the transaction are not used and represent wasted bandwidth. As the stride increases, the effective bandwidth decreases until the point where 32 32-byte segments are loaded for the 32 threads in a warp」——注意终点：**降到 32 个 sector 为止**，不是无限降。本节把这句话变成公式。本章的 $\eta$ 按 2.2 式 (2) 的带宽定义 = 有用字节 ÷ 下层流量；3.1 式 (3) 的 $\eta$ 是指令槽定义，两者各量一类损失，不要混用。
 
 推导分两步：先对对齐基址的 fp32 stride 访问数 $n_{\mathrm{sec}}$（分 $s \le 8$ 与 $s \ge 8$ 两情形），再代入 $\eta$ = 有用字节 ÷ 流量；关键一步是 $s \ge 8$ 时字节 stride 不小于 32 B、每 lane 独占一个 sector，sector 数被 warp 的 32 条 lane 封顶——**饱和地板来自 lane 数，不来自 stride**。
 
@@ -99,7 +89,7 @@ $$
 
 一条指令能搬更多字节——向量化加载。PTX 的 ld 支持 `.v2`/`.v4` 向量限定符，上限逐字（[NVIDIA, PTX ISA](../references.md) §9.7.10.8，[C]）：「Vectors cannot exceed 128-bits in length; for example, .v4 .f64 is not allowed.」；访问大小逐字「the access size of ld.v4.b32 is 16 bytes」。CUDA C++ 侧的 float4 是 4 个 fp32 的 built-in 向量类型，16 B 对齐由类型保证（PG 向量类型表），编译器把 float4 读写映射到 128-bit 访存指令。
 
-对齐在这里是**正确性边界**，不是性能提示。PTX 逐字：「The address must be naturally aligned to a multiple of the access size. If an address is not properly aligned, the resulting behavior is undefined.」——16 B 访问必须 16 B 对齐，违反是未定义行为（可能静默掩掉低位地址、可能 fault）。两层对齐不要混淆：自然对齐（对齐到访问宽度）管正确性，32 B sector 对齐管性能（§5）。分配侧的保障：cudaMalloc 返回地址至少 256 B 对齐（PG 逐字「Any address of a variable residing in global memory or returned by one of the memory allocation routines from the driver or runtime API is always aligned to at least 256 bytes.」），float4 数组基址天然满足；危险来自指针偏移与类型双关（§5 坑注）。
+对齐在这里是**正确性边界**，不是性能提示。PTX 逐字：「The address must be naturally aligned to a multiple of the access size. If an address is not properly aligned, the resulting behavior is undefined.」——16 B 访问必须 16 B 对齐，违反是未定义行为（可能静默掩掉低位地址、可能 fault）。两层对齐不要混淆：自然对齐（对齐到访问宽度）管正确性，32 B sector 对齐管性能（§5）。分配侧有保障：cudaMalloc 返回地址至少 256 B 对齐（PG 逐字「Any address of a variable residing in global memory or returned by one of the memory allocation routines from the driver or runtime API is always aligned to at least 256 bytes.」），float4 数组基址天然满足；危险来自指针偏移与类型双关（§5 坑注）。
 
 向量化省的是 request 数与指令数，不省 sector 流量——对已 coalesced 的模式，两者流量相等。**计算约定**：下面按每线程处理 4 个 fp32、warp 有用 512 B 计算：
 
@@ -131,7 +121,7 @@ __global__ void copy_v4(const float4* a, float4* c, int n_v4) {
 
 struct-of-arrays 比 array-of-structs 合并友好，因为 stride 由布局决定。所谓 AoS（array of structures），是指每个对象的各字段连续存成一个 struct、对象排成数组；所谓 SoA（structure of arrays），是指每个字段各存一个数组。
 
-教学例（fp32 基准）：4 字段 struct {x, y, z, w}（16 B），warp 跨对象读各对象的 x 字段——AoS 布局字节 stride 16（ $s = 4$ ），式 (2) 给 $\eta = 1/4$、16 个 sector，有效有用带宽 $3352/4 = 838$ GB/s；SoA 布局的 x 数组 stride 1， $\eta = 1$、4 个 sector，3352 GB/s。**4 倍差**，机制与 §3 的 stride-4 行完全相同。反过来，若 kernel 一次消费每个对象的全部 4 字段，AoS 每线程 16 B 连续、等价 float4， $\eta = 1$——AoS 不是天然坏，**坏的是「warp 跨对象取单字段」这一种访问**。判据一句话：访问粒度与布局粒度一致则合并，不一致则改布局（SoA）或改访问（整对象取回再在 register/shared 内重排，重排侧归 4.2/5.1）。
+教学例（fp32 基准）：4 字段 struct {x, y, z, w}（16 B），warp 跨对象读各对象的 x 字段。AoS 布局字节 stride 16（ $s = 4$ ），式 (2) 给 $\eta = 1/4$、16 个 sector，有效有用带宽 $3352/4 = 838$ GB/s；SoA 布局的 x 数组 stride 1， $\eta = 1$、4 个 sector，3352 GB/s。**4 倍差**，机制与 §3 的 stride-4 行完全相同。反过来，若 kernel 一次消费每个对象的全部 4 字段，AoS 每线程 16 B 连续、等价 float4， $\eta = 1$。AoS 不是天然坏，**坏的是「warp 跨对象取单字段」这一种访问**。判据一句话：访问粒度与布局粒度一致则合并，不一致则改布局（SoA）或改访问（整对象取回再在 register/shared 内重排，重排侧归 4.2/5.1）。
 
 misaligned 的代价分两层，正确性与性能必须分开：
 

@@ -1,22 +1,18 @@
 # 10.1 机间 fabric 架构与拓扑（Fabric Architecture and Topology）
 
-> 144 口的 XDR 交换机两级组网恰好接 10368 张 NIC—— $144^{2}/2$ 这个数从端口几何推出来；收敛比 1:1 保证什么、3:1 省了什么又丢了什么，都能从割容量算清楚；rail-optimized 让每张 GPU 各走一条独立 rail，集合带宽随 NIC 数线性增长。围绕这三问，本章从 IB/RoCE 的管理与寻址分层讲起，推 fat-tree/Clos 的收敛比带宽与规模上界（命题 1 全二分条件、命题 2 两级上界、三级 pod 计数），再讲 rail-optimized 怎么把 NIC 数变成集合带宽、路由怎么选路，最后对照 dragonfly/torus 与 GB200 NVL72 超节点、落到多轨多 NIC 工程与子网管理 | 前置：9.1（IB vs RoCE 链路层、LID/GID、credit vs PFC）、9.2（GDR 带宽计算与多 NIC 聚合命题 2）、9.3（拥塞控制与可靠性）、7.1/7.2（NVLink 域几何、节点出口 400 GB/s、9× 数量级差）、8.2/8.4（ring 带宽项与分层 ring、NCCL channel）；下游 10.2（拓扑感知集合与 SHARP）、10.3（a2a 拥塞）、10.4（点对点拓扑映射） | 锚点：Al-Fares fat-tree（[Al-Fares et al., 2008](../references.md)，[B] 老经典无 arXiv，SIGCOMM 2008 pp 63-74，元数据 Crossref 核实、公式独立重推）、Quantum 交换机（[NVIDIA, quantum-switch](../references.md)，[C] 官方规格披露·一手权威，Quantum-2/XDR 规格 + 10368 NICs 逐字）、IB cluster topology（[NVIDIA, ib-cluster-topology](../references.md)，[C]，rail-optimized 逐字）、NCCL 2.12 blog（[NVIDIA, nccl-all2all-blog](../references.md)，[C] 开放技术博客，rail/PXN）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]，SM 路由+QoS）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE/OpenSM/UFM）、NCCL docs + repo（[NVIDIA, nccl-docs](../references.md) / [nccl](../references.md)，[C] / 教学参照，AR/HCA/RAIL_POLICY）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、GB200 NVL72（[NVIDIA, gb200-nvl72](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 144 口的 XDR 交换机两级组网恰好接 10368 张 NIC——144²/2 的一半去哪了？收敛比 1:1 保证什么、3:1 拿什么换什么？本章从端口几何与割容量推出规模上界，再讲 rail-optimized 怎么把 NIC 数变成集合带宽。 | 前置：9.1（IB vs RoCE 链路层、LID/GID、credit vs PFC）、9.2（GDR 带宽计算与多 NIC 聚合命题 2）、9.3（拥塞控制与可靠性）、7.1/7.2（NVLink 域几何、节点出口 400 GB/s、9× 数量级差）、8.2/8.4（ring 带宽项与分层 ring、NCCL channel）；下游 10.2（拓扑感知集合与 SHARP）、10.3（a2a 拥塞）、10.4（点对点拓扑映射） | 锚点：Al-Fares fat-tree（[Al-Fares et al., 2008](../references.md)，[B] 老经典无 arXiv，SIGCOMM 2008 pp 63-74，元数据 Crossref 核实、公式独立重推）、Quantum 交换机（[NVIDIA, quantum-switch](../references.md)，[C] 官方规格披露·一手权威，Quantum-2/XDR 规格 + 10368 NICs 逐字）、IB cluster topology（[NVIDIA, ib-cluster-topology](../references.md)，[C]，rail-optimized 逐字）、NCCL 2.12 blog（[NVIDIA, nccl-all2all-blog](../references.md)，[C] 开放技术博客，rail/PXN）、IBTA 规范（[IBTA, ibta-spec](../references.md)，[C]，SM 路由+QoS）、NVIDIA networking docs（[NVIDIA, networking docs](../references.md)，[C]，OFED RoCE/OpenSM/UFM）、NCCL docs + repo（[NVIDIA, nccl-docs](../references.md) / [nccl](../references.md)，[C] / 教学参照，AR/HCA/RAIL_POLICY）、ConnectX-7/8（[NVIDIA, connectx7](../references.md) / [connectx8](../references.md)，[C]）、GB200 NVL72（[NVIDIA, gb200-nvl72](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 三个问题与本章基准
 
 一台 144 口 800G 交换机，两级组网最多接 10368 张 NIC。官方手册写的这个数恰好是 $144^{2}/2$ 而不是 $144^{2}$——「端口数平方」的一半去哪了，答案藏在 leaf 的端口分配里（§3 逐步推出来）。围绕这个数还有两个连带问题：收敛比 1:1 的「无阻塞」到底承诺什么，3:1 的超售拿什么换什么；8 张 NIC 的节点，跨机 all-reduce 带宽凭什么乘 8。
 
-本章讲三件事：
+下面先看 fabric 由什么管理、寻址与转发怎么分层（§2），再推拓扑族怎么决定收敛比与规模上界、rail-optimized 怎么把 NIC 数变成集合带宽（§3-4），最后看路由怎么选路、超节点与 fabric 怎么分工（§5-7）。
 
-1. fabric 由什么管理、寻址与转发怎么分层（§2）。
-2. 拓扑族怎么决定收敛比与规模上界、rail-optimized 怎么把 NIC 数变成集合带宽（§3-4）。
-3. 路由怎么选路、超节点与 fabric 怎么分工（§5-7）。
+本章基准取交换机两代：**Quantum-2（NDR，64×400G 口）**与 **Quantum-X800（XDR，Q3400-RA，144×800G 口）**；NIC 两代：**ConnectX-7 NDR 400G = 50 GB/s 单向**与 **ConnectX-8 800G = 100 GB/s 单向**（按 $10^{9}$ 计，见 9.1 §7 / 9.2 §4）；节点形态：**8-GPU rail-optimized 节点**（每 GPU 一张 NIC，各挂独立 PCIe x16）。贯穿实例 $M = 1$ GB = $10^{9}$ B，通信精度 bf16（梯度精度与 9.2 相同）；超节点对照取 GB200 NVL72（72-GPU NVLink 域）。拓扑推导取**图论结构**（端口计数与割容量，教学推导），不引特定厂商布线实现；dragonfly/torus 对照只作结构对比，无厂商数值断言。
 
-**本章基准**：交换机两代——**Quantum-2（NDR，64×400G 口）**与 **Quantum-X800（XDR，Q3400-RA，144×800G 口）**；NIC 两代——**ConnectX-7 NDR 400G = 50 GB/s 单向**与 **ConnectX-8 800G = 100 GB/s 单向**（按 $10^{9}$ 计，见 9.1 §7 / 9.2 §4）；节点形态——**8-GPU rail-optimized 节点**（每 GPU 一张 NIC，各挂独立 PCIe x16）；贯穿实例 $M = 1$ GB = $10^{9}$ B，通信精度 bf16（梯度精度与 9.2 相同）。超节点对照取 GB200 NVL72（72-GPU NVLink 域）。拓扑推导取**图论结构**（端口计数与割容量，教学推导），不引特定厂商布线实现；dragonfly/torus 对照只作结构对比，无厂商数值断言。
+记号沿用 9.1/9.2（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数）， $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，不是 inference 的接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数。交换机端口数记 $k$（radix，本章局部符号，不是 GEMM 的归约维 $K$）；leaf 下行/上行端口数、收敛比、层级数与单端口线速在 §3 命题处就地定义。 $N$、 $B$ 在本书别处指参数量与 batch，本章不涉及；时间统一用 T 下标。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数）； $M$ = 被传输消息总字节； $\alpha$ = 每消息固定延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\mathrm{BW}$ = 带宽（GB/s， $10^{9}$ B/s）。局部符号： $k$ = 交换机端口数（radix，本章局部符号，不是 GEMM 的归约维 $K$）； $k_{\mathrm{down}}$ / $k_{\mathrm{up}}$ = leaf 下行（接 NIC）/上行（接 spine）端口数； $\rho$ = 收敛比（oversubscription ratio）； $n_{\mathrm{leaf}}$ / $n_{\mathrm{NIC}}$ = leaf 交换机数 / NIC 数（ $n$ 下标变体，按 9.2）； $n_{\mathrm{tier}}$ = 交换机层级数； $r$ = 单端口线速（GB/s）。 符号区分： $N$、 $B$ 在本书别处指参数量与 batch，本章不涉及；时间统一用 T 下标。
-
-**边界声明**：本章讲 **fabric 架构与拓扑的硬件/结构机制**，代码只到机制片段（NCCL net_ib 路由与 rail 策略 env 锚）。拓扑感知集合构建/SHARP/万卡实测见 10.2，a2a 拥塞 transport 展开见 10.3，点对点拓扑映射见 10.4；GDR 带宽计算与多 NIC 聚合的 PCIe 前提见 9.2 命题 2，ring 消息量与带宽项见 8.2（training 4.1 源），拥塞控制机制见 9.3，本章都不重推。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）。**测量设定**按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
+本章只讲 **fabric 架构与拓扑的硬件/结构机制**，代码到机制片段（NCCL net_ib 路由与 rail 策略 env 锚）为止。拓扑感知集合构建/SHARP/万卡实测见 10.2，a2a 拥塞 transport 展开见 10.3，点对点拓扑映射见 10.4；GDR 带宽计算与多 NIC 聚合的 PCIe 前提见 9.2 命题 2，ring 消息量与带宽项见 8.2（training 4.1 源），拥塞控制机制见 9.3，本章都不重推。平台编排（K8S 调度/容器网络）见 cluster 2.1（gang 调度）/2.3（拓扑感知调度）/3.1（作业编排）。测量设定按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
 
 ## 2. IB/RoCE fabric 架构：SM、LID/GID、交换机层级
 
@@ -53,7 +49,7 @@ $$
 
 **符号**： $k_{\mathrm{down}}$ / $k_{\mathrm{up}}$ = leaf 下行/上行端口数（同速率端口，带宽比即端口数比）； $\rho = 1$ 即 1:1 无收敛， $\rho = 3$ 即 3:1 超售。代入：1:1 时 $k_{\mathrm{down}} = k_{\mathrm{up}} = k/2$（72/72，k=144）；3:1 时 48/16（k=64）。
 
-**定义**（全二分带宽）：二分带宽（bisection bandwidth）是把 NIC 集合分成数量相等的两半、所有跨割链路容量之和的最小值（对所有二分取 min）；**全二分带宽**指该值等于 $n_{\mathrm{NIC}}/2 \times r$——一半 NIC 同时向另一半线速发送时网络不卡。注意二分带宽是**聚合割容量**，不是单对峰值——两者的区分见 7.1 §4。正例：1:1 两级 fat-tree 任意对半割容量 = 一半 NIC 的注入总和；边界反例：3:1 时割容量只有注入需求的 1/3，全二分不成立。
+**定义**（全二分带宽）：二分带宽（bisection bandwidth）是把 NIC 集合分成数量相等的两半、所有跨割链路容量之和的最小值（对所有二分取 min）；**全二分带宽**指该值等于 $n_{\mathrm{NIC}}/2 \times r$（ $r$ 为单端口线速，GB/s）——一半 NIC 同时向另一半线速发送时网络不卡。注意二分带宽是**聚合割容量**，不是单对峰值——两者的区分见 7.1 §4。正例：1:1 两级 fat-tree 任意对半割容量 = 一半 NIC 的注入总和；边界反例：3:1 时割容量只有注入需求的 1/3，全二分不成立。
 
 **命题 1**（1:1 全二分条件）：两级 leaf-spine，k 口交换机，每 leaf $k_{\mathrm{down}}$ 下行 + $k_{\mathrm{up}}$ 上行（和为 k），每台 spine 接全部 leaf。则全二分带宽成立当且仅当 $k_{\mathrm{up}} \ge k_{\mathrm{down}}$（ $\rho \le 1$）；且在排列流量（每 NIC 向唯一目的 NIC 线速发送）下，1:1 可把全部流线速路由（可重排无阻塞）：
 

@@ -1,16 +1,12 @@
 # 2.1 HBM 与显存子系统（HBM and the Memory Subsystem）
 
-> H100 的 3.35 TB/s 显存带宽不是测出来的，是四个物理因子乘出来的： $\mathrm{BW} = n_{\mathrm{stack}} \cdot n_{\mathrm{ch}} \cdot f_{\mathrm{pin}} \cdot w_{\mathrm{ch}} / 8$ 。本章从 HBM 栈几何逐项推导这个乘积（ $w_{\mathrm{ch}}$ = 每通道 64 bit；1024 bit/stack 是 $n_{\mathrm{ch}} w_{\mathrm{ch}}$ 的积，代入含 $n_{\mathrm{ch}}$ 因子的式会高估 16 倍），再讲清 ECC 校验位的开销、内存控制器的地址映射（channel interleaving 与 partition camping），以及 raw / usable / nvidia-smi 三种容量数字各自的含义 | 前置：1.1（芯片框图与 CoWoS、5120-bit 接口、世代对比表）、models 1.2（内存容量计算——本章给出硬件库存）；下游 2.2（缓存层级）、2.4（带宽计算与 roofline，回顾本章式 (1) 作微架构来源并核对 datasheet）、4.1（访存合并）、11.3（ECC 计数与 XID 故障） | 锚点：NVIDIA Hopper whitepaper V1.04 Table 3 / Fig 6（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、H100/H200/HGX/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、JEDEC HBM3 JESD238A + Micron/Samsung/SK hynix 成员官方互证（[JEDEC, HBM3](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、B200 功耗微基准（[Zand et al., 2026](../references.md)，arXiv:2610.41919，[B] 实测）——官方规格 2026-11-25 一手核实（dam-cdn PDF）
+> H100 的 3.35 TB/s 显存带宽不是测出来的，是四个物理因子乘出来的——把 1024 bit/stack 当每通道位宽代入，会虚高 16 倍。本章从栈几何逐项推出带宽，再算清 ECC 开销与 raw/usable/nvidia-smi 三个容量数字的来历。 | 前置：1.1（芯片框图与 CoWoS、5120-bit 接口、世代对比表）、models 1.2（内存容量计算——本章给出硬件库存）；下游 2.2（缓存层级）、2.4（带宽计算与 roofline，回顾本章式 (1) 作微架构来源并核对 datasheet）、4.1（访存合并）、11.3（ECC 计数与 XID 故障） | 锚点：NVIDIA Hopper whitepaper V1.04 Table 3 / Fig 6（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、H100/H200/HGX/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、JEDEC HBM3 JESD238A + Micron/Samsung/SK hynix 成员官方互证（[JEDEC, HBM3](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、B200 功耗微基准（[Zand et al., 2026](../references.md)，arXiv:2610.41919，[B] 实测）——官方规格 2026-11-25 一手核实（dam-cdn PDF）
 
 ## 1. 3.35 TB/s 是乘出来的：本章基准
 
-H100 SXM 的 datasheet 印显存带宽 3.35 TB/s，whitepaper Table 3 印 3352 GB/sec。这个数既不是实测出来的，也不是营销取整，而是四个物理因子相乘的结果：5 栈 × 16 通道 × 5.238 Gbps × 64 bit ÷ 8。就像一条高速公路的通车量等于车道数 × 每条车道每秒过的车 × 每辆车载的货——带宽也是「有多少条并行通道 × 每条通道每秒搬多少 bit」的乘积。本章讲三件事：
+H100 SXM 的 datasheet 印显存带宽 3.35 TB/s，whitepaper Table 3 印 3352 GB/sec。这个数既不是实测出来的，也不是营销取整，而是四个物理因子相乘的结果：栈数 $n_{\mathrm{stack}}$ × 每栈通道数 $n_{\mathrm{ch}}$ × pin rate $f_{\mathrm{pin}}$ × 每通道位宽 $w_{\mathrm{ch}}$ ÷ 8，代入即 5 栈 × 16 通道 × 5.238 Gbps × 64 bit ÷ 8，乘积就是带宽 $\mathrm{BW}$。就像一条高速公路的通车量等于车道数 × 每条车道每秒过的车 × 每辆车载的货——带宽也是「有多少条并行通道 × 每条通道每秒搬多少 bit」的乘积。下面先看四个因子各对应栈几何的什么、为什么每通道位宽必须代 64 而不是 1024（§2–§3），再问 ECC 的校验位存在哪、吃不吃带宽（§4），最后看地址映射怎么决定标称带宽能不能用满、raw 与 usable 容量差多少（§5–§6）。
 
-1. 带宽公式的四个因子各对应栈几何的什么，为什么每通道位宽必须代 64 而不是 1024（§2–§3）。
-2. ECC 的校验位存在哪、吃不吃带宽（§4）。
-3. 地址映射怎么决定标称带宽能不能用满，raw 与 usable 容量差多少（§5–§6）。
-
-本章统一按 H100 SXM 计算。这是一章跨 SKU 的几何推导，多个 SKU 的基准在此一次声明，后文不另设基准：
+本章统一按 H100 SXM 计算；对比涉及的其余 SKU，基准与来源列在下表，后文所有代入以这张表为准：
 
 | 基准 | SKU 与几何 | 来源 |
 | --- | --- | --- |
@@ -18,13 +14,13 @@ H100 SXM 的 datasheet 印显存带宽 3.35 TB/s，whitepaper Table 3 印 3352 G
 | 对比 | H200 SXM（141 GB / 4.8 TB/s）、HGX B200（180 GB / 7.7 TB/s）、GB200 每 GPU（186 GB / 8 TB/s） | 四份 datasheet，[C] |
 | 反推 | H200/B200 的 $f_{\mathrm{pin}}$ 与栈数：官方未逐项披露，由带宽/容量反推，逐处标「反推」 | §3 / §6 自洽核对 |
 
-单位约定：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s（datasheet 十进制）；GiB 按 $2^{30}$ B（nvidia-smi 二进制，§6）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 的 50 MB 按 whitepaper 印法（归 2.2）。符号（本书符号约定 §4.3）： $n_{\mathrm{stack}}$ = 栈数； $n_{\mathrm{ch}}$ = 每栈通道数； $f_{\mathrm{pin}}$ = pin rate（每 pin 每秒传输次数）； $w_{\mathrm{ch}}$ = **每通道**位宽（HBM3 = 64 bit）； $\mathrm{BW}$ = 带宽。bytes 不占字母，B/KB/MB/GB/TB 是单位符号豁免。
+表中单位按 datasheet 十进制：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s；GiB 按 $2^{30}$ B（nvidia-smi 二进制，§6）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 的 50 MB 按 whitepaper 印法（归 2.2）。B/KB/MB/GB/TB 是单位符号，不占变量字母（本书符号约定 §4.3）。
 
-> **说明**：本章只讲 HBM 带宽的微架构来源（栈几何逐项推导）、ECC 开销、内存控制器地址映射与容量库存，无代码逐行讲解（纯硬件机制章）。带宽的测量方法（nvbandwidth）、层级带宽-延迟-容量全表与 roofline 归 2.4；访存合并判定归 4.1；缓存层级归 2.2；生产侧 ECC 计数与 XID 故障归 11.3。各处去向见章末 lookup 表。
+> **说明**：本章是纯硬件机制章，只讲带宽的微架构来源、ECC 开销、地址映射与容量库存，无代码逐行讲解；测量方法（nvbandwidth）与各下游去向见章末 lookup 表。
 
 ## 2. HBM 栈结构：TSV、channel 与 1024-bit 常量
 
-HBM 能做到 3.35 TB/s 而消费卡的 GDDR 做不到，靠的是**总线宽度**：每栈 1024 bit、5 栈并联 5120 bit。GDDR 走窄总线、高 pin rate 路线（每芯片接口几十 bit 量级），HBM 走宽总线、中 pin rate 路线。宽度从栈结构来——DRAM die 垂直堆叠，TSV（through-silicon via，硅通孔）穿透各 die 做垂直互连，让上千根线在毫米级距离内走通。这正是 CoWoS 硅中介层封装的物理前提（1.1 §5 已介绍：5120 根线若走封装基板的毫米级走线，扇出与信号完整性都不可行）。
+HBM 能做到 3.35 TB/s 而消费卡的 GDDR 做不到，靠的是**总线宽度**：每栈 1024 bit、5 栈并联 5120 bit。GDDR 走窄总线、高 pin rate 路线（每芯片接口几十 bit 量级），HBM 走宽总线、中 pin rate 路线。宽度从栈结构来：DRAM die 垂直堆叠，TSV（through-silicon via，硅通孔）穿透各 die 做垂直互连，让上千根线在毫米级距离内走通。这正是 CoWoS 硅中介层封装的物理前提（1.1 §5 已介绍：5120 根线若走封装基板的毫米级走线，扇出与信号完整性都不可行）。
 
 HBM（High Bandwidth Memory，高带宽内存）就是把多颗 DRAM die 经 TSV 垂直互连堆叠、经底部 logic die 引出每栈 1024-bit 宽接口的堆叠显存。栈结构如下（侧视 + 顶视；几何经成员官方互证，[JEDEC, HBM3](../references.md)，[C]）：
 
@@ -53,7 +49,7 @@ HBM3 栈（侧视：8-high DRAM die + base logic die）
 三个结构事实，各给出处：
 
 - **die 堆叠高度**：8-high / 12-high（Samsung「12H, 8H」、SK hynix「8,12Hi」逐字）；供 H200 的 24 GB 栈是 8-high（Micron 逐字「24GB 8-high HBM3E is shipping with NVIDIA H200」）。每 die 容量 = 栈容量 ÷ 高度：24 GB ÷ 8 = 3 GB/die（24 Gb）；H100 的 16 GB 栈按 8-high 反推为 8 × 2 GB/die（16 Gb）。
-- **channel 划分**：HBM3 每栈 16 个独立 channel、每 channel 64 bit，合计 1024 个 IO（Micron 逐字「HBM3E offers 16 independent channels and 32 pseudo channels」+「1024 IO pins」）。上一代 HBM2e 同为 1024 bit/stack，但划分为 8 channel × 128 bit（HBM2/2e 标准；本书核实聚焦 HBM3/3e）——HBM3 把通道数翻倍、每通道宽度减半，通道粒度更细，能独立并行的访问流更多。full GH100 两种栈都支持（whitepaper 逐字「6 HBM3 or HBM2e stacks」）。
+- **channel 划分**：HBM3 每栈 16 个独立 channel、每 channel 64 bit，合计 1024 个 IO（Micron 逐字「HBM3E offers 16 independent channels and 32 pseudo channels」+「1024 IO pins」）。上一代 HBM2e 同为 1024 bit/stack，但划分为 8 channel × 128 bit（HBM2/2e 标准；本书核实聚焦 HBM3/3e）。HBM3 把通道数翻倍、每通道宽度减半，通道粒度更细，能独立并行的访问流更多。full GH100 两种栈都支持（whitepaper 逐字「6 HBM3 or HBM2e stacks」）。
 - **pseudo-channel**：每个 64-bit channel 再分 2 个可独立调度的 pseudo-channel（各 32 bit），全栈 32 个（Micron 32 pseudo channels 逐字）。它让同一物理 channel 内两路访问并行推进，提高小粒度随机访问的并行度——不必等整个 channel 服务完一路再服务下一路。
 
 > **说明**：HBM3e 不是独立的 JEDEC 标准编号，而是 vendor 的速度档位——Samsung HBM3E 9.2 Gbps、SK hynix HBM3E 9.6 Gbps、Micron 大于 9.2 Gbps，都是 HBM3 家族的速度档（[JEDEC, HBM3](../references.md)，[C]）。JEDEC JESD238A 才是 HBM3 标准编号；原文访问受限（403 拦截），几何经成员官方产品页互证。
@@ -124,7 +120,7 @@ SKU 对比表（H200/B200 的 $f_{\mathrm{pin}}$ 为**反推**——官方只披
 | HGX B200 | 8（反推：raw 192 = 8 × 24） | ≈7.52 Gbps（反推） | 7700 GB/s | datasheet 7.7 TB/s |
 | GB200 每 GPU | 8（同上） | ≈7.81 Gbps（反推） | 8000 GB/s | datasheet 8 TB/s |
 
-反推方法：把式 (1) 重排为 $f_{\mathrm{pin}} = 8 \cdot \mathrm{BW}/(n_{\mathrm{stack}} \cdot n_{\mathrm{ch}} \cdot w_{\mathrm{ch}})$。代入 H200： $8 \times 4.8 \times 10^{12}/(6 \times 16 \times 64) = 6.25$ Gbps；GB200： $8 \times 8 \times 10^{12}/(8 \times 1024) = 7.8125$ Gbps；HGX B200 同法得 7.52 Gbps。反推值都低于 vendor 最大速度档（9.2 / 9.6 Gbps）——出货 SKU 的工作点由 NVIDIA 设定，不跑 vendor 最高 pin rate。HGX B200 与 GB200 的带宽差（7.7 对 8 TB/s）对应两个 SKU 档位（TDP 1000 对 1200 W，见 1.1 §4），具体功耗-频率取舍属闭源，本书不推定。
+反推方法：把式 (1) 重排为 $f_{\mathrm{pin}} = 8 \cdot \mathrm{BW}/(n_{\mathrm{stack}} \cdot n_{\mathrm{ch}} \cdot w_{\mathrm{ch}})$。代入 H200： $8 \times 4.8 \times 10^{12}/(6 \times 16 \times 64) = 6.25$ Gbps；GB200： $8 \times 8 \times 10^{12}/(8 \times 1024) = 7.8125$ Gbps；HGX B200 同法得 7.52 Gbps。反推值都低于 vendor 最大速度档（9.2 / 9.6 Gbps）：出货 SKU 的工作点由 NVIDIA 设定，不跑 vendor 最高 pin rate。HGX B200 与 GB200 的带宽差（7.7 对 8 TB/s）对应两个 SKU 档位（TDP 1000 对 1200 W，见 1.1 §4）；具体功耗-频率取舍属闭源，本书不推定。
 
 > **注意**：H100 NVL（94 GB / 3.9 TB/s）是另一变体，勿混入 SXM 列；HGX B200 180 GB / 7.7 TB/s、GB200 186 GB / 8 TB/s、raw 192 GB 是三个数三种含义（§6）；2.4 核对以 inference 1.3 同表（HGX B200）为准。
 
@@ -153,13 +149,13 @@ SECDED（single-error correction, double-error detection）是能纠正任意单
 - **Sideband ECC（H100 采用，whitepaper 逐字）**：校验位存于独立存储区域，数据总线宽度不受影响——**数据带宽不变**，这正是官方 3352 GB/s 无需 ECC 折扣的原因；代价是额外的存储区域与走线。
 - **Inline ECC（whitepaper 对照）**：从主存划出一部分存校验位，校验位与数据共用同一存储与总线——按教学实例（64 数据 bit + 8 校验 bit = 72 bit 码字），总线每搬 72 bit 只有 64 bit 是数据，有效数据带宽 = 标称 × $64/72 \approx 0.889$（88.9%），即 11.1% 的总线搬运量花在检查位上。
 
-所以开场问题的答案：存储开销是码族固有的（教学实例 12.5%）——Sideband 省的是总线开销，不是存储开销，独立区域仍要存校验位；带宽开销取决于放置方式，H100 的 Sideband 让数据总线不搬校验位，数据带宽开销为零。片上 SRAM 的单 bit 翻转（软错误）由 SECDED 纠正，避免静默数据损坏；whitepaper 同页还披露 Memory Row Remapping（每 bank 预留 spare row，坏行在 boot 时以预留好行替换）。生产侧的 ECC 计数监控与 XID 故障分类归 11.3。
+所以开场问题的答案：存储开销是码族固有的（教学实例 12.5%），Sideband 省的是总线开销，不是存储开销——独立区域仍要存校验位。带宽开销取决于放置方式，H100 的 Sideband 让数据总线不搬校验位，数据带宽开销为零。片上 SRAM 的单 bit 翻转（软错误）由 SECDED 纠正，避免静默数据损坏；whitepaper 同页还披露 Memory Row Remapping（每 bank 预留 spare row，坏行在 boot 时以预留好行替换）。生产侧的 ECC 计数监控与 XID 故障分类归 11.3。
 
 ## 5. 内存控制器与地址映射：interleaving 与 partition camping
 
 标称带宽 3352 GB/s 是 80 个通道的聚合，单个 kernel 要用满它，靠的是地址映射：内存控制器把物理地址打散到各通道，访问模式决定打散得均不均匀。本节先给 MC 库存，再讲 interleaving 机制，最后算 partition camping 的最坏情形。
 
-MC 库存（[NVIDIA, Hopper whitepaper](../references.md) Table 3 / Fig 6，[C]）：H100 SXM5 有 **10 个 512-bit 内存控制器**，每栈 2 个（512 bit = 8 channel × 64 bit）；full GH100 为 12 个 / 6 栈。MC 负责地址解码（物理地址 → 栈/通道/bank/行/列）、访问调度与刷新；调度细节属闭源，本书只给机制层。DRAM 的 row buffer 机制（教材说法）：读须先把行 activate 进 row buffer，同行连续访问（row hit）直接取；row miss 须 precharge 再 activate，多付一段延迟。所以顺序流 row hit 率高、随机流低——这是实测带宽低于标称的机制原因之一（延迟之外的另一项）。
+MC 库存（[NVIDIA, Hopper whitepaper](../references.md) Table 3 / Fig 6，[C]）：H100 SXM5 有 **10 个 512-bit 内存控制器**，每栈 2 个（512 bit = 8 channel × 64 bit）；full GH100 为 12 个 / 6 栈。MC 负责地址解码（物理地址 → 栈/通道/bank/行/列）、访问调度与刷新；调度细节属闭源，本书只给机制层。DRAM 的 row buffer 机制（教材说法）：读须先把行 activate 进 row buffer，同行连续访问（row hit）直接取；row miss 须 precharge 再 activate，多付一段延迟。所以顺序流 row hit 率高、随机流低。这是实测带宽低于标称的机制原因之一（延迟之外的另一项）。
 
 channel interleaving：地址映射把连续地址按细粒度打散到不同通道，让顺序流自动铺满全部 80 个通道并行——这是式 (1) 的聚合带宽可用的映射前提。interleave 粒度与 hash 函数属闭源未披露，下面的计算用**简化线性模型**（教学设定）：设 interleave 粒度 $g$ 字节，通道号取「地址 ÷ $g$ 的商除以 80 的余数」。
 
@@ -186,7 +182,7 @@ partition camping 指访问模式集中映射到少数通道/分区，使该子�
 
 栈数与 die 密度的反推链：H200 的 141 ≈ 6 × 24，且 full GH100 本就是 6 栈配置（whitepaper）→ 6 栈；B200 的 raw 192 = 8 × 24（brief「Up to 192 GB」= 8 栈 × 24 GB）→ 8 栈。每 die 密度：24 GB 8-high → 3 GB/die（24 Gb）；H100 的 16 GB 栈按 8-high 反推 2 GB/die（16 Gb）。**raw 是栈几何乘积，usable 是出货 SKU 标称**，差额为出货预留容量（具体用途未逐字披露，本书不断言）。
 
-单位换算（GiB ↔ GB）：nvidia-smi 按二进制 GiB 报， $179 \times 2^{30} = 1.922 \times 10^{11}$ B ≈ 192.2 GB（十进制）——与 raw 192 对上，而不是 datasheet usable 180（[Zand et al., 2026](../references.md)，arXiv:2610.41919，[B] 实测；同文 B300 报 269 GiB ≈ 288.8 GB，同样 ≈ raw 288 对 usable 270）。所以 nvidia-smi 报值接近 raw 栈容量，datasheet usable 是 SKU 标称——做容量计算先问拿的是哪个数，跨章核对用同表同单位（2.4 以 inference 1.3 同表 HGX B200 180 GB 为准）。容量装得下什么模型（权重/KV/激活的计算）归 models 1.2 / 2.4，本章只给硬件库存与单位。
+单位换算（GiB ↔ GB）：nvidia-smi 按二进制 GiB 报， $179 \times 2^{30} = 1.922 \times 10^{11}$ B ≈ 192.2 GB（十进制），与 raw 192 对上，而不是 datasheet usable 180（[Zand et al., 2026](../references.md)，arXiv:2610.41919，[B] 实测；同文 B300 报 269 GiB ≈ 288.8 GB，同样 ≈ raw 288 对 usable 270）。所以 nvidia-smi 报值接近 raw 栈容量，datasheet usable 是 SKU 标称。做容量计算先问拿的是哪个数，跨章核对用同表同单位（2.4 以 inference 1.3 同表 HGX B200 180 GB 为准）。容量装得下什么模型（权重/KV/激活的计算）归 models 1.2 / 2.4，本章只给硬件库存与单位。
 
 本章给出的内容（后面章节会用到）：式 (1)(3) 带宽来源 + 命题 1 误代守卫（§3）、ECC SECDED 开销（§4）、MC 映射与 camping 上界（§5）、容量三数表（§6）。2.4 回顾式 (1) 作 HBM 带宽微架构来源、核对 inference 1.3 datasheet 表（增量 = 层级总表 + 测量方法 + roofline）；2.2 回顾 MC/通道库存作 cache miss 路径的终点；4.1 回顾 interleaving/sector 机制作 coalescing 判定的硬件侧；11.3 回顾 ECC 保护作故障分类。1.1 §4 世代对比表的 HBM 行数值以本章 SKU 表为来源。
 

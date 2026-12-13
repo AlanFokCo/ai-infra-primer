@@ -1,26 +1,22 @@
 # 6.1 低精度格式与 Tensor Core（Low-Precision Formats and Tensor Core）
 
-> FP8 峰值是 BF16 的 2 倍、FP4 再翻一倍——这两个 2 倍从哪来，位宽减半在算力侧买到了什么、又在精度侧付出了什么。本章回顾 1.3 的 MMA 指令几何与格式支持矩阵（不重新推导），交付格式计算：FP16/BF16/TF32/FP8 E4M3/E5M2/FP4 E2M1/INT8/INT4 的位布局与动态范围/ULP 闭式（命题 1）、FP32 累加的精度下界（命题 2）、MX 族与 NVFP4 的 scale 编码与粒度开销计算、逐格式 MMA 吞吐与 datasheet 核对（命题 3），以及 scale 的三条硬件消费路径（衔接 6.2 dequant 融合） | 前置：1.3（MMA 指令几何式 (1)(2)、格式支持矩阵、tcgen05 block scaling）、1.1（SKU 与 dense/sparse 约定）、2.4（roofline 与带宽库存）；回顾源：training 1.3 §1（浮点值公式与 FP8 位布局表）、inference 3.2 §2（MX/NVFP4 格式事实与每元素字节计算）；下游 6.2（dequant 融合 kernel）、6.3（FA FP8 路径） | 锚点：PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、OCP MX v1.0 规范（[OCP, 2023](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、CUTLASS 浮点编码（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）、DeepGEMM sm100 MMA 路径（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——官方规格与代码锚 2026-11-25 一手核实
+> FP8 峰值是 BF16 的 2 倍、FP4 再翻一倍——这两个 2 倍从哪来？位宽减半在算力侧买到 2 倍元素，在精度侧付出什么？本章把位布局、动态范围与逐格式吞吐算到闭式。 | 前置：1.3（MMA 指令几何式 (1)(2)、格式支持矩阵、tcgen05 block scaling）、1.1（SKU 与 dense/sparse 约定）、2.4（roofline 与带宽库存）；回顾源：training 1.3 §1（浮点值公式与 FP8 位布局表）、inference 3.2 §2（MX/NVFP4 格式事实与每元素字节计算）；下游 6.2（dequant 融合 kernel）、6.3（FA FP8 路径） | 锚点：PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）、OCP MX v1.0 规范（[OCP, 2023](../references.md)，[C]）、H100/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、CUTLASS 浮点编码（[NVIDIA, CUTLASS](../references.md)，教学参照 + 官方实现）、DeepGEMM sm100 MMA 路径（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——官方规格与代码锚 2026-11-25 一手核实
 
 ## 1. 两个 2 倍从哪来：本章基准与两层分工
 
 inference 3.2 把权重从 bf16 压到 4 bit，字节计算给出近 4 倍的带宽节省——那是**访存侧**的收益。算力侧是另一回事：H100 的 FP8 dense 峰值 1978.9 TFLOPS 恰是 BF16 989.4 的 2 倍，B200 的 FP4 9000 又是 BF16 2250 的 4 倍（[NVIDIA, datasheet](../references.md)，[C]）。位宽减半之所以能换算力翻倍，是因为固定宽度的乘加电路每周期能塞进 2 倍元素（§5 用指令几何把这件事算到自洽）。精度侧的代价也真实存在：FP4 只有 16 个可表值，单看格式粗得吓人，它敢拿来算 GEMM 靠的是细粒度 scale 把误差压住（§4）。
 
-本章讲三件事：
+下面先算位布局怎么读出动态范围与精度（§2-3），再算 scale 的粒度开销、由谁消费（§4/§6），最后把逐格式吞吐与 datasheet 核对（§5）。
 
-1. 位布局怎么读出动态范围与精度（§2-3）。
-2. 逐格式吞吐怎么与 datasheet 核对（§5）。
-3. scale 的粒度开销怎么算、由谁消费（§4/§6）。
+本章主基准 **H100 SXM**（按 1.1/1.3），对照 **HGX B200**（SKU 按 1.1 §4：HGX B200 180 GB/7.7 TB/s，勿与 GB200 186 GB/8 TB/s 混）；吞吐一律 **dense**（sparse 表值 = dense × 2，1.1 §6 已注）。格式常数取 training 1.3 §1 表 + OCP MX v1.0（[OCP, 2023](../references.md)，[C]）+ PTX ISA 格式节（[NVIDIA, PTX ISA](../references.md)，[C]）；字节计算的统一算例按 inference 3.2（单个线性层权重 $4096 \times 4096$，bf16 = 32 MiB）。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s。
 
-**本章基准**：主基准 **H100 SXM**（按 1.1/1.3），对照 **HGX B200**（SKU 按 1.1 §4：HGX B200 180 GB/7.7 TB/s，勿与 GB200 186 GB/8 TB/s 混）；吞吐一律 **dense**（sparse 表值 = dense × 2，1.1 §6 已注）。格式常数取 training 1.3 §1 表 + OCP MX v1.0（[OCP, 2023](../references.md)，[C]）+ PTX ISA 格式节（[NVIDIA, PTX ISA](../references.md)，[C]）；字节计算的统一算例按 inference 3.2（单个线性层权重 $4096 \times 4096$，bf16 = 32 MiB）。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s。
+1.3 ↔ 6.1 的两层分工（本书约定 §4.2）：1.3 给指令几何层——MMA 指令形状、操作数路径、稳态吞吐推导、格式「支持与否」矩阵；本章回顾其几何与矩阵为起点，增量是**格式计算**：位布局闭式、范围/ULP、MX scale 编码、逐格式吞吐倍数核对、scale 消费路径。量化算法（GPTQ/AWQ/SmoothQuant 怎么改量化映射）归 inference 3.2，本章只用其结论；dequant 的 kernel 实现（Marlin lop3、DeepGEMM promotion）归 6.2。
 
-**两层分工**（1.3 ↔ 6.1，本书约定 §4.2）：1.3 交付指令几何层——MMA 指令形状、操作数路径、稳态吞吐推导、格式「支持与否」矩阵；本章回顾其几何与矩阵为起点，增量是**格式计算**：位布局闭式、范围/ULP、MX scale 编码、逐格式吞吐倍数核对、scale 消费路径。量化算法（GPTQ/AWQ/SmoothQuant 怎么改量化映射）归 inference 3.2，本章只用其结论；dequant 的 kernel 实现（Marlin lop3、DeepGEMM promotion）归 6.2。
-
-**符号声明**：本章 $E$ = 指数位宽、 $M$ = 尾数位宽、 $b$ = 指数偏置、 $e$ = 指数字段整数值、 $s$ = 符号位（按 training 1.3 式 (1) 记号，**本章 $M$ 是尾数位宽，非消息字节亦非 GEMM 维**）； $K$ = 累加深度（GEMM 归约维，章内局部）； $u$ = 单位舍入误差（unit roundoff）； $q$ = 量化位宽、 $g$ = 量化组大小（按 inference 3.2）；bytes 不占字母。指令几何一律字面数（如 wgmma m64n128k16），族名 m64nNk16 里的 N 是 PTX 指令字面占位，非参数量。
+记号按 training 1.3 式 (1) 与 inference 3.2：**本章 $M$ 是尾数位宽，非消息字节亦非 GEMM 维**；指令几何一律字面数（如 wgmma m64n128k16），族名 m64nNk16 里的 N 是 PTX 指令字面占位，非参数量。其余符号在首次用到时就地定义；bytes 不占字母。
 
 ## 2. 位布局计算：三种特殊值约定与范围闭式
 
-一个 E4M3 数最大只能表到 448，而不是把 NaN 码位当有限数算出的 480——差别藏在特殊值约定里。先回顾值公式（training 1.3 式 (1)，不重新推导）：正规数 $x = (-1)^{s} \cdot 2^{e-b} \cdot (1+m)$，尾数 $m \in [0,1)$ 占 $M$ 位；指数字段全零时为次正规数，值 $(-1)^{s} \cdot 2^{1-b} \cdot m$，最小正值 $2^{1-b-M}$。指数位买**动态范围**（binade 跨度），尾数位买**相对精度**（1 附近间隔 $2^{-M}$）——这句定性结论 training 1.3 已给出，本章把它落成可逐格式代入的闭式。
+一个 E4M3 数最大只能表到 448，而不是把 NaN 码位当有限数算出的 480——差别藏在特殊值约定里。先回顾值公式（training 1.3 式 (1)，不重新推导）：正规数 $x = (-1)^{s} \cdot 2^{e-b} \cdot (1+m)$，其中 $s$ 为符号位、 $e$ 为指数字段整数值、 $b$ 为指数偏置，尾数 $m \in [0,1)$ 占 $M$ 位（指数位宽记 $E$）；指数字段全零时为次正规数，值 $(-1)^{s} \cdot 2^{1-b} \cdot m$，最小正值 $2^{1-b-M}$。指数位买**动态范围**（binade 跨度），尾数位买**相对精度**（1 附近间隔 $2^{-M}$）。这句定性结论 training 1.3 已给出，本章把它落成可逐格式代入的闭式。
 
 推导路线：先按特殊值约定定出指数字段的最大可用值，再乘上该指数下的最大尾数，得最大有限数；最小正规/次正规与 ULP 由值公式直接读出。关键一步是**特殊值约定决定指数字段顶端让出多少码位**——三种约定给三个不同的最大值闭式。
 
@@ -62,7 +58,7 @@ INT8/INT4 不走浮点计算，走**均匀格点**计算。对称量化格点 $[
 
 ## 3. 累加精度计算：为什么必须 FP32 累加
 
-1.3 标了「FP32 累加是指令语义」，把「为什么必须」留给了本章。低精度输入（E4M3 只有 3 位尾数）配 FP32 累加，看起来像浪费，其实不是。要看清这一点，先算一个更基本的情形： $K$ 个乘积在归约维上累加，累加器精度不够时误差会怎么累积。
+1.3 标了「FP32 累加是指令语义」，把「为什么必须」留给了本章。低精度输入（E4M3 只有 3 位尾数）配 FP32 累加，看起来像浪费，其实不是。要看清这一点，先算一个更基本的情形： $K$ 个乘积在归约维上累加（ $K$ 为累加深度，即 GEMM 归约维，章内局部），累加器精度不够时误差会怎么累积。
 
 推导路线：单步舍入误差界 → 同号最坏情形线性叠加 → 与输入量化误差比大小。关键一步是分清**输入量化误差**（数据进格式时一次性付出）与**累加舍入误差**（每加一步付一次、随 $K$ 累积）——后者必须压到前者之下，累加才不是瓶颈。
 

@@ -1,24 +1,18 @@
 # 8.4 NCCL 实现讲解（NCCL Implementation Walkthrough）
 
-> 8.1 说 ncclAllReduce 返回只是入队、不是传输完成——入队之后，真正把 1.75 GB 搬过 NVLink 的是 device kernel 与 proxy 线程。同一个调用，NCCL 要在 ring/tree/NVLS 等七种算法与 LL/LL128/Simple 三种协议里挑出一组、再落到一个 kernel；LL 协议宁可扔掉一半带宽也要用，为的是省同步延迟。本章对 NVIDIA/nccl **2.32.7-1**（commit 351f33fd）做模块逐行讲解：初始化流程（ncclCommInitRank → bootstrap → 拓扑 → 图搜索 → transport → devComm）、channel 构建（rings.cc/trees.cc，MAXCHANNELS 64）、transport 抽象（p2p/shm/net/collNet，NVLS 独立）、proxy 线程（GPU-NIC 协调）、三协议（LL 16B line 50% / LL128 128B line 93.75% / Simple 512B，命题 1 效率 + 命题 2 延迟-带宽交叉）、算法选择 cost model（ncclTuningGetTime 的 α-β 代码形态）、NVLS（cuMulticastCreate）、kernel 实现（src/device/ runRing/runTreeUpDown/runTreeSplit） | 前置：8.1（API 与 regime）、8.2（ring 下界与多 ring 式 (6)）、8.3（双树与 ring/tree 交叉）、7.1 §6（NVLS 流量计算）、7.2（有效带宽 370.8 GB/s）、7.3（peer 映射）；下游 9.2（NET/GDR）、10.2（fabric 工程）、10.3（a2a）、10.4（sendrecv） | 锚点：NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd087e，fresh tarball 全量 file:line 核实）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 滞后 repo 注）、NCCL 2.4 blog（[NVIDIA, NCCL 2.4 blog](../references.md)，[C] 开放技术博客）——代码锚 2026-11-25 一手核实
+> ncclAllReduce 返回只是入队——真正把 1.75 GB 搬过 NVLink 的是 device kernel 与 proxy 线程。同一个调用，NCCL 要在七种算法与三种协议里挑出一组；LL 协议宁可扔掉一半带宽也要用。本章对 repo 做模块逐行讲解，算清协议效率与交叉。 | 前置：8.1（API 与 regime）、8.2（ring 下界与多 ring 式 (6)）、8.3（双树与 ring/tree 交叉）、7.1 §6（NVLS 流量计算）、7.2（有效带宽 370.8 GB/s）、7.3（peer 映射）；下游 9.2（NET/GDR）、10.2（fabric 工程）、10.3（a2a）、10.4（sendrecv） | 锚点：NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd087e，fresh tarball 全量 file:line 核实）、NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 滞后 repo 注）、NCCL 2.4 blog（[NVIDIA, NCCL 2.4 blog](../references.md)，[C] 开放技术博客）——代码锚 2026-11-25 一手核实
 
 ## 1. 三个问题与本章设定
 
-ncclAllReduce 返回时数据还没动（8.1 §7 stream 入队语义）。之后真正搬数据的是 device kernel 与 proxy 线程；一个调用要经过「选算法 → 选协议 → 切 channel → 发射 kernel → proxy 推进」整条链。本章把这条链在 repo 里逐行走一遍，讲清三件事：
+ncclAllReduce 返回时数据还没动（8.1 §7 stream 入队语义）。之后真正搬数据的是 device kernel 与 proxy 线程；一个调用要经过「选算法 → 选协议 → 切 channel → 发射 kernel → proxy 推进」整条链。本章把这条链在 repo 里逐行走一遍：先看 ncclCommInitRank 到 kernel 发射的完整代码路径（§2–§3、§9），再看 transport/proxy/协议三层各解决什么硬件约束（§4–§6），最后看算法与协议的延迟-带宽计算怎么在 cost model 里逐行对应（§7–§8）。LL 协议每 16 B 只搬 8 B 有效数据、带宽效率只有一半，小消息还非用它不可——它省的是同步延迟，§6 给出定量交叉。
 
-1. ncclCommInitRank 到 kernel 发射的完整代码路径（§2–§3、§9）。
-2. transport/proxy/协议三层各解决什么硬件约束（§4–§6）。
-3. 算法与协议的延迟-带宽计算怎么在 cost model 里逐行对应（§7–§8）。
-
-LL 协议每 16 B 只搬 8 B 有效数据、带宽效率只有一半，小消息还非用它不可——它省的是同步延迟，§6 给出定量交叉。
-
-**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB = $10^{9}$ B、bf16。
+本章主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4 + 4 颗第三代 NVSwitch，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB = $10^{9}$ B、bf16。
 
 **版本锚**：NVIDIA/nccl **2.32.7-1**，commit **351f33fd087e0c4d0cfb99f1c61dc13da7996c28**（master，2026-11-24「Merge v2.32.7-1 release into master」，makefiles/version.mk L9-11 MAJOR 2 / MINOR 32 / PATCH 7，+L13 PKG_REVISION 1 为「2.32.7-1」的「-1」出处）；本章全部 file:line 按该 commit 的 fresh tarball 核实（2026-11-25）。
 
 **结构漂移注**（vs 旧布局，阅读老资料必对）：`src/collectives/device/` → **`src/device/`**；`src/graph/tuning.cc` → **`src/tuning/`**（per-algo cost model）；`src/enqueue.cc` → **`src/enqueue/`**；`devcomm.h` → `device.h` + `plugin/nccl_tuner.h`；算法枚举新增 **NCCL_ALGO_PAT=6 / NVLS_TREE=5**。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）； $M$ = 被归约向量总字节； $C$ = 每 rank 流量字节（ring all-reduce $C = 2(n-1)/n \cdot M$，本章局部符号）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $k$ = 并行 channel 数（与 8.2 相同）； $\eta_{\mathrm{LL}}$ / $\eta_{\mathrm{LL128}}$ = 协议带宽效率、 $C^{\ast}$ = 协议交叉流量（§6 局部符号）。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{comm}}$ / $T_{\mathrm{ring}}$，下标区分场景。cost model 代码变量 lat（μs）/ bw（GB/s）以 code span 给出，与 $\alpha/\beta$ 的教学约定分开（§7 计算约定）。
+记号沿用 training 4.1 与 8.2（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）， $M$ = 被归约向量总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，非 inference 接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数；并行 channel 数 $k$ 与 8.2 相同。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{comm}}$ / $T_{\mathrm{ring}}$，下标区分场景。cost model 代码变量 lat（μs）/ bw（GB/s）以 code span 给出，与 $\alpha/\beta$ 的教学约定分开（§7 计算约定）；每 rank 流量字节 $C$ 与协议效率、交叉流量在 §6 就地定义。
 
 **回顾范围**（本书约定 §4.2）：8.1 原语语义与 API、8.2 ring 下界与多 ring 式 (6)、8.3 双树与 ring/tree 交叉 $M^{\ast}$、7.1 §6 NVLS 流量计算、7.2 有效带宽折扣前面均已给出，本章直接取结论、不重推，专注 repo 模块逐行讲解与协议效率/交叉的定量计算（命题 1/2）。
 
@@ -140,7 +134,7 @@ $$
 \eta_{\mathrm{LL}} = \frac{8}{16} = 0.5, \qquad \eta_{\mathrm{LL128}} = \frac{120}{128} = 0.9375, \qquad \eta_{\mathrm{Simple}} \to 1 \qquad (1)
 $$
 
-**证明**（路线：逐 line 数 data 与 flag 字节，三步）。其一，LL line 16 B = data1/flag1/data2/flag2 各 4 B（ll__types.h L17-22），data 共 8 B， $\eta = 8/16 = 0.5$。其二，LL128 line 128 B = 16 槽 × 8 B，DATAELEMS = 15（ll128__types.h L15），data 120 B、flag 8 B， $\eta = 120/128 = 0.9375$。其三，Simple 无 per-line flag，512 B grain 全为数据，flag/同步开销按 grain 摊薄趋零， $\eta \to 1$。∎ 代入 $M=1$ GB、 $n=8$ ring（每 rank $C = 1.75$ GB）：带宽项 Simple 4.72 ms、LL128 $4.72/0.9375 = 5.03$ ms、LL $4.72/0.5 = 9.44$ ms——**LL 用一半带宽换最低延迟**。
+**证明**（路线：逐 line 数 data 与 flag 字节，三步）。其一，LL line 16 B = data1/flag1/data2/flag2 各 4 B（ll__types.h L17-22），data 共 8 B， $\eta = 8/16 = 0.5$。其二，LL128 line 128 B = 16 槽 × 8 B，DATAELEMS = 15（ll128__types.h L15），data 120 B、flag 8 B， $\eta = 120/128 = 0.9375$。其三，Simple 无 per-line flag，512 B grain 全为数据，flag/同步开销按 grain 摊薄趋零， $\eta \to 1$。∎ 代入 $M=1$ GB、 $n=8$ ring（每 rank 流量字节记 $C$，ring all-reduce $C = 2(n-1)/n \cdot M$，此处 $C = 1.75$ GB）：带宽项 Simple 4.72 ms、LL128 $4.72/0.9375 = 5.03$ ms、LL $4.72/0.5 = 9.44$ ms——**LL 用一半带宽换最低延迟**。
 
 **命题 2**（协议延迟-带宽交叉）。设两协议固定延迟 $`\mathrm{lat}_{\mathrm{LL}} \lt \mathrm{lat}_{\mathrm{Simple}}`$、效率 $\eta_{\mathrm{LL}} \lt \eta_{\mathrm{Simple}} = 1$，每 rank 流量 $C$，带宽 $\mathrm{BW}$。时间模型 $`T_{\mathrm{LL}} = \mathrm{lat}_{\mathrm{LL}} + C/(\eta_{\mathrm{LL}} \mathrm{BW})`$、 $`T_{\mathrm{Simple}} = \mathrm{lat}_{\mathrm{Simple}} + C/\mathrm{BW}`$，交叉流量：
 

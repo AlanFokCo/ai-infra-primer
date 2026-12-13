@@ -1,22 +1,16 @@
 # 3.3 Stream / Event / Graph 异步（Streams, Events, and CUDA Graphs）
 
-> 拷 192 MiB 数据约 3.15 ms，算它的 kernel 只要 60 μs——重叠能省多少，上界由什么定？重放 330 个 kernel，CUDA Graph 把 CPU 提交开销抹掉多少、一次性成本要几次重放才摊平？本章讲清 stream 顺序语义与默认 stream 陷阱、event 计时与跨 stream 依赖、copy-compute 三资源流水计算（命题 1 makespan 式）、CUDA Graph 三阶段与 launch 摊销（命题 2 盈亏平衡）、hardware work queue 假依赖、stream 优先级与抢占边界 | 前置：3.1（block 调度无顺序保证、波次量化、running example）、3.2（stream-ordered 内存池、page-locked、PCIe 64 GB/s）、1.4（延迟隐藏 52 warp load）、2.4（roofline 与 PCIe 带宽表）；下游 3.4（occupancy）、4.4（kernel 内 tile 级重叠）、5.4（fusion 与图捕获）、11.2（Nsight Systems timeline）；inference 3.4（full vs piecewise 图捕获回顾，纯文字指引） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）、CUDA Graphs blog（[NVIDIA, CUDA Graphs blog](../references.md)，[C] 开放技术博客、非闭源，V100/CUDA 10.1 实测时代注）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、PCI-SIG PCIe（[PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 拷 192 MiB 数据约 3.15 ms，算它的 kernel 只要 60 μs——重叠能省多少，上界由什么定？本章算清 copy-compute 流水的 makespan，以及 CUDA Graph 摊掉 CPU 提交开销的盈亏平衡点。 | 前置：3.1（block 调度无顺序保证、波次量化、running example）、3.2（stream-ordered 内存池、page-locked、PCIe 64 GB/s）、1.4（延迟隐藏 52 warp load）、2.4（roofline 与 PCIe 带宽表）；下游 3.4（occupancy）、4.4（kernel 内 tile 级重叠）、5.4（fusion 与图捕获）、11.2（Nsight Systems timeline）；inference 3.4（full vs piecewise 图捕获回顾，纯文字指引） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、CUDA Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）、CUDA Graphs blog（[NVIDIA, CUDA Graphs blog](../references.md)，[C] 开放技术博客、非闭源，V100/CUDA 10.1 实测时代注）、cuda-samples（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、PCI-SIG PCIe（[PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 传输 3.15 ms、计算 60 μs：异步要回答的三个问题
 
 3.1 的 elementwise kernel 算 16777216 个 fp32 元素只要 60 μs，但把 a、b 两个输入向量拷进 GPU、把结果 c 拷回来，PCIe 上纯拷贝要走约 3.15 ms（192 MiB ÷ 64 GB/s；加上 kernel 的串行端到端是 3.2 ms，§4 分解）——计算只占端到端的 1.9%。数据不动，算力再强也空转。
 
-本章回答三个问题：
+下面先回答 stream 与 event 怎么把「拷贝」和「计算」排成重叠的时间线、重叠的收益上界怎么算（§2–§4），再看 CUDA Graph 把几百次 kernel 提交变成一次重放后，省下的 CPU 开销与一次性建图成本怎么摊销（§5），最后看多 stream 的优先级与抢占，硬件到底承诺了什么、没承诺什么（§6）。
 
-1. stream 与 event 怎么把「拷贝」和「计算」排成重叠的时间线，重叠的收益上界怎么算（§2–§4）？
-2. CUDA Graph 把几百次 kernel 提交变成一次重放，省下的 CPU 开销与一次性建图成本怎么摊销（§5）？
-3. 多 stream 的优先级与抢占，硬件到底承诺了什么、没承诺什么（§6）？
-
-本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 3.1/3.2）；running example 继续用 3.1 的 elementwise 向量 kernel（ $n_{\mathrm{vec}} = 16777216$ 个 fp32 元素，a/b/c 三个 buffer 各 67108864 B = 64 MiB， $R_{\mathrm{th}} = 32$、 $S_{\mathrm{sh}} = 0$、256 threads/block， $\mathcal{O} = 1.0$ 同 3.1 的教学假设）。互连带宽取 **PCIe Gen5 x16 理论单向 64 GB/s**（同 2.4 §4 表与 3.2 §6，[PCI-SIG, PCIe](../references.md)，[C]；GB/s 按 $10^{9}$ B/s，有效带宽低于理论值，测量方法归 2.4）；HBM 带宽 3352 GB/s（[NVIDIA, Hopper whitepaper](../references.md)，[C]）。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（ $n_{\mathrm{SM}} = 132$，同 3.1/3.2）。running example 继续用 3.1 的 elementwise 向量 kernel（ $n_{\mathrm{vec}} = 16777216$ 个 fp32 元素，a/b/c 三个 buffer 各 67108864 B = 64 MiB， $R_{\mathrm{th}} = 32$、 $S_{\mathrm{sh}} = 0$、256 threads/block， $\mathcal{O} = 1.0$ 同 3.1 的教学假设）。互连带宽取 **PCIe Gen5 x16 理论单向 64 GB/s**（同 2.4 §4 表与 3.2 §6，[PCI-SIG, PCIe](../references.md)，[C]；GB/s 按 $10^{9}$ B/s，有效带宽低于理论值，测量方法归 2.4）；HBM 带宽 3352 GB/s（[NVIDIA, Hopper whitepaper](../references.md)，[C]）。记号按本书符号约定 §4.3：裸字母 n 专归 rank 数、N 专归参数量、B 专归 batch，本章均不占用；时间一律 $t/\tau$ 带下标，不用裸 T（序列长专用）；其余符号在首次用到时就地定义。
 
 > **说明**：§5 的 launch 开销数值换 **V100 / CUDA 10.1 实测设定**（[NVIDIA, CUDA Graphs blog](../references.md)，[C] 开放博客）。原因：官方 Programming Guide 对 launch 开销只定性（「CPU launch costs are reduced」），~μs 数值的唯一官方实测出处是该 blog——绝对值随硬件世代漂移，量级可用，随文注。
-
-符号声明（本书符号约定 §4.3）： $n_{\mathrm{kernel}}$ = 一次工作流（或一步 decode）的 kernel 数（即 inference 3.4 的 $n_{\mathrm{ker}}$ ，同一对象）； $n_{\mathrm{chunk}}$ = 数据切分的 chunk 数； $n_{\mathrm{rep}}$ = graph 重放次数； $t_{\mathrm{launch}}$ = 每 kernel 的 CPU 提交开销； $t_{\mathrm{graph}}$ = 单次 graph launch 开销； $t_{\mathrm{inst}}$ = 建图 + 实例化一次性成本； $m_{\mathrm{in}}, m_{\mathrm{out}}, m_{\mathrm{comp}}$ = 每 chunk 的 H2D 字节、D2H 字节、kernel HBM 流量字节（本章局部；整 buffer 传输字节同全书 $M$ 的约定）； $t_{\mathrm{H2D}}, t_{\mathrm{D2H}}, t_{\mathrm{comp}}$ = 每 chunk 三阶段时间； $\tau_{\mathrm{seq}}, \tau_{\mathrm{pipe}}$ = 串行与流水总时间。裸字母 n 专归 rank 数、N 专归参数量、B 专归 batch，本章均不占用；时间一律 $t/\tau$ 带下标，不用裸 T（序列长专用）。
 
 ## 2. stream：顺序队列与默认 stream 陷阱
 
@@ -34,7 +28,7 @@
 
 stream 是编程对象，hardware work queue（工作队列）是它的物理载体——两者不是一一对应。PG 环境变量表逐字：CUDA_DEVICE_MAX_CONNECTIONS「Sets the number of compute and copy engine concurrent connections (work queues) from the host to each device of compute capability 3.5 and above.」，取值 1 到 32、默认 8（archive/13.0.0 表）；CC 8.0+ 另有 CUDA_DEVICE_MAX_COPY_CONNECTIONS 按 async copy engine 设拷贝队列数。
 
-stream 数超过 work queue 数时，多条 stream 共享同一队列，队列内顺序语义把本可并行的操作串行化——PG 逐字「If independent GPU work tasks (e.g., kernels submitted on different CUDA streams) map to the same workqueue, a false dependence between these tasks may be introduced, which can lead to their serialized execution.」（§4.7），并建议「increasing the value of the CUDA_DEVICE_MAX_CONNECTIONS environment variable may be necessary to reduce the possibility that independent work from different CUDA streams gets serialized due to false dependencies」（§3.1.6）。所谓假依赖（false dependency），是指操作间本无数据依赖、仅因共享队列而被强加的顺序约束。
+stream 数超过 work queue 数时，多条 stream 共享同一队列，队列内顺序语义把本可并行的操作串行化。PG 逐字「If independent GPU work tasks (e.g., kernels submitted on different CUDA streams) map to the same workqueue, a false dependence between these tasks may be introduced, which can lead to their serialized execution.」（§4.7），并建议「increasing the value of the CUDA_DEVICE_MAX_CONNECTIONS environment variable may be necessary to reduce the possibility that independent work from different CUDA streams gets serialized due to false dependencies」（§3.1.6）。所谓假依赖（false dependency），是指操作间本无数据依赖、仅因共享队列而被强加的顺序约束。
 
 ```
 host 线程                编程对象              物理载体（默认 8 条 work queue）
@@ -86,13 +80,13 @@ event 还是 graph capture 的依赖边载体：capture 模式下 record 的 eve
 
 ## 4. copy-compute overlap：三资源流水
 
-拷贝和计算凭什么能同时跑？因为它们用的是不同的硬件。拷贝引擎（copy engine）是独立于 SM 的 DMA 搬运单元，H2D（host-to-device，主机→GPU）与 D2H（device-to-host，GPU→主机）拷贝由它执行，不占 SM 的执行管线。PG 逐字「Some devices can perform an asynchronous memory copy to or from the GPU concurrently with kernel execution. Applications may query this capability by checking the asyncEngineCount device property ... which is greater than zero for devices that support it. If host memory is involved in the copy, it must be page-locked.」（archive/13.0.0 §6.2.8.3）；双向能力逐字「Some devices of compute capability 2.x and higher can overlap copies to and from the device ... which is equal to 2 for devices that support it.」（§6.2.8.4）——`asyncEngineCount` = 2 时 H2D 与 D2H 各用一个引擎，加上 SM，恰是三个可并行的资源。
+拷贝和计算凭什么能同时跑？因为它们用的是不同的硬件。拷贝引擎（copy engine）是独立于 SM 的 DMA 搬运单元，H2D（host-to-device，主机→GPU）与 D2H（device-to-host，GPU→主机）拷贝由它执行，不占 SM 的执行管线。PG 逐字「Some devices can perform an asynchronous memory copy to or from the GPU concurrently with kernel execution. Applications may query this capability by checking the asyncEngineCount device property ... which is greater than zero for devices that support it. If host memory is involved in the copy, it must be page-locked.」（archive/13.0.0 §6.2.8.3）。双向能力逐字「Some devices of compute capability 2.x and higher can overlap copies to and from the device ... which is equal to 2 for devices that support it.」（§6.2.8.4）。`asyncEngineCount` = 2 时 H2D 与 D2H 各用一个引擎，加上 SM，恰是三个可并行的资源。
 
 带宽侧的对应事实：PCIe 全双工，Gen5 x16 两个方向各 64 GB/s 理论带宽（§1 设定），H2D 与 D2H 同时跑各占一个方向、互不分薄——双 copy engine 正是把这条全双工能力用起来的硬件前提。Best Practices 把单/双引擎的差别说得更直白（逐字）：「GPUs with a single copy engine can perform one asynchronous data transfer and execute kernels whereas GPUs with two copy engines can simultaneously perform one asynchronous data transfer from the host to the device, one asynchronous data transfer from the device to the host, and execute kernels.」（[NVIDIA, Best Practices](../references.md) §10.1.2，[C]）。
 
 **定义**（overlap 三条件）。拷贝与 kernel 重叠须同时满足：(i) 设备 `asyncEngineCount` 大于 0；(ii) host 侧 buffer page-locked（pinned）；(iii) 拷贝与 kernel 在**不同的非默认 stream**。BP 逐字：「the overlap once again requires pinned host memory, and, in addition, the data transfer and kernel must use different, non-default streams (streams with non-zero stream IDs).」正例：`cudaMemcpyAsync(d, h, size, cudaMemcpyHostToDevice, stream1)` 与 `kernel<<<..., stream2>>>` 并发（BP 官方例）。边界反例：pageable host memory 的 `cudaMemcpyAsync` 退化为同步行为（PG：「it will revert to a synchronous behavior」），重叠静默失效；blocking `cudaMemcpy` 走默认 stream，与任何操作都串行（BP 逐字「it is not possible to overlap a blocking transfer with an asynchronous transfer」）。
 
-整块拷贝无法重叠——kernel 要等全部输入就绪。机制是切 chunk：数据分 $n_{\mathrm{chunk}}$ 份，每份「H2D → kernel → D2H」走一条 stream，stream 内顺序保证依赖，stream 间不同 chunk 的三个阶段错开重叠（BP「Staged concurrent copy and execute」官方模式）：
+整块拷贝无法重叠——kernel 要等全部输入就绪。机制是切 chunk：数据分 $n_{\mathrm{chunk}}$ 份（chunk 数），每份「H2D → kernel → D2H」走一条 stream，stream 内顺序保证依赖，stream 间不同 chunk 的三个阶段错开重叠（BP「Staged concurrent copy and execute」官方模式）：
 
 ```cpp
 // 教学片段，非优化实现：chunk 化 overlap（BP §10.1.2 模式，双向版）
@@ -171,9 +165,9 @@ $$
 
 ## 5. CUDA Graph：把几百次 launch 摊成一次
 
-先看引擎侧的数（inference 3.4 §3 已算，纯文字指引，不重推）：8B decode 每步约 330 个 kernel，每 kernel CPU 提交开销教学值 5 μs，launch 项 $n_{\mathrm{kernel}} \cdot t_{\mathrm{launch}} = 330 \times 5$ μs = 1.65 ms——batch 1 步时 4.81 ms（权重-only）里占 34.3%，batch 64 的 15.1 ms 里占 10.9%。CUDA Graph 把整段前向录成一张图整体重放，省 ≈ 1.645 ms/step；静态三要求（指针固定、shape 与 grid 固定、kernel 序列固定），内容动态合法（replay 读 buffer 当前值）。
+先看引擎侧的数（inference 3.4 §3 已算，纯文字指引，不重推）：8B decode 每步约 330 个 kernel（一次工作流的 kernel 数记 $n_{\mathrm{kernel}}$，即 inference 3.4 的 $n_{\mathrm{ker}}$，同一对象），每 kernel 的 CPU 提交开销教学值 5 μs（记 $t_{\mathrm{launch}}$），launch 项 $n_{\mathrm{kernel}} \cdot t_{\mathrm{launch}} = 330 \times 5$ μs = 1.65 ms——batch 1 步时 4.81 ms（权重-only）里占 34.3%，batch 64 的 15.1 ms 里占 10.9%。CUDA Graph 把整段前向录成一张图整体重放，省 ≈ 1.645 ms/step；静态三要求（指针固定、shape 与 grid 固定、kernel 序列固定），内容动态合法（replay 读 buffer 当前值）。
 
-full graph 把整个前向捕进一张图，要求 attention backend 支持静态 shape；decode attention 的 KV 长度与 block table 每步在变，故 piecewise 在 attention 算子处切分——非 attention 段各自捕获成子图，attention 在两次 replay 之间 eager 跑（动态 shape 排除）。引擎配置面（vLLM CompilationMode / CUDAGraphMode、splitting_ops）与 piecewise 正确性命题归 inference 3.4，本节不重复。**本章增量**：GPU 侧机制—— $t_{\mathrm{launch}}$ 到底花在哪、graph 的三阶段路径怎么把它省掉、一次性成本怎么摊销（符号对照：inference 3.4 的 $n_{\mathrm{ker}}$ 即本章 $n_{\mathrm{kernel}}$ ）。
+full graph 把整个前向捕进一张图，要求 attention backend 支持静态 shape；decode attention 的 KV 长度与 block table 每步在变，故 piecewise 在 attention 算子处切分——非 attention 段各自捕获成子图，attention 在两次 replay 之间 eager 跑（动态 shape 排除）。引擎配置面（vLLM CompilationMode / CUDAGraphMode、splitting_ops）与 piecewise 正确性命题归 inference 3.4，本节不重复。**本章增量**是 GPU 侧机制： $t_{\mathrm{launch}}$ 到底花在哪、graph 的三阶段路径怎么把它省掉、一次性成本怎么摊销（符号对照：inference 3.4 的 $n_{\mathrm{ker}}$ 即本章 $n_{\mathrm{kernel}}$ ）。
 
 每 kernel 的 launch 开销花在哪？PG 逐字「when you place a kernel into a stream, the host driver performs a sequence of operations in preparation for the execution of the kernel on the GPU. These operations, necessary for setting up and launching the kernel, are an overhead cost which must be paid for each kernel that is issued. For a GPU kernel with a short execution time, this overhead cost can be a significant fraction of the overall end-to-end execution time.」（§4.2）。即 driver 为每次提交做一套准备工作（工作描述符设置与入队），kernel 越短，这笔固定开销占比越大——这就是 §1 那 34.3% 的机制来源。
 
@@ -208,7 +202,7 @@ $$
 \tau_{\mathrm{CPU,stream}} = n_{\mathrm{kernel}} \cdot t_{\mathrm{launch}} \qquad (5)
 $$
 
-代入（按 inference 3.4 的设定）： $n_{\mathrm{kernel}} = 330$、 $t_{\mathrm{launch}} = 5$ μs → 1.65 ms/step。graph 路径把一次性成本 $t_{\mathrm{inst}}$ 摊到 $n_{\mathrm{rep}}$ 次重放，每次执行的摊销成本：
+代入（按 inference 3.4 的设定）： $n_{\mathrm{kernel}} = 330$、 $t_{\mathrm{launch}} = 5$ μs → 1.65 ms/step。graph 路径把一次性成本 $t_{\mathrm{inst}}$ 摊到 $n_{\mathrm{rep}}$ 次重放（重放次数），每次执行的摊销成本：
 
 $$
 \tau_{\mathrm{CPU,graph}} = t_{\mathrm{graph}} + \frac{t_{\mathrm{inst}}}{n_{\mathrm{rep}}} \qquad (6)
@@ -230,7 +224,7 @@ $$
 
 全数字代入（blog 实测，**V100 / CUDA 10.1 时代注**：绝对值随硬件世代漂移，~μs 量级为官方实测，PG 只定性）：kernel 执行 2.9 μs（数组 500000 个元素、512 threads/block）；每 kernel 后同步的 sync launch 9.6 μs；异步 stream 3.8 μs；graph 3.4 μs。暴露开销三档：sync 9.6 − 2.9 = 6.7 μs（每 kernel 一次 CPU-GPU 往返，流水全断），async 3.8 − 2.9 = 0.9 μs（launch 与上一 kernel 执行部分重叠），graph 3.4 − 2.9 = 0.5 μs。
 
-async → graph 每 kernel 省 $\Delta = 0.4$ μs；create + instantiate 约 400 μs 一次性，代入式 (7)： $n_{\mathrm{rep}}^{\ast} = 400/0.4 = 1000$ 次重放才摊平。blog 用 20000 次重放： $400/20000 = 0.02$ μs/kernel，与 blog 逐字「only contributes around 0.02μs to our per-kernel cost」对上。首次 graph launch 比后续慢约 33%（blog 实测）——机制是内存映射在首次 launch 才做：PG 逐字「Physical memory cannot be allocated or mapped during graph instantiation because the stream in which the graph will execute is unknown. Mapping is done instead during graph launch. Calling cudaGraphUpload can separate out the cost of allocation from the launch」（§4.2.5.4.1），`cudaGraphUpload` 把映射成本从首次 launch 挪到预热阶段。
+async → graph 每 kernel 省 $\Delta = 0.4$ μs；create + instantiate 约 400 μs 一次性，代入式 (7)： $n_{\mathrm{rep}}^{\ast} = 400/0.4 = 1000$ 次重放才摊平。blog 用 20000 次重放： $400/20000 = 0.02$ μs/kernel，与 blog 逐字「only contributes around 0.02μs to our per-kernel cost」对上。首次 graph launch 比后续慢约 33%（blog 实测），机制是内存映射在首次 launch 才做：PG 逐字「Physical memory cannot be allocated or mapped during graph instantiation because the stream in which the graph will execute is unknown. Mapping is done instead during graph launch. Calling cudaGraphUpload can separate out the cost of allocation from the launch」（§4.2.5.4.1）。`cudaGraphUpload` 把映射成本从首次 launch 挪到预热阶段。
 
 多 kernel 图的收益更陡：按 inference 的设定 $n_{\mathrm{kernel}} = 330$ 、 $t_{\mathrm{launch}} = 5$ μs（引擎栈教学值，含框架分发；blog 0.9 μs 是 V100 纯 driver 层实测，两者栈深不同、量级同为 ~μs），每步省 1.645 ms，对 400 μs 量级的一次性成本（**注意**：400 μs 是单节点图实测，多节点图实例化成本随节点数涨，官方未给逐节点成本），盈亏平衡远小于 1 次重放——decode 这种每步重复的工作流，graph 从第一步就赚。
 

@@ -1,17 +1,12 @@
 # 6.4 注意力变体 kernel（Attention Variant Kernels）
 
-> MLA 吸收后 score 内维从 192 涨到 576，V4.1 又变成 512——这两个数各是哪两截拼的，混了会怎样。64×512 的输出矩阵占掉半个寄存器堆，FA3 的 pingpong 直接放不下，FlashMLA 用 seesaw 调度顶上。decode 每步 query 只有 1 行，split-KV 切出来的 partial 状态在 GPU 上一步步拼回完整输出。本章回顾 models 4.1 的 absorption 等价与 inference 3.1 的变体策略（不重新推导），交付 GPU 侧片段级逐行讲解：FlashMLA 双版本锚（V3 Hopper seesaw + V4.1 Blackwell FP8/FP4）、GQA/MQA head 共享与 PackGQA（命题 1）、paged block table gather、DSA indexer 的 top-k gather、FlashInfer split-KV reduction kernel 与 scheduler，收尾给变体选择决策表 | 前置：6.3（FA 逐行讲解、命题 1 tile 预算、命题 2 流量计算与 $\eta$ 修正）、models 4.1 §4（MLA absorption 回顾源）、inference 3.1（split-KV/cascade/FlashMLA 几何/DSA 策略回顾源）、inference 2.1（块表式 (3)）、5.1（warp/block 归约）、4.1（coalescing）、6.1（FP8/FP4 格式计算）；下游 11.2（实测 drill-down） | 锚点：FlashMLA（[DeepSeek-AI, FlashMLA](../references.md)，教学参照 + 官方实现，双版本锚 main 395cb3afbb33 + ba89a3466e9470ad08ab39738d4e7bb66989e1e7）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，0.7.6 commit 5228ea6be8ec）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
+> MLA 吸收后 score 内维从 192 涨到 576，V4.1 又变成 512——这两个数各是哪两截拼的，混了会怎样？64×512 的输出累加器占掉半个寄存器堆，FA3 pingpong 直接放不下。本章逐行讲解变体 kernel 怎么被几何逼上另一条路。 | 前置：6.3（FA 逐行讲解、命题 1 tile 预算、命题 2 流量计算与 $\eta$ 修正）、models 4.1 §4（MLA absorption 回顾源）、inference 3.1（split-KV/cascade/FlashMLA 几何/DSA 策略回顾源）、inference 2.1（块表式 (3)）、5.1（warp/block 归约）、4.1（coalescing）、6.1（FP8/FP4 格式计算）；下游 11.2（实测 drill-down） | 锚点：FlashMLA（[DeepSeek-AI, FlashMLA](../references.md)，教学参照 + 官方实现，双版本锚 main 395cb3afbb33 + ba89a3466e9470ad08ab39738d4e7bb66989e1e7）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，0.7.6 commit 5228ea6be8ec）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepGEMM（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照 + 官方实现）——代码锚 2026-11-25 fresh tarball / contents API 一手核实
 
 ## 1. 几何决定 kernel：本章基准与代码 scope
 
-6.3 的命题 1 留了一个预告： $d_{\mathrm{head}}$ = 512 时输出累加器 64×512 fp32 = 32768 寄存器，恰为 $R_{\mathrm{file}}$ = 65536 的一半——FA3 pingpong 需要两份输出交替，预算上当场死亡。变体 kernel 不是「换个模板参数」，是几何把调度逼到另一条路上。本章讲四件事：
+6.3 的命题 1 留了一个预告： $d_{\mathrm{head}}$ = 512 时输出累加器 64×512 fp32 = 32768 寄存器，恰为 $R_{\mathrm{file}}$ = 65536 的一半——FA3 pingpong 需要两份输出交替，预算上当场死亡。变体 kernel 不是「换个模板参数」，是几何把调度逼到另一条路上。下面先看 MLA 两代几何（576 与 512）各怎么拆、FlashMLA 两版代码各锚在哪（§2），再算 GQA 的 head 共享在 kernel 里省的是哪一遍读（命题 1，§3），然后看 paged 与 DSA 的 gather 访存长什么样（§4/§5），最后逐指令看 split-KV 的 reduction kernel 做什么（§6）。
 
-1. MLA 两代几何（576 与 512）各怎么拆，FlashMLA 两版代码各锚在哪（§2）。
-2. GQA 的 head 共享在 kernel 里省的是哪一遍读（命题 1，§3）。
-3. paged 与 DSA 的 gather 访存长什么样（§4/§5）。
-4. split-KV 的 reduction kernel 逐指令做什么（§6）。
-
-**本章基准**（多 SKU 对比章，换基准随段声明）：
+本章是多 SKU 对比章，基准列在下表，换基准随段声明：
 
 | 基准 | 几何 | 硬件与用途 | 来源 |
 | --- | --- | --- | --- |
@@ -19,9 +14,9 @@
 | V4.1 MLA（§2 对照） | 共享 KV 向量 512 元素 = 448 latent + 64 rope、 $H_q$ = 64、FP8/FP4 KV | B200（CUDA 13.3，README 报告 1460/950 TFlops） | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]；FlashMLA main |
 | 8B GQA（§3/§6 数值） | $T$ = 4096、 $d_{\mathrm{head}}$ = 128、 $H_q$ = 32、 $H_{kv}$ = 8、 $g$ = 4、bf16 | H100 SXM（按 6.3 本章基准，3352 GB/s、ridge 295） | 6.3 基准表 |
 
-符号声明（本书符号约定 §4.3）： $T$ = KV 序列长， $B$ = batch， $s_q$ = 每请求 query token 数（decode 无投机时 = 1，按 inference 3.1）； $d_{\mathrm{latent}}/d_{\mathrm{rope}}$ = MLA latent/rope 维（models $d_c/d_R$ 翻译）， $d_{\mathrm{qk}} = d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = score 内维， $d_h$ = qk_nope head 维（V3 = 128，models 4.1 记号；式 (1) 分母 $\sqrt{d_h + d_{\mathrm{rope}}}$ 是吸收前的原缩放， $\sqrt{192}$）， $d_v$ = value 侧维度（V3 kernel 值 512，§2）； $b$ = page size（token 数，按 inference 2.1）； $K_{\mathrm{top}}$ = DSA 选择行数（inference 3.1 的 $K$ 翻译，避与 GEMM 维冲突）； $S$ = split 数， $g = H_q/H_{kv}$； $\kappa$ = 每 token 每层 KV 字节（inference 1.2 式 (3)）； $R_{\mathrm{file}}$ = 65536； $\mathrm{bytes}$ 不占字母； $I$ = 算术强度。B/KB/MB 单位豁免。
+记号按 models 4.1 与 inference 3.1/2.1 翻译（本书符号约定 §4.3）： $T$ = KV 序列长， $B$ = batch， $s_q$ = 每请求 query token 数（decode 无投机时 = 1，按 inference 3.1）；MLA 的 $d_{\mathrm{latent}}/d_{\mathrm{rope}}$ 译自 models 的 $d_c/d_R$， $d_{\mathrm{qk}} = d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = score 内维；page size 记 $b$（token 数，按 inference 2.1），DSA 选择行数记 $K_{\mathrm{top}}$（inference 3.1 的 $K$ 翻译，避与 GEMM 维冲突）；split 数 $S$， $g = H_q/H_{kv}$，每 token 每层 KV 字节 $\kappa$（inference 1.2 式 (3)）。其余符号在首次用到时就地定义；bytes 不占字母，B/KB/MB 是单位符号。
 
-**回顾边界**（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与瓶颈侧翻转（带宽对算力，inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。**代码 scope：片段级逐行讲解**（本书约定 §4.2）——FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量逐行讲解归 6.3，本章不重复。**与 6.3 的 split-KV 分工**：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令逐行讲解。
+回顾范围（本书约定 §4.2，不重新推导）：MLA 低秩构造、RoPE×低秩冲突、W_UK/W_UV absorption 等价（models 4.1 §4 式 (11)-(14)）只回顾关键步；split-KV/cascade 归约正确性（inference 3.1 命题 1/2）、DSA 选择链与期望界（inference 3.1 §7）、FlashMLA 吸收形几何与瓶颈侧翻转（带宽对算力，inference 3.1 §5）只用结论与指针；块表地址翻译（inference 2.1 式 (3)）已介绍。代码到片段级逐行讲解（本书约定 §4.2）：FlashMLA 取 V4.1 mainloop 片段锚 + ba89a34 Hopper absorbed 机制片段（config/traits/splitkv/deep-dive），FlashInfer 取 MergeState/scheduler/plan-run 片段；FA 模块全量逐行讲解归 6.3，本章不重复。与 6.3 的 split-KV 分工：6.3 = 流量计算修正（ $\eta$），本章 = reduction kernel 指令逐行讲解。
 
 **版本锚**：FlashMLA **双锚**——main commit 395cb3afbb33（2026-10-27，仅 SM100/SM103，V4.1）+ commit ba89a3466e9470ad08ab39738d4e7bb66989e1e7（V3 Hopper，main README L3 链接全 SHA）；main 于 2026.09.30 移除 Hopper 与 V3/V3.2/V4.0 支持并改 FP8/FP4 KV 格式（README L3 breaking change 逐字）。FlashInfer **0.7.6**（commit 5228ea6be8ec，contents API 核实——repo 372 MB，tarball 截断规避）。
 
@@ -35,7 +30,7 @@ $$
 s_{t,s,h} = \frac{\left\langle \tilde{q}_{t,h}, c_s^{KV} \right\rangle + \left\langle q_{t,h}^{R}, k_s^{R} \right\rangle}{\sqrt{d_h + d_{\mathrm{rope}}}}, \qquad o_t = \sum_{h} \widehat{W}_h \sum_s p_{t,s,h} \thinspace c_s^{KV} \qquad (1)
 $$
 
-**符号与翻译注**：式 (1) 即 models 4.1 式 (12)(13)(14) 的合并形（$`\tilde{W}_h = (W_h^{UQ})^{\top} W_h^{UK}`$、$`\widehat{W}_h = W_h^{O} W_h^{UV}`$ 离线预计算）； $c_s^{KV}$ = 缓存 latent， $q^R/k^R$ = decoupled RoPE 通道（不吸收）。等价性证明（结合律 + 线性性）见 models 4.1，serving 含义见 inference 3.1 命题 3，本章不复述。kernel 侧读法：**score 直接打在缓存 latent 上，K/V 同源**——deep-dive 逐字「in MLA, K and V are the same with different names」，QK 的 B 操作数与 PV 的 B 操作数是同一份数据的两个视图，KV 读一遍服务两个 GEMM。
+**符号与翻译注**：式 (1) 即 models 4.1 式 (12)(13)(14) 的合并形（$`\tilde{W}_h = (W_h^{UQ})^{\top} W_h^{UK}`$、$`\widehat{W}_h = W_h^{O} W_h^{UV}`$ 离线预计算）； $c_s^{KV}$ = 缓存 latent， $q^R/k^R$ = decoupled RoPE 通道（不吸收）， $d_h$ = qk_nope head 维（V3 = 128，models 4.1 记号；式 (1) 分母 $\sqrt{d_h + d_{\mathrm{rope}}}$ 是吸收前的原缩放， $\sqrt{192}$）。等价性证明（结合律 + 线性性）见 models 4.1，serving 含义见 inference 3.1 命题 3，本章不复述。kernel 侧读法：**score 直接打在缓存 latent 上，K/V 同源**——deep-dive 逐字「in MLA, K and V are the same with different names」，QK 的 B 操作数与 PV 的 B 操作数是同一份数据的两个视图，KV 读一遍服务两个 GEMM。
 
 **两代几何，两个数，勿混**（本章约定）：
 
@@ -44,7 +39,7 @@ $$
 | V3/V3.1/V3.2 | 512 | 64 | **576** | bf16，1152 B/token | ba89a34 `config.h` L7-11：HEAD_DIM_K=576 / HEAD_DIM_V=512 |
 | V4/V4.1 | 448 | 64 | **512** | FP8 528 B / FP4 288 B（全量化，无 bf16 部分） | main README L140-143：head_dim=512 |
 
-V3 的 576 = 512 latent + 64 rope（config 字段 kv_lora_rank=512、qk_rope_head_dim=64，[DeepSeek-AI, 2024](../references.md)，[A]）；V4.1 的 512 = 448 latent + 64 rope（config 无 kv_lora_rank 字段、引擎导出 448，[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]，模型侧形式化归 models）。value 侧维度取值：V3 的 $d_v$ = 512（HEAD_DIM_V，config.h L11，seesaw 的 64×512 输出由此而来）；ba89a34 README 脚注逐字两代 MQA 模式均「head_dim_v = 512」（kernel 值）——V4.1 的 448 latent 是模型侧切分，kernel V 维与 latent 的映射关系归 models 形式化，本章不推定。ba89a34 的 `params.h` L6-9 把两代写成枚举：V32（d_qk=576）/ V4（d_qk=512）/ V41（d_qk=512，RoPE fp8，quant tile 32）/ V41_FP4（fp4 e2m1，quant tile 16，e4m3 scales）——**576 是 V3 几何，512 是 V4.1 几何**，把 512+64=576 写成 V4.1 是两代混淆的典型错。
+V3 的 576 = 512 latent + 64 rope（config 字段 kv_lora_rank=512、qk_rope_head_dim=64，[DeepSeek-AI, 2024](../references.md)，[A]）；V4.1 的 512 = 448 latent + 64 rope（config 无 kv_lora_rank 字段、引擎导出 448，[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]，模型侧形式化归 models）。value 侧维度取值：V3 的 $d_v$ = 512（HEAD_DIM_V，config.h L11，seesaw 的 64×512 输出由此而来）；ba89a34 README 脚注逐字两代 MQA 模式均「head_dim_v = 512」（kernel 值）。V4.1 的 448 latent 是模型侧切分，kernel V 维与 latent 的映射关系归 models 形式化，本章不推定。ba89a34 的 `params.h` L6-9 把两代写成枚举：V32（d_qk=576）/ V4（d_qk=512）/ V41（d_qk=512，RoPE fp8，quant tile 32）/ V41_FP4（fp4 e2m1，quant tile 16，e4m3 scales）。**576 是 V3 几何，512 是 V4.1 几何**，把 512+64=576 写成 V4.1 是两代混淆的典型错。
 
 > **坑**：V4.1 几何写 512+64=576。触发条件：照搬 V3 的 kv_lora_rank=512 推 V4.1；现象：kernel 几何、KV 字节计算、TMA 份数（576/64=9 对 512/64=8）全错；规避：V4.1 共享 KV 向量共 512 元素（448 latent + 64 rope），64 维 rope 已含在 512 内且一并量化（README 逐字「The 64 RoPE dimensions are quantized as well, so there is no bfloat16 part」）。
 

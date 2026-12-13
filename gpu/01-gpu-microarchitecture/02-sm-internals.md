@@ -1,14 +1,12 @@
 # 1.2 SM 内部拆解（SM Internals）
 
-> 一个 SM 同时装得下几个 thread block，由四个硬件库存数决定。本章交付 SM 的资源库存（4 个单发射 warp scheduler、64K register、228 KB shared、64 warp slots、32 block slots）与 occupancy 物理上界的单位一致推导（四约束取 min → active warps → $\mathcal{O}$），含 register-binding 不可 launch 条件与五个全数字案例 | 前置：1.1（芯片组织、 $n_{\mathrm{SM}}$ 与峰值反推式 (1)）、3.1 预告（warp/block 语义，本章只用「warp = 32 线程、block 驻留一个 SM」两条）；下游 3.4（编程模型侧 occupancy 计算回指本章上界）、1.3（Tensor Core 内部）、1.4（延迟隐藏）、2.3（片上存储层级）、4.2（bank conflict） | 锚点：NVIDIA Hopper whitepaper V1.04 Fig 7 / Table 3 / Table 4（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide compute-capabilities Table 33/34/35（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、CUDA Best Practices Table 5（[NVIDIA, Best Practices](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md)，[C]）、PTX ISA（[NVIDIA, PTX ISA](../references.md)，[C]）——全部 2026-11-25 一手核实
+> 一个 SM 同时装得下几个 block 不由程序员说了算：四个硬件库存数各设一道上限，最紧的一道决定 occupancy。本章从库存推出上界式，也算清 255 register × 1024 线程的 kernel 为什么根本 launch 不起来。 | 前置：1.1（芯片组织、 $n_{\mathrm{SM}}$ 与峰值反推式 (1)）、3.1 预告（warp/block 语义，本章只用「warp = 32 线程、block 驻留一个 SM」两条）；下游 3.4（编程模型侧 occupancy 计算回指本章上界）、1.3（Tensor Core 内部）、1.4（延迟隐藏）、2.3（片上存储层级）、4.2（bank conflict） | 锚点：NVIDIA Hopper whitepaper V1.04 Fig 7 / Table 3 / Table 4（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide compute-capabilities Table 33/34/35（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、CUDA Best Practices Table 5（[NVIDIA, Best Practices](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md)，[C]）、PTX ISA（[NVIDIA, PTX ISA](../references.md)，[C]）——全部 2026-11-25 一手核实
 
 ## 1. 资源库存：一个 SM 装得下几个 block
 
-一个 SM 同时能驻留几个 thread block，答案不在编程模型里，而在四个硬件库存数里：32 个 block slot、64 个 warp slot、65536 个 32-bit register、228 KB shared memory。任何一个耗尽，下一个 block 就装不进来。本章讲三件事：SM 内部有哪些执行与存储单元、各是多少；warp scheduler 每周期发射几条指令（单发射还是双发射）；occupancy 的物理上界怎么从四个约束推出来，以及为什么 255 registers/thread × 1024 threads 的 kernel 根本 launch 不起来。
+一个 SM 同时能驻留几个 thread block，答案不在编程模型里，而在四个硬件库存数里：32 个 block slot、64 个 warp slot、65536 个 32-bit register、228 KB shared memory。任何一个耗尽，下一个 block 就装不进来。下面先盘点 SM 的执行与存储单元，再确认 warp scheduler 每周期发射几条指令，最后从四个约束推出 occupancy 的物理上界——顺带回答为什么 255 registers/thread × 1024 threads 的 kernel 根本 launch 不起来。
 
-**本章基准**：主基准 **H100 SXM，Compute Capability 9.0**（ $n_{\mathrm{SM}} = 132$，按 1.1）；B200 CC 10.0 作对照——两者资源库存相同（64 warps / 32 blocks / 64K regs / 228 KB shared / 256 KB combined，[NVIDIA, CUDA Programming Guide](../references.md) Table 33/34/35 + [NVIDIA, Blackwell tuning guide](../references.md)，[C]），故本章上界式对 CC 9.0/10.0 同形。
-
-精度基准：register 带宽计算用 FP32-boost 1980 MHz（按 1.1 §3 逐精度 clock）。单位约定：片上存储 KB = 1024 B（Programming Guide 逐字注），228 KB = 233472 B、256 KB = 262144 B；带宽 GB/s 按 $10^{9}$ B/s。
+下文库存与上界统一按 **H100 SXM（Compute Capability 9.0）** 计算（ $n_{\mathrm{SM}} = 132$，按 1.1）。B200（CC 10.0）的资源库存与之相同（64 warps / 32 blocks / 64K regs / 228 KB shared / 256 KB combined，[NVIDIA, CUDA Programming Guide](../references.md) Table 33/34/35 + [NVIDIA, Blackwell tuning guide](../references.md)，[C]），所以上界式对 CC 9.0/10.0 同形。
 
 资源库存表（CC 9.0 / 10.0，[NVIDIA, Hopper whitepaper](../references.md) Table 4 + [NVIDIA, CUDA Programming Guide](../references.md) Table 33/34/35，[C]，2026-11-25 核实）：
 
@@ -24,17 +22,11 @@
 | 每 block 线程上限 | — | 1024 threads（= 32 warps） | PG Table 33 |
 | shared bank 数 | — | 32 banks × 4 B | PG Table 34 |
 
-符号声明（本书符号约定 §4.3）： $R_{\mathrm{th}}$ = registers/thread； $S_{\mathrm{sh}}$ = shared bytes/block； $w_b$ = warps/block； $n_b$ = 每 SM resident blocks（§5 推导变量； $B$ 专归 batch，故 block 数变量用 $n_b$，其上界为 $B_{\max}$）； $B_{\max}$ = 每 SM 可驻留 block 数上界（本章推导量）。
+表内片上存储按 KB = 1024 B 计（Programming Guide 逐字注），故 228 KB = 233472 B、256 KB = 262144 B；带宽 GB/s 按 $10^{9}$ B/s。表里的 $B_{\max,\mathrm{slot}}$ 是硬件 block slot 上限（32）；每 SM 可驻留 block 数的实际上界记作 $B_{\max}$，由 §5 四约束取 min 得到，两者勿混。
 
-$\mathcal{O}$ = occupancy = active warps / $W_{\mathrm{slots}}$； $W_{\mathrm{active}}$ = active warps（本章局部符号）；warp size = 32 为常量，故每 block 线程数 $= 32 w_b$。 $B_{\max,\mathrm{slot}}$ 是硬件 block slot 上限（32）， $B_{\max}$ 是四约束取 min 后的实际上界——两者勿混（§5）。
+inference 3.1 §1 把「warp 级占用率的精确定义与硬件来源」指向 gpu 维度；本章 §5 给出该定义的硬件来源。编程模型侧的精确 occupancy 计算（分配粒度、carveout API、launch bounds）归 3.4，届时以本章上界为起点；Tensor Core 内部归 1.3，延迟隐藏归 1.4，bank conflict 判定归 4.2，存储层级总表与 roofline 归 2.3 / 2.4。
 
-**边界声明**（本章交付什么、不交付什么）：本章只交付**硬件资源库存 + occupancy 物理上界**。编程模型侧的 occupancy 精确计算——register 按 warp 分配粒度取整、shared 按 128 B 粒度 + 每 block 1 KB 预留、carveout 选择、`cudaOccupancyMaxActiveBlocksPerMultiprocessor` API、launch bounds——归 3.4，届时回指本章上界为起点。
-
-Tensor Core 内部数据流与 MMA 指令几何归 1.3；指令延迟与 latency hiding 归 1.4；shared bank conflict 判定归 4.2；片上存储层级总表与 roofline 归 2.3 / 2.4。
-
-inference 3.1 §1 把「warp 级占用率的精确定义与硬件来源」指向 gpu 维度——本章 §5 即该定义的硬件来源交付。
-
-绑定 occupancy 的恰是这四种资源，因为一个 block 驻留 SM 期间**独占**这四样：它占一个 block slot（调度器跟踪它的身份）、占 $w_b$ 个 warp slot（它的 warp 要能被发射）、占 $`R_{\mathrm{th}} \cdot \mathrm{threads}_{\mathrm{block}}`$ 个 register（它的线程状态要常驻）、占 $S_{\mathrm{sh}}$ 字节 shared（它的协作数据要常驻）。这四样在 block 整个生命周期里不释放，故同时驻留的 block 数被四者各自封顶。
+绑定 occupancy 的恰是这四种资源，因为一个 block 驻留 SM 期间**独占**这四样。设每 block 有 $w_b$ 个 warp（warps/block）、每线程 $R_{\mathrm{th}}$ 个 register（registers/thread）、每 block $S_{\mathrm{sh}}$ 字节 shared（shared bytes/block）。一个 block 占一个 block slot（调度器跟踪它的身份）、占 $w_b$ 个 warp slot（它的 warp 要能被发射）、占 $`R_{\mathrm{th}} \cdot \mathrm{threads}_{\mathrm{block}}`$ 个 register（它的线程状态要常驻）、占 $S_{\mathrm{sh}}$ 字节 shared（它的协作数据要常驻）。这四样在 block 整个生命周期里不释放，故同时驻留的 block 数被四者各自封顶。
 
 执行单元（FP32/Tensor Core）不绑定 occupancy——它们是**时分复用**的，所有 resident warp 轮流用，不独占；所以 SM 有 128 个 FP32 lane 却允许 64 个 warp（2048 线程）驻留，线程数远超 lane 数正是时分复用的体现。
 
@@ -111,7 +103,7 @@ Tensor Core 每 block 1 个、全 SM 4 个，内部数据流与 MMA 指令几何
 
 4 个 processing block、每 block 32 个 FP32 lane 的几何来自 warp size = 32：一个 scheduler 每周期发射 1 条 warp 指令，恰好覆盖 32 个 lane，4 个 block 并行就是 128 lane。这个几何让「发射宽度」与「warp 宽度」对齐——scheduler 不需要把一个 warp 拆成多拍发射，也不需要把多个 warp 拼成一拍，单发射即可喂满 32 lane。
 
-register file 也按 block 分区（每 block 16384×32-bit），从 Fig 7 布局读出的机制是：每个 block 的 register 分区就近喂自己的 32 个 FP32 lane，operand 不必跨 block 搬运，省掉跨分区的 operand 走线。这也是 §3 端口带宽需求按「每 scheduler 独立 512 B/cycle」反推的依据——4 个分区的 operand 流是并行的，不是共享一条总线。
+register file 也按 block 分区（每 block 16384×32-bit）。从 Fig 7 布局读出的机制是：每个 block 的 register 分区就近喂自己的 32 个 FP32 lane，operand 不必跨 block 搬运，省掉跨分区的 operand 走线。这也是 §3 端口带宽需求按「每 scheduler 独立 512 B/cycle」反推的依据：4 个分区的 operand 流是并行的，不是共享一条总线。
 
 ## 3. register file：容量、分配与端口带宽需求
 
@@ -143,7 +135,7 @@ $$
 
 **符号**： $`\mathrm{BW}_{\mathrm{RF}}`$ = 每 SM register file operand 带宽需求上界； $f$ = clock。**基准注**：式 (2) 是**需求上界**，假设 4 个 scheduler 每周期各发射 1 条 3 源 1 目的 FMA（operand 最重的指令）；真实 kernel 含 load/store、单源指令，operand 需求低于此值。官方未披露端口数，故这是「要喂饱满发射需要多少带宽」的反推，不是「硬件实际提供多少端口」的披露。
 
-全数字代入（FP32-boost $f = 1.98$ GHz）： $`\mathrm{BW}_{\mathrm{RF}} = 2048 \times 1.98 \times 10^{9} = 4.06 \times 10^{12}`$ B/s = 4.06 TB/s **每 SM**。
+全数字代入（register 带宽按 FP32-boost clock 1980 MHz 计算，按 1.1 §3 逐精度 clock，即 $f = 1.98$ GHz）： $`\mathrm{BW}_{\mathrm{RF}} = 2048 \times 1.98 \times 10^{9} = 4.06 \times 10^{12}`$ B/s = 4.06 TB/s **每 SM**。
 
 对比两个量级：HBM 全芯片 3.35 TB/s 摊到 132 个 SM，每 SM 份额 $3352/132 = 25.4$ GB/s；shared memory 32 banks × 4 B = 128 B/cycle/SM（bank 几何披露值，[NVIDIA, CUDA Programming Guide](../references.md) Table 34），@1.98 GHz 合 $128 \times 1.98 \times 10^{9} = 253$ GB/s。
 
@@ -155,7 +147,7 @@ $$
 
 shared 的 128 B/cycle 是 bank 无冲突时的峰值，bank conflict 会把它除以冲突重数（判定归 4.2）。
 
-register 分配的粒度机制，这里再补一句。每线程上限 255 是官方披露值（Table 4），不是 256——以披露值为准，不推定编码原因。分配以 warp 为粒度：编译器给每个线程分配 $R_{\mathrm{th}}$ 个 register，但硬件按 warp 整体取整到分配单位，故一个 warp 实际占用的 register 数可能略高于 $32 R_{\mathrm{th}}$。
+register 分配的粒度机制值得单独交代。每线程上限 255 是官方披露值（Table 4），不是 256——以披露值为准，不推定编码原因。分配以 warp 为粒度：编译器给每个线程分配 $R_{\mathrm{th}}$ 个 register，但硬件按 warp 整体取整到分配单位，故一个 warp 实际占用的 register 数可能略高于 $32 R_{\mathrm{th}}$。
 
 这意味着式 (3) 的 register 项 $`R_{\mathrm{file}}/(R_{\mathrm{th}} \cdot \mathrm{threads}_{\mathrm{block}})`$ 用的是理想值，实际占用只会更多、能装的 block 只会更少（命题 3 的方向）。精确到分配单位的计算归 3.4，本章上界式不代入具体取整单位（官方未逐字披露 CC 9.0 的 register 分配单位数值，只披露 warp 级粒度）。
 
@@ -185,7 +177,7 @@ shared 分 32 个 bank、每 bank 4 B 宽（Table 34），bank conflict 判定�
 
 carveout 这里的权衡是：shared 切得大，单 block 能装的 tile 大（tiling 数据复用计算归 4.3），但 L1 剩得少、全局访存命中率低（L1 命中计算归 2.2）；反之亦然。228 KB 不是「越大越好」，是 shared 与 L1 的零和切分——本章只交付库存与上界，最优 carveout 选择归 3.4 / 4.3。
 
-把 L1 与 shared 做成同一块 SRAM、而不是各给一块固定容量，是因为两类负载的需求相反：tiling 类 kernel（GEMM、attention）要把数据显式搬进 shared 反复复用，shared 越大 tile 越大；流式访存类 kernel（elementwise、reduction）不显式用 shared，全靠 L1 缓存全局访存，L1 越大命中越高。固定切分会让一类负载浪费另一类的容量，统一物理 + 可配 carveout 让每个 kernel 按需切。
+把 L1 与 shared 做成同一块 SRAM、而不是各给一块固定容量，是因为两类负载的需求相反。tiling 类 kernel（GEMM、attention）要把数据显式搬进 shared 反复复用，shared 越大 tile 越大；流式访存类 kernel（elementwise、reduction）不显式用 shared，全靠 L1 缓存全局访存，L1 越大命中越高。固定切分会让一类负载浪费另一类的容量，统一物理 + 可配 carveout 让每个 kernel 按需切。
 
 > **提点**：这是「机制与策略分离」在存储上的体现——硬件提供 256 KB 统一 SRAM 与 carveout 档位（机制），具体切多少给 shared 由 kernel 按负载选（策略）。
 
@@ -197,11 +189,11 @@ bank 几何不变（32 banks × 4 B），32 这个数恰等于 warp size：一�
 
 ## 5. occupancy 物理上界：四约束取 min（单位一致推导）
 
-四个约束取 min 而不是相加，因为每个 resident block **同时**消耗四种资源，任何一种耗尽都装不下下一个 block；block 数被最紧的那种资源封顶。这就像木桶装水：容量由最短的那块板决定，而不是把所有板加起来。本节推导分四步：列四个必要条件、把每个条件解成 block 数、取 min 并向下取整、乘 $w_b$ 得 active warps 再除 $W_{\mathrm{slots}}$ 得 $\mathcal{O}$。关键一步是**量纲核对**：四项必须同为「blocks/SM」，否则 min 无意义——这是本章推导的单位一致硬要求。
+四个约束取 min 而不是相加，因为每个 resident block **同时**消耗四种资源，任何一种耗尽都装不下下一个 block，block 数被最紧的那种资源封顶。这就像木桶装水：容量由最短的那块板决定，而不是把所有板加起来。本节推导分四步：列四个必要条件、把每个条件解成 block 数、取 min 并向下取整、乘 $w_b$ 得 active warps 再除 $W_{\mathrm{slots}}$ 得 $\mathcal{O}$。关键一步是**量纲核对**：四项必须同为「blocks/SM」，否则 min 无意义。这是本章推导的单位一致硬要求。
 
-所谓 occupancy（占用率），是指 SM 上 active warps 与 warp slots 上限之比： $\mathcal{O} = W_{\mathrm{active}}/W_{\mathrm{slots}}$。它衡量的是 warp slot 被填满的比例，不是算力利用率（算力利用率是 MFU / roofline 基准，归 2.4 / 11.2）。occupancy 高只说明有足够多的 warp 可供调度器选择，不保证每个 warp 都在做有用功（延迟隐藏与 ILP 的关系归 1.4）。
+所谓 occupancy（占用率），是指 SM 上 active warps 与 warp slots 上限之比： $\mathcal{O} = W_{\mathrm{active}}/W_{\mathrm{slots}}$，其中 $W_{\mathrm{active}}$ = active warps（本章局部符号）， $W_{\mathrm{slots}}$ = warp slots 上限（64）。它衡量的是 warp slot 被填满的比例，不是算力利用率（算力利用率是 MFU / roofline 基准，归 2.4 / 11.2）。occupancy 高只说明有足够多的 warp 可供调度器选择，不保证每个 warp 都在做有用功（延迟隐藏与 ILP 的关系归 1.4）。
 
-一个 resident block 消耗四种资源，各给一个必要条件（设每 block 线程数 $= 32 w_b$）：
+一个 resident block 消耗四种资源，各给一个必要条件。设每 SM resident blocks 为 $n_b$（本节推导变量，记号按本书符号约定 §4.3； $B$ 专归 batch，故 block 数变量用 $n_b$，其上界为 $B_{\max}$），每 block 线程数 $= 32 w_b$（warp size = 32 为常量）：
 
 | 约束 | 每 block 消耗 | 必要条件（ $n_b$ = resident blocks） | 解成 blocks |
 | --- | --- | --- | --- |
@@ -285,7 +277,7 @@ $S_{\mathrm{sh}} = 0$ 时 shared 项不绑定，记 $+\infty$（不是除以 0�
 
 这三条是式 (3) 区别于「把四个数随便凑一起」的地方，也是独立重推导的核对点。
 
-occupancy 与算力利用率是两个量，勿混。 $\mathcal{O} = 0.5$ 只说明 warp slot 填了一半，不说明算力只用了一半——若每个 active warp 都在满发射 FMA， $\mathcal{O} = 0.5$ 也可能跑出接近峰值的算力（4 个 scheduler 每周期只需 4 个 eligible warp 即可喂满，64 个 slot 里有一半活跃已远超 4）。反过来 $\mathcal{O} = 1.0$ 若 warp 全在等访存，算力可能远低于峰值。
+occupancy 与算力利用率是两个量，勿混。 $\mathcal{O} = 0.5$ 只说明 warp slot 填了一半，不说明算力只用了一半。若每个 active warp 都在满发射 FMA， $\mathcal{O} = 0.5$ 也可能跑出接近峰值的算力：4 个 scheduler 每周期只需 4 个 eligible warp 即可喂满，64 个 slot 里有一半活跃已远超 4。反过来， $\mathcal{O} = 1.0$ 若 warp 全在等访存，算力可能远低于峰值。
 
 所以 occupancy 是「可调度 warp 的库存比例」，算力利用率是「实际 FLOPs / 峰值」（MFU / roofline 基准，归 2.4 / 11.2）；两者的桥梁是延迟隐藏（1.4 的 Little's law），不是恒等关系。本章只交付 occupancy 的硬件上界，不交付算力利用率。
 

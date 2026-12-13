@@ -1,18 +1,14 @@
 # 8.1 集合原语与消息量计算（Collective Primitives and Message-Volume Accounting）
 
-> 八个集合原语各搬多少字节——all-reduce 每 rank $2(n-1)/n \cdot M$ 已在 training 4.1 给出，all-gather / reduce-scatter / all-to-all 怎么算、每 rank 与每 peer 差的 $(n-1)$ 倍从哪来，本章一次算清。同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机走 50 GB/s——原语自己不挑链路，链路随放置变。小消息延迟主导、大消息带宽主导，临界 $M_c$ 可以从 α-β 模型解出，训练梯度与 serving decode 各落一侧。本章回顾 training 4.1 §2.2 ring 消息量 + α-β 模型（ $d \to n$ 翻译，归纳证明不重推）与 training P5 / inference 8.1 并行计算，新讲四块 GPU 侧内容：八原语语义全表与每 rank 消息量（命题 1 a2a 每 rank/每 peer）、原语组合与 a2a vs all-reduce 流量模式、latency/bandwidth regime 临界（命题 2 $M_c = n\alpha/\beta$）、原语→硬件映射与 NCCL API 接口 | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、7.1 §6（NVLS）、7.2（有效带宽 370.8 GB/s、ring 映射、节点内 vs 机间 9×）、7.3（peer 映射是域内 transport 底座）；inference 8.1（serving 并行计算回顾源）；下游 8.2（ring 带宽最优性下界证明）、8.3（tree 延迟与 ring/tree 交叉）、8.4（NCCL 模块讲解）、9.2（GDR）、10.2（分层 ring 与 fabric）、10.3（a2a 拥塞） | 锚点：NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 原语语义）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，nccl.h.in API + transport.cc）；回顾源 training 4.1 / inference 8.1（纯文字指引）——代码锚 2026-11-25 fresh tarball 核实
+> 八个集合原语各搬多少字节？all-to-all 每 rank 与每 peer 差的 (n−1) 倍从哪来？同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机只有 50 GB/s——原语自己不挑链路，链路随放置变。本章把消息量与延迟/带宽临界一次算清。 | 前置：training 4.1 §2.2（ring 消息量 + α-β，回顾源）、7.1 §6（NVLS）、7.2（有效带宽 370.8 GB/s、ring 映射、节点内 vs 机间 9×）、7.3（peer 映射是域内 transport 底座）；inference 8.1（serving 并行计算回顾源）；下游 8.2（ring 带宽最优性下界证明）、8.3（tree 延迟与 ring/tree 交叉）、8.4（NCCL 模块讲解）、9.2（GDR）、10.2（分层 ring 与 fabric）、10.3（a2a 拥塞） | 锚点：NCCL docs（[NVIDIA, NCCL docs](../references.md)，[C] 官方规格披露·一手权威，2.32.3 原语语义）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，nccl.h.in API + transport.cc）；回顾源 training 4.1 / inference 8.1（纯文字指引）——代码锚 2026-11-25 fresh tarball 核实
 
 ## 1. 三个问题与本章设定
 
-一步训练结束，8 张卡各持一份梯度向量，all-reduce 把它们逐元素求和、再让每张卡都拿到完整结果：全量数据 1 GB 时，ring 下每 rank 实际发送 1.75 GB。这个数怎么来的、能不能更少，是通信优化的起点。本章把八个原语的消息量一次算清，再讲另外两件事：
+一步训练结束，8 张卡各持一份梯度向量，all-reduce 把它们逐元素求和、再让每张卡都拿到完整结果：全量数据 1 GB 时，ring 下每 rank 实际发送 1.75 GB。这个数怎么来的、能不能更少，是通信优化的起点。下面先把八个原语各自的语义与每 rank 消息量一次算清（§2–§4）：all-to-all 每 rank 发送 $(n-1)/n \cdot M$、每 peer 发送 $M/n$，两者差 $(n-1)$ 倍——前者是发给所有 peer 的总量，后者是单个 peer 的份量，自留份不计。再解延迟主导与带宽主导的临界 $M_c$ 怎么从 α-β 模型得出、两侧各该怎么优化（§5），最后看原语语义与硬件链路的关系（§6）：原语自己不挑链路，同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机只有 50 GB/s，差别在 rank 摆在哪些 GPU 上；NCCL API 怎么对应这些量见 §7。
 
-1. 八个原语各自的语义与每 rank 消息量怎么算（§2–§4）。all-to-all 每 rank 发送 $(n-1)/n \cdot M$、每 peer 发送 $M/n$，两者差 $(n-1)$ 倍：前者是发给所有 peer 的总量，后者是单个 peer 的份量，自留份不计。
-2. 延迟主导与带宽主导的临界 $M_c$ 怎么从 α-β 模型解出、两侧各该怎么优化（§5）。
-3. 原语语义与硬件链路的关系（§6）：原语自己不挑链路，同一个 ncclAllReduce，组在 NVLink 域内走 370.8 GB/s、跨机只有 50 GB/s，差别在 rank 摆在哪些 GPU 上。NCCL API 怎么对应这些量见 §7。
+本章主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度/激活精度与回顾源一致）。
 
-**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4，几何见 7.1/7.2）；有效带宽取 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)，18 × 20.6；硬件 raw 25 与模型 20.6 是两个数，分开用）； $\alpha = 2$ μs 为**教学假设**（7.2 §3，NVLink P2P 延迟量级假设，非实测）；跨机对比行 400 Gb/s NIC = 50 GB/s 单向（7.2 §7）。贯穿实例 $M = 1$ GB = $10^{9}$ B；通信精度 bf16（梯度/激活精度与回顾源一致）。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference $N$ = 参数量、training $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）； $M$ = 被归约/传输的全量数据字节（各原语所指见 §3 约定注，分片一律 $M/n$）； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）； $M_c$ = 延迟主导与带宽主导的临界消息尺寸（本章局部符号，§5）。 $N$ 在全书专归参数量、 $B$ 专归 batch；本章提到这两个量时直接写文字（「参数量 7B」「batch 60」），不占用 $N$ 与 $B$ 两个符号。
+记号沿用 training 4.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，与 models/inference 的 $N$ = 参数量、training 的 $d$ = DP 度严格区分；**回顾 training 4.1 时 $d \to n$ 翻译**，附计算约定）， $M$ = 被归约/传输的全量数据字节（各原语所指见 §3 约定注，分片一律 $M/n$）。 $\alpha$ = 每消息固定延迟（本章指消息延迟，非 inference 接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数（回顾 training 4.1 式 (3)）。 $N$ 在全书专归参数量、 $B$ 专归 batch；本章提到这两个量时直接写文字（「参数量 7B」「batch 60」），不占用 $N$ 与 $B$ 两个符号。其余符号在首次用到时就地定义。
 
 **回顾范围**（本书约定 §4.2）：ring 每 rank 消息量 $2(d-1)/d \cdot M$（式 (2)）与 α-β 模型（式 (3)）在 training 4.1 §2.2 已推导并给出归纳证明，本章做 $d \to n$ 翻译后直接取结论，不重推归纳。
 

@@ -1,18 +1,14 @@
 # 11.1 GPU 服务器硬件形态（Server Hardware Forms and MIG）
 
-> 一台 DGX H100 铭牌 10.2 kW，一个 GB200 NVL72 机架约 120 kW——功率差 12 倍而 GPU 数只差 9 倍，多出的功率去哪、怎么散？一颗 H100 又怎么物理切成 7 个互相隔离的「小 GPU」，每个分到多少 SM、显存、带宽与 L2？本章从 HGX 基板 / DGX 整机 / NVL72 机架三种形态走到 MIG 硬件分区与 vGPU/SR-IOV 虚拟化，给出服务器选型计算（功率 / 散热 / NVLink 域 / PCIe 带宽）与 TCO 电力成分 | 前置：1.1（SKU 几何与 B200 SM 反推）、7.1/7.2（NVLink 域聚合与 PCIe/NUMA 计算，推导见该章）、2.1（raw vs usable）；下游 11.2（profiling）、11.3（故障与可靠性）、cluster（K8S device plugin 与调度，文字指引） | 锚点：MIG User Guide（[NVIDIA, MIG User Guide](../references.md)，[C] 官方规格披露·一手权威）、vGPU 17.0 User Guide（[NVIDIA, vGPU docs](../references.md)，[C]）、HGX/DGX 规格（[NVIDIA, HGX/DGX](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、DGX GB 机架指南（[NVIDIA, DGX GB200 guide](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Blackwell brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell blog](../references.md)，[C] 开放技术博客）、B200 微基准（[Jarmusch et al., Blackwell microbench](../references.md)，[B]，arXiv:2512.02189）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi](../references.md)，[C]）——官方规格 2026-11-26 一手核实
+> 一台 DGX H100 铭牌 10.2 kW，一个 GB200 NVL72 机架约 120 kW——功率差 12 倍而 GPU 数只差 9 倍，多出的功率去哪、怎么散？一颗 H100 又怎么物理切成 7 个互相隔离的「小 GPU」？本章算清供电散热与 MIG 分区资源。 | 前置：1.1（SKU 几何与 B200 SM 反推）、7.1/7.2（NVLink 域聚合与 PCIe/NUMA 计算，推导见该章）、2.1（raw vs usable）；下游 11.2（profiling）、11.3（故障与可靠性）、cluster（K8S device plugin 与调度，文字指引） | 锚点：MIG User Guide（[NVIDIA, MIG User Guide](../references.md)，[C] 官方规格披露·一手权威）、vGPU 17.0 User Guide（[NVIDIA, vGPU docs](../references.md)，[C]）、HGX/DGX 规格（[NVIDIA, HGX/DGX](../references.md)，[C]）、GB200 NVL72 规格（[NVIDIA, GB200 NVL72](../references.md)，[C]）、DGX GB 机架指南（[NVIDIA, DGX GB200 guide](../references.md)，[C]）、datasheet（[NVIDIA, datasheet](../references.md)，[C]）、Blackwell brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Inside Blackwell Ultra blog（[NVIDIA, Inside Blackwell blog](../references.md)，[C] 开放技术博客）、B200 微基准（[Jarmusch et al., Blackwell microbench](../references.md)，[B]，arXiv:2512.02189）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、nvidia-smi docs（[NVIDIA, nvidia-smi](../references.md)，[C]）——官方规格 2026-11-26 一手核实
 
 ## 1. 三个问题与本章设定
 
 一台 DGX H100 的最大功率是 10.2 kW，一个 GB200 NVL72 机架约 120 kW——差约 12 倍，而 GPU 数只差 9 倍（8 对 72）。多出的功率去了哪里，120 kW 的机架为什么必须液冷？一颗 H100 有 132 个 SM，MIG 把它切成最多 7 个实例时，每个实例分到多少 SM、显存、带宽与 L2，切分比例为什么是 1/7 与 1/8 两套？
 
-本章回答三个问题：
+下面先回答 HGX / DGX / NVL72 三种形态的硬件边界在哪、供电散热的数怎么算（§2–§5），再推 MIG 的分区资源——切片几何、profile 表、实例上界（§6），最后看 vGPU / SR-IOV 怎么把硬件分区交付给虚拟机、与 cluster 平台编排的边界在哪（§7–§8）。
 
-1. HGX / DGX / NVL72 三种形态的硬件边界在哪，供电散热的数怎么算（§2–§5）？
-2. MIG 的分区资源怎么推——切片几何、profile 表、实例上界（§6）？
-3. vGPU / SR-IOV 怎么把硬件分区交付给虚拟机，与 cluster 平台编排的边界在哪（§7–§8）？
-
-**本章设定**：主线是 DGX H100，对比 SKU（DGX B200 / GB200 NVL72）与各自的功率约定见下表，全文数值都用这一套设定。
+本章主线是 DGX H100，对比 SKU（DGX B200 / GB200 NVL72）与各自的功率约定见下表，全文数值都用这一套设定。
 
 | 角色 | SKU 与几何 | 功率约定 | 来源 |
 | --- | --- | --- | --- |
@@ -23,13 +19,15 @@
 
 单位与读表约定：GB 按 $10^{9}$ B、TB/s 按 $10^{12}$ B/s（datasheet 十进制印法）；MIG profile 名里的 gb 是十进制 GB 的**舍入命名**（B200 每 memory slice 180/8 = 22.5 GB，profile 名印 23gb，§6）；功率一律取 TDP / 铭牌 max（max = 供电散热设计上限，实际平均功率低于此，利用率计算归 inference 9.1 §2）；NVLink 带宽方向按 7.1 的约定：对外头条数字是双向总和，单 link 数字是单向。B200 SM 数 148 是 [B] 微基准值——官方 datasheet 不印 SM 数（§6 读数注）。
 
-符号声明（本书符号约定 §4.3）： $n_{\mathrm{SM}}$ = 出货 SM 数； $n_{\mathrm{GPU}}$ = GPU 数（按 7.1；不带下标的 $n$ 在全书表示 rank 数，本章的计数符号一律带下标）； $s_{\mathrm{SM}}$ 、 $s_{\mathrm{mem}}$ = 一个 GI 包含的 SM 切片与 memory 切片数（本章局部）； $f_{\mathrm{SM}}$ 、 $f_{\mathrm{mem}}$ = 对应资源分数； $P_{\mathrm{rack}}$ = 机架（或机箱）铭牌最大功率； $P_{\mathrm{IT}}$ = IT 负载功率（TCO 计算取铭牌 max）； $n_{\mathrm{shelf}}$ 、 $n_{\mathrm{PSU}}$ 、 $P_{\mathrm{PSU}}$ = power shelf 数、每 shelf PSU 数、单 PSU 容量； $\mathrm{PUE}$ = 电源使用效率（Power Usage Effectiveness）； $c_{\mathrm{elec}}$ = 电价（USD/kWh）； $h_{\mathrm{year}}$ = 年小时数； $C_{\mathrm{elec}}$ = 年电费（USD）； $\zeta_{\mathrm{air}}$ 、 $\zeta_{\mathrm{water}}$ = 空气 / 水的体积热容（J/(m³·K)）； $\Delta\theta$ = 冷却介质温升（K）； $Q_{\mathrm{air}}$ = 空气体积流量（m³/s）。 $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $M$ （消息字节）、 $\alpha/\beta$ （通信）、 $I/R$ （roofline）沿用全书语义，本章不另赋义。
+本章计数符号一律带下标（本书符号约定 §4.3）： $n_{\mathrm{SM}}$ = 出货 SM 数， $n_{\mathrm{GPU}}$ = GPU 数（按 7.1）；不带下标的 $n$ 在全书表示 rank 数。 $N$ （参数量）、 $B$ （batch）、 $T$ （序列长）、 $M$ （消息字节）、 $\alpha/\beta$ （通信）、 $I/R$ （roofline）沿用全书语义，本章不另赋义。功率、散热与 MIG 切片的符号在各自命题/公式处就地定义。
 
-**边界与数据来源**：NVLink 五代几何与带宽乘法链、域聚合恒等式的推导见 7.1，P2P 每对上界与 NUMA min 计算见 7.2，本章直接用它们的结论；GPUDirect P2P API 与 ACS/IOMMU 限制见 7.3，GDR 见 9.2，机间 fabric 见 10.x；**K8S device plugin、GPU 调度策略与多机集群编排归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）**——本章讲 MIG/vGPU/SR-IOV 的硬件分区与虚拟化机制，平台编排只给文字指引；profiling 见 11.2，XID/ECC 故障见 11.3；完整 TCO 与 USD/M tokens 成本模型见 inference 9.1 §7。本章数值全部为官方披露（[C]/[B] 标注）或显式标注的教学假设（本书验证约定 §6.2）。
+本章直接用前章结论：NVLink 五代几何与带宽乘法链、域聚合恒等式的推导见 7.1，P2P 每对上界与 NUMA min 计算见 7.2；GPUDirect P2P API 与 ACS/IOMMU 限制见 7.3，GDR 见 9.2，机间 fabric 见 10.x。**K8S device plugin、GPU 调度策略与多机集群编排归 cluster 1.1（device plugin）/1.2（共享策略）/2.x（调度）**——本章讲 MIG/vGPU/SR-IOV 的硬件分区与虚拟化机制，平台编排只给文字指引；profiling 见 11.2，XID/ECC 故障见 11.3；完整 TCO 与 USD/M tokens 成本模型见 inference 9.1 §7。本章数值全部为官方披露（[C]/[B] 标注）或显式标注的教学假设（本书验证约定 §6.2）。
 
 ## 2. 三种形态：基板、整机、机架
 
-HGX H100 8-GPU baseboard 卖的到底是什么？不是一台能开机的服务器，而是一块焊好 8 颗 SXM GPU 与 NVSwitch 的 GPU 基板。所谓 HGX，是指 NVIDIA 的 GPU 基板（baseboard）产品：8 颗 SXM GPU 与 NVSwitch 在板上互连（HGX H100/B200 设定），交付给 OEM（Original Equipment Manufacturer，原始设备制造商）厂商作整机基底；所谓 DGX，是指 NVIDIA 自有品牌整机：基板 + CPU + 主机内存 + NIC + 存储 + PSU + 机箱，一台交付。正例：DGX H100 = HGX H100 基板 + 2×Xeon 8480C + 2 TB DIMM + 8×CX7（ConnectX-7）NIC + 6×3.3 kW PSU（Power Supply Unit，电源单元），8U 机箱。边界反例：只买 HGX 基板得不到可开机系统——基板上没有 CPU 与主机内存，host 侧（PCIe 拓扑、NIC 数量、机箱散热）是 OEM 的设计自由度，所以同是「HGX H100 8-GPU」，不同 OEM 整机的 PCIe 拓扑与 NIC 配置可以不同（§5）。
+HGX H100 8-GPU baseboard 卖的到底是什么？不是一台能开机的服务器，而是一块焊好 8 颗 SXM GPU 与 NVSwitch 的 GPU 基板。所谓 HGX，是指 NVIDIA 的 GPU 基板（baseboard）产品：8 颗 SXM GPU 与 NVSwitch 在板上互连（HGX H100/B200 设定），交付给 OEM（Original Equipment Manufacturer，原始设备制造商）厂商作整机基底；所谓 DGX，是指 NVIDIA 自有品牌整机：基板 + CPU + 主机内存 + NIC + 存储 + PSU + 机箱，一台交付。正例：DGX H100 = HGX H100 基板 + 2×Xeon 8480C + 2 TB DIMM + 8×CX7（ConnectX-7）NIC + 6×3.3 kW PSU（Power Supply Unit，电源单元），8U 机箱。
+
+边界反例：只买 HGX 基板得不到可开机系统——基板上没有 CPU 与主机内存，host 侧（PCIe 拓扑、NIC 数量、机箱散热）是 OEM 的设计自由度，所以同是「HGX H100 8-GPU」，不同 OEM 整机的 PCIe 拓扑与 NIC 配置可以不同（§5）。
 
 DGX 整机规格表（user guide 印法，[NVIDIA, HGX/DGX](../references.md)，[C]，2026-11-26 核实）：
 
@@ -46,7 +44,7 @@ DGX 整机规格表（user guide 印法，[NVIDIA, HGX/DGX](../references.md)，
 
 逐行读表。显存 640 = 8×80、1440 = 8×180 GB——B200 列是 **HGX B200 usable 180 GB**，不是 raw 栈容量 192 GB（8×24 GB，见 2.1；三个数勿混，按 1.1 §4 SKU 注）。NVSwitch 从 4 颗变 2 颗不是缩水：NVLink5 每 chip 72 端口 × 100 GB/s 双向 = 7.2 TB/s，2 颗 = 14.4 TB/s，恰好等于 8 GPU × 1.8 TB/s 的注入聚合（7.1 式 (4)，推导见该章）；GPU 侧 8×18 = 144 条 link 与交换侧 2×72 = 144 端口一一对应（§3 端口清点）。Hopper 代 4 颗 × 64 端口 = 256 端口、占用 144（见 7.1 §3）。NIC 行是 rail-optimized 的硬件基底：8 张 400G NIC 对 8 颗 GPU，每 GPU 一张同 rail NIC（拓扑计算归 10.1，GDR 瓶颈计算归 9.2）。
 
-GB200 NVL72 把形态从机箱推到机架（[NVIDIA, DGX GB200 guide](../references.md)，[C]，hardware 页逐字）：18×1RU compute tray（每 tray 2 Grace CPU + 4 Blackwell GPU）+ 9×1RU NVLink switch tray + 2×TOR（Top-of-Rack）管理交换机 + 8 个 power shelf（电源架），NVLink 经无源铜缆 cartridge 背板互连。72 GPU + 36 Grace 构成一个 72-GPU NVLink 域（域聚合 130 TB/s 双向 = 72×1.8 TB/s，推导见 7.1 §4）。GB200 superchip = 1 Grace + 2 Blackwell，CPU↔GPU 走 NVLink-C2C 900 GB/s 双向一致互连（见 7.1 §5）——CPU-GPU 数据路径不再经 PCIe（§5）。compute tray 对外：4×CX7 单口 400G OSFP + 2×BF3（BlueField-3 DPU）双口 400G（GB200 设定；GB300 换 4×CX8 800G），4×3.84 TB E1.S NVMe 软件 RAID0。
+GB200 NVL72 把形态从机箱推到机架（[NVIDIA, DGX GB200 guide](../references.md)，[C]，hardware 页逐字）：18×1RU compute tray（每 tray 2 Grace CPU + 4 Blackwell GPU）+ 9×1RU NVLink switch tray + 2×TOR（Top-of-Rack）管理交换机 + 8 个 power shelf（电源架），NVLink 经无源铜缆 cartridge 背板互连。72 GPU + 36 Grace 构成一个 72-GPU NVLink 域（域聚合 130 TB/s 双向 = 72×1.8 TB/s，推导见 7.1 §4）。GB200 superchip = 1 Grace + 2 Blackwell，CPU↔GPU 走 NVLink-C2C 900 GB/s 双向一致互连（见 7.1 §5），CPU-GPU 数据路径不再经 PCIe（§5）。compute tray 对外：4×CX7 单口 400G OSFP + 2×BF3（BlueField-3 DPU）双口 400G（GB200 设定；GB300 换 4×CX8 800G），4×3.84 TB E1.S NVMe 软件 RAID0。
 
 ```
 形态层级：基板 → 整机 → 机架超节点
@@ -73,7 +71,7 @@ GB200 NVL72 把形态从机箱推到机架（[NVIDIA, DGX GB200 guide](../refere
 
 ## 3. NVLink 域：8 卡机箱与 72 卡机架的硬件边界
 
-8 卡机箱的 NVLink 域聚合带宽是 7.2 TB/s（H100）/ 14.4 TB/s（B200），NVL72 是 130 TB/s——三个数都是 7.1 式 (4) 域聚合恒等式（各 GPU 双向注入之和）的直接代入，本章直接用这个结论。形态选择改变的是**域的边界**：所谓 NVLink 域（7.1 §4 定义），是指经 NVLink/NVSwitch 可直接互访 HBM 的一组 GPU，域内通信不经 PCIe/NIC；跨机箱的两颗 GPU 即使同机架也不是同一个域，流量下 NIC 走 RDMA（机间 fabric 归 9.x/10.x）。
+8 卡机箱的 NVLink 域聚合带宽是 7.2 TB/s（H100）/ 14.4 TB/s（B200），NVL72 是 130 TB/s。三个数都是 7.1 式 (4) 域聚合恒等式（各 GPU 双向注入之和）的直接代入，本章直接用这个结论。形态选择改变的是**域的边界**：所谓 NVLink 域（7.1 §4 定义），是指经 NVLink/NVSwitch 可直接互访 HBM 的一组 GPU，域内通信不经 PCIe/NIC；跨机箱的两颗 GPU 即使同机架也不是同一个域，流量下 NIC 走 RDMA（机间 fabric 归 9.x/10.x）。
 
 | 形态 | 域内 GPU 数 | per-GPU 双向 | 域聚合（双向） | 交换侧 |
 | --- | --- | --- | --- | --- |

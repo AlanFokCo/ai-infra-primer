@@ -1,20 +1,12 @@
 # 1.4 指令流水线与延迟隐藏（Instruction Pipeline and Latency Hiding）
 
-> HBM 一次访存要等约 479 个周期，一个 SM 需要足够的在飞请求与 active warp 才能把这段等待藏住。本章交付指令延迟/吞吐表（官方 + 实测两基准）、warp 调度与 scoreboard 依赖追踪、Little's law 延迟隐藏推导（并发 = 延迟 × 吞吐 → 藏住 HBM 延迟需约 52 个在飞 warp load）、ILP 与 TLP 的乘积替代关系、stall 四分类与 Nsight Compute 读法 | 前置：1.2（命题 1 单发射、式 (3)(4) occupancy 上界与 $W_{\mathrm{active}}$、§3 寄存器权衡）、1.3（wgmma 异步、实测延迟 128 cycles）、1.1（逐精度 clock）；下游 3.4（latency hiding → 所需 occupancy 回指）、11.2（stall reason 实测 drill-down）、2.4（latency-bound 区）、4.3（tiling 降低暴露延迟） | 锚点：CUDA Best Practices（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、Nsight Compute ProfilingGuide（[NVIDIA, Nsight Compute](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> HBM 一次访存要等约 479 个周期，SM 却不该干等：要在飞多少请求才能把这段等待藏住？本章用 Little's law 算出这个数（约 52 条 warp load），并给出 ILP 与 occupancy 互相替代的定量关系。 | 前置：1.2（命题 1 单发射、式 (3)(4) occupancy 上界与 $W_{\mathrm{active}}$、§3 寄存器权衡）、1.3（wgmma 异步、实测延迟 128 cycles）、1.1（逐精度 clock）；下游 3.4（latency hiding → 所需 occupancy 回指）、11.2（stall reason 实测 drill-down）、2.4（latency-bound 区）、4.3（tiling 降低暴露延迟） | 锚点：CUDA Best Practices（[NVIDIA, Best Practices](../references.md)，[C] 官方规格披露·一手权威）、Nsight Compute ProfilingGuide（[NVIDIA, Nsight Compute](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测值）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 479 个周期的空等：延迟隐藏问题
 
-一次 HBM 访存实测要约 479 个周期才回数据（[Luo et al., 2024](../references.md)，arXiv:2402.13499，H800 微基准，[B]）。这 479 个周期里，发射这条 load 的 warp 干等——但 SM 不该干等：它还有别的 warp 可以发射。本章讲三件事：延迟与吞吐为什么是两个基准、流水线怎么让两者解耦；藏住 HBM 延迟需要多少在飞并发、怎么从 Little's law 推出来；这个并发量怎么落到 occupancy（1.2）与 ILP 上，Nsight 又怎么读出哪里没藏住。
+一次 HBM 访存实测要约 479 个周期才回数据（[Luo et al., 2024](../references.md)，arXiv:2402.13499，H800 微基准，[B]）。这 479 个周期里，发射这条 load 的 warp 干等——但 SM 不该干等：它还有别的 warp 可以发射。下面先分清延迟与吞吐这两个基准，再算藏住 HBM 延迟需要多少在飞并发，最后把这个并发量落到 occupancy（1.2）与 ILP 上，并看 Nsight 怎么读出哪里没藏住。
 
-**本章基准**：主基准 **H100 SXM**（ $n_{\mathrm{SM}} = 132$、HBM 3352 GB/s，按 1.1）；周期 ↔ 时间换算取 **TC-boost 1830 MHz**（BF16 kernel 基准，按 1.1；1.98 GHz 灵敏度见练习 2）。
-
-**实测值声明**：精确延迟 cycles（shared 29 / L2 263 / HBM 479）来自 H800 微基准 [B]，非 H100 官方规格——官方 Best Practices 只给定性「hundreds of clock cycles」；本章按 H100 clock 换算做量级计算，cycles 数值标实测值，不冒充官方披露。
-
-符号声明（本书符号约定 §4.3）： $L$ = 在飞并发量（请求数/sector 数）； $\lambda$ = 服务率（请求/cycle 或 /s）； $t_{\mathrm{lat}}$ = 延迟（cycle 或 s）； $\mathrm{ILP}$ = 每 warp 在飞独立指令数； $s_{\mathrm{warp}}$ = 一条 warp load 触及的 sector 数（coalesced fp32 = 4）。
-
-$W_{\mathrm{active}}$ = active warps（回指 1.2 式 (4)）； $\mathcal{O}$ = occupancy； $f$ = clock。带宽与 sector： $`\mathrm{BW}_{\mathrm{SM}}`$ = 每 SM HBM 带宽份额；sector = 32 B（L2 访存粒度，[NVIDIA, Nsight Compute](../references.md) memory chart 基准，[C]；层级 line/sector 全计算归 2.2）。
-
-**边界声明**：本章交付延迟隐藏的**机制与并发量级推导**。occupancy 的编程模型侧精确计算归 3.4（回指本章所需并发为输入）；stall reason 的实测 profiling 全流程与 roofline drill-down 归 11.2；latency-bound 区的 roofline 判定归 2.4；tiling 怎么把 HBM 访存换成 shared 访存从而降低暴露延迟归 4.3。本章不重复这些，只把「需要多少并发」这一硬件来源交付到位。
+下文换算统一按 **H100 SXM** 计算（ $n_{\mathrm{SM}} = 132$、HBM 3352 GB/s，按 1.1）；周期 ↔ 时间换算取 **TC-boost 1830 MHz**（BF16 kernel 基准，按 1.1；1.98 GHz 灵敏度见练习 2）。精确延迟 cycles（shared 29 / L2 263 / HBM 479）是 H800 微基准实测值 [B]，不是 H100 官方规格——官方 Best Practices 只给定性「hundreds of clock cycles」，本章按 H100 clock 换算做量级计算，cycles 数值一律标实测值（§2 基准注）。
 
 ## 2. 指令延迟与吞吐：两个基准
 
@@ -55,7 +47,7 @@ FMA2 流水线:              [E1][E2][E3][E4]→@6
 
 1.2 命题 1 确认了发射宽度（每 scheduler 单发射 1 条），本节补发射的**前提**：scheduler 每周期从 resident warp 里挑一个，但 warp 必须 eligible（源操作数就绪、执行管线可用、同步点已过）。
 
-所谓 scoreboard（记分板），是指硬件对每个 warp 的寄存器依赖追踪机制——一条指令的目的寄存器在被写回前标记为「pending」，后续指令若读这个寄存器就须等 pending 清除。这是机制语义层；具体电路实现属闭源，本书不推定，只引其可观测投影（Nsight stall reason，§7）。长延迟操作（load）的结果异步返回，挂的是 long scoreboard；固定延迟操作（FMA 4 周期）的依赖挂 wait 状态。
+所谓 scoreboard（记分板），是指硬件对每个 warp 的寄存器依赖追踪机制：一条指令的目的寄存器在被写回前标记为「pending」，后续指令若读这个寄存器就须等 pending 清除。这是机制语义层；具体电路实现属闭源，本书不推定，只引其可观测投影（Nsight stall reason，§7）。长延迟操作（load）的结果异步返回，挂的是 long scoreboard；固定延迟操作（FMA 4 周期）的依赖挂 wait 状态。
 
 warp 调度与依赖追踪（单 processing block）：
 
@@ -91,11 +83,11 @@ stall 四分类（映射到 Nsight ProfilingGuide §2.4.7 Warp Stall Reasons，[
 
 所以 wgmma 把「等 MMA 结果」从每条指令的寄存器依赖里挪出来、集中到一个可控制的同步点；`wait_group` 之前 warp-group 仍可发射独立指令（地址计算/TMA/softmax），这就是 §6 第三条轴的机制来源。scoreboard 的具体电路实现属闭源，本书只引其可观测语义（stall reason）与 PTX 披露的同步原语，不推定内部连线。
 
-**not_selected 为什么是健康信号**：它说明这个 warp 已经 eligible（依赖都清了），只是调度器这周期挑了另一个 warp——意味着可调度 warp 供过于求，发射槽不缺候选。反过来，若 stall 全是 `long_scoreboard` 而 `not_selected` 接近零，说明 warp 都卡在等访存、没有富余候选，延迟没藏住——这正是 §4 要算的并发不足。
+**not_selected 为什么是健康信号**：它说明这个 warp 已经 eligible（依赖都清了），只是调度器这周期挑了另一个 warp，意味着可调度 warp 供过于求，发射槽不缺候选。反过来，若 stall 全是 `long_scoreboard` 而 `not_selected` 接近零，说明 warp 都卡在等访存、没有富余候选，延迟没藏住。这正是 §4 要算的并发不足。
 
 ## 4. Little's law：藏住延迟需要多少在飞并发
 
-藏住 479 周期的 HBM 延迟所需的在飞请求数，可以从 Little's law 算出。推导路线分三步：先写 Little's law（在飞并发 = 服务率 × 延迟）并把它重排成「吞吐 = 并发/延迟」，再代入 HBM 的每 SM 服务率与实测延迟算所需并发，最后把并发折成 warp 数。关键一步是**服务率取瓶颈资源（HBM）的、且 per-SM 归一化**——取错服务率（如 warp 发射率）会把所需并发高估约一个量级（§4 末坑注）。
+藏住 479 周期的 HBM 延迟所需的在飞请求数，可以从 Little's law 算出。设在飞并发量为 $L$（请求数/sector 数）、服务率 $\lambda$（请求/cycle 或 /s）、延迟 $t_{\mathrm{lat}}$（cycle 或 s），记号按本书符号约定 §4.3。推导路线分三步：先写 Little's law（在飞并发 = 服务率 × 延迟）并把它重排成「吞吐 = 并发/延迟」，再代入 HBM 的每 SM 服务率与实测延迟算所需并发，最后把并发折成 warp 数。关键一步是**服务率取瓶颈资源（HBM）的、且 per-SM 归一化**：取错服务率（如 warp 发射率）会把所需并发高估约一个量级（§4 末坑注）。
 
 Little's law（稳态排队守恒）：
 
@@ -105,7 +97,7 @@ $$
 
 **符号**： $L$ = 系统内平均在飞请求数； $\lambda$ = 请求完成速率（服务率）； $t_{\mathrm{lat}}$ = 每请求在系统内停留时间（延迟）。量纲： $[\lambda] = \mathrm{请求}/\mathrm{cycle}$， $[t_{\mathrm{lat}}] = \mathrm{cycle}$，积为请求数。
 
-先用 FMA 热身（小数字）：单 scheduler 每周期发射 1 条 warp FMA（ $\lambda = 1$ warp 指令/cycle，1.2 单发射），FMA 延迟 4 周期（ $t_{\mathrm{lat}} = 4$），故 $L = 1 \times 4 = 4$ 条 warp FMA 在飞。要喂满这个 scheduler，须有 4 条独立 FMA 链在飞——可以是 1 个 warp 的 ILP 4（4 条独立链），或 4 个 warp 各跑依赖链（TLP 4）。全 SM 4 个 scheduler 共 16 条在飞。这就是延迟隐藏的微观图景：**延迟越长、吞吐越高，需要的在飞并发越多**。
+先用 FMA 热身（小数字）：单 scheduler 每周期发射 1 条 warp FMA（ $\lambda = 1$ warp 指令/cycle，1.2 单发射），FMA 延迟 4 周期（ $t_{\mathrm{lat}} = 4$），故 $L = 1 \times 4 = 4$ 条 warp FMA 在飞。要喂满这个 scheduler，须有 4 条独立 FMA 链在飞：可以是 1 个 warp 的 ILP 4（4 条独立链），或 4 个 warp 各跑依赖链（TLP 4）。全 SM 4 个 scheduler 共 16 条在飞。这就是延迟隐藏的微观图景：**延迟越长、吞吐越高，需要的在飞并发越多**。
 
 **命题 1**（延迟隐藏条件）。设瓶颈资源满服务率为 $\lambda_{\max}$、延迟为 $t_{\mathrm{lat}}$，则维持满吞吐所需在飞并发为 $L_{\mathrm{req}} = \lambda_{\max} \cdot t_{\mathrm{lat}}$；若实际提供并发 $C \lt L_{\mathrm{req}}$，则资源利用率 $= C/L_{\mathrm{req}} \lt 1$。
 
@@ -113,13 +105,13 @@ $$
 
 若 $C \lt L_{\mathrm{req}}$，则实际吞吐 $C/t_{\mathrm{lat}} \lt \lambda_{\max}$，利用率 $= (C/t_{\mathrm{lat}})/\lambda_{\max} = C/L_{\mathrm{req}} \lt 1$，资源空闲。故隐藏延迟（让瓶颈资源不空闲）当且仅当 $C \ge L_{\mathrm{req}}$。∎
 
-代入 HBM（H100 SXM 主基准）。每 SM 带宽份额与 sector 服务率：
+代入 HBM（H100 SXM 主基准，clock 记 $f$）。sector = 32 B 是 L2 访存粒度（[NVIDIA, Nsight Compute](../references.md) memory chart 基准，[C]；层级 line/sector 全计算归 2.2）。每 SM 带宽份额与 sector 服务率：
 
 $$
 \lambda_{\mathrm{SM}} = \frac{\mathrm{BW}}{n_{\mathrm{SM}} \cdot 32 \cdot f} \qquad (2)
 $$
 
-**符号**： $\lambda_{\mathrm{SM}}$ = 每 SM 的 HBM sector 服务率（sectors/cycle）； $\mathrm{BW} = 3352$ GB/s； $n_{\mathrm{SM}} = 132$；32 = sector 字节； $f = 1.83$ GHz。代入：每 SM 份额 $3352/132 = 25.4$ GB/s， $\lambda_{\mathrm{SM}} = 25.4 \times 10^{9}/(32 \times 1.83 \times 10^{9}) = 0.434$ sectors/cycle。所需在飞并发（式 (1)， $t_{\mathrm{HBM}} = 478.8$ cycles 实测 [B]）：
+**符号**： $\lambda_{\mathrm{SM}}$ = 每 SM 的 HBM sector 服务率（sectors/cycle）； $\mathrm{BW} = 3352$ GB/s； $n_{\mathrm{SM}} = 132$；32 = sector 字节； $f = 1.83$ GHz。代入：每 SM 带宽份额（记 $`\mathrm{BW}_{\mathrm{SM}}`$） $3352/132 = 25.4$ GB/s， $\lambda_{\mathrm{SM}} = 25.4 \times 10^{9}/(32 \times 1.83 \times 10^{9}) = 0.434$ sectors/cycle。所需在飞并发（式 (1)， $t_{\mathrm{HBM}} = 478.8$ cycles 实测 [B]）：
 
 $$
 L_{\mathrm{SM}} = \lambda_{\mathrm{SM}} \cdot t_{\mathrm{HBM}} = 0.434 \times 478.8 \approx 208 \ \text{sectors} \qquad (3)
@@ -129,7 +121,7 @@ $$
 
 全芯片在飞 $3352 \times 10^{9} \times 261.6 \times 10^{-9} \approx 877$ KB（十进制）——这是 HBM 带宽延迟积（bandwidth-delay product）的芯片级量级。
 
-把 sector 折成 warp load：一条 coalesced 的 32 线程 × 4 B load 触及 $128/32 = 4$ 个 sector（ $s_{\mathrm{warp}} = 4$），故所需在飞 warp load = $208/4 = 52$ 条。若每 warp 只有 1 条在飞 load（ILP 1），就需要 **52 个 active warp**， $\mathcal{O} = 52/64 = 0.81$。
+把 sector 折成 warp load：一条 coalesced 的 32 线程 × 4 B load 触及 $128/32 = 4$ 个 sector。记一条 warp load 触及的 sector 数为 $s_{\mathrm{warp}}$（coalesced fp32 即 $s_{\mathrm{warp}} = 4$），故所需在飞 warp load = $208/4 = 52$ 条。若每 warp 只有 1 条在飞 load（ILP 1），就需要 **52 个 active warp**，即 occupancy $\mathcal{O}$ 要到 $52/64 = 0.81$。
 
 > **坑**：服务率取 warp 发射率而非 HBM 服务率。触发条件：把「每 SM 每周期 1 条 warp load」（LSU 发射率，32 LD/ST ÷ 32 线程）当 $\lambda$ 代式 (1)，配 HBM 延迟 479；现象： $L = 1 \times 479 = 479$ 条 warp load → 需 479 个 warp，远超 64 warp slots，得出「HBM 延迟根本藏不住」的错误结论，高估约 9.2×（479/52）。
 >
@@ -137,7 +129,7 @@ $$
 
 ## 5. 隐藏条件与 occupancy 连接
 
-把 52 个在飞 warp load 落到 occupancy 与 ILP 上，就是把命题 1 落到 warp 数。提供的在飞 sector 并发 = active warps × 每 warp 在飞独立 load 数 × 每条 load 的 sector 数，故隐藏条件：
+把 52 个在飞 warp load 落到 occupancy 与 ILP 上，就是把命题 1 落到 warp 数。设 active warps 为 $W_{\mathrm{active}}$（回指 1.2 式 (4) 上界）、每 warp 在飞独立指令数为 $\mathrm{ILP}$。提供的在飞 sector 并发 = active warps × 每 warp 在飞独立 load 数 × 每条 load 的 sector 数，故隐藏条件：
 
 $$
 W_{\mathrm{active}} \cdot \mathrm{ILP} \cdot s_{\mathrm{warp}} \ge L_{\mathrm{SM}} \qquad (4)
@@ -172,13 +164,13 @@ $$
 
 ILP 和 TLP 都能补隐藏并发，但都不能无限拉高：两者都要寄存器，而寄存器堆只有 256 KB（1.2 §3）。
 
-所谓 ILP（instruction-level parallelism，指令级并行），是指单个 warp 内在飞的独立指令数——独立 load（不同地址、互不依赖）、展开的独立 FMA 链。所谓 TLP（thread-level parallelism，线程级并行），是指可供调度器选择的 active warp 数，即 occupancy 提供的库存（1.2）。两者都增加在飞并发，但路径不同：ILP 让一个 warp 同时等多条 load，TLP 让更多 warp 轮流发射。
+所谓 ILP（instruction-level parallelism，指令级并行），是指单个 warp 内在飞的独立指令数，例如独立 load（不同地址、互不依赖）与展开的独立 FMA 链。所谓 TLP（thread-level parallelism，线程级并行），是指可供调度器选择的 active warp 数，即 occupancy 提供的库存（1.2）。两者都增加在飞并发，但路径不同：ILP 让一个 warp 同时等多条 load，TLP 让更多 warp 轮流发射。
 
 寄存器预算权衡（回指 1.2 §3）： $R_{\mathrm{th}}$ 大，单线程能驻留的独立地址/中间变量多、ILP 高，但每 block 占用多、能装的 block 少、 $W_{\mathrm{active}}$ 低； $R_{\mathrm{th}}$ 小则反之。1.2 案例 C1（ $R_{\mathrm{th}} = 64$、 $W_{\mathrm{active}} = 32$）与 C2（ $R_{\mathrm{th}} = 128$、 $W_{\mathrm{active}} = 16$）正是这条权衡的两端。
 
 代入式 (4)：C1 配 ILP 2、C2 配 ILP 4，乘积都是 64，都藏住 HBM——但 C2 的 ILP 4 要求每 warp 4 条独立 load 在飞，地址寄存器压力更高。最优 $R_{\mathrm{th}}$ 取决于 kernel 的延迟结构与独立指令数，编程模型侧的 launch_bounds 控制归 3.4。
 
-异步 MMA 是第三条轴（回指 1.3 §5）：wgmma 异步发射后 warp-group 可继续做 CUDA Core 工作（softmax/地址/TMA），Tensor Core 在后台算——这是**跨管线**的重叠，不占 warp 的 load-ILP，也不直接占 occupancy。它把「等 MMA 结果」的 execution dependency 从 warp 的关键路径上挪走，等效于增加了可用并发。FlashAttention-3 的 warp specialization（一组 warp 专做 TMA、一组专做 MMA、一组专做 softmax）就是这条轴的 kernel 级运用（指令级逐行讲解归 6.3）。
+异步 MMA 是第三条轴（回指 1.3 §5）：wgmma 异步发射后 warp-group 可继续做 CUDA Core 工作（softmax/地址/TMA），Tensor Core 在后台算。这是**跨管线**的重叠，不占 warp 的 load-ILP，也不直接占 occupancy；它把「等 MMA 结果」的 execution dependency 从 warp 的关键路径上挪走，等效于增加了可用并发。FlashAttention-3 的 warp specialization（一组 warp 专做 TMA、一组专做 MMA、一组专做 softmax）就是这条轴的 kernel 级运用（指令级逐行讲解归 6.3）。
 
 > **提点**：延迟隐藏的本质是「用并发换等待」——硬件不能缩短 HBM 的物理延迟（479 周期是访存路径的结构性固有延迟），但可以用足够多的在飞请求让瓶颈资源在每个周期都有活干。Little's law 只是把这个「并发换等待」的守恒关系写成公式。
 

@@ -1,20 +1,14 @@
 # 3.2 内存模型与地址空间（Memory Model and Address Spaces）
 
-> SM 0 写了一个 global 地址，SM 1 一定读得到新值吗？——L1 跨 SM 非一致，答案取决于你用了什么同步语义。本章讲清六个地址空间的语义与硬件 backing、CUDA 内存模型（thread_scope 五级 + memory_order + fence 三级映射）、命题 1（fence 只管 ordering、可见性须配对）、volatile 的新语义、同步原语（barrier + 可见性双语义）、atomic 非确定性（命题 2，与 inference 1.4 batch-invariance 同源）、unified memory page fault 迁移计算与 cudaMallocAsync 内存池 | 前置：2.2（L1 非一致 / L2 一致点、延迟表实测）、2.3（local/spill 双代价、常量/纹理路径）、3.1（block/warp 语义、调度无顺序保证、divergence 代价）、1.2（shared/register 库存）；下游 3.3（stream-ordered 语义）、3.4（occupancy）、4.1/4.2（coalescing/bank conflict）、4.4（cp.async/TMA 与 mbarrier）、5.1（确定性归约） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、libcu++ memory model（[NVIDIA, libcu++ memory model](../references.md)，[C]）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、cuda-samples threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 延迟实测）、PCI-SIG PCIe（[PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> SM 0 写了一个 global 地址，SM 1 一定读得到新值吗？L1 跨 SM 非一致，答案取决于你用了什么同步语义。六个地址空间与 fence/atomic 语义决定可见性的价格，atomic 累加还有非确定性代价。 | 前置：2.2（L1 非一致 / L2 一致点、延迟表实测）、2.3（local/spill 双代价、常量/纹理路径）、3.1（block/warp 语义、调度无顺序保证、divergence 代价）、1.2（shared/register 库存）；下游 3.3（stream-ordered 语义）、3.4（occupancy）、4.1/4.2（coalescing/bank conflict）、4.4（cp.async/TMA 与 mbarrier）、5.1（确定性归约） | 锚点：CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、libcu++ memory model（[NVIDIA, libcu++ memory model](../references.md)，[C]）、Nsight Compute（[NVIDIA, Nsight Compute](../references.md)，[C]）、cuda-samples threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 延迟实测）、PCI-SIG PCIe（[PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 地址空间：六个逻辑空间，四种物理 backing
 
 `__shared__ float tile[256];`、`float x;`、`__constant__ float c[1024];`——三行声明，三种命运：片上 SRAM、register（装不下就 spill 到 HBM）、HBM 加常量缓存。地址空间的逻辑作用域不等于物理位置，local memory 是最误导的名字：线程私有，物理上却在 HBM。
 
-本章回答三个问题：
+下面先回答六个地址空间各是什么语义、落在什么硬件上（§1），再看跨线程读写要什么语义才保证可见（§2–§4 的 fence/atomic/scope），最后看 unified memory 与内存池把分配和迁移的开销藏在哪（§6）。
 
-1. 六个地址空间各是什么语义、落在什么硬件上（§1）？
-2. 跨线程读写要什么语义才保证可见（§2–§4 的 fence/atomic/scope）？
-3. unified memory 与内存池把分配和迁移的开销藏在哪（§6）？
-
-本章统一按 **H100 SXM，Compute Capability 9.0** 计算（同 3.1）；running example 继续用 3.1 的 elementwise grid（65536 blocks × 256 threads、 $n_{\mathrm{vec}} = 16777216$ 个 fp32 元素），本章新增 last-block 归约与 histogram 两个机制片段；histogram 换 grid-stride 1056 blocks 配置，原因见 §5（两阶段 atomic 的节省因子 = 每线程元素数，1 元素/线程配置无节省）。延迟数值同 2.2 的实测 [B]（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8 cycles，H800 微基准，非 H100 官方规格），cycle ↔ 时间换算取 1.83 GHz。
-
-符号声明： $n_{\mathrm{blk}}$ = grid block 数、 $n_{\mathrm{vec}}$ = 向量元素数（同 3.1）； $n_{\mathrm{th}}$ = 参与同址 atomic 的线程数（§5 命题 2 局部；裸字母 n 专归 rank 数，不占用）； $n_{\mathrm{bins}}$ = histogram bin 数（本章局部）； $\rho$ = global atomic 节省因子（§5）； $P_{\mathrm{page}}$ = 迁移页大小、 $M$ = 迁移总字节（同全书 $M$ = 传输字节的约定）、 $\mathrm{BW}$ = 互连带宽（本章取 PCIe Gen5 x16 理论单向 64 GB/s，2.4 §4 表）； $t_{\mathrm{page}}$、 $t_{\mathrm{mig}}$ = 单页迁移带宽项与总迁移时间下界（§6）。bytes 不占字母，B/KB/MB/GB 是单位符号豁免。
+本章统一按 **H100 SXM，Compute Capability 9.0** 计算（同 3.1）。running example 继续用 3.1 的 elementwise grid（65536 blocks × 256 threads、 $n_{\mathrm{vec}} = 16777216$ 个 fp32 元素），新增 last-block 归约与 histogram 两个机制片段；histogram 换 grid-stride 1056 blocks 配置，原因见 §5（两阶段 atomic 的节省因子 = 每线程元素数，1 元素/线程配置无节省）。延迟数值同 2.2 的实测 [B]（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8 cycles，H800 微基准，非 H100 官方规格），cycle ↔ 时间换算取 1.83 GHz。其余符号在首次用到时就地定义；B/KB/MB/GB 是单位符号，不占变量字母。
 
 地址空间（address space）是 CUDA 按作用域与生命周期划分的逻辑存储类别，共六个：register、local、shared、global、constant、texture/surface（[NVIDIA, CUDA Programming Guide](../references.md) Variable Memory Space Specifiers 与 Device Memory Accesses 节，[C]）。语义与硬件 backing 总表：
 
@@ -85,7 +79,7 @@ PTX 侧逐字：「On sm_70 and higher membar is a synonym for fence.sc, and the
 
 scope 的量化含义（本章设定）：device scope 覆盖 132 SM × 2048 threads = 270336 个线程，block scope 只覆盖 256 个——差 1056 倍。「同步成本随距离增长」不是修辞：device 级 atomic 落到全芯片一致点 L2（§5），block 级 shared atomic 留在片上，延迟差 9 倍（§5 数值）。
 
-fence 保证的精确边界是什么？先给一个定义。**morally strong**（PTX Memory Consistency Model 节，[NVIDIA, PTX ISA](../references.md)，[C]）指两个内存操作满足全部三条：(i) 同一线程的 program order，或两者各为 strong 操作且各自 scope 包含对方线程；(ii) 同一 proxy；(iii) 访问地址完全重叠。两个冲突操作既无 causality order 又非 morally strong，即 data race，行为未定义。正例：两线程对同一 global 地址做 device scope atomicAdd——各为 strong、scope 互含、地址重叠，morally strong，硬件保证串行。反例：block scope 的 atomic 写与另一 block 的普通读——scope 不含对方，非 morally strong，race。
+fence 保证的精确边界是什么？先给一个定义。**morally strong**（PTX Memory Consistency Model 节，[NVIDIA, PTX ISA](../references.md)，[C]）指两个内存操作满足全部三条：(i) 同一线程的 program order，或两者各为 strong 操作且各自 scope 包含对方线程；(ii) 同一 proxy；(iii) 访问地址完全重叠。两个冲突操作既无 causality order 又非 morally strong，即 data race，行为未定义。正例：两线程对同一 global 地址做 device scope atomicAdd，各为 strong、scope 互含、地址重叠，morally strong，硬件保证串行。反例：block scope 的 atomic 写与另一 block 的普通读，scope 不含对方，非 morally strong，race。
 
 **命题 1**（fence 的 ordering-可见性边界）。三条论断：
 
@@ -124,7 +118,7 @@ __global__ void last_block_reduce(float* partials, float* out, unsigned int n_bl
 }
 ```
 
-ordering 链这样读：每个 block 的 partial 写被 fence 排在计数增量之前；最后一个 block 的 atomicInc 返回 $n_{\mathrm{blk}} - 1$，意味着它观察到其余全部增量已发生（同址 atomic 串行，§5），顺着 fence 排序边回溯，全部 partial 写对它可观察。grid ⊂ device，所以 device fence 覆盖 block 间通信绰绰有余——但 scope 大于必要即成本大于必要，block 内通信用 `__threadfence_block()` 或 `__syncthreads()` 就够（§4）。libcu++ 现代重写：把 fence + relaxed 组合换成一条 acq_rel 的 RMW——
+ordering 链这样读：每个 block 的 partial 写被 fence 排在计数增量之前；最后一个 block 的 atomicInc 返回 $n_{\mathrm{blk}} - 1$（grid block 数，同 3.1），意味着它观察到其余全部增量已发生（同址 atomic 串行，§5），顺着 fence 排序边回溯，全部 partial 写对它可观察。grid ⊂ device，所以 device fence 覆盖 block 间通信绰绰有余。但 scope 大于必要即成本大于必要，block 内通信用 `__threadfence_block()` 或 `__syncthreads()` 就够（§4）。libcu++ 现代重写：把 fence + relaxed 组合换成一条 acq_rel 的 RMW——
 
 ```cpp
 // 教学片段：acq_rel fetch_add 一条替代 fence + relaxed 组合
@@ -165,7 +159,7 @@ volatile 的语义在 CUDA 13.x 已变，PG Volatile Qualifier 节逐字（[NVID
 
 ## 4. 同步原语：barrier 与可见性双语义
 
-`__syncthreads()` 做几件事？两件——barrier（全 block 到达）加可见性（prior 访存对 block 内全线程可见），少算一件就会写错。PG 逐字：「waits until all threads in the thread block have reached this point and all global and shared memory accesses made by these threads prior to `__syncthreads()` are visible to all threads in the block」（[NVIDIA, CUDA Programming Guide](../references.md) Synchronization Functions 节，[C]）。所以它等价于 block 级 barrier + block scope 的可见性保证，shared 数据交换的标准写法「写 shared → `__syncthreads()` → 读邻居的 shared」正确性全在这条双语义上。条件分支里的 `__syncthreads()` 须全 block 同值到达，否则 hang（PG）——divergence（3.1 §4）使部分线程永远到不了 barrier 就是死锁。
+`__syncthreads()` 做几件事？两件——barrier（全 block 到达）加可见性（prior 访存对 block 内全线程可见），少算一件就会写错。PG 逐字：「waits until all threads in the thread block have reached this point and all global and shared memory accesses made by these threads prior to `__syncthreads()` are visible to all threads in the block」（[NVIDIA, CUDA Programming Guide](../references.md) Synchronization Functions 节，[C]）。所以它等价于 block 级 barrier + block scope 的可见性保证，shared 数据交换的标准写法「写 shared → `__syncthreads()` → 读邻居的 shared」正确性全在这条双语义上。条件分支里的 `__syncthreads()` 须全 block 同值到达，否则 hang（PG）：divergence（3.1 §4）使部分线程永远到不了 barrier，就是死锁。
 
 > **坑**：divergent 分支里放 `__syncthreads()`。触发条件：barrier 写在 if/else 一侧，而分支条件在 block 内不一致（warp 间或 warp 内分歧）；现象：走另一侧的线程永远不到达，全 block 卡死（不是算错，是 hang）；规避：barrier 必须放在 block 内所有线程一致执行的路径上；warp 级分歧用 `__syncwarp(mask)`（只要求 mask 内线程到达）。
 
@@ -187,7 +181,7 @@ barrier 把 divergence 代价从 warp 级放大到 block 级（跨章数值，�
 
 ## 5. atomic：scope、串行化与非确定性
 
-atomicAdd 保证「不丢更新」，但不保证「每次跑出同一个结果」——对 fp32，这两件事不同。原子操作（atomic operation）把 read-modify-write 三步合成一个不可分割的事务，PG 逐字「An atomic function performs a read-modify-write atomic operation on one 32-bit, 64-bit, or 128-bit word residing in global or shared memory.」（[NVIDIA, CUDA Programming Guide](../references.md) Atomic Functions 节，[C]）。CUDA atomic 函数默认 relaxed 序、按后缀定 scope：「The atomic functions described in this section have ordering cuda::memory_order_relaxed and are only atomic at a particular scope」——无后缀 device scope，`_block` 后缀 block scope，`_system` 后缀 system scope（有条件）。relaxed 的含义：原子性有、顺序无——要排序须显式 memory_order 或配 fence（§2）。PTX 侧语法（[NVIDIA, PTX ISA](../references.md) atom 节，[C]）：
+atomicAdd 保证「不丢更新」，但不保证「每次跑出同一个结果」——对 fp32，这两件事不同。原子操作（atomic operation）把 read-modify-write 三步合成一个不可分割的事务，PG 逐字「An atomic function performs a read-modify-write atomic operation on one 32-bit, 64-bit, or 128-bit word residing in global or shared memory.」（[NVIDIA, CUDA Programming Guide](../references.md) Atomic Functions 节，[C]）。CUDA atomic 函数默认 relaxed 序、按后缀定 scope：「The atomic functions described in this section have ordering cuda::memory_order_relaxed and are only atomic at a particular scope」。即无后缀 device scope，`_block` 后缀 block scope，`_system` 后缀 system scope（有条件）。relaxed 的含义是原子性有、顺序无：要排序须显式 memory_order 或配 fence（§2）。PTX 侧语法（[NVIDIA, PTX ISA](../references.md) atom 节，[C]）：
 
 ```
 atom{.sem}{.scope}{.space}.op.type d, [a], b;
@@ -198,7 +192,7 @@ atom{.sem}{.scope}{.space}.op.type d, [a], b;
 
 warp 内同址的两条官方语义（PG SIMT 节逐字，[NVIDIA, CUDA Programming Guide](../references.md)，[C]）：非原子写——「If a non-atomic instruction executed by a warp writes to the same location... which thread performs the final write is undefined.」；原子写——「If an atomic instruction executed by a warp reads, modifies, and writes to the same location in global memory for more than one of the threads of the warp, each read/modify/write to that location occurs and they are all serialized, but the order in which they occur is undefined.」前者连「哪个写活下来」都不定，后者保每个 RMW 都发生、但顺序不定。
 
-**命题 2**（atomic 累加非确定性）。 $n_{\mathrm{th}}$ 个线程对同一 fp32 地址 atomicAdd，结果的比特值依赖各 RMW 的完成顺序；该顺序官方未定义（上文逐字），故运行间比特级不可复现——只要浮点加法非结合使不同顺序产生不同舍入。**证明**（要点）：串行化保证每个 RMW 恰好发生一次（不丢更新），但 $n_{\mathrm{th}}$ 个加数的求和顺序有 $n_{\mathrm{th}}!$ 种可能；fp32 加法非结合，不同顺序的中间舍入不同，结果比特值随之不同。∎
+**命题 2**（atomic 累加非确定性）。设参与同址 atomic 的线程数为 $n_{\mathrm{th}}$（本章局部符号；裸字母 n 专归 rank 数，不占用）。 $n_{\mathrm{th}}$ 个线程对同一 fp32 地址 atomicAdd，结果的比特值依赖各 RMW 的完成顺序；该顺序官方未定义（上文逐字），故运行间比特级不可复现——只要浮点加法非结合使不同顺序产生不同舍入。**证明**（要点）：串行化保证每个 RMW 恰好发生一次（不丢更新），但 $n_{\mathrm{th}}$ 个加数的求和顺序有 $n_{\mathrm{th}}!$ 种可能；fp32 加法非结合，不同顺序的中间舍入不同，结果比特值随之不同。∎
 
 全数字反例（fp32，先预测再算）：取 $a = 10^{8}$、 $b = -10^{8}$、 $c = 1$，
 
@@ -208,7 +202,7 @@ $$
 
 **符号**： $a, b, c$ 均 fp32。机制：fp32 有效位 24 bit（23 存储 + 1 隐含）， $10^{8}$ 落在 $2^{26}$ 与 $2^{27}$ 之间，该量级 ulp（相邻可表示值间距）为 $2^{26-23} = 8$； $b + c = -99999999$ 距 $-10^{8}$ 为 1、距 $-99999992$ 为 7，舍入到 $-10^{8}$，于是 $a + (b+c) = 0$——加数 1 被整个吞掉。另一经典形态：fp32 顺序累加 1，到 $2^{24} = 16777216$ 后 ulp 变 2，加 1 舍入回原值，2000 万个 1 累加停在 16777216。非确定性不是「小误差」，是加数级别的丢失。
 
-这条语义直通 serving 侧的可复现性问题（inference 1.4 §6 已讨论，纯文字指引，不重推）：浮点非结合是 reduction 漂移的根源；「concurrency + floating point」假说（atomicAdd 累加顺序随并发完成顺序不定）**只是部分解释**——batch 组成改变 reduction 的分区与顺序，无需并发非确定性同样改变结果；解法是 batch-invariant kernels 固定 reduction order（split-K 固定分区、禁 atomicAdd 非确定累加），引擎模式入口与 kernel 实现归 inference 1.4 / 3.4。本章给出的是它的硬件-语义来源：顺序未定义是官方披露的硬件行为，不是实现瑕疵。确定性替代路线是固定顺序的树形归约（5.1），代价是放弃 atomic 的任意顺序并行度。
+这条语义直通 serving 侧的可复现性问题（inference 1.4 §6 已讨论，纯文字指引，不重推）：浮点非结合是 reduction 漂移的根源。「concurrency + floating point」假说（atomicAdd 累加顺序随并发完成顺序不定）**只是部分解释**：batch 组成改变 reduction 的分区与顺序，无需并发非确定性同样改变结果。解法是 batch-invariant kernels 固定 reduction order（split-K 固定分区、禁 atomicAdd 非确定累加），引擎模式入口与 kernel 实现归 inference 1.4 / 3.4。本章给出的是它的硬件-语义来源：顺序未定义是官方披露的硬件行为，不是实现瑕疵。确定性替代路线是固定顺序的树形归约（5.1），代价是放弃 atomic 的任意顺序并行度。
 
 atomic 的延迟（本章设定）：global atomic 落到 L2（NCU 逐字，§3），device scope 一次 RMW 至少 L2 往返 263.0 cycles ≈ 143.7 ns；shared atomic（`atomicAdd_block`）留在片上，按 shared 访问延迟 29.0 cycles ≈ 15.8 ns 作量级估计（RMW 略高于纯 load，官方未披露 atomic 专属延迟，两值均实测 [B]）——scope 选小一级，延迟缩 $263.0/29.0 = 9.07$ 倍。同址串行化另计：32 线程同址 atomicAdd 串行成 32 次 RMW（顺序不定），热点地址的 atomic 吞吐被串行化封顶。
 

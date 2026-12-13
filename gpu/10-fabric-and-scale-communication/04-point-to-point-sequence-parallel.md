@@ -1,22 +1,18 @@
 # 10.4 点对点与序列并行通信（Point-to-Point and Sequence-Parallel Communication）
 
-> Ring Attention 声称「fully overlapping the communication of key-value blocks with the computation」——这个「完全」是条件不是定理：块长 8192 token、跨机 50 GB/s 时通信/计算比 0.977，勉强藏住；换到 NVLink 域内同一几何比值降到 0.066，差在互连带宽。models 4.6 的 Ring Attention 分块机制与 training 5.2 的 CP 通信量计算前面已讲，本章落到 GPU 侧四块：send/recv 点对点原语与 transport 底座（8.4 已介绍）、每步 overlap 条件与 ring 总时间计算（命题 1/2）、CP 三模式通信量对照（命题 3 all-gather = ring 恒等）、transport 选择与逻辑环到物理 fabric 的映射 | 前置：models 4.6 §3.2（Ring Attention 分块）、training 5.2 §3–§5（CP 通信量计算）、8.1（原语语义与 API）、8.4（p2p/net transport 与 proxy）、7.2（有效带宽 370.8 GB/s）、7.3（peer 映射）、9.2（GDR 与 NIC 带宽计算）、2.4（roofline）、6.3（FA kernel 与 head 符号）；下游 10.2（拓扑感知环构建）、10.3（a2a 拥塞对照）、11.2（实测 overlap timeline） | 锚点：Ring Attention 论文（[Liu et al., 2023](../references.md)，[A]，arXiv:2310.01889，官方 repo haoliuhl/ringattention，JAX GPU/TPU 实现）、NCCL repo（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / 351f33fd，nccl.h.in send/recv + transport）、H100 datasheet（[NVIDIA, nvidia-datasheet](../references.md)，[C]，BF16 dense 989.5 TFLOPS）、DeepEP（[DeepSeek-AI, deepep](../references.md)，教学参照，双锚 v1.2.1 / main V2.5，CP buffer 对照）——代码锚 2026-11-25 fresh tarball 核实
+> Ring Attention 声称「完全重叠通信与计算」——这个「完全」是条件不是定理：块长 8192 token、跨机 50 GB/s 时通信/计算比 0.977，勉强藏住；NVLink 域内同一几何比值降到 0.066。本章把「完全」变成可判定的不等式，解出块长阈值。 | 前置：models 4.6 §3.2（Ring Attention 分块）、training 5.2 §3–§5（CP 通信量计算）、8.1（原语语义与 API）、8.4（p2p/net transport 与 proxy）、7.2（有效带宽 370.8 GB/s）、7.3（peer 映射）、9.2（GDR 与 NIC 带宽计算）、2.4（roofline）、6.3（FA kernel 与 head 符号）；下游 10.2（拓扑感知环构建）、10.3（a2a 拥塞对照）、11.2（实测 overlap timeline） | 锚点：Ring Attention 论文（[Liu et al., 2023](../references.md)，[A]，arXiv:2310.01889，官方 repo haoliuhl/ringattention，JAX GPU/TPU 实现）、NCCL repo（[NVIDIA, nccl](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / 351f33fd，nccl.h.in send/recv + transport）、H100 datasheet（[NVIDIA, nvidia-datasheet](../references.md)，[C]，BF16 dense 989.5 TFLOPS）、DeepEP（[DeepSeek-AI, deepep](../references.md)，教学参照，双锚 v1.2.1 / main V2.5，CP buffer 对照）——代码锚 2026-11-25 fresh tarball 核实
 
 ## 1. 三个问题与本章基准
 
 「通信与计算完全重叠」是条件，不是定理。Ring Attention 论文 abstract 写「fully overlapping the communication of key-value blocks with the computation」（[Liu et al., 2023](../references.md)，arXiv:2310.01889，[A]）；本章把这个「完全」变成一个可判定的不等式——每步通信时间不超过计算时间——并解出块长阈值。
 
-本章讲三件事：
+下面先看环轮转的 transport 底座是什么、为什么用 send/recv 而不是集合（§3），再解每步通信在什么条件下被计算完全藏住、ring 总时间省多少（§4），最后对照 all-gather KV / ring pass / Ulysses all-to-all 三种 CP 通信模式的量、驻留、时序（§5），并看逻辑环怎么摆到物理 fabric 上（§6）。
 
-1. 环轮转的 transport 底座是什么，为什么用 send/recv 而不是集合（§3）。
-2. 每步通信在什么条件下被计算完全藏住，ring 总时间省多少（§4）。
-3. all-gather KV / ring pass / Ulysses all-to-all 三种 CP 通信模式的量、驻留、时序各差在哪（§5），逻辑环怎么摆到物理 fabric 上（§6）。
-
-**本章基准**：主基准 **HGX H100 8-GPU 节点 × 2**（CP 组 $n = 16$，节点内 NVLink4 + 机间单口 ConnectX-7 NDR 400G）；序列几何取 **training 5.2 练习 3 合成几何**（ $h = d_{\mathrm{model}} = 8192$、MHA $H_q = H_{kv} = 64$、 $d_{\mathrm{head}} = 128$、 $T = 131072$、 $B = 1$、bf16）。该几何是合成设定（training 5.2 题面声明），非任何模型的官方窗口；Llama-3 长上下文阶段 CP16 @ 131072 配置（training 5.2 §6 已介绍，herd Table 4 设定）是其工程邻近锚。
+本章主基准 **HGX H100 8-GPU 节点 × 2**（CP 组 $n = 16$，节点内 NVLink4 + 机间单口 ConnectX-7 NDR 400G）；序列几何取 **training 5.2 练习 3 合成几何**（ $h = d_{\mathrm{model}} = 8192$、MHA $H_q = H_{kv} = 64$、 $d_{\mathrm{head}} = 128$、 $T = 131072$、 $B = 1$、bf16）。该几何是合成设定（training 5.2 题面声明），非任何模型的官方窗口；Llama-3 长上下文阶段 CP16 @ 131072 配置（training 5.2 §6 已介绍，herd Table 4 设定）是其工程邻近锚。
 
 有效带宽与算力：域内 **370.8 GB/s 单向**（7.2 式 (2)，NCCL 模型值 18 × 20.6）、机间 **50 GB/s**（NIC 线速，9.2）；有效算力 $F_{\mathrm{eff}} = 400$ TFLOPS bf16（**教学假设**，按 training 5.2 练习 3 设定，约 H100 BF16 dense 峰值 989.5 TFLOPS 的 40%，[NVIDIA, nvidia-datasheet](../references.md)，[C]）；域内 $\alpha = 2$ μs（**教学假设**，7.2 §3），机间延迟项取 NCCL 校准 NET 14 μs 作参照（8.4 §4，内置校准值、非实测）。贯穿实例为每步 KV 块消息 $M_{\mathrm{blk}}$（§4）。对比行：同 $T$ 把度数缩到 $n = 8$（单节点 NVLink 域，§4/§6）——只为对照域内 vs 跨机，不换其他设定。
 
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数，即 CP 度数；training 5.2 用 $c$、models 4.6 用 $P$，此处统一译 $n$）； $T$ = 序列长（training 5.2 $s \to T$ 翻译）； $B$ = batch（training $b \to B$）； $T_{\mathrm{blk}} = T/n$ = 每 rank 序列块长（序列维分片，非 GEMM tile）； $M$ = 消息字节（本章 $M_{\mathrm{blk}}$ = 每步 KV 块消息、 $M_{\mathrm{KV}}$ = 全序列 K+V 总字节，见 §5）； $\alpha$ = 每消息固定延迟（本章 $\alpha$ 指消息延迟，不是 inference 的接受率）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $H_q, H_{kv}$ = query/KV head 数， $g = H_q/H_{kv}$（按 6.3）； $d_{\mathrm{head}}$ = head 维， $h = d_{\mathrm{model}} = H_q \cdot d_{\mathrm{head}}$； $\mathrm{bytes}$ = 每元素字节数（bf16 取 2，bytes 仅作单位记号、不当符号用）； $F_{\mathrm{eff}}$ = 有效算力（教学假设）； $t_{\mathrm{comm}}, t_{\mathrm{compute}}, t_{\mathrm{ring}}$ = 每步通信/计算时间与 ring 总时间（时间用小写 $t$ 下标，大写 $T$ 指序列长）； $R_{\mathrm{comm}}$ = 通信 ridge（本章局部符号，§4）； $u^{\prime}$ = 半块对工作量单位 = 满块对之 1/4（training 5.2 §4 设定）。 符号区分： $N$ 在本书指参数量，本章不涉及。
+记号按 training 5.2 与 models 4.6 统一翻译（本书符号约定 §4.3）： $n$ = rank/GPU 数（本章 $n$ 指 rank 数，即 CP 度数；training 5.2 用 $c$、models 4.6 用 $P$，此处统一译 $n$）， $T$ = 序列长（training 5.2 $s \to T$ 翻译）， $B$ = batch（training $b \to B$）；每 rank 序列块长 $T_{\mathrm{blk}} = T/n$（序列维分片，非 GEMM tile）。 $\alpha$ 指消息延迟（不是 inference 的接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数。 $N$ 在本书指参数量，本章不涉及；时间用小写 $t$ 下标，大写 $T$ 指序列长。其余符号（每步 KV 块消息、全序列 K+V 字节、通信 ridge、半块对工作量单位等）在首次用到时就地定义；bytes 仅作单位记号、不当符号用。
 
 **机制边界**（本书约定 §4.2）：models 4.6 §3.2 的分块机制（Q 常驻 + KV 轮转 + online softmax 逐块合并、两个不变量）与 training 5.2 §3–§5 的 CP 通信量（ring 式 (2)、causal 均衡式 (3)(4)、Ulysses 换维式 (5)）前面已讲，本章只做符号翻译（ $c \to n$、 $s \to T$、 $b \to B$、 $a_{kv} \to H_{kv}$）不重推；online softmax 引理见 models 4.1，FA kernel 分块摄入与 SRAM 驻留见 6.3。本章新增的是**跨设备通信实现**：send/recv transport 底座、每步 overlap 条件、三模式对照（all-gather KV 计算为本章新增）、双缓冲调度、拓扑映射。代码只到 NCCL API 签名与 transport 片段（模块全量逐行讲解见 8.4，DeepEP 全量逐行讲解见 10.3）。**测量设定**按 7.2：数值为 Python 独立重算 + 官方披露值，不是新跑 benchmark。
 
@@ -26,7 +22,7 @@
 
 每 rank 每层前向发多少字节、轮转几步，training 5.2 §3 已算到数；本节回顾并翻译符号，不重推——「怎么发」从 §3 开始。
 
-**分块机制回顾**（models 4.6 §3.2）：序列维切 $n$ 段，设备 $r$ 常驻第 $r$ 段 Q 块（ $T/n$ 行）与第 $r$ 段 KV 块；第 $k$ 步用 online softmax 把本地 Q 块对当前持有的 KV 块累算进 running $(m, \ell, O)$，同时把该 KV 块发给设备 $r+1$、接收来自 $r-1$ 的下一块； $n$ 步轮转后每个 Q 块见完全部 KV 块。两个不变量见 models 4.6：数学逐点不变（online softmax 分块归一化归纳不变量与 models 4.1 §5 同一个，跨设备只是分块边界移动）与 FLOPs 总量不变（ $O(T^{2})$ 拆 $n$ 份并行）。论文的 blockwise 还覆盖 feedforward（逐位置独立、天然可切）；本章聚焦 attention 的 KV 轮转——唯一有跨位置耦合的部分。官方实现为 JAX（GPU/TPU，shard_map 分片，官方 repo haoliuhl/ringattention，[A]），非 PyTorch/NCCL——本章 transport 级实现用 NCCL send/recv 做底座（§3），调度机制引论文 + JAX repo 佐证。
+**分块机制回顾**（models 4.6 §3.2）：序列维切 $n$ 段，设备 $r$ 常驻第 $r$ 段 Q 块（ $T/n$ 行）与第 $r$ 段 KV 块；第 $k$ 步用 online softmax 把本地 Q 块对当前持有的 KV 块累算进 running $(m, \ell, O)$，同时把该 KV 块发给设备 $r+1$、接收来自 $r-1$ 的下一块； $n$ 步轮转后每个 Q 块见完全部 KV 块。两个不变量见 models 4.6：数学逐点不变（online softmax 分块归一化归纳不变量与 models 4.1 §5 同一个，跨设备只是分块边界移动）与 FLOPs 总量不变（ $O(T^{2})$ 拆 $n$ 份并行）。论文的 blockwise 还覆盖 feedforward（逐位置独立、天然可切）；本章聚焦 attention 的 KV 轮转，这是唯一有跨位置耦合的部分。官方实现为 JAX（GPU/TPU，shard_map 分片，官方 repo haoliuhl/ringattention，[A]），非 PyTorch/NCCL。本章 transport 级实现用 NCCL send/recv 做底座（§3），调度机制引论文 + JAX repo 佐证。
 
 **ring 通信量回顾**（training 5.2 式 (2)， $c \to n$ 翻译，bf16 MHA 设定）：每步每卡发一个 K 块加一个 V 块， $n-1$ 步合计每卡发送
 
@@ -34,7 +30,7 @@ $$
 C_{\mathrm{ring}} = 4 \thinspace B \thinspace T \thinspace H_{kv} \thinspace d_{\mathrm{head}} \cdot \frac{n-1}{n} \hspace{5mu} \approx \hspace{5mu} 4 \thinspace B \thinspace T \thinspace h \qquad (\text{training 5.2 式 (2) 回顾})
 $$
 
-**符号**：系数 4 = 2 个张量（K、V）× 2 bytes（bf16）； $H_{kv}$ = KV head 数（training $a_{kv}$ 翻译）；MHA 设定 $H_{kv} = H_q$、 $h = H_q \cdot d_{\mathrm{head}}$。两个结构性质（training 5.2 已讲，本章 §4 把它变成定量条件）：量系数 $(n-1)/n$ 饱和到 1，**与 $n$ 几乎无关**；每步块计算 ∝ $(T/n)^{2}$、传输 ∝ $T/n$——块越大算术强度越高，长序列恰是 overlap 最友好的区间。代入本章算例几何 $n = 16$： $C_{\mathrm{ring}} = 4 \times 131072 \times 8192 \times 15/16 = 3.75$ GiB ≈ **4.03 GB** / 层 / 前向（与 training 5.2「约 4 GB」吻合）；反向 dK/dV 在环上反向再轮转一圈，通信量对称翻倍（training 5.2 §3 已讲）。
+**符号**：系数 4 = 2 个张量（K、V）× 2 bytes（bf16）； $H_{kv}$ = KV head 数（training $a_{kv}$ 翻译）；MHA 设定 $H_{kv} = H_q$、 $h = H_q \cdot d_{\mathrm{head}}$。两个结构性质（training 5.2 已讲，本章 §4 把它变成定量条件）：量系数 $(n-1)/n$ 饱和到 1，**与 $n$ 几乎无关**；每步块计算 ∝ $(T/n)^{2}$、传输 ∝ $T/n$。块越大算术强度越高，长序列恰是 overlap 最友好的区间。代入本章算例几何 $n = 16$： $C_{\mathrm{ring}} = 4 \times 131072 \times 8192 \times 15/16 = 3.75$ GiB ≈ **4.03 GB** / 层 / 前向（与 training 5.2「约 4 GB」吻合）；反向 dK/dV 在环上反向再轮转一圈，通信量对称翻倍（training 5.2 §3 已讲）。
 
 **causal 负载均衡回顾**（training 5.2 §4，不重新推导）：causal mask 下连续切分 rank $r$ 可见块对数 $r+1$，最大/均值比 $2n/(n+1) \to 2$（ $n = 16$ 时 ≈1.88）；两种修法——striped（位置对 $n$ 取余的等距条带，近似均衡）与 zigzag（ $2n$ 个半块首末配对，rank $r$ 持 $\lbrace r, 2n-1-r \rbrace$，每 rank 工作量恒等 $(2n+1)u^{\prime}$（ $u^{\prime}$ = 半块对工作量单位，满块对之 1/4），驻留与式 (2) 通信量不变）。**注意**：两种修法都是后续工作、不在 Ring Attention 原文（training 5.2 §4 已声明，勿张冠李戴）。本章 §4 的调度读法在此基础上：ring 步时间由最重 rank 决定，全 mask 步零计算但 send/recv 不能跳——整块跳过会垮掉环的同步节奏（training 5.2 §4 坑注已介绍）。
 

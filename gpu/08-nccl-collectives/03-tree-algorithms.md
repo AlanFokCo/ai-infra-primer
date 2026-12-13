@@ -1,20 +1,14 @@
 # 8.3 Tree / 双二叉树算法（Tree and Double-Binary-Tree Algorithms）
 
-> ring 的延迟项 $2(n-1)\alpha$ 随 $n$ 线性涨，万卡下小消息卡在延迟上。tree 把步数压到 $2\lceil \log_2 n \rceil$，可单棵二叉树带宽不最优——NCCL 双二叉树同时拿到带宽最优（每 rank $\approx 2M$）与延迟 $O(\log n)$。ring/tree 交叉临界 $M^{\ast}$ 在理想 α-β 模型里解不出，必须引入实测有效带宽差 $\beta_{\mathrm{tree,eff}} \gt \beta_{\mathrm{ring,eff}}$。本章回顾 training 4.1 练习 3（recursive halving/doubling）与式 (2)(3)，新讲五块内容：tree 延迟推导（ $2\lceil \log_2 n \rceil$ 步 vs ring $2(n-1)$ 步）、double binary tree 带宽最优性（命题 1，Sanders 2009 学术出处 + NCCL blog）、ring/tree 交叉 $M^{\ast}$ 闭式（命题 2，实测 $\beta_{\mathrm{eff}}$ 差）、binomial/k-ary 变体与 NVLink-aware 分层 tree、NCCL 算法选择逻辑（ring/tree/NVLS 按消息 + 拓扑，详见 8.4） | 前置：training 4.1 §2.2 / 练习 3（回顾源）、8.2（ring 带宽最优性下界、消息量与 α-β）、8.1（regime 临界 $M_c$）、7.1 §6（NVLS）、7.2（有效带宽 370.8 GB/s）；下游 8.4（NCCL 算法选择与 cost model 模块讲解）、10.2（分层 tree 与 fabric） | 锚点：NCCL 2.4 double binary tree blog（[NVIDIA, NCCL 2.4 blog](../references.md)，[C] 开放技术博客）、Sanders-Speck-Träff 2009（[Sanders et al., 2009](../references.md)，[B] 老经典无 arXiv，Parallel Computing 35(12):581-594，双树学术出处）、Rabenseifner 2004（[Rabenseifner, 2004](../references.md)，[B]）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，trees.cc ncclGetDtree + tree.cc 延迟项）、nccl-tests（[NVIDIA, nccl-tests](../references.md)，教学参照）——blog 2026-11-25 逐字核、经典 Crossref 再核、代码 fresh tarball 核实
+> ring 的延迟项随 n 线性涨，万卡下小消息卡在延迟上；tree 把步数压到对数，可单棵二叉树带宽不最优。NCCL 双二叉树怎么同时拿到两者？ring/tree 交叉临界为什么在理想模型里解不出？本章推出延迟项与交叉闭式。 | 前置：training 4.1 §2.2 / 练习 3（回顾源）、8.2（ring 带宽最优性下界、消息量与 α-β）、8.1（regime 临界 $M_c$）、7.1 §6（NVLS）、7.2（有效带宽 370.8 GB/s）；下游 8.4（NCCL 算法选择与 cost model 模块讲解）、10.2（分层 tree 与 fabric） | 锚点：NCCL 2.4 double binary tree blog（[NVIDIA, NCCL 2.4 blog](../references.md)，[C] 开放技术博客）、Sanders-Speck-Träff 2009（[Sanders et al., 2009](../references.md)，[B] 老经典无 arXiv，Parallel Computing 35(12):581-594，双树学术出处）、Rabenseifner 2004（[Rabenseifner, 2004](../references.md)，[B]）、NCCL repo（[NVIDIA, NCCL](../references.md)，教学参照 + 官方实现，版本锚 2.32.7-1 / commit 351f33fd，trees.cc ncclGetDtree + tree.cc 延迟项）、nccl-tests（[NVIDIA, nccl-tests](../references.md)，教学参照）——blog 2026-11-25 逐字核、经典 Crossref 再核、代码 fresh tarball 核实
 
 ## 1. 三个问题与本章设定
 
-ring 带宽最优（8.2 命题 1），可它的延迟项 $2(n-1)\alpha$ 随 $n$ 线性涨—— $n=10000$ 时约 40 ms（8.2 §7），小消息卡在这里。tree 把消息步数压到 $2\lceil \log_2 n \rceil$，延迟项降到 $O(\log n)$；但单棵二叉树做 all-reduce 每 rank 流量可达 $3M$、root 还是热点，带宽不最优。NCCL 的双二叉树把两个好处同时拿到：带宽最优 + 对数延迟。
+ring 带宽最优（8.2 命题 1），可它的延迟项 $2(n-1)\alpha$ 随 $n$ 线性涨， $n=10000$ 时约 40 ms（8.2 §7），小消息卡在这里。tree 把消息步数压到 $2\lceil \log_2 n \rceil$，延迟项降到 $O(\log n)$；但单棵二叉树做 all-reduce 每 rank 流量可达 $3M$、root 还是热点，带宽不最优。NCCL 的双二叉树把两个好处同时拿到：带宽最优 + 对数延迟。下面先推 tree 的延迟项怎么从步数得出、双二叉树怎么补上带宽最优（§2–§3），再解 ring/tree 交叉 $M^{\ast}$ 的闭式、实测 $\beta_{\mathrm{eff}}$ 差从哪来（§4）——理想 α-β 模型里两者带宽项相同，根本解不出交叉，交叉临界必须用实测有效带宽差。最后看 binomial/k-ary 变体与分层 tree 怎么取舍、NCCL 按什么选算法（§5–§6）。
 
-本章讲三件事：
+本章主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4）；有效带宽 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB；bf16。交叉临界段引入 tree 有效带宽 $\beta_{\mathrm{tree,eff}}^{-1} = 130$ GB/s，同为**教学假设**（低于 ring 的 370.8，示意 tree 实测带宽折扣，非实测报告；真实值以 nccl-tests 实测为准）。只有万卡延迟对比段用 $n = 1024 / 24576$ 展示对数 vs 线性，其余段落都用 n = 8。
 
-1. tree 的延迟项怎么从步数推出来、双二叉树怎么补上带宽最优（§2–§3）。
-2. ring/tree 交叉 $M^{\ast}$ 的闭式怎么解、实测 $\beta_{\mathrm{eff}}$ 差从哪来（§4）。理想 α-β 模型里两者带宽项相同，根本解不出交叉——交叉临界 $M^{\ast}$ 必须用实测有效带宽差。
-3. binomial/k-ary 变体与分层 tree 怎么取舍、NCCL 按什么选算法（§5–§6）。
-
-**本章设定**：主线统一按 **HGX H100 8-GPU**（ $n = 8$，NVLink4）；有效带宽 **NCCL 模型 370.8 GB/s 单向**（7.2 式 (2)）； $\alpha = 2$ μs 为**教学假设**（7.2 §3）；贯穿实例 $M = 1$ GB；bf16。交叉临界段引入 tree 有效带宽 $\beta_{\mathrm{tree,eff}}^{-1} = 130$ GB/s，同为**教学假设**（低于 ring 的 370.8，示意 tree 实测带宽折扣，非实测报告；真实值以 nccl-tests 实测为准）。只有万卡延迟对比段用 $n = 1024 / 24576$ 展示对数 vs 线性，其余段落都用 n = 8。
-
-符号声明（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）； $M$ = 被归约向量总字节； $\alpha$ = 每消息固定延迟（**本章 $\alpha$ = 消息延迟，非 inference 接受率**）； $\beta$ = 每字节传输时间 = 有效带宽倒数； $\beta_{\mathrm{ring,eff}}$ / $\beta_{\mathrm{tree,eff}}$ = ring / tree 的**实测有效**每字节时间（本章局部符号，§4）； $M^{\ast}$ = ring/tree 交叉临界消息尺寸。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{ring}}$ / $T_{\mathrm{tree}}$，下标区分算法。
+记号沿用 training 4.1（本书符号约定 §4.3）： $n$ = rank/GPU 数（**本章 $n$ 专归 rank 数**，回顾 training 4.1 时 $d \to n$ 翻译）， $M$ = 被归约向量总字节； $\alpha$ = 每消息固定延迟（本章指消息延迟，非 inference 接受率）， $\beta$ = 每字节传输时间 = 有效带宽倒数。 $N$ 专归参数量、 $B$ 专归 batch，本章不占用；时间记作 $T_{\mathrm{ring}}$ / $T_{\mathrm{tree}}$，下标区分算法。ring/tree 的实测有效每字节时间与交叉临界在 §4 就地定义。
 
 **回顾范围**（本书约定 §4.2）：ring 消息量与 α-β 模型（training 4.1 §2.2 式 (2)(3)）、recursive halving/doubling 步数（练习 3）前面已给出，本章做 $d \to n$ 翻译后直接取结论；大消息下两者带宽项相同、树形只赢延迟项的结论同样不重推。ring/tree 交叉 $M^{\ast}$ 本章用实测 $\beta_{\mathrm{eff}}$ 差独立重推（本书约定 §6.3）。
 

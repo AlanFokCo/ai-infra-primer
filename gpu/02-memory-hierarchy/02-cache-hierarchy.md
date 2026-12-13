@@ -1,6 +1,6 @@
 # 2.2 缓存层级（Cache Hierarchy）
 
-> 同一条 global load，命中 L1 只要 40.7 个周期，一路 miss 到 HBM 要等 478.8 个周期。本章讲清缓存层级如何决定访存的延迟与有效带宽 | 前置：1.2（shared/L1 统一 256 KB 与 carveout）、1.4（延迟实测与 Little's law 并发）、2.1（HBM 带宽式 (1) 与 MC/通道结构） | 锚点：Hopper whitepaper Fig 6 / L2 prose（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide memory / l2-cache-control 子页（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 微基准实测）、Blackwell 微基准（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Nsight Compute memory chart（[NVIDIA, Nsight Compute](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 同一条 global load，命中 L1 只要 40.7 个周期，一路 miss 到 HBM 要等 478.8 个周期。命中哪一层、按什么粒度搬数据，决定 kernel 实际拿到的延迟与有效带宽。 | 前置：1.2（shared/L1 统一 256 KB 与 carveout）、1.4（延迟实测与 Little's law 并发）、2.1（HBM 带宽式 (1) 与 MC/通道结构） | 锚点：Hopper whitepaper Fig 6 / L2 prose（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、CUDA Programming Guide memory / l2-cache-control 子页（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 微基准实测）、Blackwell 微基准（[Jarmusch et al., 2025](../references.md)，arXiv:2507.10789，[B]）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、Blackwell Tuning Guide（[NVIDIA, Blackwell tuning guide](../references.md)，[C]）、Nsight Compute memory chart（[NVIDIA, Nsight Compute](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 命中哪一层，决定一条 load 等多久
 
@@ -8,13 +8,7 @@ SM 发出一条 global load 读一个整数：数据已经在 L1 里，40.7 个�
 
 差距来自查找方式：硬件不知道哪个数据重要，只按层级往下找——L1 找不到去 L2，L2 找不到去 HBM，每往下走一层，延迟跳一档。一条 load 的平均延迟，因此取决于在每一层找到数据的概率：大多数时候在手边的 L1 就拿到，偶尔才跑远路去 HBM。把各层延迟按「在这层找到」的概率加权求和，就是平均延迟的算法，即命中率加权。
 
-本章讲三件事：
-
-1. 平均延迟如何从命中率算出，上下界在哪（§2）。
-2. 32 B 的 sector 粒度让散乱访存的有效带宽掉多少（§3）。
-3. L2 分区、persistence、一致性模型各管什么，边界在哪（§4–§7）。
-
-本章统一按 H100 SXM 计算，平台参数在 §2 列出；符号在首次用到时定义。
+下面先算平均延迟如何从命中率得出、上下界在哪（§2），再算 32 B 的 sector 粒度让散乱访存的有效带宽掉多少（§3），最后看 L2 分区、persistence、一致性模型各管什么、边界在哪（§4–§7）。本章统一按 H100 SXM 计算，平台参数见 §2。
 
 > **说明**：文中的精确周期数（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准 [B]，与 1.4 的实测设定相同，不是 H100 官方规格。官方 Best Practices 对 global 访存只给定性描述「hundreds of clock cycles」（[NVIDIA, Best Practices](../references.md)，[C]）。
 
@@ -101,7 +95,7 @@ L1 命中一次，硬件搬多少数据由两个粒度决定：cache line 与 se
 
 > **说明**：缓存侧的物理结构 1.2 §4 已介绍——L1 data cache 与 shared memory 共用一块 256 KB SRAM，按 carveout 档位切分：{0, 8, 16, 32, 64, 100, 132, 164, 196, 228} KB。最大档 shared 228 KB、L1 剩 28 KB；每 block opt-in 上限 227 KB（1 KB 预留）。
 
-cache line（缓存行）是 tag 管理粒度：H100 的 L1/L2 line 为 128 B。sector 是数据搬运粒度：32 B，一条 line 含 4 个 sector（[NVIDIA, Nsight Compute](../references.md) memory chart，[C]）。miss 时只按需要的 sector 取数，不必搬整条 line：warp load 只触及 1 个 sector 就只搬 32 B，不是 128 B。line 管「在哪」（tag 查找），sector 管「搬多少」（流量）。
+cache line（缓存行）是 tag 管理粒度：H100 的 L1/L2 line 为 128 B。sector 是数据搬运粒度：32 B，一条 line 含 4 个 sector（[NVIDIA, Nsight Compute](../references.md) memory chart，[C]）。miss 时只按需要的 sector 取数，不必搬整条 line：warp load 只触及 1 个 sector 就只搬 32 B，不是 128 B。一句话，line 管「在哪」（tag 查找），sector 管「搬多少」（流量）。
 
 ```
 一条 128 B cache line = 4 个 32 B sector
@@ -213,7 +207,7 @@ global 访存除 L1/L2 主路径外还有两条旁路：常量与纹理/只读�
 
 - **常量路径**：constant memory 64 KB（[NVIDIA, CUDA Programming Guide](../references.md) Table 34，[C]），经每 SM 的常量缓存访问（Nsight memory chart 的 DCC/IDC/IMC 常量缓存层级，[NVIDIA, Nsight Compute](../references.md)，[C]）。
 
-  broadcast 优化：warp 32 线程读同一地址时一次访问广播全 warp；地址分歧则按 distinct 地址串行——最坏 32 个不同地址串行 32 次，与 uniform 读差 32 倍。所以常量路径适合全 warp 共享的只读数据（kernel 参数、超参表）。
+  broadcast 优化：warp 32 线程读同一地址时，一次访问广播全 warp；地址分歧则按 distinct 地址串行，最坏 32 个不同地址串行 32 次，与 uniform 读差 32 倍。所以常量路径适合全 warp 共享的只读数据（kernel 参数、超参表）。
 - **纹理路径**：每 SM 4 个 Tex 单元（1.2 Fig 7 已介绍），纹理缓存只读、为 2D 空间局部性优化、带硬件插值。AI kernel 少用纹理采样，但只读 load 路径（`ld.global.nc` / `__ldg`）走只读缓存——编译器把标注只读的数据（const __restrict__）路由此路径。
 
   只读路径不参与写一致性，故只读数据可安全走；有写则须程序员保证读写不重叠（语义见 3.2）。

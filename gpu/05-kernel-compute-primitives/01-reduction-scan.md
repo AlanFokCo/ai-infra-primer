@@ -1,26 +1,20 @@
 # 5.1 Reduction 与 Scan（Reduction and Scan）
 
-> 1677 万个 fp32 数求和，HBM 只读一遍的下界是 20.02 μs——reduction tree 每元素恰读一次，达到 $\Omega(n_{\mathrm{el}})$ 下界；warp shuffle 把块内 shared 流量从 4084 B 压到 64 B（63.8 倍），bank conflict 随之归零；Blelloch scan 用 2 倍 work 换 $O(\log n_{\mathrm{el}})$ depth，up-sweep/down-sweep 各 $n_{\mathrm{el}}-1$ 次加法。本章给出 reduction 带宽最优性下界（命题 1）与 work/depth 计算（命题 2）、warp shuffle 免 shared 的流量与冲突计算（命题 3）、block/grid 归约三方案与确定性、Blelloch scan work $O(n_{\mathrm{el}})$/depth $O(\log n_{\mathrm{el}})$ 证明（命题 4）与正确性不变式（命题 5）、scan 应用（compaction/radix sort/varlen 前缀）与片上搬运量 | 前置：3.1（thread/warp/block/grid 层级、cooperative groups 共驻留、Volta 独立 PC 坑）、3.2（fence/atomic/last-block 模式、atomic 非确定性命题 2、fp32 非结合）、4.1（coalescing）、4.2（bank conflict 判定）、2.4（带宽库存与 roofline 入口）、2.2（延迟表）；下游 5.3（softmax/norm 的 reduction 映射）、6.3（FA warp 内 quad 归约）、6.4（split-KV combine）、8.1/8.2（多 GPU 归约消息量，另一类计算） | 锚点：Blelloch 1990（[Blelloch, 1990](../references.md)，CMU-CS-90-190，[B] 老经典无 arXiv）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples reduction/shfl_scan/scan/threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、CUB/cccl（[NVIDIA, CUB](../references.md)，教学参照 + 官方实现）、Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> 1677 万个 fp32 数求和，HBM 只读一遍的下界是 20.02 μs——reduction tree 每元素恰读一次，达到下界；warp shuffle 再把块内 shared 流量从 4084 B 压到 64 B。本章推出 reduction 与 Blelloch scan 的 work/depth，以及 grid 级三方案的确定性。 | 前置：3.1（thread/warp/block/grid 层级、cooperative groups 共驻留、Volta 独立 PC 坑）、3.2（fence/atomic/last-block 模式、atomic 非确定性命题 2、fp32 非结合）、4.1（coalescing）、4.2（bank conflict 判定）、2.4（带宽库存与 roofline 入口）、2.2（延迟表）；下游 5.3（softmax/norm 的 reduction 映射）、6.3（FA warp 内 quad 归约）、6.4（split-KV combine）、8.1/8.2（多 GPU 归约消息量，另一类计算） | 锚点：Blelloch 1990（[Blelloch, 1990](../references.md)，CMU-CS-90-190，[B] 老经典无 arXiv）、CUDA Programming Guide 13.5（[NVIDIA, CUDA Programming Guide](../references.md)，[C] 官方规格披露·一手权威）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C]）、cuda-samples reduction/shfl_scan/scan/threadFenceReduction（[NVIDIA, cuda-samples](../references.md)，教学参照 + 官方实现）、CUB/cccl（[NVIDIA, CUB](../references.md)，教学参照 + 官方实现）、Best Practices 13.5（[NVIDIA, Best Practices](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 20.02 μs 的下界：本章用什么平台与规模
 
-1677 万个 fp32 数求和，最快能多快？答案不由加法器数量决定，而由搬运决定：每个数至少要从 HBM 读一次， $16777216 \times 4 = 67.11$ MB，除以 3352 GB/s 得 20.02 μs——任何算法都绕不过这个数。就像清点一仓库货物，瓶颈不在数数的速度，而在把每件货搬到清点台的速度。本章讲三件事：
+1677 万个 fp32 数求和，最快能多快？答案不由加法器数量决定，而由搬运决定：每个数至少要从 HBM 读一次， $16777216 \times 4 = 67.11$ MB，除以 3352 GB/s 得 20.02 μs——任何算法都绕不过这个数。就像清点一仓库货物，瓶颈不在数数的速度，而在把每件货搬到清点台的速度。下面先算 reduction 的带宽下界是什么形状、tree 结构凭什么达到它、work 与 depth 各付多少（§2），再看 warp 内归约怎么做到完全不碰 shared、块级和 grid 级又各走哪条路（§3–§4），最后看 scan 比 reduction 难在哪、Blelloch 怎么用两趟 sweep 同时拿 $O(n_{\mathrm{el}})$ work 与 $O(\log n_{\mathrm{el}})$ depth（§5）。
 
-1. reduction 的带宽下界是什么形状，tree 结构凭什么达到它，work 与 depth 各付多少（§2）。
-2. warp 内归约怎么做到完全不碰 shared，块级和 grid 级又各走哪条路（§3–§4）。
-3. scan 比 reduction 难在哪，Blelloch 怎么用两趟 sweep 同时拿 $O(n_{\mathrm{el}})$ work 与 $O(\log n_{\mathrm{el}})$ depth（§5）。
+本章平台取 **H100 SXM，Compute Capability 9.0，fp32 元素**（ $\mathrm{bytes} = 4$）。贯穿例子是 $n_{\mathrm{el}} = 2^{24} = 16777216$ 个元素的求和与扫描（规模按 3.1 的 1677 万元素向量，该章记 $n_{\mathrm{vec}}$，本章归约/扫描记 $n_{\mathrm{el}}$； $n$ 专归集合通信 rank 数，不被元素数占用）， $\mathrm{BW} = 3352$ GB/s（2.4 已介绍，datasheet 值）。block 配置 256 threads（ $w_b = 8$ warps），grid-stride 每线程 64 元素， $n_{\mathrm{blk}} = 1024$ blocks；§5 的 8 元素逐步讲解是教学最小例，换规模的原因：展示 up/down-sweep 的逐层数组状态。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.4 同约定）。其余符号在首次用到时就地定义（本书符号约定 §4.3）；B/KB/MB 是单位符号，字母 $B$ 专归 batch。
 
-**本章基准**：平台取 **H100 SXM，Compute Capability 9.0，fp32 元素**（ $\mathrm{bytes} = 4$）；贯穿例子是 $n_{\mathrm{el}} = 2^{24} = 16777216$ 个元素的求和与扫描（规模按 3.1 的 1677 万元素向量，该章记 $n_{\mathrm{vec}}$，本章归约/扫描记 $n_{\mathrm{el}}$）， $\mathrm{BW} = 3352$ GB/s（2.4 已介绍，datasheet 值）。block 配置 256 threads（ $w_b = 8$ warps），grid-stride 每线程 64 元素， $n_{\mathrm{blk}} = 1024$ blocks；§5 的 8 元素逐步讲解是教学最小例，换规模的原因：展示 up/down-sweep 的逐层数组状态。片上 KB = 1024 B，带宽 GB/s 按 $10^{9}$ B/s（2.1/2.4 同约定）。
+与 GEMM 的关系先说一句：GEMM 的 $K$ 维（归约维）本质是归约——每个输出元素是一条长 $K$ 的内积，wgmma 在 k 方向上的累加就是硬件实现的归约（1.3 已介绍）。差别在 GEMM 的归约是「每输出元素私有」的（ $MN$ 条独立内积， $MN$ 为输出元素数，并行性来自输出维），本章归约是「全局共享」的（并行性来自树结构）；这两个符号仅此处局部借用，GEMM 问题维符号见 5.2。5.2 的 CUTLASS 逐行讲解会回到前者，本章的 work/depth 与片上流量计算是它的原语侧基础。
 
-符号声明（本书符号约定 §4.3）：**本章 $n_{\mathrm{el}}$ = 归约/扫描元素数**（ $n$ 专归集合通信 rank 数，不被元素数占用，8.x 章首声明）； $n_{\mathrm{blk}}$ = grid 的 block 数； $w_b$ = warps/block（1.2 已介绍）； $W$ = work（运算次数）、 $D$ = depth（最长依赖链步数）——本章局部符号； $\mathrm{bytes}$ = 每元素字节（fp32 取 4；用单词 bytes 记，字母 $B$ 专归 batch）； $\ell$ = warp 内 lane 编号（0..31）； $x_i$ = 输入元素、 $y_i$ = exclusive scan 输出、 $p_i$ = compaction 谓词； $d$ = sweep 层号（§5 局部）； $u_{\mathrm{fp32}} = 2^{-24}$ = fp32 单位舍入（§4 局部，别于 2.4 利用率 $u$）； $K$ = GEMM 归约维、 $MN$ = GEMM 输出元素数（仅 §1 关系段局部借用，GEMM 问题维符号见 5.2 章首声明）。B/KB/MB 是单位符号，不参与上面的字母分配。
-
-与 GEMM 的关系先说一句：GEMM 的 $K$ 维本质是归约——每个输出元素是一条长 $K$ 的内积，wgmma 在 k 方向上的累加就是硬件实现的归约（1.3 已介绍）；差别在 GEMM 的归约是「每输出元素私有」的（ $MN$ 条独立内积，并行性来自输出维），本章归约是「全局共享」的（并行性来自树结构）。5.2 的 CUTLASS 逐行讲解会回到前者，本章的 work/depth 与片上流量计算是它的原语侧基础。
-
-**边界声明**：本章代码 scope 为机制片段级（教学 kernel），CUB/CCCL 的 BlockReduce/BlockScan 模块逐行讲解不展开（教学参照指针）；多 GPU 归约的 rank 间消息量计算归 8.1/8.2（ $n$ = rank 数、 $M$ = 消息字节，与本章片上流量是两类计算）；softmax/norm 的 reduction 应用映射归 5.3；FA 的 warp 内 quad 归约与 split-KV combine 归 6.3/6.4。**消息量含义**：本章「消息量」指单 GPU kernel 内层级间的数据搬运量（HBM/shared/register），不是 rank 间通信消息——后者见 8.x。
+本章代码到机制片段级（教学 kernel）为止，CUB/CCCL 的 BlockReduce/BlockScan 模块逐行讲解不展开（教学参照指针）；多 GPU 归约的 rank 间消息量计算归 8.1/8.2（ $n$ = rank 数、 $M$ = 消息字节，与本章片上流量是两类计算）；softmax/norm 的 reduction 应用映射归 5.3；FA 的 warp 内 quad 归约与 split-KV combine 归 6.3/6.4。注意本章「消息量」指单 GPU kernel 内层级间的数据搬运量（HBM/shared/register），不是 rank 间通信消息——后者见 8.x。
 
 ## 2. reduction 下界：每元素读一次，tree 达到下界
 
-求和是 memory-bound 而不是 compute-bound，原因在强度： $n_{\mathrm{el}}$ 个元素只做 $n_{\mathrm{el}}-1$ 次加法（加法计 1 FLOP，约 1 FLOP/元素——别于 GEMM 乘加计 2 的算法，4.3），却要从 HBM 搬 $\mathrm{bytes}$ 字节/元素——强度 $I \approx 1/\mathrm{bytes} = 0.25$ FLOP/byte。归约是 fp32 CUDA-core 加法，适用的 ridge 是 FP32 峰值对带宽之比 $66.9/3.352 \approx 20$（1.2 §2 / 5.3 §1 同设定），离 fp32 ridge ≈ 20 差约 80 倍——2.4 介绍过的 295 是 BF16 Tensor Core ridge，不适用于 fp32 执行单元（对 BF16 TC ridge 的上界比较是 1180 倍，非本工作负载设定）。所以优化目标不是省加法，是**省搬运**：每个元素从 HBM 读几次、中间结果落在哪一层。
+求和是 memory-bound 而不是 compute-bound，原因在强度： $n_{\mathrm{el}}$ 个元素只做 $n_{\mathrm{el}}-1$ 次加法（加法计 1 FLOP，约 1 FLOP/元素，别于 GEMM 乘加计 2 的算法，4.3），却要从 HBM 搬 $\mathrm{bytes}$ 字节/元素，强度 $I \approx 1/\mathrm{bytes} = 0.25$ FLOP/byte。归约是 fp32 CUDA-core 加法，适用的 ridge 是 FP32 峰值对带宽之比 $66.9/3.352 \approx 20$（1.2 §2 / 5.3 §1 同设定），离 fp32 ridge ≈ 20 差约 80 倍。2.4 介绍过的 295 是 BF16 Tensor Core ridge，不适用于 fp32 执行单元（对 BF16 TC ridge 的上界比较是 1180 倍，非本工作负载设定）。所以优化目标不是省加法，是**省搬运**：每个元素从 HBM 读几次、中间结果落在哪一层。
 
 **命题 1**（读下界与 tree 达界）。任何正确求和算法的 HBM 读流量至少 $n_{\mathrm{el}} \cdot \mathrm{bytes}$（ $\Omega(n_{\mathrm{el}})$）；grid-stride 装载 + 层级 tree 归约的 kernel 每元素恰读一次、部分和驻留片上，HBM 总流量 $(n_{\mathrm{el}} + n_{\mathrm{blk}}) \cdot \mathrm{bytes} + O(1)$，渐近达到下界。
 
@@ -31,7 +25,7 @@
 
 全数字代入（本章基准）：读下界 $67108864$ B = 67.11 MB，带宽折算时间 $67.11 \times 10^{6}/(3352 \times 10^{9}) = 20.02$ μs；partial 写回 $1024 \times 4 = 4096$ B = 4 KB，占读流量 0.0061%——**partial 是低阶项，tree 归约的 HBM 流量就是「读一遍」**。对照 naive 做法：若每线程把部分和反复写回 HBM 再读（无片上归约），流量按中间结果层数翻倍，在下界之上多付倍数。
 
-work 与 depth 是另一类度量（并行复杂度，不直接是时间）。work 指算法执行的运算总次数；depth 指依赖图最长链的步数（每步内无依赖的运算可并行）。
+work 与 depth 是另一类度量（并行复杂度，不直接是时间）。work 指算法执行的运算总次数，记 $W$；depth 指依赖图最长链的步数（每步内无依赖的运算可并行），记 $D$。两者是本章局部符号。
 
 **命题 2**（二叉归约的 work/depth）。 $n_{\mathrm{el}}$ 个元素经二叉结合归约：任何算法的 work 下界 $n_{\mathrm{el}}-1$ 次结合运算；平衡 tree 达到 $W = n_{\mathrm{el}}-1$、 $D = \lceil \log_2 n_{\mathrm{el}} \rceil$；串行链 work 同为 $n_{\mathrm{el}}-1$、depth $n_{\mathrm{el}}-1$。
 
@@ -59,7 +53,7 @@ work 与 depth 是另一类度量（并行复杂度，不直接是时间）。wo
   grid    ：1024 partial → atomic / two-pass / cooperative（§4）
 ```
 
-每线程先串行累加 64 个元素再进 tree，这不是随手优化，是 Brent 定理的调度： $p$ 个处理器上 work $W$、depth $D$ 的树可在约 $W/p + D$ 步内完成——把树的叶子层摊给线程串行做，处理器数用在真正并行的上层。cuda-samples reduction 例 reduce6 的注释逐字点名这条原理（[NVIDIA, cuda-samples](../references.md)，教学参照）：「This version adds multiple elements per thread sequentially. This reduces the overall cost of the algorithm while keeping the work complexity O(n) and the step complexity O(log n). (Brent's Theorem optimization)」——注：sample 注释的 n 指元素数（本章 $n_{\mathrm{el}}$），O(n)/O(log n) 即命题 2 的 $W$/ $D$。
+每线程先串行累加 64 个元素再进 tree，这不是随手优化，是 Brent 定理的调度： $p$ 个处理器上 work $W$、depth $D$ 的树可在约 $W/p + D$ 步内完成。把树的叶子层摊给线程串行做，处理器数用在真正并行的上层。cuda-samples reduction 例 reduce6 的注释逐字点名这条原理（[NVIDIA, cuda-samples](../references.md)，教学参照）：「This version adds multiple elements per thread sequentially. This reduces the overall cost of the algorithm while keeping the work complexity O(n) and the step complexity O(log n). (Brent's Theorem optimization)」。注：sample 注释的 n 指元素数（本章 $n_{\mathrm{el}}$），O(n)/O(log n) 即命题 2 的 $W$/ $D$。
 
 代入 Brent 界： $p = 262144$ 线程， $W/p = 16777215/262144 \approx 64$， $D = 24$，理想调度约 88 步——与层级拼接的 81 步同量级（差值来自每线程串行段与树上层并非完美流水，界是理想调度下的估计）。这条界也解释「多开线程」为什么收益递减：若 $p$ 超过 $W/D$， $D$ 项主导，再加处理器压不动依赖链——depth 下界由结构决定（命题 2），不由线程数决定。
 
@@ -90,7 +84,9 @@ __shfl_down_sync 5 步归约（8 lane 最小例，offset = 4,2,1 三步；下表
 
 > **坑**：假设 shuffle 源 lane 环绕。触发条件：把 `__shfl_down_sync` 当循环移位用，期望 lane 31 加 offset 后绕回 lane 0；现象：PG 逐字「will not wrap around」——越界 lane 拿回自身值，tree 的高位 lane 一直在加自己的旧值，结果静默偏大；规避：down 形归约只取 lane 0 的结果（其余 lane 的值按语义是部分和，不是全和）；要全 lane 拿全和用 xor butterfly。另一条：目标 lane 必须参与——「If the target thread is inactive, the retrieved value is undefined」（PG 逐字），mask 与分支须保证源 lane 活跃（3.1 Volta 独立 PC 坑的 shuffle 侧实例）。
 
-两形的差别一句话：down 形结束后只有 lane 0 持全和，其余 lane 持各自子树的部分和（「upper delta lanes unchanged」的语义兑现）；xor butterfly 结束后**每个 lane 都持全和**——第 $d$ 步 lane $\ell$ 与 lane $\ell \oplus 2^{d}$ 交换相加，5 步后每个 lane 的依赖扇入覆盖全部 32 lane。只要写一个结果用 down（reduction），后续计算要每 lane 都拿全和用 xor（broadcast 式全归约）。`width` 参数再把 warp 切成幂 2 子段、各子段按从 0 起的逻辑 lane 编号独立运作（PG 语义）——FA2 softmax 的 4-thread quad 行归约就是 4 lane 子组内的 butterfly（指令级逐行讲解归 6.3）。寄存器侧的代价：shuffle 不占 shared 容量，但交换网络按 warp 指令发射，操作数与结果都在寄存器——它把 shared 带宽压力转成发射槽压力，本章配置下 5 步 shuffle 的发射开销远低于省下的 8 层 shared 访问（吞吐数字见上段）。
+两形的差别一句话：down 形结束后只有 lane 0 持全和，其余 lane 持各自子树的部分和（「upper delta lanes unchanged」的语义兑现）；xor butterfly 结束后**每个 lane 都持全和**。设 $\ell$ 为 warp 内 lane 编号（0..31），第 $d$ 步 lane $\ell$ 与 lane $\ell \oplus 2^{d}$ 交换相加，5 步后每个 lane 的依赖扇入覆盖全部 32 lane。只要写一个结果用 down（reduction），后续计算要每 lane 都拿全和用 xor（broadcast 式全归约）。`width` 参数再把 warp 切成幂 2 子段、各子段按从 0 起的逻辑 lane 编号独立运作（PG 语义）；FA2 softmax 的 4-thread quad 行归约就是 4 lane 子组内的 butterfly（指令级逐行讲解归 6.3）。
+
+寄存器侧的代价：shuffle 不占 shared 容量，但交换网络按 warp 指令发射，操作数与结果都在寄存器。它把 shared 带宽压力转成发射槽压力；本章配置下 5 步 shuffle 的发射开销远低于省下的 8 层 shared 访问（吞吐数字见上段）。
 
 硬件归约指令还有一条：PTX `redux.sync`（PTX 7.0，sm_80+）把 warp 归约做成单条指令，逐字「redux.sync performs a reduction operation .op of the 32 bit source register src across all non-exited threads in the membermask」（[NVIDIA, PTX ISA](../references.md)，[C]）；但语法逐字限定 `.op = {.add, .min, .max} .type = {.u32, .s32}`——**加法只支持 32 位整数**，`.f32` 形仅 min/max（PTX 8.6 引入）。所以 fp32 求和仍走 shuffle tree，整数求和/最值才有单指令路径；cuda-samples reduction README 逐字把 `__reduce_add_sync` 与 `__shfl_down_sync` 并列为演示策略（[NVIDIA, cuda-samples](../references.md)）。shuffle 不隐含内存屏障（PG 逐字「These intrinsics do not imply a memory barrier.」）——它只交换寄存器值，跨 warp 可见性仍靠 barrier/fence（3.2 已介绍）。
 
@@ -136,7 +132,7 @@ block 的和要汇成 grid 的和，但 block 之间没有 shared、没有 block
 | cooperative | 1 | 写+读 8 KB（grid sync 前写） | 是 | grid 共驻留 |
 | last-block | 1 | 写+读 8 KB + 计数 | 是（末 block 固定序） | fence+atomic 配对 |
 
-确定性之外还有一项**精度收益**：tree 归约不仅快，还更准。一阶浮点模型 $\mathrm{fl}(a+b) = (a+b)(1+\delta)$、 $|\delta| \le u_{\mathrm{fp32}} = 2^{-24}$（教学设定）下，每个输入的贡献经过几次加法就累积几份舍入：串行链中 $x_0$ 经过 $n_{\mathrm{el}}-1$ 次加法，误差系数约 $(n_{\mathrm{el}}-1) u_{\mathrm{fp32}}$；平衡 tree 中每个输入只经过 $D = \log_2 n_{\mathrm{el}}$ 次，系数约 $\log_2 n_{\mathrm{el}} \cdot u_{\mathrm{fp32}}$。代入 $n_{\mathrm{el}} = 2^{24}$：串行系数约 1（一阶界已无意义），tree 系数 $24 \times 2^{-24} \approx 1.43 \times 10^{-6}$——**pairwise 求和的误差界随规模对数增长，串行线性增长**（经典数值分析结论的一阶计数版）。所以「确定性归约」与「高精度归约」在 tree 结构上是同一件事的两面：固定顺序给比特复现，浅依赖链给小舍入。
+确定性之外还有一项**精度收益**：tree 归约不仅快，还更准。一阶浮点模型 $\mathrm{fl}(a+b) = (a+b)(1+\delta)$、 $|\delta| \le u_{\mathrm{fp32}} = 2^{-24}$（fp32 单位舍入，教学设定；别于 2.4 的利用率 $u$）下，每个输入的贡献经过几次加法就累积几份舍入：串行链中 $x_0$ 经过 $n_{\mathrm{el}}-1$ 次加法，误差系数约 $(n_{\mathrm{el}}-1) u_{\mathrm{fp32}}$；平衡 tree 中每个输入只经过 $D = \log_2 n_{\mathrm{el}}$ 次，系数约 $\log_2 n_{\mathrm{el}} \cdot u_{\mathrm{fp32}}$。代入 $n_{\mathrm{el}} = 2^{24}$：串行系数约 1（一阶界已无意义），tree 系数 $24 \times 2^{-24} \approx 1.43 \times 10^{-6}$——**pairwise 求和的误差界随规模对数增长，串行线性增长**（经典数值分析结论的一阶计数版）。所以「确定性归约」与「高精度归约」在 tree 结构上是同一件事的两面：固定顺序给比特复现，浅依赖链给小舍入。
 
 具体例（3.2 §5 同设定）：求和 $2^{24}+2$ 个 1。串行累加到 $2^{24}$ 后停滞——该量级 ulp 变 2，加 1 舍入回原值，最后两个 1 被整个吞掉，结果 16777216；pairwise tree 先把 1 两两合成 2、4、……、 $2^{24}$，末两个 1 合成 2 再并入，中间值全为可表示整数，结果 16777218 = 真值。**同一份输入，两种结构差 2 个整单位**——不是「小误差」，是加数级别的丢失（3.2 同设定）。这也给「要不要为确定性付 two-pass 的 launch 成本」一个量化答案：要比特复现、或累加规模越过 $2^{24}$ 量级时，tree + 固定序不是可选项，是正确性需求。
 

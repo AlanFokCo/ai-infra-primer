@@ -1,12 +1,12 @@
 # 1.1 芯片组织与世代（Chip Organization and Generations）
 
-> 一块 GPU 的峰值算力由三个物理因子乘出来，世代升级各动其中一个。本章从 GPC/TPC/SM 三级分组走到 die/chiplet/CoWoS 封装，交付芯片级 FLOPS 反推式与 Hopper→Blackwell 世代对比表（SKU 基准锁定） | 前置：models 1.2（FLOPs 计算）、inference 1.3（datasheet 参数表——本章接其微架构来源，规格事实同表不重列）；下游 1.2（SM 内部）、2.1（HBM 栈几何逐项）、2.4（roofline 微架构来源与测量） | 锚点：NVIDIA Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/H200/HGX/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C] 开放技术博客）、B200 微基准（[Jarmusch et al., Blackwell microbench](../references.md)，[B]，arXiv:2512.02189）——官方规格全部 2026-11-25 一手核实（dam-cdn 官方 PDF），微基准 2026-11-26 一手核实（arXiv）
+> 同一张 H100 上 BF16 峰值约是 FP32 的 15 倍——差不在优化，而在三个物理因子的乘积。本章从官方规格表反推每 SM 吞吐，算清 Hopper→Blackwell 每代升级各动了哪个因子。 | 前置：models 1.2（FLOPs 计算）、inference 1.3（datasheet 参数表——本章接其微架构来源，规格事实同表不重列）；下游 1.2（SM 内部）、2.1（HBM 栈几何逐项）、2.4（roofline 微架构来源与测量） | 锚点：NVIDIA Hopper whitepaper V1.04（[NVIDIA, Hopper whitepaper](../references.md)，[C] 官方规格披露·一手权威）、Blackwell Technical Brief（[NVIDIA, Blackwell brief](../references.md)，[C]）、H100/H200/HGX/Blackwell datasheet（[NVIDIA, datasheet](../references.md)，[C]）、CUDA Programming Guide（[NVIDIA, CUDA Programming Guide](../references.md)，[C]）、Hopper/Blackwell Tuning Guide（[NVIDIA, Hopper tuning guide](../references.md)，[C]）、Hopper blog（[NVIDIA, Hopper blog](../references.md)，[C] 开放技术博客）、B200 微基准（[Jarmusch et al., Blackwell microbench](../references.md)，[B]，arXiv:2512.02189）——官方规格全部 2026-11-25 一手核实（dam-cdn 官方 PDF），微基准 2026-11-26 一手核实（arXiv）
 
 ## 1. 峰值算力是乘出来的：本章基准与三个因子
 
-同一张 H100 datasheet 上，BF16 Tensor Core dense 989.5 TFLOPS 与 FP32 67 TFLOPS 差约 15 倍。这 15 倍不是「优化程度」的差，而是三个物理因子的乘积差：SM 数、每 SM 每周期该精度类的 FLOPs、该精度类的 boost 频率。可以把峰值算力想成一座工厂的产量：工人数 × 每个工人每班的产出 × 开动的班次，三者相乘才是总产量，单看任何一项都会误判。本章讲三件事：这三个因子各从官方规格表的哪一栏读、从规格反推微架构参数的式子怎么写、Hopper→Blackwell 的世代升级动了哪个因子。
+同一张 H100 datasheet 上，BF16 Tensor Core dense 989.5 TFLOPS 与 FP32 67 TFLOPS 差约 15 倍。这 15 倍不是「优化程度」的差，而是三个物理因子的乘积差：SM 数 $n_{\mathrm{SM}}$、每 SM 每周期该精度类的 FLOPs $c_{\mathrm{prec}}$、该精度类的 boost 频率 $f_{\mathrm{prec}}$，三者相乘就是峰值算力 $F_{\mathrm{peak}}$。可以把峰值算力想成一座工厂的产量：工人数 × 每个工人每班的产出 × 开动的班次，三者相乘才是总产量，单看任何一项都会误判。下面先找出每个因子在官方规格表里的栏位，再把乘积式反过来写成反推式，最后用它核对 Hopper→Blackwell 的世代差异。
 
-**本章基准**（本章为世代对比章，多 SKU 基准在此一次声明，后文不另设基准）：
+本章对比多个 SKU，先把各自的基准与来源列成一张表，后文所有代入都以这张表为准：
 
 | 基准 | SKU 与几何 | 精度与单位 | 来源 |
 | --- | --- | --- | --- |
@@ -14,19 +14,17 @@
 | 对比基准 | H100 PCIe（114 SM）、H200 SXM（141 GB / 4.8 TB/s）、HGX B200（180 GB / 7.7 TB/s）、GB200 每 GPU（186 GB / 8 TB/s） | 同 dense；GB = $10^{9}$ B、TB/s = $10^{12}$ B/s | 同上四份 datasheet，[C] |
 | 反推基准 | B200 SM 数 148（[B]-verified：microbenchmark 披露，官方 datasheet 未印）、每 SM 每周期 FLOPs、boost clock | SM 数引 [Jarmusch et al., Blackwell microbench](../references.md)（[B]，arXiv:2512.02189）；clock 与每 SM 吞吐官方未印，标「反推」 | §3 / §4 自洽性核对 |
 
-单位纪律：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s（datasheet 十进制约定）；片上存储 KB/K 按 1024（Programming Guide 逐字注「KB and K units … correspond to 1024 bytes (KiB) and 1024」），GiB 按 $2^{30}$ B，混用处逐一注明。
+表中单位按 datasheet 的十进制约定：显存 GB 按 $10^{9}$ B、带宽 TB/s 按 $10^{12}$ B/s。片上存储 KB/K 按 1024（Programming Guide 逐字注「KB and K units … correspond to 1024 bytes (KiB) and 1024」），GiB 按 $2^{30}$ B；混用处逐一注明。
 
-符号： $n_{\mathrm{SM}}$ = SM 数； $F_{\mathrm{peak}}$ = 峰值 FLOPS（dense）； $f_{\mathrm{prec}}$ = 该精度类 boost 频率； $c_{\mathrm{prec}}$ = 每 SM 每周期该精度类 FLOPs（本章反推量）； $\mathrm{BW}$ = 带宽。
-
-$F_{\mathrm{peak}}$ 是 roofline 的分子（models 2.4 §6 入口，gpu 2.4 回指），本章交付它的微架构来源，不重推 roofline；带宽的微架构来源（HBM 栈几何逐项）归 2.1，本章只取芯片级结果。
+$F_{\mathrm{peak}}$ 是 roofline 的分子（models 2.4 §6 入口，gpu 2.4 回指）。本章算清它的微架构来源，不重推 roofline 本身；带宽的逐项来源（HBM 栈几何）归 2.1，本章只取芯片级结果。
 
 ## 2. GPC/TPC/SM：从 die 到执行单元的三级分组
 
 full die 上有 144 个 SM，出货的 H100 SXM5 只有 132 个——差的 12 个被屏蔽了。本节用三级分组与 harvest 计算讲清它们去哪了，以及为什么同一颗设计会分出两档 SKU。
 
-所谓 SM（streaming multiprocessor，流多处理器），是指 GPU 内可独立调度与执行 warp 的最小完整单元：它自带 warp scheduler、register file、shared memory 与执行管线，一个 thread block 整体驻留在一个 SM 上、不可跨 SM 拆分（内部拆解归 1.2，block 调度语义归 3.1）。
+所谓 SM（streaming multiprocessor，流多处理器），是指 GPU 内可独立调度与执行 warp 的最小完整单元。它自带 warp scheduler、register file、shared memory 与执行管线。一个 thread block 整体驻留在一个 SM 上、不可跨 SM 拆分；内部拆解归 1.2，block 调度语义归 3.1。
 
-SM 之上还有两级物理分组：所谓 TPC（Texture Processing Cluster），是指 2 个 SM 加共享纹理资源的分组；所谓 GPC（Graphics Processing Cluster），是指一组 TPC 构成的更大物理分组（GH100 每 GPC 含 9 TPC）。
+SM 之上还有两级物理分组。所谓 TPC（Texture Processing Cluster），是指 2 个 SM 加共享纹理资源的分组；所谓 GPC（Graphics Processing Cluster），是由一组 TPC 构成的更大物理分组，GH100 每 GPC 含 9 TPC。
 
 这两级是**物理分组与 harvest 粒度**，不是编程模型层级——CUDA 的 threadIdx/blockIdx 索引里不出现 GPC/TPC，程序员能调度的最小驻留单位是 SM 上的 block。
 
@@ -63,7 +61,7 @@ H100 SXM5 出货：屏蔽 6 TPC（12 SM）→ 66 TPC / 132 SM；5 HBM3 栈 / 10 
 H100 PCIe 出货：57 TPC / 114 SM
 ```
 
-每 SM 的执行单元数（Table 3，[C]）：FP32 CUDA Core 128、FP64 单元 64、INT32 单元 64、第 4 代 Tensor Core 4 个——全 GPU 528 个 Tensor Core = 132 × 4。这张单元数表是 §3 反推每 SM 每周期 FLOPs 的物理依据：FP32 的 128 个 lane 每周期各做 1 条 FMA（2 FLOPs），直接给出每 SM 每周期 256 FP32 FLOPs；Tensor Core 的每周期吞吐则须从官方峰值反推（§3）。
+每 SM 的执行单元数（Table 3，[C]）：FP32 CUDA Core 128、FP64 单元 64、INT32 单元 64、第 4 代 Tensor Core 4 个。全 GPU 528 个 Tensor Core = 132 × 4。这张单元数表是 §3 反推每 SM 每周期 FLOPs 的物理依据：FP32 的 128 个 lane 每周期各做 1 条 FMA（2 FLOPs），直接给出每 SM 每周期 256 FP32 FLOPs。Tensor Core 的每周期吞吐官方没有直接印，须从官方峰值反推（§3）。
 
 > **提点**：GPC/TPC 对 AI kernel 并非完全不可见。Hopper 引入 thread block cluster：一组 block 驻留在物理相邻的 SM 上，可经 DSMEM（distributed shared memory）互访对方的 shared memory（[NVIDIA, Hopper tuning guide](../references.md)，[C]）。cluster 的编程模型语义归 3.1、异步拷贝与 DSMEM 的 kernel 用法归 4.4，本章只交代「物理分组在 Hopper 起被部分暴露给编程模型」这一事实。
 
@@ -95,7 +93,7 @@ $$
 
 等价指令视角：一条 mma.sync m16n8k16 含 $16 \times 8 \times 16 \times 2 = 4096$ FLOPs（[NVIDIA, PTX ISA](../references.md)，[C]），按每 TC 每周期 1024 FLOPs 折 4 个周期——指令级吞吐与延迟的实测核对归 1.3 / 1.4，本章只交付芯片级反推。
 
-FP32：Table 3 披露 66.9 TFLOPS、FP32/FP64-boost clock 1980 MHz（逐字「for FP64 Tensor Core Ops, FP32 and FP64 non-Tensor Core Ops」）， $c_{\mathrm{FP32}} = 66.9 \times 10^{12}/(132 \times 1.98 \times 10^{9}) = 256$ FLOPs/cycle/SM = 128 lane × 2 FLOPs/FMA，与 §2 的 128 个 FP32 单元逐字对上。
+FP32：Table 3 披露 66.9 TFLOPS、FP32/FP64-boost clock 1980 MHz（逐字「for FP64 Tensor Core Ops, FP32 and FP64 non-Tensor Core Ops」）。代入式 (2) 得 $c_{\mathrm{FP32}} = 66.9 \times 10^{12}/(132 \times 1.98 \times 10^{9}) = 256$ FLOPs/cycle/SM，即 128 lane × 2 FLOPs/FMA，与 §2 的 128 个 FP32 单元逐字对上。
 
 逐精度反推表（H100 SXM5，132 SM；峰值取 whitepaper V1.04 Table 3 / datasheet dense 值，clock 按精度类取对应 boost 栏，[NVIDIA, Hopper whitepaper](../references.md) + [NVIDIA, datasheet](../references.md)，[C]，2026-11-25 核实）：
 
@@ -109,7 +107,7 @@ FP32：Table 3 披露 66.9 TFLOPS、FP32/FP64-boost clock 1980 MHz（逐字「fo
 | FP8 Tensor Core | 1978.9 TFLOPS | 1830 MHz | 8192 | 4 TC × 2048 |
 | INT8 Tensor Core | 1979 TOPS | 1830 MHz | 8192（OPS） | 同 FP8 几何 |
 
-读这张表的方式：精度每降一档， $c_{\mathrm{prec}}$ 翻倍（TF32 → BF16 → FP8 是 2048 → 4096 → 8192），因为同样的乘加阵列在更窄的操作数上每周期能塞进更多 lane；而 FP32 与 FP64 走 CUDA Core 而非 Tensor Core， $c$ 只有 256 / 128。
+读这张表的方式：精度每降一档， $c_{\mathrm{prec}}$ 翻倍（TF32 → BF16 → FP8 是 2048 → 4096 → 8192）。原因是同样的乘加阵列在更窄的操作数上，每周期能塞进更多 lane。FP32 与 FP64 走的是 CUDA Core 而非 Tensor Core，所以 $c$ 只有 256 / 128。
 
 这就是 §1 那个「15 倍差」的来源： $4096/256 = 16$ 倍的每周期吞吐差，再叠加 clock 差 $1.83/1.98 = 0.924$，合 $16 \times 0.924 = 14.8$ 倍，与 $989.4/66.9 = 14.8$ 逐字对上。
 
@@ -117,25 +115,25 @@ datasheet 印 989.5 而 whitepaper 印 989.4，是**舍入路径**漂移：dense
 
 datasheet 以 sparse 值印刷（dense = sparse 表值之半，脚注措辞逐 datasheet 不同，§6），sparse 真值 $2 \times 989.43 = 1978.86$ 先舍入到 1979、再除 2 得 989.5。两条舍入路径（先舍入 sparse 再折半 vs 直接舍入 dense）差 0.1，不是两个规格（§6 版本漂移注）。
 
-反推值可不可信，要分清：表里 $n_{\mathrm{SM}}$、 $F_{\mathrm{peak}}$、 $f_{\mathrm{prec}}$ 三列是官方**披露值**（[C] 一手权威）， $c_{\mathrm{prec}}$ 列是**反推值**——官方没有逐字印「每 SM 每周期 4096 BF16 FLOPs」，这个数是用式 (2) 从三个披露值解出来的。
+反推值可不可信，要分清披露值与反推值。表里 $n_{\mathrm{SM}}$、 $F_{\mathrm{peak}}$、 $f_{\mathrm{prec}}$ 三列是官方**披露值**（[C] 一手权威）， $c_{\mathrm{prec}}$ 列是**反推值**。官方没有逐字印「每 SM 每周期 4096 BF16 FLOPs」——这个数是用式 (2) 从三个披露值解出来的。
 
-反推之所以可信，靠的是闭环自洽：解出的 $c_{\mathrm{FP32}} = 256$ 恰好等于 §2 披露的 128 个 FP32 lane × 2 FLOPs/FMA，两条独立路径（峰值反推 vs 单元计数）给出同一个数； $c_{\mathrm{BF16}} = 4096$ 按 4 个 Tensor Core 分摊得每 TC 1024，再与 mma.sync m16n8k16 的 4096 FLOPs 几何折成 4 周期，量级与指令级数值相容（实测核对归 1.3）。
+反推之所以可信，靠的是闭环自洽。解出的 $c_{\mathrm{FP32}} = 256$ 恰好等于 §2 披露的 128 个 FP32 lane × 2 FLOPs/FMA：峰值反推与单元计数两条独立路径给出同一个数。 $c_{\mathrm{BF16}} = 4096$ 按 4 个 Tensor Core 分摊得每 TC 1024，再与 mma.sync m16n8k16 的 4096 FLOPs 几何折成 4 周期，量级与指令级数值相容（实测核对归 1.3）。
 
 若反推值与披露的单元数对不上，说明基准取错了（最常见是 clock 混精度类，§3 坑注）。这就是「从规格反推微架构参数」的方法：**披露值定标尺，反推值填微架构，单元计数做交叉验证**。
 
 > **坑**：用 FP32-boost clock 算 Tensor Core 峰值。触发条件：把 Table 3 的 1980 MHz 当成「H100 的频率」统一代入所有精度；现象：BF16 算成 $132 \times 4096 \times 1.98 \times 10^{9} = 1070$ TFLOPS，较官方 989.5 高估 8.2%，整条 roofline 与 MFU 计算同步虚高；规避：Tensor Core 精度类（FP8/FP16/BF16/TF32）一律取 1830 MHz，FP32/FP64 类取 1980 MHz——频率是**逐精度类**披露的，不是芯片单一常数。
 
-harvest 与 clock 双降的实例（H100 PCIe，对比基准）：Table 3 披露 PCIe 114 SM、TC-boost 1620 MHz，代入式 (1) 得 BF16 dense $114 \times 4096 \times 1.62 \times 10^{9} = 756.4$ TFLOPS（反推，PCIe 峰值官方表值同基准）。同代际同精度下 $c_{\mathrm{prec}}$ 不变，于是有比例律：
+harvest 与 clock 双降的实例（H100 PCIe，对比基准）：Table 3 披露 PCIe 114 SM、TC-boost 1620 MHz。代入式 (1) 得 BF16 dense $114 \times 4096 \times 1.62 \times 10^{9} = 756.4$ TFLOPS（反推，PCIe 峰值官方表值同基准）。同代际同精度下 $c_{\mathrm{prec}}$ 不变，于是有比例律：
 
 **命题 2**（同代际峰值比例律）。同代际、同精度类的两个 SKU，峰值算力之比等于 SM 数之比乘 boost clock 之比： $F_{\mathrm{peak}}^{(a)}/F_{\mathrm{peak}}^{(b)} = (n_{\mathrm{SM}}^{(a)}/n_{\mathrm{SM}}^{(b)}) \cdot (f^{(a)}/f^{(b)})$。
 
 **证明**（要点）：式 (1) 两式相除， $c_{\mathrm{prec}}$ 作为同代际同精度的公共因子对消；完整量纲核对与 PCIe 代入留作练习 2。
 
-代入 PCIe/SXM5： $(114/132) \times (1620/1830) = 0.8636 \times 0.8852 = 0.7645$，即 PCIe BF16 峰值是 SXM5 的 76.5%——harvest 砍掉 13.6% 的 SM，clock 再砍 11.5%，两刀相乘剩 76.5%。
+代入 PCIe/SXM5： $(114/132) \times (1620/1830) = 0.8636 \times 0.8852 = 0.7645$，即 PCIe BF16 峰值是 SXM5 的 76.5%。harvest 砍掉 13.6% 的 SM，clock 再砍 11.5%，两刀相乘剩 76.5%。
 
 ## 4. 世代对比：Hopper→Blackwell 动了哪几个因子
 
-H200 与 H100 的 BF16 峰值同为 989.5 TFLOPS，但 H200 的 decode 更快——因为世代升级动的因子不同：H200 动的是带宽（式 (1) 之外的分母），Blackwell 动的是 $c_{\mathrm{prec}}$ 与 $n_{\mathrm{SM}}$（分子）。本节把四个 SKU 按因子并排。
+H200 与 H100 的 BF16 峰值同为 989.5 TFLOPS，但 H200 的 decode 更快。原因是世代升级动的因子不同：H200 动的是带宽 $\mathrm{BW}$（式 (1) 之外的分母），Blackwell 动的是 $c_{\mathrm{prec}}$ 与 $n_{\mathrm{SM}}$（分子）。本节把四个 SKU 按因子并排。
 
 世代对比表（dense 值；H100/H200 取 SXM 列，B200 取 HGX 列，GB200 为每 GPU 值；[NVIDIA, datasheet](../references.md) + [NVIDIA, Hopper whitepaper](../references.md) + [NVIDIA, Blackwell brief](../references.md)，[C]，2026-11-25 核实）：
 
@@ -162,15 +160,15 @@ H200 与 H100 的 BF16 峰值同为 989.5 TFLOPS，但 H200 的 decode 更快—
 - NVLink 带宽一律注方向：H100 官方 900 GB/s 为**双向**（inference 1.3 datasheet 同表），单向 450 GB/s；逐 link 几何（whitepaper Fig 6 披露 18 links）与代际精确值归 7.1。
 - Hopper 无 FP4 硬件支持，FP4 行只对 Blackwell 起成立。
 
-逐因子读表。**H200 对 H100 是纯带宽升级**：同 GH100 die、同算力（132 SM 按 H100 SXM5，逐精度峰值与 H100 相同）、同 $c_{\mathrm{prec}}$，式 (1) 三个因子一个没动，动的是 HBM——5 栈 80 GB / 3.35 TB/s 换成 6 栈（raw 6 × 24 = 144 GB）usable 141 GB / 4.8 TB/s（141 为 usable 值，栈几何逐项推导与 raw/usable 差额归 2.1）。
+逐因子读表。**H200 对 H100 是纯带宽升级**：同 GH100 die、同算力（132 SM 按 H100 SXM5，逐精度峰值与 H100 相同）、同 $c_{\mathrm{prec}}$，式 (1) 三个因子一个没动。动的是 HBM：5 栈 80 GB / 3.35 TB/s 换成 6 栈，raw 6 × 24 = 144 GB，usable 141 GB / 4.8 TB/s。141 是 usable 值；栈几何逐项推导与 raw/usable 差额归 2.1。
 
 所以 H200 的 compute-bound 上限不变、memory-bound 上限随带宽线性抬升；roofline 分子不变分母变的推导归 2.4（参 models 2.4 §6），本章不重推。
 
-**Blackwell 对 Hopper 是分子升级**：第 5 代 Tensor Core 把每 SM 每周期 BF16 吞吐从 4096 翻到 8192（反推，下段核对），新增 FP4/FP6 与 OCP microscaling 格式支持（[NVIDIA, Blackwell brief](../references.md)，[C]），HBM3e 8 栈把带宽推到 7.7–8 TB/s，NVLink5 把双向带宽从 900 GB/s 推到 1.8 TB/s。
+**Blackwell 对 Hopper 是分子升级**。第 5 代 Tensor Core 把每 SM 每周期 BF16 吞吐从 4096 翻到 8192（反推，下段核对），并新增 FP4/FP6 与 OCP microscaling 格式支持（[NVIDIA, Blackwell brief](../references.md)，[C]）。带宽侧，HBM3e 8 栈把带宽推到 7.7–8 TB/s，NVLink5 把双向带宽从 900 GB/s 推到 1.8 TB/s。
 
 B200 SM 数：[B]-verified 与反推自洽（**官方 datasheet 未印 SM 数与 clock**；148 为 [B] 微基准披露值、非 datasheet 数字）。HGX B200 datasheet 披露 FP32 75 TFLOPS、BF16 dense 2250 TFLOPS；CC 10.0 每 SM 仍 128 FP32 lane（[NVIDIA, CUDA Programming Guide](../references.md) Table 33/34 + [NVIDIA, Blackwell tuning guide](../references.md)，[C]）。
 
-SM 数 148 已经微基准论文 [B] 核实——逐字「148 SMs spread across eight GPCs」，2 die × 74 enabled、物理 2×80 = 160，是 harvest SKU（harvest 机制见 §2；[Jarmusch et al., Blackwell microbench](../references.md)，[B]，arXiv:2512.02189；完整基准注与残留注见 11.1 §6）。
+SM 数 148 已经微基准论文 [B] 核实，逐字「148 SMs spread across eight GPCs」。148 = 2 die × 74 enabled，物理 2×80 = 160，是 harvest SKU（harvest 机制见 §2）。来源为 [Jarmusch et al., Blackwell microbench](../references.md)（[B]，arXiv:2512.02189）；完整基准注与残留注见 11.1 §6。
 
 设 $n_{\mathrm{SM}} = 148$，逐精度反推：
 
@@ -179,7 +177,7 @@ SM 数 148 已经微基准论文 [B] 核实——逐字「148 SMs spread across 
 3. 两精度类的 clock 比 $1.98/1.856 = 1.067$，与 Hopper 的 $1980/1830 = 1.082$ 同模式（FP32 类 clock 高于 TC 类）； $c_{\mathrm{BF16}} = 8192 = 2 \times 4096$ 恰为第 5 代 TC 翻倍。
 4. FP4 同法反推 $c = 9000 \times 10^{12}/(148 \times 1.856 \times 10^{9}) = 32768$ FLOPs/cycle/SM $= 4 \times c_{\mathrm{BF16}}$，与「FP4 = 2× FP8 = 4× BF16」的代际格式倍数一致（格式位布局归 6.1）。
 
-但反推本身**不唯一**：式 (1) 一个方程含 $n_{\mathrm{SM}}$、 $c$、 $f$ 三个未知数，纯反推只能给与官方峰值自洽的一组解——若取 208 SM，BF16 clock 须降到约 1.32 GHz（ $2250 \times 10^{12}/(208 \times 8192) = 1.32$ GHz）才凑出 2250 TFLOPS，不是典型 boost 值。
+但反推本身**不唯一**：式 (1) 一个方程含 $n_{\mathrm{SM}}$、 $c$、 $f$ 三个未知数，纯反推只能给与官方峰值自洽的一组解。若取 208 SM，BF16 clock 须降到约 1.32 GHz（ $2250 \times 10^{12}/(208 \times 8192) = 1.32$ GHz）才凑出 2250 TFLOPS——这不是典型 boost 值。
 
 故 148 的确定靠外部披露：标「[B]-verified（microbenchmark 披露，官方 datasheet 未印）」，反推自洽获外部确认；clock 与每 SM 吞吐仍为反推值（官方未印）。
 
@@ -187,7 +185,7 @@ SM 数 148 已经微基准论文 [B] 核实——逐字「148 SMs spread across 
 
 ## 5. die/chiplet/CoWoS：为什么 B200 是双 die
 
-单 die 不能无限做大：光刻的 reticle（曝光场）尺寸给单 die 面积设了物理上限。Blackwell brief 逐字：208B 晶体管、TSMC 4NP、「two GPU dies … largest die possible within … reticle size … connected and unified with a single 10 terabyte-per-second (TB/s) chip-to-chip NVIDIA High-Bandwidth Interface (NV-HBI), providing one fully coherent chip」（[NVIDIA, Blackwell brief](../references.md)，[C]）。
+单 die 不能无限做大：光刻的 reticle（曝光场）尺寸给单 die 面积设了物理上限。Blackwell brief 披露 208B 晶体管、TSMC 4NP 工艺，逐字「two GPU dies … largest die possible within … reticle size … connected and unified with a single 10 terabyte-per-second (TB/s) chip-to-chip NVIDIA High-Bandwidth Interface (NV-HBI), providing one fully coherent chip」（[NVIDIA, Blackwell brief](../references.md)，[C]）。
 
 所以 B200 的 chiplet 方案是：两个各做到 reticle 上限的 die，经 NV-HBI 10 TB/s 拼成**逻辑上单一致**的芯片。
 
@@ -214,7 +212,7 @@ B200 双 die（Blackwell brief 重绘）
 
 所谓 CoWoS（Chip-on-Wafer-on-Substrate），是指把 GPU die 与 HBM 栈先键合到硅中介层（silicon interposer）、再整体装到封装基板上的 2.5D 封装。
 
-它解决的机制问题是**宽总线的物理走线**：H100 的内存接口宽 5120 bit（= 5 栈 × 1024 bit/栈，Table 3），若走封装基板的毫米级走线，5120 根线的扇出与信号完整性不可行；硅中介层的布线密度高一个量级，把 GPU die 到 HBM 栈的距离压到毫米级，才撑得起 3.35 TB/s（逐项带宽推导归 2.1）。
+它解决的机制问题是**宽总线的物理走线**。H100 的内存接口宽 5120 bit（= 5 栈 × 1024 bit/栈，Table 3）；若走封装基板的毫米级走线，5120 根线的扇出与信号完整性不可行。硅中介层的布线密度高一个量级，把 GPU die 到 HBM 栈的距离压到毫米级，才撑得起 3.35 TB/s（逐项带宽推导归 2.1）。
 
 H100 SXM5 用 5 栈 / 10 个 512-bit 内存控制器，full GH100 支持 6 栈 / 12 控制器——H200 正是把第 6 栈补齐到 usable 141 GB / 4.8 TB/s（raw 144 GB，§4）。
 
@@ -226,7 +224,7 @@ NV-HBI 与 HBM 的带宽对比（基准注：brief 披露 NV-HBI 10 TB/s 未注�
 
 chiplet 方案停在双 die、没有继续堆到四 die。本书只引已披露信息：brief 披露的是双 die + NV-HBI 单一致芯片，更多 die 的互连带宽与一致性开销属闭源设计细节，不做推测。
 
-可判定的是：双 die 方案让 208B 晶体管在 reticle 上限内落地，而一致性上如同一颗芯片（brief 逐字「one fully coherent chip」）；die 边界对 block 调度是否可见属闭源细节，本书不推定——block 整体驻留一个 SM 的语义归 3.1，跨 die 访存延迟归 2.2。
+可判定的是：双 die 方案让 208B 晶体管在 reticle 上限内落地，而一致性上如同一颗芯片（brief 逐字「one fully coherent chip」）。die 边界对 block 调度是否可见属闭源细节，本书不推定；block 整体驻留一个 SM 的语义归 3.1，跨 die 访存延迟归 2.2。
 
 ## 6. 官方规格表读法：四个读数陷阱与版本漂移
 

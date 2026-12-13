@@ -1,16 +1,12 @@
 # 2.4 内存带宽计算与 roofline（Bandwidth Accounting and the Roofline）
 
-> ridge ≈295 FLOP/byte 由两个数相除而来——989.5 TFLOPS 与 3.35 TB/s——各出自一条硬件乘法链；实测点落在 roofline 下方，差的那一段就是利用率损失。本章回顾 models 2.4 §6 的强度/roofline 入口（式 (10)-(12)，翻译符号、不重推），给出三块增量：层级带宽-延迟-容量全表（register→shared/L1/L2→HBM→NVLink/PCIe，按每 SM 归一化）、HBM 带宽与峰值算力的微架构来源核对（回顾 2.1 栈几何 + 1.1/1.3 峰值反推，对 inference 1.3 datasheet 同表）、测量方法（nvbandwidth / Nsight Compute，theoretical vs achieved 利用率）与 bound 判定精确化（compute / memory / latency-bound 三区，命题 1）+ 实测 roofline 绘制（命题 2） | 前置：models 2.4 §6（式 (10)-(12) + 入口 prose，回顾源）、inference 1.3（datasheet 参数表与 ridge 表）、2.1（HBM 式 (1) 栈几何）、2.2（延迟表与 sector 粒度）、1.2（register/shared 带宽计算与 160:10:1 比值）、1.4（Little's law 式 (1)-(5) 与 208 sector 并发）；下游 3.4（occupancy → latency-bound 判定输入）、4.3（tiling 提强度、点上移）、11.2（profiling 全流程与实测 roofline drill-down）、7.2（P2P 带宽矩阵测量） | 锚点：NVIDIA datasheet（[NVIDIA, datasheet](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、nvbandwidth README（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现，2026-11-25 核实）、Nsight Compute ProfilingGuide §2.9 roofline / SpeedOfLight（[NVIDIA, Nsight Compute](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测）、NVLink/PCIe 规格（[NVIDIA, NVLink/NVSwitch](../references.md) / [PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
+> ridge ≈295 FLOP/byte 是两条硬件乘法链的商，不是营销取整；实测点落在 roofline 下方，差的那段就是利用率损失。本章核对分子分母的微架构来源，给层级带宽全表与三区 bound 判定，再讲达成利用率怎么测。 | 前置：models 2.4 §6（式 (10)-(12) + 入口 prose，回顾源）、inference 1.3（datasheet 参数表与 ridge 表）、2.1（HBM 式 (1) 栈几何）、2.2（延迟表与 sector 粒度）、1.2（register/shared 带宽计算与 160:10:1 比值）、1.4（Little's law 式 (1)-(5) 与 208 sector 并发）；下游 3.4（occupancy → latency-bound 判定输入）、4.3（tiling 提强度、点上移）、11.2（profiling 全流程与实测 roofline drill-down）、7.2（P2P 带宽矩阵测量） | 锚点：NVIDIA datasheet（[NVIDIA, datasheet](../references.md)，[C] 官方规格披露·一手权威）、Hopper whitepaper（[NVIDIA, Hopper whitepaper](../references.md)，[C]）、nvbandwidth README（[NVIDIA, nvbandwidth](../references.md)，教学参照 + 官方实现，2026-11-25 核实）、Nsight Compute ProfilingGuide §2.9 roofline / SpeedOfLight（[NVIDIA, Nsight Compute](../references.md)，[C]）、Hopper 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B] 实测）、NVLink/PCIe 规格（[NVIDIA, NVLink/NVSwitch](../references.md) / [PCI-SIG, PCIe](../references.md)，[C]）——官方规格 2026-11-25 一手核实
 
 ## 1. 295 这个数从哪来：三个问题与本章基准
 
-H100 SXM 的 BF16 dense 峰值 989.5 TFLOPS、HBM 带宽 3.35 TB/s，两者相除得 ridge ≈295 FLOP/byte。decode 的强度（1–5 量级）离它差约两个数量级，prefill 的强度（上千）远在它右侧。这个分界数是 models 2.4 §6 给出的入口、inference 1.3 接上 datasheet 的参数，但入口没有回答两件事：295 的分子分母各从哪条硬件乘法链来（不是营销取整，是 SM 数 × 每周期吞吐 × clock 与栈数 × 通道 × pin rate × 位宽），以及实测 kernel 为什么常常连 roofline 上限都跑不到——差的那一段是带宽利用率损失、算力利用率损失，还是并发不足的 latency-bound。本章讲三件事：
+H100 SXM 的 BF16 dense 峰值 989.5 TFLOPS、HBM 带宽 3.35 TB/s，两者相除得 ridge ≈295 FLOP/byte。decode 的强度（1–5 量级）离它差约两个数量级，prefill 的强度（上千）远在它右侧。这个分界数是 models 2.4 §6 给出的入口、inference 1.3 接上 datasheet 的参数，但入口没有回答两件事。其一，295 的分子分母各从哪条硬件乘法链来：不是营销取整，是 SM 数 × 每周期吞吐 × clock 与栈数 × 通道 × pin rate × 位宽。其二，实测 kernel 为什么常常连 roofline 上限都跑不到：差的那一段是带宽利用率损失、算力利用率损失，还是并发不足的 latency-bound。下面先核对两条乘法链（§3），再把层级各层的带宽-延迟-容量归一化对比（§4）、把 bound 判定从两区精确化为三区（§5），最后讲 achieved 带宽与利用率怎么测、实测点怎么画（§6–§7）。
 
-1. 层级各层的带宽-延迟-容量怎么归一化对比（§4）。
-2. bound 判定怎么从两区精确化为三区（§5）。
-3. achieved 带宽与利用率怎么测、实测点怎么画（§6–§7）。
-
-本章统一按 H100 SXM 计算。这是一章多 SKU 对比章，多个 SKU 的基准在此一次声明，后文不另设基准：
+本章统一按 H100 SXM 计算；对比涉及的其余 SKU，基准与来源列在下表，后文所有代入以这张表为准：
 
 | 基准 | SKU 与参数（dense） | 来源 |
 | --- | --- | --- |
@@ -18,19 +14,21 @@ H100 SXM 的 BF16 dense 峰值 989.5 TFLOPS、HBM 带宽 3.35 TB/s，两者相�
 | 对比 | H200 SXM：989.5 TFLOPS / 4.8 TB/s / 141 GB；HGX B200：2250 TFLOPS / 7.7 TB/s / 180 GB | inference 1.3 §2 同表（[NVIDIA, datasheet](../references.md)，[C]） |
 | 对照注 | GB200 每 GPU：2500 TFLOPS / 8 TB/s / 186 GB——仅对照注，不入表混算 | [NVIDIA, datasheet](../references.md)，[C]；SKU 约定同 inference 1.3 |
 
-精度约定：roofline 主精度 **BF16 dense**（serving GEMM 不依赖结构化稀疏，dense 才是可达算力，同 inference 1.3），FP8/FP4 作对比行；官方 sparse 表值之半为 dense（见 inference 1.3；脚注措辞逐 datasheet 不同，归属见 1.1 §6）。单位约定：显存 GB = $10^{9}$ B、带宽 TB/s = $10^{12}$ B/s（datasheet 十进制）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 50 MB 按 whitepaper 印法（2.2）。
+roofline 主精度取 **BF16 dense**：serving GEMM 不依赖结构化稀疏，dense 才是可达算力（同 inference 1.3），FP8/FP4 作对比行；官方 sparse 表值之半为 dense（见 inference 1.3；脚注措辞逐 datasheet 不同，归属见 1.1 §6）。单位沿用前章：显存 GB = $10^{9}$ B、带宽 TB/s = $10^{12}$ B/s（datasheet 十进制）；片上存储 KB = 1024 B（Programming Guide 逐字注，见 1.2）；L2 50 MB 按 whitepaper 印法（2.2）。
 
 > **说明**：精确延迟 cycles（shared 29.0 / L1 40.7 / L2 263.0 / HBM 478.8）来自 H800 微基准（[Luo et al., 2024](../references.md)，arXiv:2402.13499，[B]），不是 H100 官方规格；周期 ↔ 时间换算取 TC-boost 1830 MHz，register/shared 带宽计算按 1.2 的 FP32-boost 1980 MHz（逐精度类 clock，1.1 §3）。本章「实测点」数值凡未引官方披露/已发表基准者，一律标**教学假设**——测量项给出的是方法 + 官方披露值（本书验证约定 §6.2），不是新跑 benchmark。
 
-符号声明（本书符号约定 §4.3）： $I$ = 算术强度（FLOP/byte）； $R$ = ridge point； $F_{\mathrm{peak}}$ = 峰值算力（FLOP/s）； $\mathrm{BW}$ = 带宽（byte/s）。**翻译约定**：inference 1.3 的 $\beta$（带宽）在本章译作 $\mathrm{BW}$—— $\beta$ 在 gpu 通信章（8.x）专归 α-β 模型的每字节传输时间，不挪用；models 2.4 的 $d$（hidden 宽）译 $d_{\mathrm{model}}$、 $b$（每元素字节）译 $\mathrm{bytes}$（不占字母）、 $t$（已缓存长度）译 $T$（按 inference 1.3 翻译先例）。 $B$ = batch、 $T$ = 序列长、 $T_p$ = prefill prompt 长度（models 2.4 §6 用）、 $N$ = 参数量、 $L$ = 层数、 $H_{kv}$ = KV 头数、 $d_{\mathrm{head}}$ = head 维（见 models/inference）。 $n_{\mathrm{SM}}$ = SM 数； $C$ = 提供的在飞并发（按 sector 计）； $L_{\mathrm{req}}$ = 所需并发（1.4 定义）； $u$ = 利用率（ $u_B$ 带宽、 $u_F$ 算力）； $F_{\mathrm{ach}}$、$`\mathrm{BW}_{\mathrm{ach}}`$、 $I_{\mathrm{ach}}$ = 实测算力/带宽/强度。符号区分： $R$ = ridge， $R_{\mathrm{th}}$ = registers/thread（3.4 出现时同章区分）；§5 回顾 1.4 行的 $L$ = 在飞并发（1.4 局部符号），别于本章层数 $L$——本章并发一律 $C$ / $L_{\mathrm{req}}$。
+本章主符号四个： $I$ = 算术强度（FLOP/byte）、 $R$ = ridge point、 $F_{\mathrm{peak}}$ = 峰值算力（FLOP/s）、 $\mathrm{BW}$ = 带宽（byte/s），在 §2 回顾入口时就地定义；其余符号（并发、利用率、实测值）在 §5/§6 首次用到时定义。跨维度符号的翻译约定见 §2。
 
-> **说明**： $I$/吞吐上限/ridge 的推导归 models 2.4 §6（本章回顾 + 翻译，**不重推**）；datasheet 参数表归 inference 1.3（本章引同表核对，增量 = 微架构来源与测量）；batch 三方权衡/排队论/SLO 操作点归 inference 1.3；profiling 全流程（Nsight Systems timeline → kernel drill-down）归 11.2；NVLink 拓扑与 P2P transport 归 7.1/7.3；coalescing/tiling/fusion 的 kernel 手段归 4.1/4.3/5.4。代码 scope：机制片段级（§6 测量命令片段）。各处去向见章末 lookup 表。
+> **说明**：本章是回顾 + 增量章： $I$/吞吐上限/ridge 的推导归 models 2.4 §6（**不重推**），datasheet 参数表与 batch 三方权衡/排队论/SLO 操作点归 inference 1.3，profiling 全流程归 11.2，NVLink 拓扑与 P2P transport 归 7.1/7.3，coalescing/tiling/fusion 的 kernel 手段归 4.1/4.3/5.4。代码到机制片段级（§6 测量命令片段）为止；各处去向见章末 lookup 表。
 
 ## 2. models 2.4 §6 回顾：强度与 roofline 入口（不重推）
 
 roofline 是「min of 两条线」，因为 kernel 的吞吐同时被两个独立资源封顶——算力单元每周期能算的 FLOPs 有上限，内存系统每秒能搬的字节有上限；每 byte 对应 $I$ 个 FLOP，所以带宽侧折算成算力就是 $I \times \mathrm{BW}$，两者取小。就像一条生产线既受机器加工速度限制、又受原料供应速度限制，实际产出取两者中更慢的那个。这三条关系是 models 2.4 §6 的入口 prose（无编号）：算术强度 $I$ = FLOPs ÷ 访存字节数；吞吐上限 = $\min(F_{\mathrm{peak}},\ I \times \mathrm{BW})$；分界 ridge point = 峰值算力 ÷ 带宽。本节只回顾与翻译，推导见 models 2.4 §6，本章不复述。
 
-两阶段强度——以下三式依次为 models 式 (10)、式 (11)、式 (12) 的符号翻译（按 §1 翻译约定译写；**公式已给出，不重推**，推导见 models 2.4 §6）：
+翻译前先交代记号（本书符号约定 §4.3）：inference 1.3 的 $\beta$（带宽）在本章译作 $\mathrm{BW}$—— $\beta$ 在 gpu 通信章（8.x）专归 α-β 模型的每字节传输时间，不挪用；models 2.4 的 $d$（hidden 宽）译 $d_{\mathrm{model}}$、 $b$（每元素字节）译 $\mathrm{bytes}$（不占字母）、 $t$（已缓存长度）译 $T$（按 inference 1.3 翻译先例）。其余符号沿用 models/inference： $B$ = batch、 $T$ = 序列长、 $T_p$ = prefill prompt 长度（models 2.4 §6 用）、 $N$ = 参数量、 $L$ = 层数、 $H_{kv}$ = KV 头数、 $d_{\mathrm{head}}$ = head 维。
+
+两阶段强度——以下三式依次为 models 式 (10)、式 (11)、式 (12) 的符号翻译（按上述翻译约定译写；**公式已给出，不重推**，推导见 models 2.4 §6）：
 
 $$
 I_{\mathrm{prefill}} \approx T_p
@@ -63,6 +61,8 @@ ridge 定义式（models 2.4 §6 prose / inference 1.3 式 (1) 回顾，本章�
 $$
 R = \frac{F_{\mathrm{peak}}}{\mathrm{BW}} \qquad (1)
 $$
+
+注意 $R$ 是 ridge point，别于 registers/thread 的 $R_{\mathrm{th}}$（3.4 出现时同章区分）。
 
 **分母来源**（回顾 2.1 §3 式 (1)(2)，不重推）：HBM 带宽 = 栈数 × 每栈通道数 × pin rate × 每通道位宽 ÷ 8，H100 SXM5 逐项代入（全部披露值，[NVIDIA, Hopper whitepaper](../references.md) Table 3，[C]）：
 
@@ -137,7 +137,7 @@ $$
 
 读表的方式同 2.2 §4 的容量-延迟权衡：每往下一层容量大一个量级以上（256 KB → 228 KB → 50 MB → 80 GB），延迟逐级抬升（管线内 → 29 → 40.7 → 263 → 478.8 cycles）；片外再往下，NVLink/PCIe 的带宽比 HBM 低 7–52 倍，延迟更高（未披露，量级上 P2P 访问经互连往返）。没有「又快又大」的层，所以 kernel 优化的主线是把工作集往金字塔上层搬（tiling 搬进 shared/register，4.3；persisting 留在 L2，2.2 §5），通信优化的主线是把流量留在高带宽域内（NVLink 域内 all-reduce，8.x）。L1/L2 的每周期带宽官方未披露，本表不推定——测量方法见 §6，Nsight 层级 roofline 的 L1/L2/DRAM ceiling 见 §7。
 
-带宽层级还决定「喂满各层需要多少在飞数据」——带宽延迟积（回顾 1.4 §4，不重推）。HBM：芯片级 $3352 \times 10^{9} \times 261.6 \times 10^{-9} \approx 877$ KB 在飞，每 SM ≈6.6 KB（208 sectors）；shared：服务率 128 B/cycle = 4 sectors/cycle、延迟 29 cycles，所需在飞 $4 \times 29 = 116$ sectors = 29 条 warp load（1.4 练习 2c）。对比这两个计算：shared 的服务率是 HBM 每 SM 份额的 9.2 倍（ $4/0.434$），延迟却只有其 $1/16.5$（ $29/478.8$），所以所需在飞并发（116 对 208 sectors）反而略低。这意味着：把工作集搬进 shared 之后，瓶颈从「藏 HBM 延迟」换成「shared bank conflict 与指令发射」（4.2），并发预算要按新层的服务率与延迟重算——本表就是重算的输入，tiling 的收益计算（4.3）两项都要计入。
+带宽层级还决定「喂满各层需要多少在飞数据」，即带宽延迟积（回顾 1.4 §4，不重推）。HBM：芯片级 $3352 \times 10^{9} \times 261.6 \times 10^{-9} \approx 877$ KB 在飞，每 SM ≈6.6 KB（208 sectors）。shared：服务率 128 B/cycle = 4 sectors/cycle、延迟 29 cycles，所需在飞 $4 \times 29 = 116$ sectors = 29 条 warp load（1.4 练习 2c）。对比这两个计算：shared 的服务率是 HBM 每 SM 份额的 9.2 倍（ $4/0.434$），延迟却只有其 $1/16.5$（ $29/478.8$），所以所需在飞并发（116 对 208 sectors）反而略低。这意味着把工作集搬进 shared 之后，瓶颈从「藏 HBM 延迟」换成「shared bank conflict 与指令发射」（4.2），并发预算要按新层的服务率与延迟重算。本表就是重算的输入，tiling 的收益计算（4.3）两项都要计入。
 
 ## 5. bound 判定精确化：compute / memory / latency 三区
 
@@ -231,7 +231,7 @@ $$
 
 全数字实例（**教学假设**，非实测报告）：某 decode kernel 实测 DRAM 带宽 2.85 TB/s、算力 7.125 TFLOPS。代入式 (9)： $u_B = 2.85/3.35 = 0.851$（85.1%）， $u_F = 7.125/989.5 = 0.0072$（0.72%）；式 (8)： $I_{\mathrm{ach}} = 7.125/2.85 = 2.5$——与 models decode 强度（≈2.5）自洽。读法：带宽用了 85%、算力只用了 0.72%——典型 memory-bound；剩下 15% 带宽损失的去向（coalescing 浪费、刷新、调度间隙）由 MemoryWorkloadAnalysis 与 memory chart 分解（4.1/11.2）。
 
-测量顺序与时长两条规则。顺序：先跑 nvbandwidth 拿本机拷贝天花板（硬件库存，确认设备健康、核对单位正确），再跑 Nsight Compute 拿 kernel 达成值，用式 (9) 算利用率、按 §5 判区，最后逐层 drill-down——这个顺序保证「利用率」的分母可靠，否则 85% 可能是对着错误的天花板算的。时长：Nsight Compute 的 `gpu__time_duration` 在 launch 前后插 semaphore 时间戳、测的是单 kernel 时长；Nsight Systems/CUPTI 用不同方法测 workload 时长（ProfilingGuide 逐字「use different methods to measure the duration of a workload」，[NVIDIA, Nsight Compute](../references.md)，[C]）——前者不含 kernel 间隙，后者含。所以 kernel 级 $u_F$ 与端到端利用率是两个读数，差值是 launch/同步/CPU 间隙；报利用率先声明用的是哪个时长分母，跨工具核对先统一单位（11.2 timeline 分析）。
+测量顺序与时长两条规则。顺序：先跑 nvbandwidth 拿本机拷贝天花板（硬件库存，确认设备健康、核对单位正确），再跑 Nsight Compute 拿 kernel 达成值，用式 (9) 算利用率、按 §5 判区，最后逐层 drill-down。这个顺序保证「利用率」的分母可靠，否则 85% 可能是对着错误的天花板算的。时长：Nsight Compute 的 `gpu__time_duration` 在 launch 前后插 semaphore 时间戳、测的是单 kernel 时长；Nsight Systems/CUPTI 用不同方法测 workload 时长（ProfilingGuide 逐字「use different methods to measure the duration of a workload」，[NVIDIA, Nsight Compute](../references.md)，[C]），前者不含 kernel 间隙，后者含。所以 kernel 级 $u_F$ 与端到端利用率是两个读数，差值是 launch/同步/CPU 间隙。报利用率先声明用的是哪个时长分母，跨工具核对先统一单位（11.2 timeline 分析）。
 
 ## 7. 实测 roofline 绘制：点落 roofline 下方 = 利用率损失
 
@@ -287,7 +287,7 @@ $$
 - **B**（ $I_{\mathrm{ach}} = 2.5$， $F_{\mathrm{ach}} = 7.125$ TFLOPS）：roof = $2.5 \times 3.35 = 8.375$， $u_B = 7.125/8.375 = 0.851$（85.1%），loss 14.9%——memory-bound 区的损失在带宽侧：coalescing 浪费的 sector（4.1）、非有用字节流量、调度间隙。
 - **C**（ $I_{\mathrm{ach}} = 2.5$， $F_{\mathrm{ach}} = 4.19$ TFLOPS）：同强度但并发减半（§5 表第二行）， $u = 4.19/8.375 = 0.5$（50%），loss 50%——latency-bound 区的损失在并发侧：提 occupancy/ILP（3.4/1.4）把点从 C 拉回 B 方向，再谈带宽利用率。
 
-$u_F$ 与 MFU 的关系须说清一句。MFU（Model FLOPs Utilization，模型 FLOPs 利用率）= 实际 FLOPs ÷ 峰值 FLOPs，是 $u_F$ 同定义的模型级读数（1.2 §5 把「算力利用率」指向本章即此）；kernel 级 $u_F$ 是它的分解项。端到端 MFU 不等于任何单个 kernel 的 $u_F$——它是各 kernel $u_F$ 的时间加权平均，再被非 kernel 时间（launch 间隙、同步、CPU 侧调度）打折：一个 decode step 由几十个小 kernel 串成，即便每个 kernel 的 $u_B$ 都接近 1，kernel 间隙仍会吃掉端到端利用率。所以实测 roofline 点回答「这个 kernel 跑得多满」，MFU 回答「这一步/这次训练跑得多满」——前者是后者的诊断分解，逐 kernel 分解与间隙归因的全流程归 11.2。
+$u_F$ 与 MFU 的关系须说清一句。MFU（Model FLOPs Utilization，模型 FLOPs 利用率）= 实际 FLOPs ÷ 峰值 FLOPs，是 $u_F$ 同定义的模型级读数（1.2 §5 把「算力利用率」指向本章即此）；kernel 级 $u_F$ 是它的分解项。端到端 MFU 不等于任何单个 kernel 的 $u_F$：它是各 kernel $u_F$ 的时间加权平均，再被非 kernel 时间（launch 间隙、同步、CPU 侧调度）打折。一个 decode step 由几十个小 kernel 串成，即便每个 kernel 的 $u_B$ 都接近 1，kernel 间隙仍会吃掉端到端利用率。所以实测 roofline 点回答「这个 kernel 跑得多满」，MFU 回答「这一步/这次训练跑得多满」。前者是后者的诊断分解，逐 kernel 分解与间隙归因的全流程归 11.2。
 
 **层级 roofline**（Nsight §2.9 逐字）：「Hierarchical roofline overlays can separate L1, L2, and DRAM bandwidth ceilings. If a kernel sits at the DRAM roof, cache efficiency is often limiting throughput. Improving reuse can move the achieved point toward the L2 or L1 ceiling without changing arithmetic intensity.」——同一 kernel 对 L1/L2/DRAM 各有一条斜线（各层带宽不同，§4 表）；点贴 DRAM roof 说明缓存效率是瓶颈，tiling（4.3）提高复用把点移向 L2/L1 的更高 ceiling，**算法强度不变、达成吞吐上移**。这是「tiling 为什么有效」的 roofline 几何解释：不是把点右移（提 $I$），是把点所在的斜线换高（换带宽层）。Tensor Core kernel 须用 tensor roofline section，并交叉核对 profiler 报的 SM frequency 与 SASS 操作计数（Nsight §2.9，忠实压缩），否则 FLOP 计数与指令路径对不上。
 
