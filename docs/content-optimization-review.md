@@ -61,7 +61,8 @@
   - W-B 总结 prose 157 章五维：9caa807（models+training）/3ac807f（gpu）/1edd334（cluster）/f28e182（inference），逐维 §10 复审通过（S1/S2=0）。
   - W-C R2 黑话 rollout 五维 sweep 0：3d5072a（training+gpu）/88c8079（inference）/3986413（models）/8474c87（cluster），逐维复审通过；标题改字编号保留、afterHeading 编号型正则零改动、图宽 playwright 实测零新增溢出；metadata hook 换词保三格（裁定）。
   - W-D 语域收尾：7c0fe10（README×6 + DIMENSIONS + references 活文本清零、跨维链接同步、spec §4.2 指针、**lint-chapter.sh 检查 9 R2 闸门启用，全 203 章 0 失败**）；STYLE_GUIDE \succ 族收编 + 章脊扩表入库。
-- **遗留（存量图几何债务，留图质量波次）**：43 图 50 处作者原稿 viewBox 溢出（qa/fig-overflow.json，census 工具 scripts/fig-overflow-census.mjs）+ cluster-p09 n2 行 1.5px 出卡 + models 5.6 ASCII 条形边框错位 + cluster 2.4 装饰括号线悬出（可选）。
+- **W-E 正文人话重写（2026-12-10→14，用户指出「仍有 AI 味/读不下去」后开波）**：诊断实锤 R2 人话 rollout 当初仅覆盖 models P08–10，其余约 190 章留枚举墙 hook/章首声明墙/电报体。立 docs/prose-quality-standard.md（hook ≤90 字一句人话、声明墙拆散就地交代、电报体解压、不动清单）＋金样 3 处；五维 writer 全 203 章重写：e576642（training 39）/7342d3f（models 51）/cc3bc1f（inference 37）/d39dc5f（cluster 35）/61bb099（gpu 41）。每维护栏：公式/编号/符号表/推导/数值/出处/表格/ASCII/代码/锚点/证据级/练习/总结逐字节或多重集守恒（校验器 0 错）；跨维裁定（C_cap 双语义/Λ 分 fleet/gVisor 双表/FC 三来源/NVLink 单向 450）随符号就地保留；逐章 lint 含 R2 闸门全过、npm test 38/38、fresh-reader 三问每维抽 3 章全过。保护性保留：定理陈述/证明体/坑 callout/逐字引文。
+- **遗留（存量图几何债务，留图质量波次）**：43 图 50 处作者原稿 viewBox 溢出（qa/fig-overflow.json，census 工具 scripts/fig-overflow-census.mjs）+ cluster-p09 n2 行 1.5px 出卡 + models 5.6 ASCII 条形边框错位 + cluster 2.4 装饰括号线悬出（可选）。gpu 11 个 >6000 字长章仅优先段解压（其余为结构化 bullet/表格/引文，中等密度）。
 
 ## 4. 波次计划（建议）
 
