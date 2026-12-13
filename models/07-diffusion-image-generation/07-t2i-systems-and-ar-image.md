@@ -1,10 +1,10 @@
 # 7.7 T2I 系统拆解与 AR 生图（T2I Systems and Autoregressive Image Generation）
 
-> 本章把 7.1–7.6 推导过的部件装回整机。先看扩散系三台整机：SD3 是现代开放参考实现的完整配方（MMDiT + rectified flow + logit-normal，每一项都能指回前文的推导）；SDXL 用 micro-conditioning 把数据质量标注写进条件，base+refiner 沿 t 轴分工；Imagen [B] 走像素级联 64→256→1024、T5-only text encoder 与 dynamic thresholding。然后整条换掉生成目标：LlamaGen 给出「图像 = 另一种语言」的公式论证，VAR 把顺序改成 next-scale prediction，Infinity 把词表改成 bitwise。再换一族解码范式：MaskGIT / MUSE 的 mask-predict。Emu3 则算图、视、文全 token 统一的成本。最后落一张 diffusion vs AR vs mask-predict 对照总表 | 前置：7.1（家族坐标与对照表）、7.2（DDPM 约定、频谱读法）、7.3（PF-ODE）、7.4（CFG 与 dynamic thresholding 推导、蒸馏族）、7.5（rectified flow、logit-normal、timestep shift）、7.6（latent 成本、text encoder 消融、MMDiT）、6.3（VQ/RVQ/LFQ tokenizer）、2.8（decoder block 标准配方）、2.4（KV cache）、1.1（AR 分解与精确似然）、1.3（scaling law 分析）、4.5（MoE 专家分工） | 锚点：SD3 [A]、SDXL [A]、LlamaGen [A]、VAR [A]、Infinity [A]、MaskGIT [A]、Emu3 [A]、Imagen [B]、MUSE [B]；Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、stabilityai/stable-diffusion-xl-base-1.0 [A]、FoundationVision/LlamaGen [A]、FoundationVision/VAR [A]、FoundationVision/Infinity [A]、baaivision/Emu3 [A]
+> 不带任何视觉归纳偏置的 vanilla Llama 跑到 ImageNet FID 2.18，低于 DiT 的 2.27——图像生成可以只用语言模型基建。本章把前六章推导过的部件装回整机，并把扩散、AR 与 mask-predict 三路线的结构性取舍摆进一张表。| 前置：7.1（家族坐标与对照表）、7.2（DDPM 约定、频谱读法）、7.3（PF-ODE）、7.4（CFG 与 dynamic thresholding 推导、蒸馏族）、7.5（rectified flow、logit-normal、timestep shift）、7.6（latent 成本、text encoder 消融、MMDiT）、6.3（VQ/RVQ/LFQ tokenizer）、2.8（decoder block 标准配方）、2.4（KV cache）、1.1（AR 分解与精确似然）、1.3（scaling law 分析）、4.5（MoE 专家分工） | 锚点：SD3 [A]、SDXL [A]、LlamaGen [A]、VAR [A]、Infinity [A]、MaskGIT [A]、Emu3 [A]、Imagen [B]、MUSE [B]；Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、stabilityai/stable-diffusion-xl-base-1.0 [A]、FoundationVision/LlamaGen [A]、FoundationVision/VAR [A]、FoundationVision/Infinity [A]、baaivision/Emu3 [A]
 
 ## 1. SD3：现代开放参考实现的配方汇总
 
-先给一个判据：SD3（[Esser et al., 2024](../references.md)，arXiv:2403.03206，[A]）的配方表里没有一行是本书前六章没推导过的。权重、推理代码、论文三者齐（代码对照 [Stability-AI/sd3.5](../references.md) 的 `mmditx.py` 与 `sd3_impls.py`，[A]；训练侧 [Stability-AI/generative-models](../references.md) 的 `sgm/modules/diffusionmodules/`，[A]），且每个选择都能在前文找到推导出处——这就是「现代开放参考实现」定位的全部内容：它不是新部件的组合，而是已推导部件的装配图。
+先给一个判据：SD3（[Esser et al., 2024](../references.md)，arXiv:2403.03206，[A]）的配方表里没有一行是本书前六章没推导过的。权重、推理代码、论文三者齐（代码对照 [Stability-AI/sd3.5](../references.md) 的 `mmditx.py` 与 `sd3_impls.py`，[A]；训练侧 [Stability-AI/generative-models](../references.md) 的 `sgm/modules/diffusionmodules/`，[A]）。每个选择都能在前文找到推导出处。这就是「现代开放参考实现」定位的全部内容：它不是新部件的组合，而是已推导部件的装配图。
 
 | 部件 | SD3 的选择 | 推导出处 |
 | --- | --- | --- |
@@ -32,13 +32,11 @@ z_0 ─► 除以 scaling factor ─► VAE decoder ─► 像素图
 
 **scaling 证据。** SD3 论文报告验证 loss 随主干规模（depth 15–38，最大 8B 档）持续下降，且与人类偏好评测同向改善；8B 档在人类偏好上超过 SDXL 等前代开放模型（均按论文 Figure）。机制读法：DiT 在 ImageNet 上的 Gflops↔FID 对数线性（7.6 §6.3）延续到了 T2I 尺度——「换 transformer 主干就能吃 scaling law」这个 DiT 的核心论点，由 SD3 在开放权重系统上证实。后续的 SD3.5 与 FLUX（[C]，权重 gated、仅述已披露信息）都是这台整机的直接变体：前者是同配方的权重更新，后者是 double→single stream 的结构变体（7.6 §7.3）。
 
-本章其余系统都可以读作对这张配方表的改写：SDXL 改的是条件通路与阶段分工，Imagen 改的是表示空间与模型分解，AR 系把生成目标整个换掉。
-
-本章约定一句话：ImageNet 基准数字统一为 256 档，T2I 系统数字为 512/1024 档；延迟数字保留原论文各自的硬件设定、只读作量级，不作跨表换算。
+本章其余系统都可以读作对这张配方表的改写：SDXL 改的是条件通路与阶段分工，Imagen 改的是表示空间与模型分解，AR 系把生成目标整个换掉。数字档位全章统一：ImageNet 基准数字为 256 档，T2I 系统数字为 512/1024 档。
 
 ## 2. SDXL：micro-conditioning 与 base+refiner 两阶段
 
-先看一个数据管线的矛盾。训练 $1024^2$ 模型时，长宽比各异的原图要切成方形训练样本（multi-aspect bucketing，7.6 §7.3）：直接中心裁剪会产出大量「构图被切」的样本——人物只剩半身、物体被边框切断；模型学到这些样本后，生成时也会随机断头。SDXL 之前的对策是丢数据（按尺寸与裁剪质量过滤），SDXL（[Podell et al., 2023](../references.md)，arXiv:2307.01952，[A]）反过来：**不丢数据，把每张样本的原始尺寸与裁剪坐标作为条件标注给模型**。
+先看一个数据管线的矛盾。训练 $1024^2$ 模型时，长宽比各异的原图要切成方形训练样本（multi-aspect bucketing，7.6 §7.3）。直接中心裁剪会产出大量「构图被切」的样本：人物只剩半身、物体被边框切断。模型学到这些样本后，生成时也会随机断头。SDXL 之前的对策是丢数据（按尺寸与裁剪质量过滤），SDXL（[Podell et al., 2023](../references.md)，arXiv:2307.01952，[A]）反过来：**不丢数据，把每张样本的原始尺寸与裁剪坐标作为条件标注给模型**。
 
 **微条件化（micro-conditioning）。** 设训练样本来自原图尺寸 $(h_0, w_0)$、裁剪窗口左上角坐标 $(c_y, c_x)$、目标分辨率 $(h_t, w_t)$。每个标量各自过一组 Fourier 特征（与 timestep embedding 同族的 sinusoidal 展开，注入通路见 7.6 §5）：
 
@@ -56,7 +54,9 @@ $$
 
 机制读法：模型学到的是条件分布 $p(x_0 \mid c,\thinspace h_0, w_0, c_y, c_x)$——「断头构图」不再混进主分布，而是被收进 $c_y > 0$ 的条件分支；推理时固定 $(c_y, c_x) = (0, 0)$、 $(h_0, w_0) = (h_t, w_t)$，采样落在「全幅构图」的条件模式上。本质是把数据清洗的判断题改成条件生成的选择题：**标注替代丢弃**——小图、裁剪图全部保留（数据量与多样性保住），质量信号以条件形式进模型，推理时把条件拨到「好」的角上。同一招可挂任何可标注的信号（美学分、水印标记等），是数据工程进条件通路的通用范式。
 
-**base + refiner 两阶段。** SDXL 的整机由两个独立权重的 latent diffusion 模型组成（同 f8/4ch latent 空间，6.3 §7.1）：base 是 2.6B 的 U-Net 主干（按论文；text encoder 侧 CLIP-L 123M + OpenCLIP-G 695M，7.6 §4 已核），refiner 是同族 U-Net，只在**低噪声段**（ $t$ 近 0 的一端）训练与工作——正是 7.2 §2.3 频谱读法里高频细节成形的区间。两种用法（按论文）：(a) 切换式（ensemble of expert denoisers），base 从 $t = 1$ 走到切换时刻 $t_s$，refiner 接管 $t_s \to 0$；(b) 后处理式，base 出完整 latent，加少量噪声回到 $t_s$ 再让 refiner 去回 0（SDEdit 风格的细节精修）。成本的读法与 4.5 的 MoE 同构：MoE 按 token 轴分工，这里按 $t$ 轴分工——两个专家各自只在自己擅长的噪声区间分配容量，refiner 不必学构图、base 不必精修纹理。refiner 是可选项：base 单用即可出图，加 refiner 换细节与纹理的偏好分（按论文）。
+**base + refiner 两阶段。** SDXL 的整机由两个独立权重的 latent diffusion 模型组成（同 f8/4ch latent 空间，6.3 §7.1）。base 是 2.6B 的 U-Net 主干（按论文；text encoder 侧 CLIP-L 123M + OpenCLIP-G 695M，7.6 §4 已核）。refiner 是同族 U-Net，只在**低噪声段**（ $t$ 近 0 的一端）训练与工作——正是 7.2 §2.3 频谱读法里高频细节成形的区间。
+
+两种用法（按论文）：(a) 切换式（ensemble of expert denoisers），base 从 $t = 1$ 走到切换时刻 $t_s$，refiner 接管 $t_s \to 0$；(b) 后处理式，base 出完整 latent，加少量噪声回到 $t_s$ 再让 refiner 去回 0（SDEdit 风格的细节精修）。成本的读法与 4.5 的 MoE 同构：MoE 按 token 轴分工，这里按 $t$ 轴分工——两个专家各自只在自己擅长的噪声区间分配容量，refiner 不必学构图、base 不必精修纹理。refiner 是可选项：base 单用即可出图，加 refiner 换细节与纹理的偏好分（按论文）。
 
 > **提点**：SDXL 的生成目标与主干家族全是 7.2/7.6 §5 的旧部件（latent + U-Net + cross-attention），新意集中在**条件通路**（式 (1)(2)）与**沿 $t$ 的系统分工**——它是一个「系统工程」而非「算法」意义上的升级。
 
@@ -110,7 +110,7 @@ $$
 
 ## 5. AR 生图 II：VAR —— next-scale prediction
 
-先问 raster 展平丢了什么。位点 $(i, j)$ 与 $(i, j+1)$ 在序列里相邻，但 $(i, j)$ 与 $(i+1, j)$ 隔了 $w$ 个位置——2D 邻接关系在 1D 化后只剩一半；更要命的是前缀条件的信息不完备：预测右下角时，右半张与下半张图的「历史」根本不存在，模型只能凭左上的 L 形邻域外推全局结构。VAR（[Tian et al., 2024](../references.md)，arXiv:2404.02905，[A]，代码对照 [FoundationVision/VAR](../references.md) 的 `models/var.py`、`models/vqvae.py`）的答法不是换模型，而是换「下一个」的定义：next-token 改成 **下一尺度预测（next-scale prediction）**。
+先问 raster 展平丢了什么。位点 $(i, j)$ 与 $(i, j+1)$ 在序列里相邻，但 $(i, j)$ 与 $(i+1, j)$ 隔了 $w$ 个位置；2D 邻接关系在 1D 化后只剩一半。更要命的是前缀条件的信息不完备：预测右下角时，右半张与下半张图的「历史」根本不存在，模型只能凭左上的 L 形邻域外推全局结构。VAR（[Tian et al., 2024](../references.md)，arXiv:2404.02905，[A]，代码对照 [FoundationVision/VAR](../references.md) 的 `models/var.py`、`models/vqvae.py`）的答法不是换模型，而是换「下一个」的定义：next-token 改成 **下一尺度预测（next-scale prediction）**。
 
 **形式化。** tokenizer 是多尺度 VQ（残差量化结构同 6.3 §5 的 RVQ 家族，共享 codebook，VAR 档词表 $V = 4096$）：图像被编码成 $K$ 个逐级加细的 token map $r_1, \ldots, r_K$， $r_k \in \lbrace1, \ldots, V\rbrace^{h_k \times w_k}$， $256^2$ 档的尺度序列 $(h_k, w_k) \in \lbrace1, 2, 3, 4, 5, 6, 8, 10, 13, 16\rbrace$（ $K = 10$）；重建侧把各尺度 map 查表、上采样对齐后相加（tokenizer 见 6.3，此处不重推）。生成分解按尺度自回归：
 
@@ -168,11 +168,13 @@ $$
 每轮：全位点并行预测 → 按置信度保留 n_t 个继续 mask
 ```
 
-**MUSE [B]。** MUSE（[Chang et al., 2023](../references.md)，arXiv:2301.00704，[B]——Google 未开源，`google-research/muse` 404 实测 2026-11-12，不作代码锚点，机制按论文公式讲、实现细节不断言）把 mask-predict 装进 T2I 系统：T5-XXL 文本条件拼进序列，base $256^2$ masked transformer + token 空间级联超分到 $512^2$——与 Imagen 的级联同位，但每级是 mask-predict 而非 diffusion。步数优势直接变成延迟优势（按论文表 3）：MUSE $512^2$ 出图 1.3 秒、 $256^2$ 出图 0.5 秒（TPUv4）；同表的 Imagen $256^2$ 为 9.1 秒（同硬件）、SD v1.4（LDM 50 步） $512^2$ 为 3.7 秒（A100 设定）——数字跨硬件、跨分辨率，只宜读作量级证据：并行解码把单图延迟压进秒级，而迭代去噪系统在十秒级。同一时代的三个系统恰好各占本表一族，这组数字是三路线延迟结构差异的直接证据。
+**MUSE [B]。** MUSE（[Chang et al., 2023](../references.md)，arXiv:2301.00704，[B]——Google 未开源，`google-research/muse` 404 实测 2026-11-12，不作代码锚点，机制按论文公式讲、实现细节不断言）把 mask-predict 装进 T2I 系统：T5-XXL 文本条件拼进序列，base $256^2$ masked transformer + token 空间级联超分到 $512^2$——与 Imagen 的级联同位，但每级是 mask-predict 而非 diffusion。
+
+步数优势直接变成延迟优势（按论文表 3）：MUSE $512^2$ 出图 1.3 秒、 $256^2$ 出图 0.5 秒（TPUv4）；同表的 Imagen $256^2$ 为 9.1 秒（同硬件）、SD v1.4（LDM 50 步） $512^2$ 为 3.7 秒（A100 设定）。数字跨硬件、跨分辨率，只宜读作量级证据：并行解码把单图延迟压进秒级，而迭代去噪系统在十秒级。同一时代的三个系统恰好各占本表一族，这组数字是三路线延迟结构差异的直接证据。
 
 ## 8. Emu3：图、视、文全 token 统一的成本
 
-LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infinity 证明了「词表可以推到 $2^d$」；Emu3（[Wang et al., 2024](../references.md)，arXiv:2409.18869，[A]，代码对照 [baaivision/Emu3](../references.md)）走的是最后一步：模态也可以合并进同一条序列。它用同一个 next-token 目标从头训练一个 8B transformer，输入混合文本 BPE token、图像与视频的离散 token（SBER-MoVQGAN 系 visual tokenizer，codebook 32768、空间 f8： $512^2$ 图 = $64 \times 64 = 4096$ token；视频加时域下采样，按论文）——生成与理解统一在一个 softmax 下，论文摘要主张无 diffusion、无组合架构即在生成与感知任务上超过 SDXL 等任务专用模型（按摘要）。
+LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infinity 证明了「词表可以推到 $2^d$」；Emu3（[Wang et al., 2024](../references.md)，arXiv:2409.18869，[A]，代码对照 [baaivision/Emu3](../references.md)）走的是最后一步：模态也可以合并进同一条序列。它用同一个 next-token 目标从头训练一个 8B transformer，输入混合文本 BPE token、图像与视频的离散 token（SBER-MoVQGAN 系 visual tokenizer，codebook 32768、空间 f8： $512^2$ 图 = $64 \times 64 = 4096$ token；视频加时域下采样，按论文）。生成与理解统一在一个 softmax 下。论文摘要主张无 diffusion、无组合架构即在生成与感知任务上超过 SDXL 等任务专用模型（按摘要）。
 
 「统一」的含金量拆成三条：
 
@@ -197,7 +199,7 @@ LlamaGen 证明了「AR 主干够」、VAR 证明了「顺序可以换」、Infi
 | 与 LLM 组合性 | 外挂 text encoder + cross-attn / MMDiT 接口（7.6 §3/§7）；权重不共享 | 2.8 block 原样复用；serving/KV/投机采样零改动 | 同左（LLM 基建复用） | 双向 transformer：decoder-only LLM 的 KV cache/投机采样不直接适用 |
 | 质量现状证据（按论文原表） | SD3 8B 人类偏好超 SDXL 系；Imagen 立 DrawBench [B] | ImageNet $256^2$ FID 2.18 @ 3.1B（CFG） | ImageNet $256^2$ FID 1.73 @ 2B（VAR-re 变体；裸 d30 = 1.92） | MaskGIT FID 6.18；MUSE $512^2$ 1.3s / $256^2$ 0.5s（TPUv4），同表 Imagen $256^2$ 9.1s、SD v1.4 $512^2$ 3.7s（A100）[B] |
 
-**选型读法。** (a) 要精确似然与 LLM 基建复用 → AR 两型；(b) 要成熟控制生态与少步采样 → diffusion/FM（步数短板由 7.4 §5 的蒸馏族补）；(c) 要并行解码与编辑原生 → mask-predict。质量列说明一个未固化的格局：单看 ImageNet FID，AR 两型已压过同基准扩散（2.18 / 1.73 对 2.27）；开放 T2I 的人类偏好战场（DrawBench/GenEval 类基准）扩散仍占多数席位，但按论文主张，Infinity 与 Emu3 已把高分辨率 T2I 拉进 AR 射程。分野的变量在 tokenizer 与顺序设计，不在「扩散 vs AR」的口号上。
+**选型读法。** (a) 要精确似然与 LLM 基建复用 → AR 两型；(b) 要成熟控制生态与少步采样 → diffusion/FM（步数短板由 7.4 §5 的蒸馏族补）；(c) 要并行解码与编辑原生 → mask-predict。质量列说明一个未固化的格局。单看 ImageNet FID，AR 两型已压过同基准扩散（2.18 / 1.73 对 2.27）。开放 T2I 的人类偏好战场（DrawBench/GenEval 类基准）扩散仍占多数席位，但按论文主张，Infinity 与 Emu3 已把高分辨率 T2I 拉进 AR 射程。分野的变量在 tokenizer 与顺序设计，不在「扩散 vs AR」的口号上。
 
 ## 总结
 

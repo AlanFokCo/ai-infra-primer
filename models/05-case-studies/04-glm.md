@@ -1,6 +1,6 @@
 # 5.4 GLM 谱系：从自研 objective 到标准零件箱（The GLM Lineage）
 
-> GLM 是本书五家案例中唯一一条从自研 objective 出发的谱系。GLM 2021 用 blank infilling 加 2D 位置编码，把理解与生成装进同一组权重（机制推导在 3.1，本章只算清技术后果）。GLM-130B 把同一 objective 推到 130B 双语，留下一份 100B 级训练稳定性记录。ChatGLM → GLM-4 转入对话服务代。GLM-4.5/4.6/4.7 的 config 显示，旗舰已整体收敛到标准零件箱（GQA + RoPE + 细粒度 MoE）。4.6 无独立 tech report，4.7 无 arXiv——本章顺带拿它们示范「无 paper 模型怎么读」。展开顺序：配置谱系表 → 标志性架构决策的公式级分析 → 无 paper 读法示范 → GLM-4.6 config 逐字段精读 → 技术开放问题 | 前置：2.4（KV cache 计算）、2.5（RoPE 波长计算）、2.7（Pre/Post-LN 与 warmup、DeepNorm 家族）、2.8（head_dim 误解）、3.1（blank infilling 式 (8)–(11)、可生成判定式 (16)）、4.1（GQA）、4.5（MoE 稀疏度谱）、5.2（first_k_dense_replace 读法）、5.3（QKV bias → QK-Norm 分野） | 锚点：THUDM/GLM（2021 代码，3.1 已锚定）[A]、zai-org/GLM-4 [A]、zai-org/GLM-4.5 [A]、zai-org/GLM-4.6 / GLM-4.7 HF config（2026-11-12 实测）[W]；论文：GLM [A]、GLM-130B [A]、ChatGLM 代际报告 [A]、GLM-4.5 [A]、GLM-4.5V [A]；[W]：GLM-4.6、GLM-4.7
+> GLM 是五家里唯一自研 objective 的谱系：blank infilling 买到理解生成同体，代价是 7.3 倍监督成本。本章算清这笔买卖，再看旗舰收敛进标准零件箱。| 前置：2.4（KV cache 计算）、2.5（RoPE 波长计算）、2.7（Pre/Post-LN 与 warmup、DeepNorm 家族）、2.8（head_dim 误解）、3.1（blank infilling 式 (8)–(11)、可生成判定式 (16)）、4.1（GQA）、4.5（MoE 稀疏度谱）、5.2（first_k_dense_replace 读法）、5.3（QKV bias → QK-Norm 分野） | 锚点：THUDM/GLM（2021 代码，3.1 已锚定）[A]、zai-org/GLM-4 [A]、zai-org/GLM-4.5 [A]、zai-org/GLM-4.6 / GLM-4.7 HF config（2026-11-12 实测）[W]；论文：GLM [A]、GLM-130B [A]、ChatGLM 代际报告 [A]、GLM-4.5 [A]、GLM-4.5V [A]；[W]：GLM-4.6、GLM-4.7
 
 ## 1. 配置谱系表
 
@@ -25,9 +25,9 @@ GLM-4.6 的 config.json 与 GLM-4.5 逐字段 diff 只剩一项：max_position_e
 
 > **坑**：把 head_dim 按 hidden_size ÷ heads 推算——q 投影的形状会算错一个量级（本章实例：5120 ÷ 96 ≈ 53，字段实测值是 128）。读法只有一条：head_dim 以 config 字段实测值为准，不做除法。
 
-读表得出的结构观察是两段式。**objective 驱动期**（GLM 2021、GLM-130B）：谱系的独有机制——blank infilling、2D 位置编码、[gMASK]——由 objective 反向决定；填不满的列恰是「该期还没有标准零件箱」的侧面。**收敛期**（GLM-4.5 起）：每一列都能填，取值与 DeepSeek/Qwen 同族：GQA、RoPE、细粒度 MoE + shared expert + dense 前导层、untied 词表。两段之间的过渡带是 ChatGLM → GLM-4。这一代转向对话服务（instruction / RLHF 归 training 维度）；代际报告（[Team GLM, 2024](../references.md)，arXiv:2406.12793，[A]）一篇覆盖 GLM-130B 到 GLM-4 全家族，标题里的 All Tools 即工具调用定位。过渡带各代的 config 未实测，其架构字段本章不断言。GLM-4.5V（[GLM-V Team, 2025](../references.md)，arXiv:2507.01006，[A]）为视觉版（GLM-4.5V 与 GLM-4.1V-Thinking），多模态细节见第 8 章，本章只注明存在性。
+读表得出的结构观察是两段式。**objective 驱动期**（GLM 2021、GLM-130B）：谱系的独有机制——blank infilling、2D 位置编码、[gMASK]——由 objective 反向决定；填不满的列恰是「该期还没有标准零件箱」的侧面。**收敛期**（GLM-4.5 起）：每一列都能填，取值与 DeepSeek/Qwen 同族：GQA、RoPE、细粒度 MoE + shared expert + dense 前导层、untied 词表。
 
-本章的计算与精读固定在旗舰三代共用的那组字段上（92 层、hidden 5120、96/8 头、160+1 top-8）；2021 与 130B 两段只讲机制与定位，不取它们的字段计算。
+两段之间的过渡带是 ChatGLM → GLM-4。这一代转向对话服务（instruction / RLHF 归 training 维度）；代际报告（[Team GLM, 2024](../references.md)，arXiv:2406.12793，[A]）一篇覆盖 GLM-130B 到 GLM-4 全家族，标题里的 All Tools 即工具调用定位。过渡带各代的 config 未实测，其架构字段本章不断言。GLM-4.5V（[GLM-V Team, 2025](../references.md)，arXiv:2507.01006，[A]）为视觉版（GLM-4.5V 与 GLM-4.1V-Thinking），多模态细节见第 8 章，本章只注明存在性。
 
 ## 2. 标志性架构决策的公式级分析
 
@@ -71,11 +71,11 @@ GLM-4.5/4.6/4.7 的 config 没有任何 2D 位置字段，有的是 rope_theta =
 
 GLM-130B（[Zeng et al., 2022](../references.md)，arXiv:2210.02414，[A]）的论文标题即 *An Open Bilingual Pre-trained Model*：中英双语、130B、开放权重。objective 一脉延续——GLM 2021 的文档级长 blank 变体在此记为 [gMASK] token（3.1 §4.5 已注明出处），即「单条 span 取原文 50%–100%」的长文生成模式。
 
-该论文的中心工程内容是把 100B 量级训练的不稳定现象写成可复核记录：loss spike 与发散的发生条件、处置手段逐项在案（[A]）。这类问题的一般数学形态本书已在 2.7 推导——Post-LN 的末层梯度集中（Xiong et al. 定理 1）、warmup 的数学必然性、DeepNorm 用 $(\alpha, \beta)$ 常数把更新幅度与深度解耦（2.7 式 (14)(14a)）。130B 论文里每一项处置与该机制家族的逐项对应，本章未复核原文、不逐字段断言（其 config 未纳入实测序列，谱系表该行留白即此意）；该对应关系的建立留为练习 4 与 §5 开放问题。谱系定位一句话：它是 GLM objective 在 100B 量级的可训练性证据，且满足 [A] 三件套（paper + 官方代码谱系 + 开放权重），使 blank infilling 路线在 100B 档有可审计的公开实例。
+该论文的中心工程内容是把 100B 量级训练的不稳定现象写成可复核记录：loss spike 与发散的发生条件、处置手段逐项在案（[A]）。这类问题的一般数学形态本书已在 2.7 推导：Post-LN 的末层梯度集中（Xiong et al. 定理 1）、warmup 的数学必然性、DeepNorm 用 $(\alpha, \beta)$ 常数把更新幅度与深度解耦（2.7 式 (14)(14a)）。130B 论文里每一项处置与该机制家族的逐项对应，本章未复核原文、不逐字段断言（其 config 未纳入实测序列，谱系表该行留白即此意）。该对应关系的建立留为练习 4 与 §5 开放问题。谱系定位一句话：它是 GLM objective 在 100B 量级的可训练性证据，且满足 [A] 三件套（paper + 官方代码谱系 + 开放权重），使 blank infilling 路线在 100B 档有可审计的公开实例。
 
 ### 2.4 GLM-4.5/4.6/4.7：旗舰字段的零件坐标
 
-三代同 config（§3 已验证逐字段一致）。这些字段逐项落到机制上意味着什么？下面逐列算清。
+三代同 config（§3 已验证逐字段一致）。本章的计算与精读就固定在三代共用的这组字段上：92 层、hidden 5120、96/8 头、160+1 top-8（GLM-4.6/4.7 config 实测，2026-11-12，[W]）。这些字段逐项落到机制上意味着什么？下面逐列算清。
 
 **GQA $g$=12 与 KV cache。** cache 公式（2.4 式 (9)）：
 
@@ -89,11 +89,15 @@ $$
 
 **first_k_dense_replace = 3。** 前 3 层 dense，与 DeepSeek-V3 同取 3。5.2 §6 的两条机制读法照搬：其一，浅层表示未分化、路由信号噪声最大，dense 前导层给统一基底变换；其二，浅层 MoE 均衡回路早期最不稳，dense 起步把振荡隔离在表示基底之外。K2 取 1（5.5）。三家取点无公开消融，列入 §5。
 
-另记两项字段级证据。其一，GLM-4.6 config 的 MoE 字段名（first_k_dense_replace、moe_intermediate_size、norm_topk_prob、routed_scaling_factor、n_group/topk_group）与 DeepSeek-V3 config 相同——这是字段字典层面的谱系信号。但 architectures = Glm4MoeForCausalLM、model_type = glm4_moe（自有架构类，config 实测），强度因此低于 K2 的 architectures = DeepseekV3ForCausalLM（5.5 的复用证据）：GLM 借的是 schema 而非类。其二，路由的 config 落点：`norm_topk_prob = true` + `routed_scaling_factor = 2.5` 是 4.5 式 (16)(17) 族「选中集内归一 + 缩放常数」的签名（取点同 5.2 §6 的 V3）；`n_group = 1`、`topk_group = 1` 把 V3 的组限定分发（8 选 4，4.5 §7 的通信动机）退化为全域路由。打分函数形态（sigmoid/softmax）config 无字段，未确认（§5）。
+另记两项字段级证据。其一，GLM-4.6 config 的 MoE 字段名（first_k_dense_replace、moe_intermediate_size、norm_topk_prob、routed_scaling_factor、n_group/topk_group）与 DeepSeek-V3 config 相同。这是字段字典层面的谱系信号。但 architectures = Glm4MoeForCausalLM、model_type = glm4_moe（自有架构类，config 实测），强度因此低于 K2 的 architectures = DeepseekV3ForCausalLM（5.5 的复用证据）。GLM 借的是 schema 而非类。
+
+其二，路由的 config 落点：`norm_topk_prob = true` + `routed_scaling_factor = 2.5` 是 4.5 式 (16)(17) 族「选中集内归一 + 缩放常数」的签名（取点同 5.2 §6 的 V3）。`n_group = 1`、`topk_group = 1` 把 V3 的组限定分发（8 选 4，4.5 §7 的通信动机）退化为全域路由。打分函数形态（sigmoid/softmax）config 无字段，未确认（§5）。
 
 **MTP ×1：草稿模块是整件 MoE 层。** config 实测 `num_nextn_predict_layers = 1`；GLM-4.5 report 明写 "we add an MoE layer as the MTP layer"（[A]）。也就是说，4.5 §6 的 $D$=1 链式模块在 GLM 的取点不是小头，而是完整一层 MoE（161 expert + attention）。它有三重身份：训练期每个位置多一份监督，推理期 self-speculative 草稿，且可整体弃置（机制推导归 4.5 §6，不重复）。参数量进 §4 式 (4)。
 
-**attention_bias = true 且 use_qk_norm = true：bias 与 QK-Norm 叠加。** 两个字段同 config 实测（2026-11-12）。GLM-4.5/4.6/4.7 不是「保留 bias、拒绝 QK-Norm」，而是两件都要：GLM-4.5 report Table 1 明写 QK-Norm: Yes，正文自述 "incorporate QK-Norm to stabilize the range of attention logits"（[A]）。与 Qwen3 的分野因此不是二选一。Qwen3 是纯 QK-Norm（attention_bias=false，5.3 §2.2）；GLM 是叠加：QK-Norm 把 logit 幅度结构性封顶 $|z| \le \sqrt{d_k}$，bias 保留逐通道常数位移的自由度。在同一个稳定性问题（logit 失控 → softmax 饱和 → 梯度消失，2.3 §3.4）上，GLM 多付一份可学参数。参数量很小：bias 每层 $12288 + 1024 + 1024 = 14336$ 个，92 层合计约 1.3M，参数的边角料。叠加是否冗余——封顶之后位移自由度还剩多少表达贡献——无公开消融，列入 §5。
+**attention_bias = true 且 use_qk_norm = true：bias 与 QK-Norm 叠加。** 两个字段同 config 实测（2026-11-12）。GLM-4.5/4.6/4.7 不是「保留 bias、拒绝 QK-Norm」，而是两件都要：GLM-4.5 report Table 1 明写 QK-Norm: Yes，正文自述 "incorporate QK-Norm to stabilize the range of attention logits"（[A]）。与 Qwen3 的分野因此不是二选一。
+
+Qwen3 是纯 QK-Norm（attention_bias=false，5.3 §2.2）；GLM 是叠加：QK-Norm 把 logit 幅度结构性封顶 $|z| \le \sqrt{d_k}$，bias 保留逐通道常数位移的自由度。在同一个稳定性问题（logit 失控 → softmax 饱和 → 梯度消失，2.3 §3.4）上，GLM 多付一份可学参数。参数量很小：bias 每层 $12288 + 1024 + 1024 = 14336$ 个，92 层合计约 1.3M，参数的边角料。叠加是否冗余，要看封顶之后位移自由度还剩多少表达贡献；无公开消融，列入 §5。
 
 **rope_theta = $10^{6}$ + partial 0.5，原生覆盖。** config 实测 `partial_rotary_factor = 0.5`：128 维 head_dim 只旋 64 维，位置信号集中在旋转维上、其余 64 维纯内容内积（2.5 §4.7 的 partial RoPE 计算）。最慢旋转通道波长公式里 $d$ 取旋转维数：
 
@@ -114,11 +118,11 @@ GLM-4.6 无独立 tech report，GLM-4.7 连 arXiv 条目都没有（搜索 0 条
 3. **GLM-4.7 的 config 与 4.6 逐字段完全一致**：同 checkpoint 迭代线，架构零变更、能力升级。能力宣称引旁证渠道（OpenRouter 模型清单，2026-11-12：「Z.ai's latest flagship…enhanced programming + multi-step reasoning」，ctx 标称 204800）——旁证一律标日期；标称 ctx 与 config 字段 202752 的差异已在 §1 表注五注明。
 4. **一般化为四步**：(i) 先拉 config，与最近前代逐字段 diff；(ii) 无 report 时，参数/配方数字找最近前代 report，且以 (i) 的一致验证为援引前提；(iii) model card / API 旁证全部标日期、按 [W] 降级；(iv) 训练配方类断言在无 paper 时不做。四步在 4.6/4.7 上的完整执行即本节——5.6 会把同一流程展开成通用 checklist。
 
-一个反面提醒：4.6 README 的 58 行里没有任何可独立成立的架构数字；全部数值断言要么落到 config（架构字段），要么落到 4.5 report（参数与配方）。「新模型发布即有新事实源」的直觉在这类迭代线上不成立——发布物的信息量要用行数与指针数衡量。
+一个反面提醒：4.6 README 的 58 行里没有任何可独立成立的架构数字；全部数值断言要么落到 config（架构字段），要么落到 4.5 report（参数与配方）。「新模型发布即有新事实源」的直觉在这类迭代线上不成立。发布物的信息量要用行数与指针数衡量。
 
 ## 4. 旗舰 config 精读：GLM-4.6 逐字段
 
-证据等级 [W]：架构事实以 HF config.json 实测为准（2026-11-12），GLM-4.5 report [A] 提供参数与配方数字。逐字段读法按 2.8 §2 的方法：每个字段都要指出它在公式里的位置。
+58 行 README 给不出一个参数数字（§3），这份 config 就是架构事实的唯一硬来源：以 HF config.json 实测为准（2026-11-12，证据等级 [W]），参数与配方数字由 GLM-4.5 report [A] 提供。逐字段读法按 2.8 §2 的方法：每个字段都要指出它在公式里的位置。
 
 | 字段 | 值 | 读法 |
 | --- | --- | --- |
@@ -156,7 +160,7 @@ GLM-4.6（92 层，d = 5120，untied 词表）
 └─ 词表   : 151552 × 5120 × 2 ≈ 1.55B（embedding + 输出头；官方 355B/32B 统计不含此项）
 ```
 
-**参数复算：全字段确认后的闭合。** 355B 是 report 摘要数字——report Table 1 注明统计范围「含 MTP 层参数、不含 word embeddings 与输出层」（[A]）；config 侧所需字段已全部实测（2026-11-12 复核 hf-mirror config），复算因此可以闭合而非止步：
+**参数复算：全字段确认后的闭合。** 355B 是 report 摘要数字。report Table 1 注明统计范围「含 MTP 层参数、不含 word embeddings 与输出层」（[A]）。config 侧所需字段已全部实测（2026-11-12 复核 hf-mirror config），复算因此可以闭合而非止步：
 
 $$
 N = \underbrace{90 \cdot 161 \cdot (3 \cdot 5120 \cdot 1536)}_{\text{experts (89 MoE + 1 MTP layers)}} + \underbrace{93 \cdot (5120 \cdot 12288 + 2 \cdot 5120 \cdot 1024 + 12288 \cdot 5120)}_{\text{attention (92 + 1 MTP layers)}} + \underbrace{3 \cdot (3 \cdot 5120 \cdot 12288)}_{\text{dense FFN}} + \underbrace{90 \cdot 5120 \cdot 160}_{\text{router}} \qquad (4)
@@ -166,7 +170,7 @@ $$
 
 数值：experts ≈ 341.9B、attention ≈ 12.7B、dense FFN ≈ 0.57B、router ≈ 0.07B，合计 ≈ 355.2B——与官方 355B 闭合到 0.2B（约 0.06%）以内，残差即 QKV bias（92 层 × 14336 ≈ 1.3M）、norm 增益与 MTP 拼接投影小项。闭合同时反证两个未单列字段的取值：shared expert 与 routed 同宽 1536（否则总和溢出 355B），MTP 恰为一层。词表两侧 $2Vd$ ≈ 1.55B 按官方统计范围不计入合计。
 
-一个反面提醒：若漏读 dense FFN 宽度与 MTP 字段，会留下不超过 4.9B 的「无归属残差」（按式 (4) 分项复算 ≈4.5B：MTP 整层 + dense FFN 0.57B），让人想宣布字段不全——其实两个字段都在 config 里，补读后残差收敛到 0.2B。字段没读完，不要先宣布「缺字段」。
+一个反面提醒：若漏读 dense FFN 宽度与 MTP 字段，会留下不超过 4.9B 的「无归属残差」（按式 (4) 分项复算 ≈4.5B：MTP 整层 + dense FFN 0.57B），让人想宣布字段不全。其实两个字段都在 config 里，补读后残差收敛到 0.2B。字段没读完，不要先宣布「缺字段」。
 
 **激活侧（每 token，同范围含 MTP、不含词表）**：attention $93 \times 136.3\text{M}$ ≈ 12.7B + MoE 激活 $90 \times 9 \times 23.6\text{M}$ ≈ 19.1B + dense FFN 0.57B ≈ 32.4B，与官方「32B activated」（report 摘要数字，[A]）吻合到 1%。推理期 MTP 可整体弃置（4.5 §6），弃置后激活 ≈ 32.0B。官方数字含 MTP 是按训练配置计的，两个数字都注明。
 

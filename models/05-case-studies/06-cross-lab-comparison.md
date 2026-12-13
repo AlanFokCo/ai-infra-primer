@@ -1,10 +1,10 @@
 # 5.6 跨家对照与方法论（Cross-Lab Comparison and Methodology）
 
-> 五家案例的收束章。先把 5.1–5.5 五家的旗舰摆上同一张对照表，每格数字回指各章 config 实测与调研确认值；再用三项共同成本解释三条收敛线：MoE 全勤、subquadratic 结构（四家答题、GLM 留对照）、MTP（三家明装）。然后用 cache / 计算 / 实现复杂度三个维度拆 MLA 与 GQA 系的分歧。最后把前五章反复演示的读法沉淀为可独立执行的方法论：config.json 字段字典表、HF modeling 阅读路径、tech report 五步读法、30 分钟拆解 checklist | 前置：5.1–5.5（全部数值来源）、1.2–1.3（成本计算与全生命周期开销）、2.4（KV cache 计算）、2.5（RoPE 波长计算）、2.8（config 读法）、4.1（MLA）、4.2（DSA）、4.4（hybrid 内存计算）、4.5（MoE 经济与 MTP）、4.6（扩窗配方） | 锚点：Llama-4 Scout config + blog [W]、DeepSeek-V3.2 论文与官方 repo [A]、Qwen3-Next config + model card [W]、GLM-4.6 config [W]、Kimi K3 report [A]
+> 五家独立做架构决策，MoE 却全勤、激活比一路压到 3.7%：收敛不是互相抄，是同一批成本各自算出来的解。本章把收敛与分歧对到公式，再沉淀为可独立执行的读法。| 前置：5.1–5.5（全部数值来源）、1.2–1.3（成本计算与全生命周期开销）、2.4（KV cache 计算）、2.5（RoPE 波长计算）、2.8（config 读法）、4.1（MLA）、4.2（DSA）、4.4（hybrid 内存计算）、4.5（MoE 经济与 MTP）、4.6（扩窗配方） | 锚点：Llama-4 Scout config + blog [W]、DeepSeek-V3.2 论文与官方 repo [A]、Qwen3-Next config + model card [W]、GLM-4.6 config [W]、Kimi K3 report [A]
 
 ## 1. 跨家对照总表
 
-五家旗舰各取一行：Llama-4 Scout（5.1）、DeepSeek-V3.2-Exp（5.2）、Qwen3-Next-80B-A3B（5.3）、GLM-4.6（5.4）、Kimi K3（5.5）。数值来源按统一约定：config.json 实测 > tech report 架构表 > model card > blog；total/active 照抄官方数字不换算；per-token cache 为 bf16、全量驻留的线性斜率。表中每格数字沿用该家专章的统计范围，分母差异（含不含 embedding、含不含 MTP）在总表表注注明，一律不自行换算。
+五家旗舰各取一行：Llama-4 Scout（5.1）、DeepSeek-V3.2-Exp（5.2）、Qwen3-Next-80B-A3B（5.3）、GLM-4.6（5.4）、Kimi K3（5.5）。下表数值来源：config.json 实测 > tech report 架构表 > model card > blog；total/active 照抄官方数字不换算；per-token cache 为 bf16、全量驻留的线性斜率。每格数字沿用该家专章的统计范围，分母差异（含不含 embedding、含不含 MTP）在表注注明。
 
 | 模型（证据） | attention 方案 | 位置编码 | MoE 粒度与路由 | norm | vocab | ctx（max_position_embeddings） | per-token cache | 激活比（官方数字） | MTP | hybrid |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -18,13 +18,13 @@
 
 其一，**cache 列范围**：GQA/MLA 行是「每 token 新增字节」的斜率；Qwen3-Next 与 K3 是 hybrid，斜率只由 full 层贡献，linear 层另付一份与 $T$ 无关的定长状态（Qwen3-Next 为 36 × 1 MiB = 36 MiB，4.4 §7）。其二，**激活比分母范围不一**：Qwen3-Next 官标「3B 激活、非 embedding 79B」，GLM 按 report 摘要（含 MTP 层、不含词表两侧，5.4 §4），Kimi 按 report 摘要，Scout 按 blog——照抄不换算。
 
-其三，**K3 行只给出三件套坐标**：层数、层型比、full 层位置方案等以 report 正文为准（5.5 §2.5、4.4 §5），本书未确认的格子标「未确认」而不臆填——这是 5.4 §3 无 paper 读法纪律在对照表上的执行。其四，**MTP 列**：三家明装里 GLM 的取点最独特—— $D$=1 模块不是小头而是整件 MoE 层（161 expert + attention，`num_nextn_predict_layers=1`，report 原文 "we add an MoE layer as the MTP layer"，5.4 §2.4）。「无签名」= config 与公开 report 均未列该模块；它不等于不存在，只等于公开证据边界到此为止。
+其三，**K3 行只给出三件套坐标**：层数、层型比、full 层位置方案等以 report 正文为准（5.5 §2.5、4.4 §5），本书未确认的格子标「未确认」而不臆填。这是 5.4 §3 无 paper 读法纪律在对照表上的执行。其四，**MTP 列**：三家明装里 GLM 的取点最独特。它的 $D$=1 模块不是小头而是整件 MoE 层（161 expert + attention，`num_nextn_predict_layers=1`，report 原文 "we add an MoE layer as the MTP layer"，5.4 §2.4）。「无签名」= config 与公开 report 均未列该模块；它不等于不存在，只等于公开证据边界到此为止。
 
-逐列读四点观察。（1）**attention 列五落点互不重合**：纯 GQA（GLM）、GQA+chunk+iRoPE（Llama）、MLA+sparse（DeepSeek）、GQA:linear hybrid（Qwen）、KDA:full hybrid（Kimi）——4.1–4.4 的整条技术谱系在五家旗舰上各取一格，没有两家重合同一格。（2）**vocab 列五档**：129280 / 151552 / 151936 / 163840（K3 谱系）/ 202048，2.2 的 vocab 三方面计算（参数 $2Vd$、压缩率、长尾冷启动）在每家的取点不同；GLM 151552 与 Qwen 151936 同量级不同档，tokenizer 同源与否未确认（5.4 §4）。
+**attention 列五落点互不重合**：纯 GQA（GLM）、GQA+chunk+iRoPE（Llama）、MLA+sparse（DeepSeek）、GQA:linear hybrid（Qwen）、KDA:full hybrid（Kimi）。4.1–4.4 的整条技术谱系在五家旗舰上各取一格，没有两家重合同一格。**vocab 列五档**：129280 / 151552 / 151936 / 163840（K3 谱系）/ 202048。2.2 的 vocab 三方面计算（参数 $2Vd$、压缩率、长尾冷启动）在每家的取点不同；GLM 151552 与 Qwen 151936 同量级不同档，tokenizer 同源与否未确认（5.4 §4）。
 
-（3）**ctx 列跨 64 倍**（163840 → 10,485,760，约 1.8 个数量级）。「声明窗」与「工作窗」要分开读：V3.2 的 163840 是 YaRN f40 外推结果（工作窗 128K），Scout 的 10M 是 blog 宣称，K3 的 1M 按 report。4.6 的 RULER 方法论问题（声明窗 ≠ 有效窗）对五行全部适用。（4）**MoE 列五家全勤**，粒度从 16 到 896（56×，约 1.75 个数量级），routing 从 top-1 到 top-16——§2.1 解释为什么这一列必然全勤。
+**ctx 列跨 64 倍**（163840 → 10,485,760，约 1.8 个数量级）。「声明窗」与「工作窗」要分开读：V3.2 的 163840 是 YaRN f40 外推结果（工作窗 128K），Scout 的 10M 是 blog 宣称，K3 的 1M 按 report。4.6 的 RULER 方法论问题（声明窗 ≠ 有效窗）对五行全部适用。**MoE 列五家全勤**，粒度从 16 到 896（56×，约 1.75 个数量级），routing 从 top-1 到 top-16。§2.1 解释为什么这一列必然全勤。
 
-> **坑**：把 config 的 max_position_embeddings 当有效窗长——会把外推宣称误读成实测能力（本章总表里的窗长数字，来源从原生覆盖到 factor 外推再到宣称值各不相同）。读法：先分「原生 / 外推 / 宣称」三档，再查长上下文评测协议。
+> **坑**：不要把 config 的 max_position_embeddings 当有效窗长，否则会把外推宣称误读成实测能力。本章总表里的窗长数字，来源从原生覆盖到 factor 外推再到宣称值各不相同。读法：先分「原生 / 外推 / 宣称」三档，再查长上下文评测协议。
 
 ## 2. 收敛点：三项共同的成本
 
@@ -65,9 +65,9 @@ Kimi Linear  7.9 KiB/token |#                     |  @1M → 7.9 GiB + 20 MiB �
 
 带 subquadratic 结构的四家分三条路线。**压读取（sparse）**：V3.2 的 DSA 保持 576 元素/token 全量驻留，每步只 gather indexer 选中的 top-2048 行。decode 读取 144 MB vs 全量 9.2 GB @131072（64×，4.2 §6）；cache 总量不动，动的是每步带宽。
 
-**压层数（hybrid）**：Qwen3-Next 3:1 把斜率除以 4（48 层只 12 层付）；Kimi Linear 名义 3:1 把斜率压到 7/27 ≈ 26%，cache −75% 的数字来源就是层数比（4.4 §7）；K3 把同一主线推到 frontier 规模。
+**压层数（hybrid）**：Qwen3-Next 3:1 把斜率除以 4（48 层只 12 层付）。Kimi Linear 名义 3:1 把斜率压到 7/27 ≈ 26%，cache −75% 的数字来源就是层数比（4.4 §7）。K3 把同一主线推到 frontier 规模。
 
-**压可见窗（chunk + NoPE）**：Llama-4 Scout 不换 mixer，RoPE 层按 chunk 8192 分块、每第 4 层换 NoPE 配对数温度（5.1 §5.2）。斜率不变，但注意力范围与位置外推的代价被重排；其 10M 宣称窗若全量驻留达 1.9 TiB/序列，工程兑现依赖 chunk 边界上的 cache 处置，该实现细节公开材料未确认 [W]。
+**压可见窗（chunk + NoPE）**：Llama-4 Scout 不换 mixer，RoPE 层按 chunk 8192 分块、每第 4 层换 NoPE 配对数温度（5.1 §5.2）。斜率不变，但注意力范围与位置外推的代价被重排。其 10M 宣称窗若全量驻留达 1.9 TiB/序列，工程兑现依赖 chunk 边界上的 cache 处置，该实现细节公开材料未确认 [W]。
 
 **不在图上的一家**：GLM-4.6 以 $\theta=10^{6}$ + partial 0.5 原生覆盖 202752（ $\lambda_{\max}$ ≈ 4.1M，5.4 §2.4），窗长停在 200K 量级，368 KiB/token 的斜率照付。71.1 GiB 的整窗数字在 5.4 §2.4 算过；它是「暂不答这道题」的对照样本。三条路线与 §3 的分歧是同一枚硬币的两面。
 
@@ -81,9 +81,13 @@ $$
 
 **符号**： $D_{\mathrm{TV}}$：全变差距离； $\gamma$：每步验证的草稿长度（MTP $D$=1 即 $\gamma$=1， $\mathbb{E} = 1 + \alpha$）。V3 实测第二 token 接受率 85–90%（跨生成主题）， $\mathbb{E}$ ≈ 1.85–1.9 token/前向，端到端约 1.8× TPS（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）。
 
-普及的机制原因有三层。**草稿零额外成本**（不新增独立草稿模型，只往主干上多挂 block）：MTP 模块与主模型共享 embedding 与输出头，只加 $D$ 个完整 block。相比独立草稿模型，服务端零额外模型成本；且共享表示正是把 $D_{\mathrm{TV}}$ 压小的结构手段（4.5 §6.2）。GLM 的变体把这一个 block 加成整件 MoE 层，也只约占总参 1%（5.4 §4）。**无损**：接受规则 $\min(1, p(x)/q(x))$ 保证输出分布精确等于 $p$——加速不付质量（4.5 §6.2 的推导与练习）。**正交**：MTP 挂在主干之上不占层数预算，与 dense/MoE、full/hybrid 全部架构轴正交（4.4 §3 的论证），任何谱系都能后挂。V3.2 相对 V3 只动 attention 侧、MTP 原样继承（5.2 §1），即为实例。训练侧另有更密监督的收益（每个位置对更远 horizon 供监督，4.5 §6.1）。
+普及的机制原因有三层。**草稿零额外成本**（不新增独立草稿模型，只往主干上多挂 block）：MTP 模块与主模型共享 embedding 与输出头，只加 $D$ 个完整 block。相比独立草稿模型，服务端零额外模型成本；且共享表示正是把 $D_{\mathrm{TV}}$ 压小的结构手段（4.5 §6.2）。GLM 的变体把这一个 block 加成整件 MoE 层，也只约占总参 1%（5.4 §4）。
 
-证据边界必须写明。公开列装的是三家：DeepSeek（V3 起，[A]）、Qwen3-Next（model card 列装，[W]）与 GLM（4.5 report 明写、4.6 config `num_nextn_predict_layers=1` 实测，5.4 §2.4）。Llama-4 与 K2/K3 的 config 与公开 report 均无 MTP 签名。GLM 的取点值得单独注明：它的 $D$=1 模块不是小头，而是**整件 MoE 层**（161 expert + attention）。训练侧数字 355B/32B 都含这一层，推理期可整体弃置（弃置后激活 32.4B → 32.0B，5.4 §4）——MTP 的「模块粒度」由此多出一个公开坐标。「普及」在本书证据边界内的准确表述是：技术包已被三家旗舰验证，接管门槛（一个 block 到一整层 MoE + 接受率校准）低到任何一家都可后挂。是否已挂，以各家 config / report 签名为准，不以传闻为准。
+**无损**：接受规则 $\min(1, p(x)/q(x))$ 保证输出分布精确等于 $p$，加速不付质量（4.5 §6.2 的推导与练习）。**正交**：MTP 挂在主干之上不占层数预算，与 dense/MoE、full/hybrid 全部架构轴正交（4.4 §3 的论证），任何谱系都能后挂。V3.2 相对 V3 只动 attention 侧、MTP 原样继承（5.2 §1），即为实例。训练侧另有更密监督的收益（每个位置对更远 horizon 供监督，4.5 §6.1）。
+
+证据边界必须写明。公开列装的是三家：DeepSeek（V3 起，[A]）、Qwen3-Next（model card 列装，[W]）与 GLM（4.5 report 明写、4.6 config `num_nextn_predict_layers=1` 实测，5.4 §2.4）。Llama-4 与 K2/K3 的 config 与公开 report 均无 MTP 签名。
+
+GLM 的取点值得单独注明：它的 $D$=1 模块不是小头，而是**整件 MoE 层**（161 expert + attention）。训练侧数字 355B/32B 都含这一层，推理期可整体弃置（弃置后激活 32.4B → 32.0B，5.4 §4）。MTP 的「模块粒度」由此多出一个公开坐标。「普及」在本书证据边界内的准确表述是：技术包已被三家旗舰验证，接管门槛（一个 block 到一整层 MoE + 接受率校准）低到任何一家都可后挂。是否已挂，以各家 config / report 签名为准，不以传闻为准。
 
 ## 3. 分歧点：MLA vs linear+full hybrid vs 纯 GQA
 
@@ -101,7 +105,7 @@ $$
 
 **实现复杂度维**：GQA 最低（reshape 级），MLA 居中（一套重写 + 一种 kernel），hybrid 最高（两套 mixer、两种 cache、层型装配）。transformers 的 `modeling_qwen3_next.py` 对 GDN 层直接调 fla 库的 `chunk_gated_delta_rule` 而不自研（5.3 §4.3，[fla-org](../references.md)，[A]），就是这条复杂度成本的具体一项。
 
-质量证据侧三家也各有锚点。V2 报告 MLA 与同规模 MHA 相当或更强（[DeepSeek-AI, 2024](../references.md)，arXiv:2405.04434，[A]）——「cache 压缩必损检索分辨率」的直觉在 512 维共享 latent 上不成立。Kimi Linear 的 1.4T 同配方公平对照报告全面超过 MLA 基线（[Kimi Team, 2025](../references.md)，arXiv:2510.26692，[A]）。GQA-8（8 KV 组）作为 cache/质量 Pareto 中间点的定位出自原论文（[Ainslie et al., 2023](../references.md)，arXiv:2305.13245，[B]）。
+质量证据侧三家也各有锚点。V2 报告 MLA 与同规模 MHA 相当或更强（[DeepSeek-AI, 2024](../references.md)，arXiv:2405.04434，[A]）。「cache 压缩必损检索分辨率」的直觉在 512 维共享 latent 上不成立。Kimi Linear 的 1.4T 同配方公平对照报告全面超过 MLA 基线（[Kimi Team, 2025](../references.md)，arXiv:2510.26692，[A]）。GQA-8（8 KV 组）作为 cache/质量 Pareto 中间点的定位出自原论文（[Ainslie et al., 2023](../references.md)，arXiv:2305.13245，[B]）。
 
 > **提点**（谱系级事实）：K2 的 `architectures = DeepseekV3ForCausalLM`（5.5 §2.3）证明 MLA + DeepSeekMoE 这一组合已成为可跨实验室整体复用的架构类。分歧的各方都在成为公共零件箱的一部分。
 
@@ -135,7 +139,7 @@ config.json 是新模型最诚实的一份文件——权重形状由它唯一�
 | `scoring_func` / `topk_method` / `norm_topk_prob` | 打分形态 / 选择算法 / 归一化位置 | sigmoid 亲和 + noaux_tc（aux-loss-free）+ 选中集内归一（4.5 §3.2） | V3 三件套签名（5.2 §3.1/§6）；Qwen3-Next `norm_topk_prob=true` |
 | `torch_dtype` | 权重存储精度 | 权重内存 = 参数量 × 字节（1.2） | V3 实测 bf16（5.2 §6）；其余按本书 cache 计算约定取 bf16 |
 
-两条反例教训与字典表同等重要。其一，**稳定性技术不一定有 config 签名**：K2 的 MuonClip/QK-clip 作用在训练循环的权重上，config 里一个字段都没有（5.5 §4）——config 无签名只能排除「结构性装置」，不能排除「训练期装置」。其二，**config 未列字段按 `architectures` 类继承并标注为推断**：K2 的 RMSNorm 结论就是经架构类从 V3 继承的推断而非实测（5.5 §4）——推断要写出来是推断。
+两条反例教训与字典表同等重要。其一，**稳定性技术不一定有 config 签名**：K2 的 MuonClip/QK-clip 作用在训练循环的权重上，config 里一个字段都没有（5.5 §4）。config 无签名只能排除「结构性装置」，不能排除「训练期装置」。其二，**config 未列字段按 `architectures` 类继承并标注为推断**：K2 的 RMSNorm 结论就是经架构类从 V3 继承的推断而非实测（5.5 §4）。推断要写出来是推断。
 
 ### 4.2 HF modeling 文件阅读路径
 
@@ -148,7 +152,7 @@ config.json ──► configuration_*.py ──► modeling_*.py
                                       └─ *Model / *ForCausalLM: 层栈装配 / norm 拓扑 / 输出头 tying / MTP 挂点
 ```
 
-三处落点的读法，各配一个本书实例。**Attention.forward**：先看四个投影的 shape（q_proj 是 $d \to H_q d_{\mathrm{head}}$，Qwen3-Next 的 2048→4096 就是在这里坐实 head_dim 256 的）；再看 RoPE 在哪一步施加、旋多少维（partial_rotary_factor 的落点）；最后看 KV cache 的写入与读取位置。锚点：transformers 的 `modeling_llama.py`（2.3/2.4 的逐行看对象，[HuggingFace](../references.md)，[A]）。
+三处落点的读法，各配一个本书实例。**Attention.forward**：先看四个投影的 shape（q_proj 是 $d \to H_q d_{\mathrm{head}}$，Qwen3-Next 的 2048→4096 就是在这里坐实 head_dim 256 的）。再看 RoPE 在哪一步施加、旋多少维（partial_rotary_factor 的落点）。最后看 KV cache 的写入与读取位置。锚点：transformers 的 `modeling_llama.py`（2.3/2.4 的逐行看对象，[HuggingFace](../references.md)，[A]）。
 
 **MoE block**：依次看五件事——router 打分函数（softmax 还是 sigmoid）、top-k 选择、归一化位置（`norm_topk_prob` 的代码落点）、加权求和、shared expert 是否无条件并联。DeepSeek-V3 官方 `inference/model.py` 的 Gate（4.5 §3.3）与 Mixtral 的 `MixtralSparseMoeBlock`（4.5 §1）是这条路径的两个逐行看过的端点。
 
@@ -160,15 +164,15 @@ report 的价值分布极不均匀；五步按信息密度排序，每步配一�
 
 1. **架构表 ↔ config 互证 + 参数复算**。目标是闭合而非止步：GLM-4.6 全字段确认后复算 ≈355.2B，对官方 355B（含 MTP、不含词表范围）闭合到 0.06% 以内；闭合同时反证两个未单列字段的取值——shared expert 与 routed 同宽、MTP 恰为一层（5.4 §4）。同法样本：V3 的 671B 五项分解（5.2 §3.3）、K2 的 1T 复算「99% 是 expert 参数」（5.5 §3.1）。复算闭合是「读懂了」的最低标准。
 
-   反面教训：漏读 dense FFN 宽度与 MTP 字段会留下不超过 4.9B 的「无归属残差」（分项复算 ≈4.5B，5.4 §4）——两个字段其实都在 config 里，补读后残差收敛到 0.06%。字段没读完，不要先宣布「缺字段」。
+   反面教训：漏读 dense FFN 宽度与 MTP 字段会留下不超过 4.9B 的「无归属残差」（分项复算 ≈4.5B，5.4 §4）。两个字段其实都在 config 里，补读后残差收敛到 0.06%。字段没读完，不要先宣布「缺字段」。
 2. **ablation 存在性检查**。逐项消融有无决定组件收益的证据等级：QK-Norm 无公开消融，收益只能注明为「宣称」并列开放问题（5.3 §5）；iRoPE 的超参（3:1、chunk 8192）同样无公开对照（5.1 §7）。没有 ablation 的组件不是错，是不能当结论用。
 3. **数据与成本范围**。tokens 数横向对照（V3 14.8T / GLM-4.5 23T / K2 15.5T / Qwen3-Next 15T / Moonlight 5.7T）。成本数字先问统计范围再转述：V3 的 2.788M H800 GPU-hours 是 2664K+119K+5K 三段之和，且 GPU-hours ≠ 货币（5.2 §3.4）。**[W]/[C] 级材料不做数据断言**（5.4 §3 的纪律）。
 4. **评测协议与对照公平性**。对照是否同配方：Kimi Linear 的 1.4T 同数据档是公平对照、5.7T 是发布档，两个数字服务的论证不同（4.4 §4）；长上下文宣称要过 4.6 的 RULER 协议检查（声明窗 ≠ 有效窗）。
-5. **局限与未做项**。作者自列的 failure modes 与没做的实验是下一章问题的富矿；读完落一份开放问题清单——前五章每章末的清单（5.1 §7、5.2 §7、5.3 §5、5.4 §5、5.5 §5）示范了写法：每条可判定、指向具体的缺失证据。
+5. **局限与未做项**。作者自列的 failure modes 与没做的实验是下一章问题的富矿。读完落一份开放问题清单。前五章每章末的清单（5.1 §7、5.2 §7、5.3 §5、5.4 §5、5.5 §5）示范了写法：每条可判定、指向具体的缺失证据。
 
 ### 4.4 30 分钟拆解 checklist
 
-拿到一个刚发布的新模型，30 分钟能读出什么？按此时序执行（每格产出即停损点——时间到就注明「未确认」，不臆填）：
+拿到一个刚发布的新模型，30 分钟能读出什么？按此时序执行，每格产出即停损点：时间到就注明「未确认」，不臆填。
 
 | 时段 | 动作 | 产出 |
 | --- | --- | --- |
@@ -179,7 +183,7 @@ report 的价值分布极不均匀；五步按信息密度排序，每步配一�
 | 20–25 min | modeling 代码抽查一处：Attention.forward 或 MoE block | 一处实现级证据（或「无签名」注明） |
 | 25–30 min | report / blog 五步速览；写三条开放问题 | 一页可归档笔记 |
 
-前五章的五份 config 精读（5.1 §6、5.2 §6、5.3 §4、5.4 §4、5.5 §4）就是这张 checklist 各自的展开版——对照着读，能看到同一张表在五种证据等级下的执行差异。
+前五章的五份 config 精读（5.1 §6、5.2 §6、5.3 §4、5.4 §4、5.5 §4）就是这张 checklist 各自的展开版。对照着读，能看到同一张表在五种证据等级下的执行差异。
 
 想继续往下挖的方向：
 

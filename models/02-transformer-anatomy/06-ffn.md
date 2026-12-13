@@ -1,10 +1,10 @@
 # 2.6 FFN 与非线性（FFN and Nonlinearities）
 
-> 本章拆 2.1 式 (1) 里的第二个子层。先讲两矩阵 FFN 的公式与逐位置性，记 $d \to 4d \to d$ 的参数计算（ $8d^{2}$ / 层 ≈ 2/3 层参数）。再讲激活函数的三个设计点：ReLU 硬门、GELU 的 $x\thinspace\Phi(x)$ 高斯 CDF 软门、GLU 族的门控乘积，以及 SwiGLU 把 $d_{\mathrm{ff}}$ 从 $4d$ 调到 $(8/3)d$ 的等参数推导。然后是三家 $d = 4096$ 锚点的 intermediate_size 对照（OLMo-2-7B 11008 / Qwen3-8B 12288 / Llama-3.1-8B 14336），回答「为什么 Llama 不是 $4 \times 4096$」。最后是 FFN-as-key-value-memory 分解（ $\mathrm{FFN}(x) = \sum_i v_i \thinspace \sigma(k_i \cdot x)$）与激活稀疏性证据，外加 MoE 预告（→ 4.5）| 前置：1.2（ $2mnk$ FLOPs 公式、每层 FLOPs 分解表）、2.1（ $12Ld^{2}$ 标尺、逐位置二分法、residual stream 可加展开）、2.3（内积检索读法）| 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config 与 modeling 代码 [A]、Qwen3-8B config [A]、Llama modeling 代码 [A]；Vaswani et al. [A]、Shazeer [B]、Hendrycks & Gimpel [B]、Geva et al. [B]、DeepSeek-V3 [A]
+> 层参数的三分之二住在 FFN 而不是 attention 里。本章把这份大头读成一张参数化的键值记忆表，推出 SwiGLU 的 $(8/3)d$ 等参数规则，并回答 Llama 的中间维为什么是 14336 而不是 16384。| 前置：1.2（ $2mnk$ FLOPs 公式、每层 FLOPs 分解表）、2.1（ $12Ld^{2}$ 标尺、逐位置二分法、residual stream 可加展开）、2.3（内积检索读法）| 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config 与 modeling 代码 [A]、Qwen3-8B config [A]、Llama modeling 代码 [A]；Vaswani et al. [A]、Shazeer [B]、Hendrycks & Gimpel [B]、Geva et al. [B]、DeepSeek-V3 [A]
 
 ## 1. FFN 本体：逐位置两层 MLP
 
-Transformer 原文的第二个子层是逐位置前馈网络（position-wise feed-forward network，FFN）（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，§3.3）：
+第二个子层做什么？Transformer 原文的答案是逐位置前馈网络（position-wise feed-forward network，FFN）（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，§3.3）：
 
 $$
 \mathrm{FFN}(x) = \sigma(x W_1 + b_1)\thinspace W_2 + b_2 \qquad (1)
@@ -14,11 +14,9 @@ $$
 
 「逐位置」的精确含义：FFN 对 $[B, T, d]$ 的 $T$ 维逐位置施加同一组 $W_1, W_2$，实现上把 $B \cdot T$ 个位置摊平过一个共享权重的两层 MLP。这是 2.1 §1 二分法的另一半：attention 之外的一切逐位置。两个推论已经在前章用过——2.4 的因果归纳证明里 FFN 是不需要 mask 的那一步（不跨位置，无从泄漏未来）；2.5 §1 的注入点注记里，FFN 对位置的全部感知只能来自 attention 写回 stream 的内容。
 
-层内分工也在这里定型：attention 子层对 value 做的是凸组合（2.3 式 (2)），跨位置混合，但逐位置的产出只有加权平均一种形态；FFN 给每个位置一次独立的非线性变换，是层内逐 token 表达能力的来源。体量 2.1 §4 已算过： $W_1$、 $W_2$ 合计 $2\thinspace d\thinspace d_{\mathrm{ff}}$，取 $d_{\mathrm{ff}} = 4d$ 即每层 $8d^{2}$，占标准形层参数 $12d^{2}$ 的 $2/3$——整机参数的大头不在 attention 而在 FFN。这 $2/3$ 买了什么，§4 的记忆视角给出一个有证据的回答。
+层内分工也在这里定型：attention 子层对 value 做的是凸组合（2.3 式 (2)），跨位置混合，但逐位置的产出只有加权平均一种形态。FFN 给每个位置一次独立的非线性变换，是层内逐 token 表达能力的来源。体量 2.1 §4 已算过： $W_1$、 $W_2$ 合计 $2\thinspace d\thinspace d_{\mathrm{ff}}$，取 $d_{\mathrm{ff}} = 4d$ 即每层 $8d^{2}$，占标准形层参数 $12d^{2}$ 的 $2/3$——整机参数的大头不在 attention 而在 FFN。这 $2/3$ 买了什么，§4 的记忆视角给出一个有证据的回答。
 
-数值设定：本章的参数与 FLOPs 计算一律取 d = 4096 的三家锚点（OLMo-2、Qwen3、Llama 三家，字段值见对照表）；原文的 512 维工作点只在追溯 4d 惯例出处时出现。
-
-计算与内存侧的体量同样由 $d_{\mathrm{ff}}$ 决定：per-token FFN FLOPs $= 4\thinspace d\thinspace d_{\mathrm{ff}}$（标准形下 $16d^{2}$；SwiGLU 三矩阵为 $6\thinspace d\thinspace d_{\mathrm{ff}}$，见 1.2 §7）；激活开销上 SwiGLU 每层每 token 要存门路、值路、乘积三份 $d_{\mathrm{ff}}$ 维向量（ $3\thinspace d_{\mathrm{ff}}$ 个元素，Llama-3.1-8B 即 43008 个，见 1.2 §8）。FFN 中间量是反向传播前显存里的大头之一，也是激活检查点（training 维度）要权衡的开销。
+计算与内存侧的体量同样由 $d_{\mathrm{ff}}$ 决定：per-token FFN FLOPs $= 4\thinspace d\thinspace d_{\mathrm{ff}}$（标准形下 $16d^{2}$；SwiGLU 三矩阵为 $6\thinspace d\thinspace d_{\mathrm{ff}}$，见 1.2 §7）。激活开销上 SwiGLU 每层每 token 要存门路、值路、乘积三份 $d_{\mathrm{ff}}$ 维向量（ $3\thinspace d_{\mathrm{ff}}$ 个元素，Llama-3.1-8B 即 43008 个，见 1.2 §8）。FFN 中间量是反向传播前显存里的大头之一，也是激活检查点（training 维度）要权衡的开销。
 
 shape 逐行讲解（标准形）：
 
@@ -35,7 +33,7 @@ h   [B, T, 4d]
 FFN(x)  [B, T, d]                    ← 残差加回 stream
 ```
 
-现代配方对式 (1) 的两处改动构成本章主线：激活 $\sigma$ 从 ReLU 换到 SwiGLU，矩阵从两个变三个（§2–§3）；bias 从标配变没有——Llama-3.1-8B 的 FFN 三个线性层全部 bias=False（transformers repo modeling_llama.py 的 `LlamaMLP`，[HuggingFace, modeling_llama.py](../references.md)，[A]），GPT-2 的 bias=True 是老配方（[Radford et al., 2019](../references.md)，[W]）。本章以下按无 bias 的现代形书写。
+现代配方对式 (1) 的两处改动构成本章主线。一是激活 $\sigma$ 从 ReLU 换到 SwiGLU，矩阵从两个变三个（§2–§3）。二是 bias 从标配变没有：Llama-3.1-8B 的 FFN 三个线性层全部 bias=False（transformers repo modeling_llama.py 的 `LlamaMLP`，[HuggingFace, modeling_llama.py](../references.md)，[A]），GPT-2 的 bias=True 是老配方（[Radford et al., 2019](../references.md)，[W]）。本章以下按无 bias 的现代形书写。
 
 ## 2. 激活 I：ReLU → GELU
 
@@ -43,7 +41,7 @@ FFN(x)  [B, T, d]                    ← 残差加回 stream
 
 ### 2.1 ReLU 的硬门
 
-$\mathrm{ReLU}(x) = \max(0, x)$：正半轴恒等、负半轴归零。作为门控器它有两个结构性事实。其一，负半轴导数精确为 0：预激活长期为负的单元收不到梯度、参数停更，即死区（dead zone）。其二，门控决策对输入量级不敏感：预激活是 $-0.01$ 还是 $-100$ 同样归零——「关」这个动作不带程度信息。第三个事实留给 §4：输出里精确为零的分量数逐输入变化，ReLU-FFN 的激活稀疏性是结构自带的——§4.2 证据链的第一条有一半来自这个逐元素性质。
+硬门长什么样？ $\mathrm{ReLU}(x) = \max(0, x)$：正半轴恒等、负半轴归零。作为门控器它有两个结构性事实。其一，负半轴导数精确为 0：预激活长期为负的单元收不到梯度、参数停更，即死区（dead zone）。其二，门控决策对输入量级不敏感：预激活是 $-0.01$ 还是 $-100$ 同样归零——「关」这个动作不带程度信息。第三个事实留给 §4：输出里精确为零的分量数逐输入变化，ReLU-FFN 的激活稀疏性是结构自带的——§4.2 证据链的第一条有一半来自这个逐元素性质。
 
 ### 2.2 GELU： $x \cdot \Phi(x)$ 的高斯 CDF 软门
 
@@ -127,7 +125,7 @@ $$
 
 **符号**： $\sigma'$：sigmoid 导数。值路的梯度被门缩放、门路的梯度被值缩放——只要另一因子非零，两路都收得到梯度。对照 ReLU-FFN： $u_i < 0$ 处导数精确为零。§2.1 的硬死区在三矩阵结构里被双路互救再软化一层。
 
-代数字走一遍式 (7)： $g_i = 2$、 $v_i = 3$ 时 $\sigma(g_i) \approx 0.88$，值路梯度系数 0.88（近乎放行），门路梯度系数 $\sigma'(2) \times 3 \approx 0.105 \times 3 \approx 0.31$； $g_i = -2$、 $v_i = 3$ 时门近乎关闭（ $\sigma(-2) \approx 0.12$），值路梯度被压到 0.12，门路梯度仍是 $\sigma'(-2) \times 3 \approx 0.31$——门关着，门自己照样学。ReLU-FFN 在同样的负预激活处唯一的一路全黑。
+代数字走一遍式 (7)： $g_i = 2$、 $v_i = 3$ 时 $\sigma(g_i) \approx 0.88$，值路梯度系数 0.88（近乎放行），门路梯度系数 $\sigma'(2) \times 3 \approx 0.105 \times 3 \approx 0.31$。 $g_i = -2$、 $v_i = 3$ 时门近乎关闭（ $\sigma(-2) \approx 0.12$），值路梯度被压到 0.12，门路梯度仍是 $\sigma'(-2) \times 3 \approx 0.31$——门关着，门自己照样学。ReLU-FFN 在同样的负预激活处唯一的一路全黑。
 
 **rank-1 二次型**。取 $\mathrm{act}$ 为恒等的极限：隐单元 $i$ 的输出是 $(k_i \cdot x)(u_i \cdot x) = x^{\top} (k_i u_i^{\top})\thinspace x$—— $x$ 的一个 rank-1 二次型。GLU 隐单元就是带软门的二次型；两矩阵 FFN 的隐单元 $\sigma(k \cdot x)$ 只是一个 ridge 函数（ridge function，输出只随输入在 key 方向上的投影变化）。门控把逐层的逐位置函数类从「ridge 之和」扩到「带门二次型之和」，不靠加深度。
 
@@ -146,7 +144,7 @@ $$
 3\thinspace d\thinspace d_{\mathrm{ff}}' = 2\thinspace d\thinspace d_{\mathrm{ff}} \hspace{5mu}\Longrightarrow\hspace{5mu} d_{\mathrm{ff}}' = \frac{2}{3}\thinspace d_{\mathrm{ff}}, \qquad d_{\mathrm{ff}} = 4d \hspace{5mu}\Longrightarrow\hspace{5mu} d_{\mathrm{ff}}' = \frac{8}{3}\thinspace d \qquad (8)
 $$
 
-这就是 Shazeer 论文的等参数设置（[B]）：GLU 变体取 $d_{\mathrm{ff}}' = (2/3)\thinspace d_{\mathrm{ff}}$，与基线同参数同算力对照，赢输才能归因于结构而非预算。对 $d = 4096$： $8d/3 = 10922.67$。实现侧还有一层取整：中间维通常取 256 的倍数（硬件 tiling 对齐）， $\ge 8d/3$ 的最小 256 倍数是 $43 \times 256 = 11008$——§3.3 的 OLMo-2-7B 就停在这里。
+这就是 Shazeer 论文的等参数设置（[B]）：GLU 变体取 $d_{\mathrm{ff}}' = (2/3)\thinspace d_{\mathrm{ff}}$，与基线同参数同算力对照，赢输才能归因于结构而非预算。本章的参数与 FLOPs 计算一律取 d = 4096 的三家锚点（OLMo-2、Qwen3、Llama，字段值见 §3.3 对照表）。对 $d = 4096$： $8d/3 = 10922.67$。实现侧还有一层取整：中间维通常取 256 的倍数（硬件 tiling 对齐）， $\ge 8d/3$ 的最小 256 倍数是 $43 \times 256 = 11008$——§3.3 的 OLMo-2-7B 就停在这里。
 
 规则的适用范围也要写明：式 (8) 只管「矩阵数从 2 变 3 时中间维怎么换算」，不管 $d_{\mathrm{ff}}$ 绝对水平的选择—— $4d$ 本身出自原文工作点（式 (1) 注），没有推导支撑。§3.3 的对照会显示：实际取值以 $8/3$ 为基线、向上分布。
 
@@ -171,11 +169,11 @@ $d = 4096$ 家族的真实 intermediate_size（config 条目均 [A]）：
 
 而 $4 \times 4096 = 16384$ 被三家共同否决：它是把两矩阵时代的宽度原样搬进三矩阵结构。若 Llama 取 $d_{\mathrm{ff}} = 16384$，FFN 将是 $3 \times d \times 4d = 12d^{2}$ / 层，在现状上再加 $1.5d^{2}$。等参数规则是起点不是铁律：它回答「换三矩阵后中间维收窄到多少」，不回答「总预算该给 FFN 多少」。后一个问题各家取值不同（2.69d / 3d / 3.5d），但表达形式一致：全部 256 倍数，全部在 $8/3$ 基线之上。这条 $8/3$ 规则在后续章节直接复用：4.5 的 MoE expert 尺寸与各家案例的对照都以它为基准。
 
-整机层面再放大一层：Llama-3.1-8B 全模型 FFN 参数 $= 32 \times 176160768 \approx 5.64 \times 10^{9}$，占总参数 $8.03 \times 10^{9}$ 的 70.2%；OLMo-2-7B 为 $32 \times 135266304 \approx 4.33 \times 10^{9}$，占 $7.30 \times 10^{9}$ 的 59.3%（两家总参数见 2.1 §4 表）——标准形的「2/3」在 Llama 这类宽 FFN 配方上实际更接近 70%，在贴 $8/3$ 规则、MHA 不打折的 OLMo 上反而低于 $2/3$。
+整机层面再放大一层：Llama-3.1-8B 全模型 FFN 参数 $= 32 \times 176160768 \approx 5.64 \times 10^{9}$，占总参数 $8.03 \times 10^{9}$ 的 70.2%；OLMo-2-7B 为 $32 \times 135266304 \approx 4.33 \times 10^{9}$，占 $7.30 \times 10^{9}$ 的 59.3%（两家总参数见 2.1 §4 表）。标准形的「2/3」在 Llama 这类宽 FFN 配方上实际更接近 70%，在贴 $8/3$ 规则、MHA 不打折的 OLMo 上反而低于 $2/3$。
 
 ### 3.4 实现对照
 
-transformers repo 的 `LlamaMLP`（[HuggingFace, modeling_llama.py](../references.md)，[A]）：前向为 `down_proj(act_fn(gate_proj(x)) * up_proj(x))`，act_fn 为 SiLU——式 (6) 的逐行直译， $W$ = gate_proj、 $V$ = up_proj、 $W_2$ = down_proj；OLMo 2 的 modeling 文件结构相同（[HuggingFace, modeling_olmo2.py](../references.md)，[A]）。教学版（教学用，非优化实现）：
+transformers repo 的 `LlamaMLP`（[HuggingFace, modeling_llama.py](../references.md)，[A]）：前向为 `down_proj(act_fn(gate_proj(x)) * up_proj(x))`，act_fn 为 SiLU——式 (6) 的逐行直译， $W$ = gate_proj、 $V$ = up_proj、 $W_2$ = down_proj。OLMo 2 的 modeling 文件结构相同（[HuggingFace, modeling_olmo2.py](../references.md)，[A]）。教学版（教学用，非优化实现）：
 
 ```python
 import torch
@@ -242,7 +240,7 @@ $$
 
 ## 5. 从稀疏激活到 MoE：预告（→ 4.5）
 
-§4.2 第一条证据有一个直接的工程读法：若每位置只有一小撮条目被取出，dense FFN「每 token 为全表 $d_{\mathrm{ff}}$ 付 FLOPs」就是把算力花在没点火的条目上。MoE（Mixture-of-Experts）把这个观察做成架构：单层 FFN 复制成 $n$ 份（expert），每位置由 router 选 top-$`k`$ 个激活——总记忆容量乘 $n$，per-token FLOPs 只乘 $k$。1.3 已在 scaling 曲线上给出过这个 $N_{\mathrm{act}}$ / $N_{\mathrm{tot}}$ 分离的计算；实现端的极端值是 DeepSeek-V3：每层 256 个 routed expert + 1 个共享 expert、每 token 激活 8 个、前 3 层仍为 dense FFN，671B 总参数 / 37B 激活（[DeepSeek-V3 config](../references.md)，[A]；[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）。对照式 (8) 的「等参数换结构」，MoE 是同一思想在 FFN 维度上的稀疏化升级：等 FLOPs 换容量。
+§4.2 第一条证据有一个直接的工程读法：若每位置只有一小撮条目被取出，dense FFN「每 token 为全表 $d_{\mathrm{ff}}$ 付 FLOPs」就是把算力花在没点火的条目上。MoE（Mixture-of-Experts）把这个观察做成架构：单层 FFN 复制成 $n$ 份（expert），每位置由 router 选 top-$`k`$ 个激活——总记忆容量乘 $n$，per-token FLOPs 只乘 $k$。1.3 已在 scaling 曲线上给出过这个 $N_{\mathrm{act}}$ / $N_{\mathrm{tot}}$ 分离的计算。实现端的极端值是 DeepSeek-V3：每层 256 个 routed expert + 1 个共享 expert、每 token 激活 8 个、前 3 层仍为 dense FFN，671B 总参数 / 37B 激活（[DeepSeek-V3 config](../references.md)，[A]；[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）。对照式 (8) 的「等参数换结构」，MoE 是同一思想在 FFN 维度上的稀疏化升级：等 FLOPs 换容量。
 
 4.5 会直接用到本章两个结论：一是式 (8) 的等参数规则（单个 expert 的尺寸按 $8/3$ 规则起算），二是式 (10) 的系数视角（router 的 top-$`k`$ 选择相当于把 $c_i(x)$ 的软稀疏改成条目粒度的硬稀疏）。路由公式、负载均衡与细粒度 expert 的推导见 4.5。
 

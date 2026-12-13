@@ -1,10 +1,12 @@
 # 4.7 机制可解释性基础（Mechanistic Interpretability Primer）
 
-> 本章把「读懂一台训练好的 Transformer」落成四件可计算的东西。第一，logit lens：以 residual stream 的纯加法结构为地基，做中间层读出。第二，superposition 的叠加几何（ $n > d$ 时近似正交编码的干扰）与它的换基工具 SAE（字典学习 $h \approx Dz$）。第三，circuit 方法论：induction head（3.3 §6 讲过的回路）与 IOI 全流程。第四，activation patching 的因果语义：do 算子与恢复率。章末用一张方法工具箱对照表和一张结论可信度分级表收尾 | 前置：2.1（residual stream 式 (1)(2)）、2.7（norm 语义）、3.3 §6–§8（induction heads、Pythia 训练相变） | 锚点：TransformerLens [A]、SAELens [A] + Gemma Scope SAEs（arXiv:2408.05147）[A]、Pythia（arXiv:2304.01373）[A]；IOI（arXiv:2211.00593）[A]、Toy Models of Superposition [B]、induction heads [B]
+> residual stream 的纯加法结构让训练好的 Transformer 可读、可删、可换，不是黑盒。本章把「读懂它」落成四件可计算的工具：logit lens、SAE、circuit 与因果干预，并给结论的可信度分级。| 前置：2.1（residual stream 式 (1)(2)）、2.7（norm 语义）、3.3 §6–§8（induction heads、Pythia 训练相变） | 锚点：TransformerLens [A]、SAELens [A] + Gemma Scope SAEs（arXiv:2408.05147）[A]、Pythia（arXiv:2304.01373）[A]；IOI（arXiv:2211.00593）[A]、Toy Models of Superposition [B]、induction heads [B]
 
 ## 1. 地基：residual stream 是 read-modify-write 总线
 
 一台训练好的 Transformer，内部在读什么、写什么？2.1 式 (2) 把整机输出写成纯加和 $x^{(L)} = x^{(0)} + \sum_{\ell} a_{\ell} + \sum_{\ell} f_{\ell}$。本章全部方法都从这条加法结构里长出来。先把它改写成 read-modify-write 的通用循环：每个组件（一个 attention head、一个 MLP）从 stream 读入（经 norm 与各自投影），把输出**加回** stream。没有任何组件能覆盖或擦除别人的写入——对冲（写入一个反向量）是唯一可用的「删除」。
+
+组件粒度取「一个 head 的输出（ $W_O$ 之后、残差加之前）或一个 MLP 的输出」，这是干预的最小单位。记号沿用 2.1： $x^{(\ell)} \in \mathbb{R}^{B \times T \times d}$；本章多在单位置讨论，记 $h \in \mathbb{R}^{d}$ 为某位置某层的 stream 向量（文献常写作 $h_\ell$）。
 
 ```
 logit lens（§2）：       ▼          ▼                    ▼
@@ -21,8 +23,6 @@ x⁽⁰⁾ ═► ═► ═► ═► x⁽¹⁾ ═► ═► x⁽²⁾ ═► 
 1. 任意中间态 $x^{(\ell)}$ 乘上同一个 $W_U$ 仍是一个合法的词表读出 → logit lens（§2）；
 2. 从和中删去某项 $a_\ell$ 即「关掉」该组件 → ablation；
 3. 把某项替换成它在另一个输入下的取值即一次受控干预 → activation patching（§6）。
-
-记号约定沿用 2.1： $x^{(\ell)} \in \mathbb{R}^{B \times T \times d}$ ；本章多在单位置讨论，记 $h \in \mathbb{R}^{d}$ 为某位置某层的 stream 向量（文献常写作 $h_\ell$ ）。组件粒度取「一个 head 的输出（ $W_O$ 之后、残差加之前）或一个 MLP 的输出」，这是干预的最小单位。本章的实例设定：circuit 与 patching 固定在 GPT-2 small 的 IOI 任务上，SAE 与工具链实例用 Gemma Scope 与 TransformerLens 的公开件。
 
 ## 2. Logit lens：中间层的词表投影
 
@@ -41,7 +41,7 @@ $$
 - **final norm 的取舍**。2.1 式 (1) 里 $W_U$ 之前还有一道 final RMSNorm。中间层读出带不带它是两种约定：不带 norm 忠实于「原样 stream」；带上（ $`\mathrm{softmax}(W_U\thinspace \mathrm{RMSNorm}_f(x^{(\ell)}))`$ ）校准了 stream 逐层增长的尺度，但 RMSNorm 的增益向量是对终态学出的，套在中间层上是近似。读数的绝对值差一层校准，排序结论通常稳健。
 - **$`\tilde{p}_{\ell}`$ 的语义**。它不是「第 $\ell$ 层时模型的预测」——模型没有中途做预测的机会——而是「若后续层全部变成恒等映射，此刻的输出将是什么」。
 
-用途三件：(i) 逐层追踪目标 token 的 logit / rank 曲线，定位「预测成形」的层段；(ii) 定位特定信息（如 IOI 中被复制的名字，§5）首次可被 $W_U$ 读出的位置，为 patching 圈定候选层；(iii) 对照终层读出，检测「已写入但被后续层对冲掉」的信号——纯加法结构里对冲是唯一的删除，必然留下痕迹。
+用途有三件。其一，逐层追踪目标 token 的 logit / rank 曲线，定位「预测成形」的层段。其二，定位特定信息（如 IOI 中被复制的名字，§5）首次可被 $W_U$ 读出的位置，为 patching 圈定候选层。其三，对照终层读出，检测「已写入但被后续层对冲掉」的信号——纯加法结构里对冲是唯一的删除，必然留下痕迹。
 
 局限三条，每条对应后文一个方法：
 
@@ -51,7 +51,7 @@ $$
 
 ## 3. Superposition： $n > d$ 的叠加几何
 
-neuron 不可读的机制原因：模型要编码的特征数 $n$ 远大于 stream 维数 $d$ ，而 $d$ 维空间里的正交方向只有 $d$ 个。Toy Models of Superposition（[Elhage et al., 2022](../references.md)，transformer-circuits.pub，[B]）把这个处境做成可解析的玩具模型：真实特征向量 $x \in \mathbb{R}^{n}$ （ $x_i$ 为特征 $i$ 的强度，稀疏激活），模型只有 $d < n$ 维可用，编码-重建共用一组方向：
+neuron 不可读的机制原因：模型要编码的特征数 $n$ 远大于 stream 维数 $d$ ，而 $d$ 维空间里的正交方向只有 $d$ 个。Toy Models of Superposition（[Elhage et al., 2022](../references.md)，transformer-circuits.pub，[B]）把这个处境做成可解析的玩具模型。真实特征向量为 $x \in \mathbb{R}^{n}$，其中 $x_i$ 为特征 $i$ 的强度，稀疏激活；模型只有 $d < n$ 维可用，编码-重建共用一组方向：
 
 $$
 h = Wx, \qquad \hat{x} = \mathrm{ReLU}\left( W^{\top} h + b \right), \qquad W \in \mathbb{R}^{d \times n} \qquad (2)
@@ -73,7 +73,7 @@ $$
 
 两项各有内容。self 项： $\lVert W_{:i} \rVert < 1$ 即「该特征以缩短的向量存储」，自身重建被压缩——superposition 里范数是特征分到的带宽。interference 项：方向两两不正交造成的交叉读出，是叠加的代价。
 
-几何侧的容量： $d$ 维单位球上两个随机方向的内积近似 $\mathcal{N}(0, 1/d)$ ； $n$ 个随机单位向量的最大成对内积按 $\sim \sqrt{4 \ln n / d}$ 增长（对 $\sim n^{2}$ 个成对事件取 max 的集中估计，常数依赖尾界的取法）。固定可容忍干扰 $\epsilon$ ，可容纳的特征数 $n \sim \exp(\epsilon^{2} d / 4)$ 量级—— $n$ 对 $d$ 是指数的，「近似正交」远比「正交」能装。
+几何侧看容量。 $d$ 维单位球上两个随机方向的内积近似 $\mathcal{N}(0, 1/d)$； $n$ 个随机单位向量的最大成对内积按 $\sim \sqrt{4 \ln n / d}$ 增长（对 $\sim n^{2}$ 个成对事件取 max 的集中估计，常数依赖尾界的取法）。固定可容忍干扰 $\epsilon$ ，可容纳的特征数 $n \sim \exp(\epsilon^{2} d / 4)$ 量级—— $n$ 对 $d$ 是指数的，「近似正交」远比「正交」能装。
 
 但叠加真正成立靠的是稀疏。设各特征以概率 $S$ 独立激活、激活时二阶矩 $\mathbb{E}[x^{2}]$ ，式 (4) 干扰项的方差
 
@@ -119,7 +119,7 @@ $$
 
 **符号**： $\mathrm{H}$ ：逐分量单位阶跃（ $\mathrm{H}(u) = 1$ 当 $u > 0$ ，否则 $0$ ），梯度经 straight-through 估计器回传；稀疏惩罚只加在门路径上，magnitude 路径（ $W_m$ ）不受 L1 压缩。JumpReLU 是单投影特化：共用 $a = W_{\mathrm{enc}} h + b_{\mathrm{enc}}$ 、逐特征学阈值 $\theta$ ， $z = a \odot \mathrm{H}(a - \theta)$ 。Gemma Scope 采用的就是 JumpReLU 形态（[Lieberum et al., 2024](../references.md)，arXiv:2408.05147，[A]）。
 
-实证锚点。Gemma Scope [A]：在 Gemma 2（9B 与 2B）全部层、逐层三个挂载点（residual stream、attention 输出、MLP 输出）训练 JumpReLU SAE，宽度档从 16K 到 1M 特征、多档稀疏度，全套开放；配套训练与分析库 SAELens（[Bloom et al.](../references.md)，[A]，decoderesearch/SAELens）。其 monosemanticity 实证：训出的 SAE 特征中「对单一概念族选择性响应」的比例远高于以 neuron 为单位的基线——单义坐标是学出来的，不是模型的原生坐标。
+本章 SAE 与工具链实例用 Gemma Scope 与 TransformerLens 的公开件。Gemma Scope [A] 在 Gemma 2（9B 与 2B）全部层、逐层三个挂载点（residual stream、attention 输出、MLP 输出）训练 JumpReLU SAE，宽度档从 16K 到 1M 特征、多档稀疏度，全套开放；配套训练与分析库是 SAELens（[Bloom et al.](../references.md)，[A]，decoderesearch/SAELens）。其 monosemanticity 实证：训出的 SAE 特征中「对单一概念族选择性响应」的比例远高于以 neuron 为单位的基线——单义坐标是学出来的，不是模型的原生坐标。
 
 三条局限随工具一起给出：
 
@@ -131,7 +131,7 @@ $$
 
 所谓 circuit（回路），是指实现某个行为子功能的组件子图——节点是 head / MLP，边是「前者的写入被后者读出」。3.3 §6 的 induction head 就是最小实例：两个 head 跨两层，靠组合双线性型（3.3 式 (7)）完成 prefix matching + copying，单看任一层该功能都不存在——circuit 的意义恰在这种跨组件组合。
 
-方法论全流程的范本是 IOI（indirect object identification）circuit（[Wang et al., 2022](../references.md)，arXiv:2211.00593，[A]）。任务模板：「When Mary and John went to the store, John gave a drink to ___」→ 应填 Mary（IO = 间接宾语；S = John，句中重复出现的那个名字）。对象模型 GPT-2 small（12 层 × 12 head = 144 个 head；[Radford et al., 2019](../references.md)，[W]）。论文的结论：26 个 head 归入 7 类功能角色，主干链路三类：
+方法论全流程的范本是 IOI（indirect object identification）circuit（[Wang et al., 2022](../references.md)，arXiv:2211.00593，[A]）。任务模板：「When Mary and John went to the store, John gave a drink to ___」→ 应填 Mary（IO = 间接宾语；S = John，句中重复出现的那个名字）。对象模型 GPT-2 small（12 层 × 12 head = 144 个 head；[Radford et al., 2019](../references.md)，[W]）；本章 circuit 与 patching 实例都固定在这个任务上。论文的结论：26 个 head 归入 7 类功能角色，主干链路三类：
 
 ```
 duplicate token heads（早层）：在重复名 John 的第二次出现处标记「此 token 出现过」
@@ -144,7 +144,7 @@ name mover heads（晚层，L9H6 / L9H9 / L10H0 档）：从 IO（Mary）位置�
         经 W_U 直接抬升 Mary 的 logit（logit lens 逐层可见这条抬升）
 ```
 
-外加 previous token heads 与 induction heads 供流位置与重复信息（3.3 §6 的回路在这里复用为原料），以及两组对照角色：backup name movers（主 name mover 被 knock out 后补上、行为部分恢复）与 negative name movers（压低 IO logit 的对冲组件）。
+外加 previous token heads 与 induction heads 供流位置与重复信息，3.3 §6 的回路在这里复用为原料。还有两组对照角色：backup name movers（主 name mover 被 knock out 后补上、行为部分恢复）与 negative name movers（压低 IO logit 的对冲组件）。
 
 这个案例的教学价值不在 26 这个数字，在方法论的四个动作——每个都是 §6 工具的实例：
 
@@ -191,7 +191,7 @@ $$
 | path patching | 逐边替换 | 组件间的因果边 | 因果 | 边 | 成本随节点对平方增长；间接通路 |
 | SAE（§4） | 字典学习，式 (7)(8) | stream 的稀疏特征坐标 | 相关（因果地位需 patching 补） | 特征 | 学出的特征是否=模型在用的特征 |
 
-使用顺序的惯例：lens / probing 提假设 → patching 定组件 → path patching 钉边 → SAE 换坐标系做特征级读数；一篇 circuit 论文就是这四者按序的组合（§5 的 IOI 即实例）。
+使用顺序的惯例是：lens / probing 提假设，patching 定组件，path patching 钉边，SAE 换坐标系做特征级读数。一篇 circuit 论文就是这四者按序的组合（§5 的 IOI 即实例）。
 
 ## 8. 诚实边界：结论可信度分级
 

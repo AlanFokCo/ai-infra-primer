@@ -1,6 +1,6 @@
 # 1.1 语言建模的数学形式化（The Mathematical Formulation of Language Modeling）
 
-> 本章把「语言模型」写成一个可计算的数学对象：token 序列上的一个概率分布。然后依次回答五个问题——这个分布怎么分解、训练目标是什么、评价指标怎么读、文本怎么采样生成、输出头的表示能力有没有边界 | 前置：线性代数（矩阵乘法、rank）、概率论（条件分布、期望、KL 散度） | 锚点：Llama-3.1-8B config [A]、Qwen3-8B config [A]、GPT-2 技术报告 [W]；Kaplan et al. [B]、GPT-3 [B]、softmax bottleneck [A]
+> 语言模型只是 token 序列上的一个概率分布：loss 有降不到 0 的地板，输出头有数据补不平的表示上限。本章把这个分布从定义、训练目标写到采样生成，并算清这两条边界。| 前置：线性代数（矩阵乘法、rank）、概率论（条件分布、期望、KL 散度） | 锚点：Llama-3.1-8B config [A]、Qwen3-8B config [A]、GPT-2 技术报告 [W]；Kaplan et al. [B]、GPT-3 [B]、softmax bottleneck [A]
 
 ## 1. 样本空间：token 序列
 
@@ -10,9 +10,9 @@ Qwen3-8B 的 config.json 写着 vocab_size = 151936（[Qwen3-8B config](../refer
 
 **分词器（tokenizer）** 把原始字符串切成 token 序列：数学上它是一个确定映射 $`\mathrm{tok}: \Sigma^{*} \to V^{T}`$ ，其中 $\Sigma$ 是字节或字符集，$`\Sigma^{*}`$ 是其上全部有限字符串，输出长度 $T$ 随输入文本变化。「确定」的意思是同一个字符串永远切成同一个序列——后面一切概率定义都建立在这个确定性上。
 
-Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从字节出发，反复合并最高频的相邻对来构造词表。它的 vocab.json 含 151643 个 merge 后的基础 token，added_tokens_decoder 再加 26 个特殊 token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>`），151643 + 26 = 151669，再向上 padding 到 config 中的 151936（128 的倍数；[Qwen3-8B config](../references.md)，[A]）。这一步 padding 是整除友好的选择：词表大小取 128 的倍数，显存对齐与沿词表维的 kernel tiling 都更规整（硬件侧的整除约束见 gpu 维度）。tokenizer 的算法细节（BPE / Unigram / WordPiece）在 2.2 展开，本章只需要 $\mathrm{tok}$ 存在且确定。
+Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从字节出发，反复合并最高频的相邻对来构造词表。它的 vocab.json 含 151643 个 merge 后的基础 token。added_tokens_decoder 再加 26 个特殊 token（id 151643–151668），含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>`。合计 151643 + 26 = 151669，再向上 padding 到 config 中的 151936，取 128 的倍数（[Qwen3-8B config](../references.md)，[A]）。这一步 padding 是整除友好的选择：词表大小取 128 的倍数，显存对齐与沿词表维的 kernel tiling 都更规整（硬件侧的整除约束见 gpu 维度）。tokenizer 的算法细节（BPE / Unigram / WordPiece）在 2.2 展开，本章只需要 $\mathrm{tok}$ 存在且确定。
 
-三个真实词表大小，本章反复用作算例：
+本章的词表与窗口代入一律取下表三个模型的 config 值，全章固定：
 
 | 模型 | $V$ | 上下文窗口 $T_{\max}$ | 证据 |
 | --- | --- | --- | --- |
@@ -21,8 +21,6 @@ Qwen3-8B 的 $\mathrm{tok}$ 是 byte-level BPE（Qwen2Tokenizer 家族）：从�
 | Qwen3-8B | 151936 | 40960 | [Qwen3-8B config](../references.md)，[A] |
 
 **符号**： $T_{\max}$ ：模型的上下文窗口（context window），即单次可处理的最大序列长度。
-
-本章设定：词表与窗口的代入一律用上表三个模型的 config 值，全章固定。后文 softmax 瓶颈一节代入 Qwen3-8B，只是因为它的词表最大、瓶颈最显眼。
 
 两个边界 token 要先写明，后面的公式要用：GPT-2 用同一个 id 50256（`<|endoftext|>`）充当序列开始与结束符；Qwen3-8B 的 bos_token_id = 151643（`<|endoftext|>`）、eos_token_id = 151645（`<|im_end|>`）。全书统一约定 $x_0$ = bos token：它是人为添加的第 0 个 token，作用是给「第一个 token 的分布」一个条件对象。 $x_0$ 只在 $t$ = 1 的边界条件里出现，不计入序列本身—— $x_{\lt t}$ 的定义（式 (3)）从 $x_1$ 起算。
 
@@ -152,7 +150,7 @@ $$
 
 求和里只有 $v = x_t$ 一项非零，对 $t$ 取平均即式 (4)，命题成立。所以「训 NLL」「训 cross-entropy」「训 MLE」在 LM 语境下是同一句话。
 
-代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，逐位置 CE（式 (4) 的求和项）对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」，逐位置的分类误差信号直接落在 logits 上；式 (4) 的整体平均目标再乘 $1/T$ 。
+代入锚点数值感受这个目标的形状：Qwen3-8B 下每个位置是一个 151936 类的分类问题，一条 40960 token 的序列给出 40960 个。另外记一个反向传播的入口事实：softmax 与 CE 复合后，逐位置 CE（式 (4) 的求和项）对 logits $z_i$ 的偏导数有闭式 $q_i - \delta_{x_t}(i)$ ，即「预测概率减真值」。分类误差信号就这样直接落在 logits 上；式 (4) 的整体平均目标再乘 $1/T$ 。
 
 计算层面靠 **教师强制（teacher forcing）**：训练时喂给模型的条件 $x_{\lt t}$ 一律是数据里的真实 token，不是模型自己采样的结果。这样 $T$ 个位置的条件分布可以在一次前向里并行算出，loss 再求平均：
 
@@ -240,7 +238,7 @@ $$
 
 ## 7. CLM / MLM / prefix-LM：attention mask + loss mask 的统一形式
 
-CLM、MLM、prefix-LM 三类训练目标不需要三套定义——统一成三个对象就够：**attention mask** $M \in \lbrace0, -\infty\rbrace^{T \times T}$ 决定位置 $i$ 能看见谁（进入 attention 的 softmax，细节在 2.3），**loss mask** $\ell \in \lbrace0, 1\rbrace^{T}$ 决定哪些位置计入损失，**输入序列** $x'$ 是实际送入模型的 token 序列（可能被腐蚀）：
+CLM、MLM、prefix-LM 三类训练目标不需要三套定义，统一成三个对象就够。**attention mask** $M \in \lbrace0, -\infty\rbrace^{T \times T}$ 决定位置 $i$ 能看见谁，它进入 attention 的 softmax（细节在 2.3）。**loss mask** $\ell \in \lbrace0, 1\rbrace^{T}$ 决定哪些位置计入损失。**输入序列** $x'$ 是实际送入模型的 token 序列，可能被腐蚀。三个对象一起给出统一目标：
 
 $$
 \alpha_{ij} = \frac{\exp(s_{ij} + M_{ij})}{\sum_{l=1}^{T} \exp(s_{il} + M_{il})}, \qquad L(\theta) = - \sum_{t=1}^{T} \ell_t \log q_\theta(x_t | x'; M) \qquad (8)
@@ -286,7 +284,7 @@ $$
 
 两个极端各自的失效模式说明为什么需要整形。argmax（ $\tau \to 0$ 的极限）逐步取 mode：逐位置 mode 的串联不保证整句高概率，局部最优的贪心链在实际中退化成重复循环。 $\tau = 1$ 的纯采样保留了分布尾部，长尾里低质量 token 积少成多。
 
-top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)（KV cache 见 inference 2.1、批处理见 inference 4.1、投机采样见 inference 4.4，采样策略工程见 inference 1.4），本章只保证采样侧的分布语义清楚。
+top-p 的机制正好对症：集合大小随分布形状自适应——分布尖锐时 $S$ 只有一两个元素，分布平坦时 $S$ 放大，尾部噪声被按质量而不是按个数切掉。生成阶段的系统工程（KV cache、批处理、投机采样）属于 [inference 维度](../../inference/README.md)：KV cache 见 inference 2.1，批处理见 inference 4.1，投机采样见 inference 4.4，采样策略工程见 inference 1.4。本章只保证采样侧的分布语义清楚。
 
 ## 9. Softmax 瓶颈（softmax bottleneck）：输出头的 rank 上限
 
@@ -310,7 +308,7 @@ $$
 
 真实语言的条件分布矩阵没有理由落在这个低秩子空间里。同一上下文后面接哪些 token，由语义、语法、语用多组近似独立的因素决定；互斥但各自合理的续写集合很大，对应的 $\log P$ 矩阵的行近乎线性无关（接近满秩）。只要真实矩阵的 rank 超过 $d + 2$ ，就存在模型永远拟合不了的残差。增加数据、加深主干都无效，因为瓶颈在输出头的线性结构上——这就是 **softmax 瓶颈（softmax bottleneck）**（[Yang et al., 2018](../references.md)，arXiv:1711.03953，[A]）。
 
-代入锚点： $d$ = 4096、 $V$ = 151936（Qwen3-8B），rank 上限 4098 对满秩 151936，不到词表大小的 3%。原论文的解法是 Mixture of Softmaxes（MoS）：用多个低秩头的凸组合把 rank 抬上去，公式拆解连同它与 weight tying 的关系放在 2.2。
+代入锚点： $d$ = 4096、 $V$ = 151936。选 Qwen3-8B 是因为它的词表最大、瓶颈最显眼：rank 上限 4098 对满秩 151936，不到词表大小的 3%。原论文的解法是 Mixture of Softmaxes（MoS）：用多个低秩头的凸组合把 rank 抬上去，公式拆解连同它与 weight tying 的关系放在 2.2。
 
 本章只建概率论与表示边界，后续展开见下表：
 

@@ -1,10 +1,10 @@
 # 4.2 稀疏注意力（Sparse Attention）
 
-> 本章把「改可见集」这条省算路线推到底，按四个问题展开。第一，怎么分类：静态 pattern vs 动态选择、token 级 vs 块级两轴。第二，静态方案省在哪：SWA 的窗口开销与 $L \cdot w$ 感受野归纳推导（Mistral-7B 实例）、SWA+full 混合层的 Gemma 3 5:1 逐层看（sliding_window_pattern=6）、attention sink 的 softmax 归一化解释与 StreamingLLM 处方。第三，动态方案怎么打分：NSA 的 compression / selection / sliding 三分支公式（[B]：无官方 repo，按论文拆）、DSA 的 lightning indexer → top-2048 → MLA 只在选中位置算的链路与 sparse-from-dense 训练配方、MoBA 的 query 级块路由与 SWA+MoBA hybrid。第四，质量风险在哪：召回类任务为什么是稀疏方案的软肋 | 前置：2.3（softmax 饱和与 Jacobian 式 (8)）、2.4（可见集式 (2)、cache 式 (9)、decode 强度式 (11)(12)）、2.5（RoPE 两种维度配对约定）、4.1（MLA cache 576 元素 / token / 层、FlashAttention 不改数学的定位） | 锚点：Mistral-7B（arXiv:2310.06825）[A]、Gemma 3（arXiv:2503.19786，HF gated 挂论文条目）[A]、StreamingLLM（arXiv:2309.17453）[A]、NSA（arXiv:2502.11089）[B]、DeepSeek-V3.2-Exp（arXiv:2512.02556）[A]、MoonshotAI/MoBA（arXiv:2502.13189）[B]、Longformer（arXiv:2004.05150）[A]
+> 可见集外的 token 对输出的贡献精确为 0——needle 落在集外，就没有任何机制能找回。本章把静态窗口与动态选择两条路线的节省算到实数，再盘点各家的保底结构与质量风险。| 前置：2.3（softmax 饱和与 Jacobian 式 (8)）、2.4（可见集式 (2)、cache 式 (9)、decode 强度式 (11)(12)）、2.5（RoPE 两种维度配对约定）、4.1（MLA cache 576 元素 / token / 层、FlashAttention 不改数学的定位） | 锚点：Mistral-7B（arXiv:2310.06825）[A]、Gemma 3（arXiv:2503.19786，HF gated 挂论文条目）[A]、StreamingLLM（arXiv:2309.17453）[A]、NSA（arXiv:2502.11089）[B]、DeepSeek-V3.2-Exp（arXiv:2512.02556）[A]、MoonshotAI/MoBA（arXiv:2502.13189）[B]、Longformer（arXiv:2004.05150）[A]
 
 ## 1. 省在哪：改可见集，不改 softmax
 
-2.4 式 (2) 把 masked attention 写成可见集形式： $\alpha_{ij} = \exp(s_{ij}) / \sum_{l \in V(i)} \exp(s_{il})$， $j \in V(i)$。稀疏注意力（sparse attention）只做一件事——把 causal 全量可见集 $V(i) = \lbrace1, \ldots, i\rbrace$ 收缩成子集，score、softmax、QKV 投影、KV cache 的写法全部不动。这正是本章与前后两章的分界线：4.1 的 FlashAttention 不改数学（输出逐点相同），4.3 换掉 softmax 核（线性化），本章改的是「谁参与归一化」。正例：只保留最近若干位置的滑窗可见集。反例：把 query 自身位置排除在外的可见集——它连自己的当前表征都读不到，没有方案这样做。
+2.4 式 (2) 把 masked attention 写成可见集形式： $\alpha_{ij} = \exp(s_{ij}) / \sum_{l \in V(i)} \exp(s_{il})$， $j \in V(i)$。稀疏注意力（sparse attention）只做一件事——把 causal 全量可见集 $V(i) = \lbrace1, \ldots, i\rbrace$ 收缩成子集，score、softmax、QKV 投影、KV cache 的写法全部不动。这正是本章与前后两章的分界线：4.1 的 FlashAttention 不改数学（输出逐点相同），4.3 换掉 softmax 核（线性化），本章改的是「谁参与归一化」。正例是只保留最近若干位置的滑窗可见集。反例是把 query 自身位置排除在外的可见集：它连自己的当前表征都读不到，没有方案这样做。
 
 收缩可见集换来三项收益：
 
@@ -14,7 +14,9 @@
 
 代价只有一类，但致命：可见集外的 token 对输出的贡献恒为精确的 0——精确检索负载（needle 类）一旦目标落在可见集外，该层没有任何机制能把它找回来。§8 专门处理这项风险。
 
-**分类学两轴**。第一根轴是「可见集怎么定」。静态 pattern 的 $V(i)$ 只依赖位置坐标、编译期确定：滑窗、扩张窗、固定全局 token 都属此类，谱系起点是 Longformer 的「滑窗 + 任务相关 global token」[A]。动态选择的 $V(i)$ 依赖输入内容、运行时打分取 top-K：NSA 的 selection、DSA 的 indexer、MoBA 的块路由属此类。第二根轴是粒度：token 级（DSA）对块级（NSA、MoBA）。块是连续显存读取与 tensor core tile 的天然单位，这是块级方案的系统侧动机。第三个性质单列：训练需求。StreamingLLM 免训练插入；NSA 与主模型从头联合训练；DSA 从 dense checkpoint 继续训；MoBA 声明可免训练插入。
+**分类学两轴**。第一根轴是「可见集怎么定」。静态 pattern 的 $V(i)$ 只依赖位置坐标、编译期确定：滑窗、扩张窗、固定全局 token 都属此类，谱系起点是 Longformer 的「滑窗 + 任务相关 global token」[A]。动态选择的 $V(i)$ 依赖输入内容、运行时打分取 top-K：NSA 的 selection、DSA 的 indexer、MoBA 的块路由属此类。
+
+第二根轴是粒度：token 级（DSA）对块级（NSA、MoBA）。块是连续显存读取与 tensor core tile 的天然单位，这是块级方案的系统侧动机。第三个性质值得单列：训练需求。StreamingLLM 免训练插入；NSA 与主模型从头联合训练；DSA 从 dense checkpoint 继续训；MoBA 声明可免训练插入。
 
 两轴的差别不只是算法口味。静态 pattern 编译期可知：显存布局、kernel 形状、cache 淘汰策略都可以在加载时一次定死，系统的全部优化空间随之打开。动态选择的可见集到运行时才知道，打分器本身成为新的成本项与新的故障点——§6 会看到，DSA 为打分器付出的续训管线（约一万亿 token）正是这项成本的真实量级。反过来看静态方案：它无法随内容调整可见域。局部性假设失效的负载（长程检索、跨文档引用）上，静态方案只能靠 §3 那种周期性全局层硬撑。
 
@@ -26,8 +28,6 @@
 | NSA | 压缩全局 + top-$`n`$ 块 + 滑窗 | 是（块分数） | 块 | $O(t/d + n l' + w)$ | 原生联合训练 |
 | DSA（DeepSeek-V3.2） | indexer top-2048 | 是（打分器） | token | $O(K)$ + indexer 全量打分 | 从 dense 续训 |
 | MoBA | top-$`k`$ 块（+SWA hybrid） | 是（块路由） | 块 | $O(k \cdot n_b)$ | 免训插入声明 |
-
-本章不固定单一模型：各节实例跟随该节的锚点模型（滑窗节 Mistral-7B、混合层节 Gemma 3、动态选择节各家），段内说明；横向对照统一在 131072 token 刻度。
 
 ## 2. SWA：滑窗、三项收益与 $L \cdot w$ 感受野推导
 
@@ -70,7 +70,7 @@ $$
 
 **符号**： $L$：层数； $R$：位置 $t$ 的输出可依赖的位置总数。距离超过 $L(w-1)$ 的依赖在计算图里不存在——不是近似误差，是没有边。
 
-**Mistral-7B 实例**（[Jiang et al., 2023](../references.md)，arXiv:2310.06825，[A]）： $L$ = 32、sliding_window = 4096。式 (3) 精确值 $R$ = $32 \times 4095 + 1$ = 131041；论文按 $L \cdot w$ = 131072 写作「约 131K」——两者差 $L - 1$ 个位置，工程上忽略。对照：dense 层 $R$ = $T$，SWA 用 32 层才把单个 query 的可见域撑到 131K，且越靠远端链路越长、被逐层稀释。
+**Mistral-7B 实例**（[Jiang et al., 2023](../references.md)，arXiv:2310.06825，[A]）： $L$ = 32、sliding_window = 4096。式 (3) 精确值 $R$ = $32 \times 4095 + 1$ = 131041；论文按 $L \cdot w$ = 131072 写作「约 131K」——两者差 $L - 1$ 个位置，工程上忽略。对照：dense 层 $R$ = $T$，SWA 用 32 层才把单个 query 的可见域撑到 131K，且越靠远端链路越长、被逐层稀释。本章的横向对照统一在 131072 token 刻度；各节实例跟随该节的锚点模型，代入处段内注明。
 
 三项收益（按 Mistral-7B 的参数： $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16，[A]）：
 
@@ -84,7 +84,7 @@ $$
 代入： $2 \times 32 \times 8 \times 128 \times 4096 \times 2$ B = 512 MiB 每序列，与 $T$ 无关；full cache 在 $T$ = 32768 处是 4 GiB、131072 处 16 GiB。SWA 把「cache 随生成线性增长」这一条直接删除。
 3. **decode 每步读取**：同式 (4) 的 $\min(T, w)$ 项，算术强度（2.4 式 (11)）分母里的 cache 项封顶。
 
-实现注记两条。其一，ring buffer 下 RoPE 仍按绝对位置旋转后写入（2.4 §4.2 的注记不变），buffer 槽位取位置对 $w$ 取模——槽位复用安全，因为被覆盖的列已滑出可见集；Mistral-7B 的 rolling buffer cache 即此形态（[A]，论文设计描述）。其二，扩张窗（dilated window，Longformer 已含）是静态轴上的常见变体：窗内按固定步长抽样可见，感受野乘以扩张率，代价是相邻分辨率变差——本章不展开，谱系归入静态轴。
+实现注记有两条。其一，ring buffer 下 RoPE 仍按绝对位置旋转后写入（2.4 §4.2 的注记不变），buffer 槽位取位置对 $w$ 取模——槽位复用安全，因为被覆盖的列已滑出可见集；Mistral-7B 的 rolling buffer cache 即此形态（[A]，论文设计描述）。其二，扩张窗（dilated window，Longformer 已含）是静态轴上的常见变体：窗内按固定步长抽样可见，感受野乘以扩张率，代价是相邻分辨率变差——本章不展开，谱系归入静态轴。
 
 SWA 不承诺长程检索，它承诺的是「局部结构精确、长程结构靠层堆叠稀释扩散」。需要点对点的长程精确召回时，静态窗口必须让位给全局机制：§3 的周期全量层、§4 的 sink 保底、§5–§7 的动态选择，都是这个缺口的不同补法。谱系起点 Longformer（[Beltagy et al., 2020](../references.md)，arXiv:2004.05150，[A]）即「滑窗 + 任务相关 global token」：默认局部，被指定的位置（如分类头的 [CLS]）双向全通。把「哪些位置值得全局可见」写死进 pattern，是静态轴上的最早答案。
 
@@ -105,7 +105,7 @@ $$
 
 **符号**： $r$：混合层 attention FLOPs 相对全 dense 的比例。代入 $p$ = 6、 $w$ = 1024、 $T$ = 131072： $r \approx 0.167 + 0.013 \approx 0.18$——六分之一的全局层把长程依赖保住，attention 总算力仍只有全 dense 的约 18%。cache 这边结构相同：local 层按式 (4) 封顶 $w$ = 1024，global 层全量 $T$，cache 由占比 $1/p$ 的 global 层主导。
 
-与 4.4 的对照（本章给出的谱系坐标之一）：Gemma 3 是「softmax 局部 + softmax 全局」，4.4 的 Qwen3-Next / Kimi-Linear 是「linear state 局部 + softmax 全局」——同一条「廉价局部层 + 稀疏全局层」的混合骨架，局部层的核不同；encoder 侧的 ModernBERT 2:1（每 3 层 1 个 global，3.2 章）是同一骨架在双向 mask 下的形态。混合比（5:1 vs 2:1 vs 4.4 的 3:1 linear:full）是各家按质量与算力权衡定出来的工作点，不是原理约束。
+与 4.4 的对照（本章给出的谱系坐标之一）：Gemma 3 是「softmax 局部 + softmax 全局」，4.4 的 Qwen3-Next / Kimi-Linear 是「linear state 局部 + softmax 全局」——同一条「廉价局部层 + 稀疏全局层」的混合骨架，局部层的核不同。encoder 侧的 ModernBERT 2:1（每 3 层 1 个 global，3.2 章）是同一骨架在双向 mask 下的形态。混合比（5:1 vs 2:1 vs 4.4 的 3:1 linear:full）是各家按质量与算力权衡定出来的工作点，不是原理约束。
 
 ## 4. Attention sinks：softmax 归一化压力的出口
 
@@ -129,7 +129,9 @@ $$
 
 **符号**： $p_s$：驱逐前权重。 $p_1$ 接近 1（sink 吸收了该行大部分质量）时放大因子 $1/(1-p_1)$ 巨大——代入数值：sink 占九成时幸存列放大 10 倍，占九成九时放大 100 倍。原本被 sink 压住的一整行低分 key 被等比抬到主导，输出分布剧变。这不是「窗口不够大」的检索失败，是归一化结构崩塌。
 
-**StreamingLLM 处方**（[A]，论文数字）：cache = 首 4 个 token + 最近 $w$ 个的滑窗；RoPE 按 cache 内坐标重编号（保持相对距离在训练分布内）。为什么是 4 而不是 1？机制读法：不同 head 学到的倾倒方向不同。论文观察到 sink 质量分散在开头若干 token 上（首 token、句首标点等），只保 1 个等于删掉一部分头的出口，那些行的权重仍被部分重分配，PPL 部分恶化；4 个覆盖多数头的倾倒点。显式替代方案是：训练时前置一个专职可学 sink token，把隐含约定变成结构（论文验证可行）。
+**StreamingLLM 处方**（[A]，论文数字）：cache = 首 4 个 token + 最近 $w$ 个的滑窗；RoPE 按 cache 内坐标重编号（保持相对距离在训练分布内）。
+
+为什么是 4 而不是 1？机制读法：不同 head 学到的倾倒方向不同。论文观察到 sink 质量分散在开头若干 token 上（首 token、句首标点等），只保 1 个等于删掉一部分头的出口，那些行的权重仍被部分重分配，PPL 部分恶化；4 个覆盖多数头的倾倒点。显式替代方案是：训练时前置一个专职可学 sink token，把隐含约定变成结构（论文验证可行）。
 
 sink 还有一层副作用值得写明：2.3 §3 的饱和分析里，行内最大 score 越高、其余列的相对权重被压得越低——sink 行天然处于半饱和态，该行对其余列的有效检索分辨率下降。这不是 bug：sink 质量高的行本来就是模型标出的「近似 no-op」行，它打算少做事；真正要检索的行倒进 sink 的质量近零（ $\pi$ 近 0，按式 (6)）。
 
@@ -188,7 +190,7 @@ $$
 
 论文工作点（[B]，按论文引）： $l$ = 32、 $d$ = 16、 $l'$ = 64、 $n$ = 16、 $w$ = 512。代入每 query 的 key 位数：compression $t/16$ + selection $16 \times 64$ + sliding $512$； $t$ = 131072 时约 $8192 + 1024 + 512 \approx 9.7\text{K}$，为全量 131K 的 7.4%。注意 compression 项仍随 $t$ 线性涨——NSA 对全局的处理是稀释，不是删除。
 
-与 4.3 的对照能看清 compression 支路的定位：linear attention 把全部历史压成固定大小的状态矩阵（不随 $t$ 涨），NSA 的压缩序列长 $t/d$ 仍随 $t$ 线性涨——前者付固定容量的信息论上界（associative recall 受限，4.3 §末），后者付线性增长的读取成本但保留「按内容把局部放大」的通道：selection 支路就是在压缩图上按内容买回分辨率的机制。
+与 4.3 的对照能看清 compression 支路的定位。linear attention 把全部历史压成固定大小的状态矩阵，不随 $t$ 涨；NSA 的压缩序列长 $t/d$ 仍随 $t$ 线性涨。前者付固定容量的信息论上界，associative recall 受限（4.3 §末）；后者付线性增长的读取成本，但保留「按内容把局部放大」的通道。selection 支路就是在压缩图上按内容买回分辨率的机制。
 
 ## 6. DSA：lightning indexer + 稀疏化 MLA 的工业落地
 
@@ -222,7 +224,9 @@ $$
 
 **符号**： $K$ = 2048 为 sparse 训练阶段每 query 的选中数（论文原文）。主路即 4.1 式 (9)(10) 的 MLA，求和域从 $\lbrace1..t\rbrace$ 换成 $`\mathcal{S}_t`$。
 
-**开销**。训练 / prefill：主 attention 从 $O(T^{2})$ 降到 $O(T \cdot K)$，indexer 打分 $O(T^{2} d_I)$ 但常数小、可 FP8。decode（61 层 MLA、 $t$ = 131072）：每步主路 cache 读取从全量 131072 行降到 2048 行，即 1.5625%；字节数 $61 \times 2048 \times 576 \times 2$ B ≈ 144 MB / 步，全量对照 $61 \times 131072 \times 576 \times 2$ B ≈ 9.2 GB / 步。注意 **cache 总量不变**：全量 576 元素 / token 仍驻留，选中是每步的运行时行为。减的是带宽与 FLOPs——正是 2.4 式 (11) 分母里 cache 项的削减。论文报告长上下文场景端到端显著加速（[A]；论文正文为定性表述加逐长度成本曲线，按 Fig 3 曲线读数约削减一半）。
+**开销**。训练 / prefill 侧，主 attention 从 $O(T^{2})$ 降到 $O(T \cdot K)$；indexer 打分 $O(T^{2} d_I)$ 但常数小、可 FP8。decode 侧（61 层 MLA、 $t$ = 131072），每步主路 cache 读取从全量 131072 行降到 2048 行，即 1.5625%；字节数 $61 \times 2048 \times 576 \times 2$ B ≈ 144 MB / 步，全量对照 $61 \times 131072 \times 576 \times 2$ B ≈ 9.2 GB / 步。
+
+注意 **cache 总量不变**：全量 576 元素 / token 仍驻留，选中是每步的运行时行为。减的是带宽与 FLOPs——正是 2.4 式 (11) 分母里 cache 项的削减。论文报告长上下文场景端到端显著加速（[A]；论文正文为定性表述加逐长度成本曲线，按 Fig 3 曲线读数约削减一半）。
 
 **sparse-from-dense 训练配方**（从 DeepSeek-V3.1-Terminus 的 128K dense checkpoint 出发，[A]，按论文）。起点选型本身就是设计：V3.1-Terminus 已是 128K 上下文就绪的 dense MLA 模型，sparse 化只动「读哪些」、不动「怎么存」。MLA cache 格式（576 元素 / token / 层）全程不变，续训路线因此不必触碰 4.1 的压缩结构。两阶段：
 
@@ -269,7 +273,9 @@ $$
 2. **打分器漏选（动态方案的上限）**：needle 所在位置的 indexer 分或块分排不进 top-K，效果等同于被驱逐。动态方案的召回率上限 = 打分器的召回率——DSA 用 KL 蒸馏把主模型行为灌进 indexer（式 (14)）、NSA 直接复用 compression 支路的真实 attention 权重（式 (9)），都是在抬高这个上限；MoBA 的零参数均值打分器最便宜，上限也最依赖「needle 所在块的均值方向与 query 对齐」这一假设。
 3. **保底结构对照**：NSA 的 compression（全局稀释在场）+ sliding（近处硬保证）；MoBA 的当前块恒选 + SWA hybrid；Gemma 3 每 6 层一次感受野重置；StreamingLLM 的显式 sink 位。每家都给「窗口不够 / 打分失败」留了保底手段——评估一个稀疏方案，先看它覆盖哪类失败。
 
-**证据面**（各方案自报，证据等级随行）：NSA 报告与 full attention 基线持平或更好，含长上下文检索任务（[B]，无官方代码，结论按论文报告引用）；DeepSeek-V3.2-Exp 报告与 V3.1-Terminus 各基准持平（[A]）；MoBA 报告与 full 基线可比（[B]）。评测上的警告：单针 needle 任务易饱和（模型学会「找异常 token」即满分），区分不了「可见集够大」与「真会检索」；多针、键值追踪等复合检索的系统性讨论与 RULER 数据见 4.6——稀疏方案宣称的「等效上下文长度」应以该类复合任务为准。
+**证据面**（各方案自报，证据等级随行）：NSA 报告与 full attention 基线持平或更好，含长上下文检索任务（[B]，无官方代码，结论按论文报告引用）；DeepSeek-V3.2-Exp 报告与 V3.1-Terminus 各基准持平（[A]）；MoBA 报告与 full 基线可比（[B]）。
+
+评测上的警告：单针 needle 任务易饱和（模型学会「找异常 token」即满分），区分不了「可见集够大」与「真会检索」。多针、键值追踪等复合检索的系统性讨论与 RULER 数据见 4.6；稀疏方案宣称的「等效上下文长度」应以该类复合任务为准。
 
 最后写明一条部署侧的风险形状：动态方案的打分器在训练分布内召回率很高，分布外（新文体、新语言、工具产出的格式化文本）可能静默退化——稀疏召回缺陷不像显存溢出那样有声，它表现为答案悄悄变差。上线侧的对应做法是保留 dense 对照探针集、周期性复测召回；这已属 deployment 议题，此处只写明风险形状。
 

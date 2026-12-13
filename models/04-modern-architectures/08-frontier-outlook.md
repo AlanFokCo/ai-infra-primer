@@ -1,10 +1,10 @@
 # 4.8 前沿方向（Frontier Outlook）
 
-> 本章把 4.1–4.7 的结构与数字收拢起来，盘点六个仍在移动的方向。第一是吸收态 diffusion LLM：forward 逐 token 腐蚀、reverse 参数化、ELBO 塌缩为加权 CE，并与 AR 的 decode 开销做公式级对比（LLaDA / SEDD）。第二是 MoD 与 early-exit 的深度稀疏。第三是 differential attention 的双 softmax 消噪。第四是 TTT 与 looped-depth recurrence。第五是 test-time scaling 与 agentic 负载对四堵墙（4.6）的压力反转。每项标注成熟度；native multimodal 归 8.5 | 前置：1.1（AR 分解与 NLL）、1.3（训推全生命周期成本）、2.4（KV cache）、3.1（mask 与 objective）、4.1–4.7 | 锚点：LLaDA（arXiv:2502.09992，ML-GSAI/LLaDA）[A]、SEDD（arXiv:2310.16834，louaaron/Score-Entropy-Discrete-Diffusion）[A]、Differential Transformer（arXiv:2410.05258，代码在 microsoft/unilm）[A]、MoD（arXiv:2404.02258）[B]、TTT（arXiv:2407.04620）[B]、DeepSeek-V3.2（arXiv:2512.02556）[A]、Kimi K3（arXiv:2607.24653）[A]
+> 推理链把长上下文的四堵墙从长尾需求变成默认约束，diffusion LLM 也第一次有了同量级 AR 对照。本章盘点六个仍在移动的前沿方向，逐项标注成熟度，回答下一个开销在哪里。| 前置：1.1（AR 分解与 NLL）、1.3（训推全生命周期成本）、2.4（KV cache）、3.1（mask 与 objective）、4.1–4.7 | 锚点：LLaDA（arXiv:2502.09992，ML-GSAI/LLaDA）[A]、SEDD（arXiv:2310.16834，louaaron/Score-Entropy-Discrete-Diffusion）[A]、Differential Transformer（arXiv:2410.05258，代码在 microsoft/unilm）[A]、MoD（arXiv:2404.02258）[B]、TTT（arXiv:2407.04620）[B]、DeepSeek-V3.2（arXiv:2512.02556）[A]、Kimi K3（arXiv:2607.24653）[A]
 
 ## 1. Diffusion LLM：把链式法则换成逐步去掩码
 
-LLaDA 把掩码扩散（masked diffusion）推到 8B 参数、从头训练、并与同规模自回归（AR）基线同量级对照（[Nie et al., 2025](../references.md)，arXiv:2502.09992，[A]）——文本扩散第一次有了「同量级 AR 对照」意义上的证据，而不再是玩具规模的存在性声明。本章的数值设定一句话：六个方向各自带锚点，无法统一一组数值；凡计算处沿用前面各章已声明的设定，新引入的数值实例就地注明来源。
+LLaDA 把掩码扩散（masked diffusion）推到 8B 参数、从头训练、并与同规模自回归（AR）基线同量级对照（[Nie et al., 2025](../references.md)，arXiv:2502.09992，[A]）——文本扩散第一次有了「同量级 AR 对照」意义上的证据，而不再是玩具规模的存在性声明。本章六个方向都像这个 8B 一样各自带锚点，无法统一一组数值；凡计算处沿用前面各章已声明的设定，新引入的数值实例就地注明来源。
 
 **Forward：逐 token 独立腐蚀。** 词表外加一个吸收态（absorbing state）[M]；调度 $\alpha_t$ 从 $\alpha_0 = 1$ 单调降到 $\alpha_1 = 0$。每个位置独立地以概率 $1 - \alpha_t$ 被替换为 [M]：
 
@@ -30,7 +30,7 @@ $$
 
 **符号**： $t$：掩码率（线性调度下 $1 - \alpha_t = t$）；求和只覆盖被掩位置； $1/t$ 为调度权重（推导为练习 3）。训练循环就三行：均匀采样掩码率 $t$、按 $t$ 独立掩码、只对被掩位置算 CE 并除以 $t$。与 3.1 的 MLM 对照：BERT 把掩码率固定在 15%，式 (3) 把掩码率本身变成被积变量——diffusion LLM 因此与 encoder 家族共享大部分训练基础设施。
 
-SEDD（[Lou et al., 2023](../references.md)，arXiv:2310.16834，[A]）走更一般的连续时间马尔可夫链参数化：网络直接学具体分数（concrete score） $`s_\theta(x)_y \approx q_t(y)/q_t(x)`$（扰动后边际的比值），用分数熵（score entropy，Bregman 散度族的 proper scoring rule，极小点唯一落在真实比值）训练，ELBO 由逐步比值的积分给出。吸收态只是其 rate matrix 的一个特例。
+SEDD（[Lou et al., 2023](../references.md)，arXiv:2310.16834，[A]）走更一般的连续时间马尔可夫链参数化。网络直接学具体分数（concrete score） $`s_\theta(x)_y \approx q_t(y)/q_t(x)`$，即扰动后边际的比值。训练用分数熵（score entropy）：它是 Bregman 散度族的 proper scoring rule，极小点唯一落在真实比值。ELBO 由逐步比值的积分给出；吸收态只是其 rate matrix 的一个特例。
 
 ```
 前向（式 (1)），t: 0 → 1，逐位置独立腐蚀：
@@ -51,7 +51,9 @@ t=1.0   [M] [M] [M] [M] [M] [M] [M] [M] [M]
 | decode | $T$ 步串行前向 + KV cache 逐步复用（2.4 的计算） | $N$ 步（ $N \le T$ 可调）全序列双向前向，**无 KV cache**：步与步之间全部隐状态被双向耦合改写，上一步的 K/V 对下一步无效，每步成本 ≈ 一次全长 prefill |
 | 并行度 | 每前向产 1 token（4.5 的 MTP / speculative 放宽到不足 2） | 每前向可提交任意多位置；提交子集越小越接近精确联合， $N = T$ 时退化为逐位置采样 |
 
-质量差距的证据现状：LLaDA 论文报告 8B 量级与 LLaMA-3-8B 级 AR 基线在标准基准上互有胜负、整体接近，并在 reversal 类任务上给出明显优势（论文 claim）；SEDD 在 GPT-2 量级对照中报告吸收态变体的 zero-shot perplexity 优于同规模 GPT-2（论文 claim）。边界同样明确：10B+ 量级、与前沿 AR 同数据预算的扩散对照尚无公开证据； $N$ 步全序列前向、无 cache 复用的 serving 成本（练习 2 给出 attention 项的 $2N$ 倍开销）未在工业负载下验证。**成熟度：研究原型 → 早期工业验证（LLaDA 系）**。
+质量差距的证据现状：LLaDA 论文报告 8B 量级与 LLaMA-3-8B 级 AR 基线在标准基准上互有胜负、整体接近，并在 reversal 类任务上给出明显优势（论文 claim）；SEDD 在 GPT-2 量级对照中报告吸收态变体的 zero-shot perplexity 优于同规模 GPT-2（论文 claim）。
+
+边界同样明确：10B+ 量级、与前沿 AR 同数据预算的扩散对照尚无公开证据； $N$ 步全序列前向、无 cache 复用的 serving 成本（练习 2 给出 attention 项的 $2N$ 倍开销）未在工业负载下验证。**成熟度：研究原型 → 早期工业验证（LLaDA 系）**。
 
 ## 2. 深度稀疏：MoD 与 early-exit
 
@@ -91,7 +93,9 @@ looped-depth recurrence 是相邻坐标上的另一个旋钮：同一 block 的�
 
 前四节是「新算子」；本节是两个已经在 serving 成本上兑现的需求侧变化，方向相同：单次请求的 token 生成量与驻留长度上移。
 
-**测试时扩展（test-time scaling）的架构含义**。长推理链把单次请求的生成从 $10^{2}\text{–}10^{3}$ token 上移到 $10^{3}\text{–}10^{5}$。链全程驻留 context，4.6 的四堵墙从长尾需求变为默认约束。KV cache 随链长线性增长（2.4 的计算），直接抬高 MLA / DSA / KDA（4.1 / 4.2 / 4.3）的受益面。串行 decode 步数随链长放大，MTP 类摊薄（4.5）从加速器变成标配。1.3 的全生命周期成本中，推理侧占比上移，训练-推理算力配比被重写。工业佐证：DeepSeek-V3.2 把 top-2048 稀疏检索（4.2）带上 128K serving（arXiv:2512.02556，[A]），Kimi K3 以 KDA 主干加 1M 上下文上架（arXiv:2607.24653，[A]）——稀疏层与线性层的工业化正是推理链经济学的直接产物。**成熟度：工业现实**。
+**测试时扩展（test-time scaling）的架构含义**。长推理链把单次请求的生成从 $10^{2}\text{–}10^{3}$ token 上移到 $10^{3}\text{–}10^{5}$。链全程驻留 context，4.6 的四堵墙从长尾需求变为默认约束。KV cache 随链长线性增长（2.4 的计算），直接抬高 MLA / DSA / KDA（4.1 / 4.2 / 4.3）的受益面。串行 decode 步数随链长放大，MTP 类摊薄（4.5）从加速器变成标配。1.3 的全生命周期成本中，推理侧占比上移，训练-推理算力配比被重写。
+
+工业佐证：DeepSeek-V3.2 把 top-2048 稀疏检索（4.2）带上 128K serving（arXiv:2512.02556，[A]），Kimi K3 以 KDA 主干加 1M 上下文上架（arXiv:2607.24653，[A]）——稀疏层与线性层的工业化正是推理链经济学的直接产物。**成熟度：工业现实**。
 
 **Agentic 化的架构含义**。多轮工具调用在机制上等于：每轮把工具返回 append 进 context，会话单调变长，且前缀高度共享。两个直接后果。(a) 前缀复用成为 serving 一级优化（prefix caching 的调度与命中归 inference 2.2）；架构侧的对应是，长窗与有效上下文（4.6 的 claimed vs effective 之分）成为默认指标，而非宣传数字。(b) 会话状态即 KV cache 的持久化、分叉与回滚——长会话的边际成本由固定状态层（4.4 的 hybrid 计算）与稀疏检索层（4.2）决定，链式生成的串行延迟由 MTP（4.5）与 §1 的并行解码对冲。**成熟度：工业现实**。
 

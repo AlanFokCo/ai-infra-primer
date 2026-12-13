@@ -1,10 +1,10 @@
 # 2.3 Attention 机制解剖（Anatomy of the Attention Mechanism）
 
-> 本章把一个公式拆到底： $\mathrm{Attention}(Q,K,V) = \mathrm{softmax}(QK^{\top}/\sqrt{d_k})\thinspace V$ 。先给检索直觉（argmax 为何必须软化）与 QKV 三投影的角色；再推 $\sqrt{d_k}$ 的完整链条（方差 → 饱和 → softmax Jacobian → 梯度消失）；然后算 multi-head 的参数量、证明 permutation equivariance（2.5 位置编码必要性的前提）；最后记 FLOPs 两项拆分与 $O(T^{2})$ 内存开销，并把手写实现与融合算子逐行对照 | 前置：1.1（softmax 数值注记、 $\Delta^{V-1}$）、1.2（ $2mnk$ FLOPs 公式、式 (6) 的 attention 二次项）、2.1（ $[B,T,H,D]$ 记法、scores 是唯一 $T^{2}$ 对象、 $12Ld^{2}$ 的 attention 项 $4d^{2}$）、2.2（embedding 输出即本章输入 $X$）| 锚点：Llama-3.1-8B config [A]（32 Q heads、 $d_k = 128$ 的 MHA 标准形算例；GQA 留给 4.1）、OLMo-2-7B config 与 modeling 代码 [A]；Vaswani et al. [A]、Team OLMo et al. [A]
+> 不除以 $\sqrt{d_k}$，单个 key 会独吞 80%–94% 的 attention 权重，其余 key 的梯度几乎为零——这个除数不是调参调出来的，是算出来的。本章从方差到梯度消失推出缩放链条，再算清 multi-head 的参数量与 $O(T^{2})$ 开销。| 前置：1.1（softmax 数值注记、 $\Delta^{V-1}$）、1.2（ $2mnk$ FLOPs 公式、式 (6) 的 attention 二次项）、2.1（ $[B,T,H,D]$ 记法、scores 是唯一 $T^{2}$ 对象、 $12Ld^{2}$ 的 attention 项 $4d^{2}$）、2.2（embedding 输出即本章输入 $X$）| 锚点：Llama-3.1-8B config [A]（32 Q heads、 $d_k = 128$ 的 MHA 标准形算例；GQA 留给 4.1）、OLMo-2-7B config 与 modeling 代码 [A]；Vaswani et al. [A]、Team OLMo et al. [A]
 
 ## 1. 检索直觉：argmax 不可导，softmax 可导
 
-attention 的骨架是一套按内容查表的检索结构；要让它可训练、可求导，得先看清硬选择为什么不行。给定查询向量 $q$ 与 $T$ 个候选键 $k_1, \ldots, k_T$（各配一个值 $v_s$），最直接的检索是硬选择：
+按内容查表，怎么查才可导？先看清硬选择为什么不行。attention 的骨架是一套检索结构：给定查询向量 $q$ 与 $T$ 个候选键 $k_1, \ldots, k_T$（各配一个值 $v_s$），最直接的检索是硬选择：
 
 $$
 j^{\ast } = \mathrm{arg\thinspace max}_{s} \hspace{5mu} \langle q, k_s \rangle, \qquad o = v_{j^{\ast }} \qquad (1)
@@ -22,9 +22,9 @@ $$
 
 **符号**： $\tau > 0$：温度（temperature）； $p = (p_1, \ldots, p_T) \in \Delta^{T-1}$：注意力权重（attention weights）， $\Delta^{T-1}$ 为概率单纯形（1.1 式 (1)）。
 
-两个极限把式 (1)(2) 焊在一起。 $\tau \to 0^{+}$ 时， $p$ 收敛到 argmax 上的 one-hot（并列则均分），式 (2) 退回式 (1)。 $\tau \to \infty$ 时， $p$ 趋于均匀分布，输出退化为全部 value 的平均，检索消失。中间温度的行为用三个 score 走一遍： $\langle q, k_s \rangle = (2.0, 0.5, -1.0)$、 $\tau = 1$ 时 $p = (0.786, 0.175, 0.039)$。第一名拿走约 79%，另两名仍分到非零权重， $\partial o / \partial q$ 因此处处存在且一般非零。softmax 就是可导的 argmax。剩下唯一的问题是 $\tau$ 取多少。第 3 节的方差推导给出答案 $\tau = \sqrt{d_k}$ ——这个答案不是调参调出来的，是算出来的。
+两个极限把式 (1)(2) 焊在一起。 $\tau \to 0^{+}$ 时， $p$ 收敛到 argmax 上的 one-hot（并列则均分），式 (2) 退回式 (1)。 $\tau \to \infty$ 时， $p$ 趋于均匀分布，输出退化为全部 value 的平均，检索消失。
 
-本章设定：数值算例统一取 8B 锚点的 MHA 标准形——head 数 32、head 维 128、stream 宽 4096；OLMo-2-7B 同值作对照。DeepSeek-V3 只在第 5 节出现一次，作为 head 维与 stream 维解耦的反例。
+中间温度的行为用三个 score 走一遍： $\langle q, k_s \rangle = (2.0, 0.5, -1.0)$、 $\tau = 1$ 时 $p = (0.786, 0.175, 0.039)$。第一名拿走约 79%，另两名仍分到非零权重， $\partial o / \partial q$ 因此处处存在且一般非零。softmax 就是可导的 argmax。剩下唯一的问题是 $\tau$ 取多少。第 3 节的方差推导给出答案 $\tau = \sqrt{d_k}$ ——这个答案不是调参调出来的，是算出来的。
 
 ## 2. QKV 投影与 scaled dot-product attention
 
@@ -61,7 +61,7 @@ X [B, T, d]                          ← 2.1 式 (1) 中 RMSNorm(x) 的输出
                           O = PV   [B, T, d_k]
 ```
 
-score 的另一种读法值得写明： $\langle q_t, k_s \rangle = x_t^{\top} W^{Q} W^{K\top} x_s$。矩阵 $A = W^{Q} W^{K\top} \in \mathbb{R}^{d \times d}$ 的秩至多为 $d_k$ ——attention 通过一个 rank-$`d_k`$ 的双线性型（bilinear form）读 stream。代入锚点： $d$ = 4096、 $d_k$ = 128（Llama-3.1-8B 与 OLMo-2-7B 同值），每个 score 只经过 rank-128 的透镜，是 $d$ 维内容的 3% 截面。多头（第 5 节）就是并排摆放 $H$ 个这样的低秩透镜。
+score 的另一种读法值得写明： $\langle q_t, k_s \rangle = x_t^{\top} W^{Q} W^{K\top} x_s$。矩阵 $A = W^{Q} W^{K\top} \in \mathbb{R}^{d \times d}$ 的秩至多为 $d_k$ ——attention 通过一个 rank-$`d_k`$ 的双线性型（bilinear form）读 stream。本章的数值算例统一取 8B 锚点的 MHA 标准形：head 数 32、head 维 128、stream 宽 4096（[Llama-3.1-8B config](../references.md)，[A]），OLMo-2-7B 同值作对照。代入 $d$ = 4096、 $d_k$ = 128，每个 score 只经过 rank-128 的透镜，是 $d$ 维内容的 3% 截面。多头（第 5 节）就是并排摆放 $H$ 个这样的低秩透镜。
 
 ## 3. $\sqrt{d_k}$ 完整推导链
 
@@ -144,7 +144,7 @@ $$
 \mathrm{softmax}(z - c)_i = \frac{e^{z_i - c}}{\sum_j e^{z_j - c}} = \frac{e^{-c} \thinspace e^{z_i}}{e^{-c} \sum_j e^{z_j}} = \mathrm{softmax}(z)_i \qquad (10)
 $$
 
-取 $c = \max_j z_j$：平移后最大 logit 为 0，全部 $e^{z_j - c} \le 1$ 不溢出，分母 $\ge 1$ 不除零。不减的代价是实打实的：fp32 与 bf16 的指数位同为 8 位、上限约 $3.4 \times 10^{38}$，而 $e^{88} \approx 1.7 \times 10^{38}$ 已经贴顶， $e^{89}$ 溢出成 inf；fp16 上限 65504， $z \approx 11.1$ 即溢出——§3.2 中未缩放 score 的一个标准差（11.3）就够。inf 经归一化成 $\inf / \inf = \mathrm{NaN}$，一步毒化整个 batch。反方向（ $z_j - c$ 很负）只是下溢到 0、丢一个本就趋零的权重，无害。生产代码在数值上更进一步：OLMo 2 的 eager attention 把 score 升到 fp32 再过 softmax（第 8 节），融合 kernel 内部同法。
+取 $c = \max_j z_j$：平移后最大 logit 为 0，全部 $e^{z_j - c} \le 1$ 不溢出，分母 $\ge 1$ 不除零。不减的代价是实打实的：fp32 与 bf16 的指数位同为 8 位、上限约 $3.4 \times 10^{38}$，而 $e^{88} \approx 1.7 \times 10^{38}$ 已经贴顶， $e^{89}$ 溢出成 inf。fp16 上限 65504， $z \approx 11.1$ 即溢出——§3.2 中未缩放 score 的一个标准差（11.3）就够。inf 经归一化成 $\inf / \inf = \mathrm{NaN}$，一步毒化整个 batch。反方向（ $z_j - c$ 很负）只是下溢到 0、丢一个本就趋零的权重，无害。生产代码在数值上更进一步：OLMo 2 的 eager attention 把 score 升到 fp32 再过 softmax（第 8 节），融合 kernel 内部同法。
 
 > **坑**：手写 attention 忘了先减最大值，是 NaN 的经典入口。触发条件：logit 超出所用 dtype 的指数上限（fp16 只有 65504，score 到十几就溢出）；现象：exp 产出 inf，归一化后 inf 除以 inf 变 NaN，一步毒化整个 batch 的梯度。规避：任何 softmax 实现都先减行最大值（上面的不变性保证数学等价），生产栈再把 score 升 fp32 过 softmax。
 
@@ -158,7 +158,7 @@ $$
 
 **符号**： $W_h^{Q}, W_h^{K}, W_h^{V} \in \mathbb{R}^{d \times d_k}$：第 $h$ 个头的三投影； $\mathrm{concat}(\cdot) \in \mathbb{R}^{T \times H d_k}$； $W^{O} \in \mathbb{R}^{H d_k \times d}$：输出投影。MHA 标准形取 $d_k = d / H$。原文取 $d$ = 512、 $H$ = 8、 $d_k$ = 64。
 
-shape 逐行讲解（Llama-3.1-8B 数值： $d$ = 4096、 $H$ = 32、 $d_k$ = 128；其 K/V 头数 $H_{kv}$ = 8 的 GQA 形态归 4.1，本章按 $H_{kv} = H$ 的 MHA 标准形讲机制，无 GQA 的真实锚点是 OLMo-2-7B 的 32/32）：
+下面的 shape 逐行讲解代入 Llama-3.1-8B 数值： $d$ = 4096、 $H$ = 32、 $d_k$ = 128。其 K/V 头数 $H_{kv}$ = 8 的 GQA 形态归 4.1；本章按 $H_{kv} = H$ 的 MHA 标准形讲机制，无 GQA 的真实锚点是 OLMo-2-7B 的 32/32：
 
 ```
 X [B, T, 4096]
@@ -242,7 +242,7 @@ softmax 自身的逐元素开销（指 exp 与归一化这类逐元素运算的 
 
 ## 8. 手写实现与 F.scaled_dot_product_attention 对照
 
-这套公式写成代码，先看教学版（教学用，非优化实现：显式物化 $[B,H,T,T]$ 两张矩阵，无 kernel 融合）：
+这套公式写成代码长什么样？先看教学版（教学用，非优化实现：显式物化 $[B,H,T,T]$ 两张矩阵，无 kernel 融合）：
 
 ```python
 import torch
@@ -296,7 +296,9 @@ assert torch.allclose(mha(x), o_ref, atol=1e-5, rtol=1e-5)  # 容差设定：CPU
 | 数值稳定 | `torch.softmax` 内部 max 减法（式 (10)） | kernel 内同法，且以 fp32 累加 |
 | 其他 | 无 dropout、无 GQA | `dropout_p`、`enable_gqa`（GQA 归 4.1） |
 
-真实模型代码把同一张公式图写成生产形态。OLMo 2 官方实现逐行讲解（huggingface/transformers repo，`src/transformers/models/olmo2/modeling_olmo2.py`，类 `Olmo2Attention` 与函数 `eager_attention_forward`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]；论文 [Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]；config 同见 [OLMo-2-7B config](../references.md)，[A]）。投影是四个 `nn.Linear`（`q_proj / k_proj / v_proj / o_proj`，bias 由 config.attention_bias 控制、7B 为 false）。`self.scaling = self.head_dim**-0.5` ——式 (4) 的 $1/\sqrt{d_k}$ 原样。eager 路径与式 (4) 逐行对应：`torch.matmul(query, key_states.transpose(2, 3)) * scaling` → 加 mask → `nn.functional.softmax(..., dim=-1, dtype=torch.float32)`（升 fp32 再 softmax，§4 数值议题的生产写法）→ `torch.matmul(attn_weights, value_states)`。与教学版有两处实质差异。其一，`Olmo2Attention` 在 q/k 投影后各过一次 RMSNorm（`q_norm` / `k_norm`）——这是 §3.4 末「训练中 logit 增长」问题的工程回答，归 2.7 的 QK-Norm 一族。其二，默认不跑 eager 路径，而经 `ALL_ATTENTION_FUNCTIONS` 派发到 SDPA / FlashAttention——算子融合归 4.1，数学内容与本章式 (4) 恒等。
+真实模型代码把同一张公式图写成生产形态。OLMo 2 官方实现逐行讲解（huggingface/transformers repo，`src/transformers/models/olmo2/modeling_olmo2.py`，类 `Olmo2Attention` 与函数 `eager_attention_forward`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]；论文 [Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]；config 同见 [OLMo-2-7B config](../references.md)，[A]）。投影是四个 `nn.Linear`（`q_proj / k_proj / v_proj / o_proj`，bias 由 config.attention_bias 控制、7B 为 false）。`self.scaling = self.head_dim**-0.5` ——式 (4) 的 $1/\sqrt{d_k}$ 原样。eager 路径与式 (4) 逐行对应：`torch.matmul(query, key_states.transpose(2, 3)) * scaling` → 加 mask → `nn.functional.softmax(..., dim=-1, dtype=torch.float32)`（升 fp32 再 softmax，§4 数值议题的生产写法）→ `torch.matmul(attn_weights, value_states)`。
+
+与教学版有两处实质差异。其一，`Olmo2Attention` 在 q/k 投影后各过一次 RMSNorm（`q_norm` / `k_norm`）——这是 §3.4 末「训练中 logit 增长」问题的工程回答，归 2.7 的 QK-Norm 一族。其二，默认不跑 eager 路径，而经 `ALL_ATTENTION_FUNCTIONS` 派发到 SDPA / FlashAttention——算子融合归 4.1，数学内容与本章式 (4) 恒等。
 
 Llama 的实现（`LlamaAttention`，同 repo `src/transformers/models/llama/modeling_llama.py`，[HuggingFace, modeling_llama.py](../references.md)，[A]）结构相同，另含 GQA 的 K/V 复用，逐行讲解归 2.8。
 

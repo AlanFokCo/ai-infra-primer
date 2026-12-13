@@ -1,6 +1,6 @@
 # 8.3 VLM 训练目标与数据形式（Training Objectives and Data Formats）
 
-> VLM 的训练信号长什么样？本章回答这个问题。第一块是损失掩码（loss masking）：next-token loss 只在 response token 上计，prompt 与视觉 token 全部屏蔽（公式 + 代码逐行讲解）。第二块是多阶段配方：stage 1 对齐只训 connector、stage 2 指令微调解冻 LLM、stage 3 偏好对齐与幻觉专项数据构造。第三块是交错图文的数据形式：`<image>` 占位符展开机制与多图位置编码排布。第四块是幻觉的形式化与机制假设：language prior 压过视觉证据的 KL 分析，以及数据侧与解码侧的缓解（VCD 对比解码公式）。最后是评测方法论：benchmark 类型学、多选题局限、claimed vs 真实能力 | 前置：1.1（LM 目标与 NLL）、2.4（causal mask 与 KV cache）、8.1（组件链、input-level 拼接式 (3)、冻结策略 §5）、8.2（M-RoPE 三元组式 (14)、Q-Former 两阶段 §3.4） | 锚点：LLaVA-OneVision（训练配方全开放）[A]（LLaVA-VL/LLaVA-NeXT）、Qwen2.5-VL [A]、Molmo（数据全开放）[A]（allenai/Molmo）、haotian-liu/LLaVA（loss masking 逐行讲解）[A]、VCD [A]
+> 一张 AnyRes 图加短回答的训练样本，forward 全序列照算，loss 却只落在约 4% 的 token 上。本章顺着「监督落在哪」这条线，拆掩码与多阶段配方，再给幻觉治理与评测的读法。| 前置：1.1（LM 目标与 NLL）、2.4（causal mask 与 KV cache）、8.1（组件链、input-level 拼接式 (3)、冻结策略 §5）、8.2（M-RoPE 三元组式 (14)、Q-Former 两阶段 §3.4） | 锚点：LLaVA-OneVision（训练配方全开放）[A]（LLaVA-VL/LLaVA-NeXT）、Qwen2.5-VL [A]、Molmo（数据全开放）[A]（allenai/Molmo）、haotian-liu/LLaVA（loss masking 逐行讲解）[A]、VCD [A]
 
 ## 1. loss masking：loss 只落在 response 上
 
@@ -16,7 +16,9 @@ $$
 
 **符号**： $S$：拼接后总长度（文本 + 视觉段）；response 指 assistant 回答段； $x_{\lt s}$ 里已经混着视觉段——input-level 接入下（8.1 式 (3)）它是序列的一部分，条件化不需要任何特殊记号。式 (1) 与纯文本 SFT 的 loss 形式完全一致：VLM 的训练目标没有引入任何新 loss，全部的新东西在「 $m_s$ 怎么取」。
 
-被 mask 掉的两类位置各有机制理由。**视觉 token**： $v$ 是连续向量行（8.1 式 (2)），不在文本词表上，输出头的 softmax 根本给不出它的标签，没有 ground truth 可计；它们在序列里的角色是条件（建 KV、供后续 attend），不是预测目标。**prompt token**：建模对象是 $p(\text{response} \mid \text{prompt},\thinspace x_{img})$，prompt 是给定的条件；对 prompt 计 loss 等于让模型学「生成用户的问题」，方向与推理时的条件化相反，还把有限的监督容量花在复述输入上。就像老师批卷：题目只用来读、不用来批改，批改只落在学生的作答上。有一个特例：stage 1 的 caption 预训练里，回答就是整条输出（图 → caption），response 覆盖 caption 全部 token。多轮对话样本里，response 是各 assistant 轮的并集， $m_s$ 逐段揭开。
+被 mask 掉的两类位置各有机制理由。**视觉 token**： $v$ 是连续向量行（8.1 式 (2)），不在文本词表上，输出头的 softmax 根本给不出它的标签，没有 ground truth 可计。它们在序列里的角色是条件（建 KV、供后续 attend），不是预测目标。**prompt token**：建模对象是 $p(\text{response} \mid \text{prompt},\thinspace x_{img})$，prompt 是给定的条件。对 prompt 计 loss 等于让模型学「生成用户的问题」，方向与推理时的条件化相反，还把有限的监督容量花在复述输入上。
+
+就像老师批卷：题目只用来读、不用来批改，批改只落在学生的作答上。有一个特例：stage 1 的 caption 预训练里，回答就是整条输出（图 → caption），response 覆盖 caption 全部 token。多轮对话样本里，response 是各 assistant 轮的并集， $m_s$ 逐段揭开。
 
 ```
 一条单轮样本的序列布局与 m_s：
@@ -39,15 +41,19 @@ def build_labels(input_ids, response_spans, ignore_index=-100):
     return labels
 ```
 
-三个实现细节。第一，shift-by-one 对齐：位置 $s$ 的 logits 预测 token $s+1$（HF causal LM 在 forward 内部完成移位），`build_labels` 返回与 `input_ids` 等长的张量，移位不在此处做。第二，`<image>` 占位符与展开后的视觉段在 labels 里恒为 $-100$，padding 同理。第三，**被 mask 的位置不省 forward**：它们照常过全部 $L$ 层、建 KV cache、被 response attend——mask 只作用于 loss 一项。这一点对反向传播同样成立：视觉段的表示参与了 response 的预测，梯度顺着 attention 路径回传到 connector（以及被解冻的视觉塔与 LLM）。冻结双塔的 stage 1 里，connector 收到的正是这股「透过 mask 的梯度」。
+三个实现细节。第一，shift-by-one 对齐：位置 $s$ 的 logits 预测 token $s+1$（HF causal LM 在 forward 内部完成移位），`build_labels` 返回与 `input_ids` 等长的张量，移位不在此处做。第二，`<image>` 占位符与展开后的视觉段在 labels 里恒为 $-100$，padding 同理。第三，**被 mask 的位置不省 forward**：它们照常过全部 $L$ 层、建 KV cache、被 response attend——mask 只作用于 loss 一项。
+
+这一点对反向传播同样成立：视觉段的表示参与了 response 的预测，梯度顺着 attention 路径回传到 connector（以及被解冻的视觉塔与 LLM）。冻结双塔的 stage 1 里，connector 收到的正是这股「透过 mask 的梯度」。
 
 ### 1.3 监督密度：有效 token 占比
 
-训练 FLOPs 按全序列 $S$ 计，监督信号只按 $\sum_s m_s$ 计，两者之比 $\eta = \sum_s m_s / S$ 是这条样本的监督密度。算一个典型例子：AnyRes 4 切图 $M = 2880$（按 8.1 §4）+ system/prompt 500 token + 回答 150 token，$`\eta \approx 150 / 3530 \approx 4\%`$。 $\eta$ 低不等于浪费：视觉段与 prompt 的 forward 是条件化的必要成本。但它解释了数据工程的两个共同动作。一是把多条 QA 打进一条序列（packing，摊薄条件段的重复成本）；二是把回答写长写密（dense caption，§2.2 的 Molmo 路线——同样的视觉 forward 成本，换取更多 loss token 且逐对象接地）。 $\eta$ 也是读各家数据配方的一把尺：同样的 token 总量，监督密度可以差出一个量级。本章约定：token 数沿用 AnyRes 4 切（每图 2880 视觉 token）加短回答的样本形状；配方数字一律引各家 report 原表，不另造数字。
+训练 FLOPs 按全序列 $S$ 计，监督信号只按 $\sum_s m_s$ 计，两者之比 $\eta = \sum_s m_s / S$ 是这条样本的监督密度。算一个典型例子：AnyRes 4 切图 $M = 2880$（按 8.1 §4）+ system/prompt 500 token + 回答 150 token，$`\eta \approx 150 / 3530 \approx 4\%`$。本章的样本形状统一按这个例子取：AnyRes 4 切、每图 2880 视觉 token，加短回答。 $\eta$ 低不等于浪费：视觉段与 prompt 的 forward 是条件化的必要成本。
+
+但它解释了数据工程的两个共同动作。一是把多条 QA 打进一条序列（packing，摊薄条件段的重复成本）。二是把回答写长写密（dense caption，§2.2 的 Molmo 路线）：同样的视觉 forward 成本，换取更多 loss token 且逐对象接地。 $\eta$ 也是读各家数据配方的一把尺：同样的 token 总量，监督密度可以差出一个量级。
 
 ## 2. 多阶段配方：对齐 → 指令 → 偏好
 
-当代开放 VLM 的训练不是一次 loss 而是一条流水线：同一个式 (1)，换数据、换冻结开关、跑若干阶段。各家 report 的结构交集是三段。LLaVA 系、Qwen2.5-VL、Molmo 共享这个骨架；BLIP-2 则是两阶段前驱（表征学习 + 生成学习，不含指令与偏好阶段），已在 8.2 §3.4 从 connector 视角拆过，本节从配方视角看全貌：
+当代开放 VLM 的训练不是一次 loss 而是一条流水线：同一个式 (1)，换数据、换冻结开关、跑若干阶段。各家 report 的结构交集是三段；本章配方数字一律引各家 report 原表，不另造数字。LLaVA 系、Qwen2.5-VL、Molmo 共享这个骨架；BLIP-2 则是两阶段前驱（表征学习 + 生成学习，不含指令与偏好阶段），已在 8.2 §3.4 从 connector 视角拆过，本节从配方视角看全貌：
 
 ```
 stage 1 对齐             stage 2 指令微调                stage 3 偏好对齐
@@ -58,7 +64,7 @@ caption 数据             模板与 special token 定型        幻觉专项（
 
 ### 2.1 stage 1：对齐预训练——只训 connector
 
-冻结 ViT 与 LLM，只训 $\phi$；数据是 web 规模 image-caption 对（LLaVA-1.5 给 558K 条，见 8.2 §2；工业配方大几个量级）。这一阶段学什么，8.1 §5 已给过论证：几十万级图文对就能把 $v$ 对齐进 LLM 的 embedding 空间，所以 connector 学的是**空间对齐**（把视觉塔已备好的语义特征变换进 LLM 可读的坐标系），不是内容补全。8.2 §1 留下的「自由度 (iii) 表征翻译由训练目标完成」，兑现处就是这里：式 (1) 的梯度只经过 $v$ 回传， $\phi$ 被迫把视觉特征摆进 LLM 词表近旁「可续写」的区域。对齐是 loss 几何的推论，不是额外设计的模块。
+冻结 ViT 与 LLM，只训 $\phi$；数据是 web 规模 image-caption 对（LLaVA-1.5 给 558K 条，见 8.2 §2；工业配方大几个量级）。这一阶段学什么，8.1 §5 已给过论证：几十万级图文对就能把 $v$ 对齐进 LLM 的 embedding 空间。所以 connector 学的是**空间对齐**：把视觉塔已备好的语义特征变换进 LLM 可读的坐标系，而不是内容补全。8.2 §1 留下的「自由度 (iii) 表征翻译由训练目标完成」，兑现处就是这里：式 (1) 的梯度只经过 $v$ 回传， $\phi$ 被迫把视觉特征摆进 LLM 词表近旁「可续写」的区域。对齐是 loss 几何的推论，不是额外设计的模块。
 
 为什么先冻双塔？caption 数据噪声大（alt-text 与图像内容错位是常态）：一上来就解冻 LLM，低质文本分布会直接污染语言能力。冻结时，全部对齐误差由千万级参数的 connector 吸收，双塔的预训练资产零风险。stage 1 的产物会看图、会写 caption，但指令遵循为零——它没见过指令格式。
 
@@ -66,13 +72,17 @@ caption 数据             模板与 special token 定型        幻觉专项（
 
 解冻 LLM（与 connector 一起）。ViT 在指令微调阶段各家均冻；Qwen2.5-VL 的 ViT 解冻发生在其多阶段预训练内部（预训练 phase 2 起解冻参与联合训练、post-training 再冻结，按 8.1 §5，§2.4 表同步）。数据换成多任务指令混合：VQA、OCR、文档、grounding、图表、多轮对话，外加一份纯文本指令数据（LLaVA-1.5 的指令混合总量 665K 条、含纯文本份额，引原表）。
 
-两个数据教训是各家 report 的公约数。第一，**纯文本数据必须保留**：多模态混合里不放文本指令，LLM 原有的指令遵循与长文能力会退化——这是冻结派与解冻派都承认的遗忘风险，只是用不同方式付费（前者付融合深度，后者付文本数据配额）。第二，**全部任务统一灌进同一对话模板**：special token（`<image>`、轮次标记、角色标记）的用法在这一阶段定型；§3.3 将看到，这套模板从此就是模型的分布内格式。
+两个数据教训是各家 report 的公约数。第一，**纯文本数据必须保留**：多模态混合里不放文本指令，LLM 原有的指令遵循与长文能力会退化。这是冻结派与解冻派都承认的遗忘风险，只是用不同方式付费（前者付融合深度，后者付文本数据配额）。第二，**全部任务统一灌进同一对话模板**：special token（`<image>`、轮次标记、角色标记）的用法在这一阶段定型。§3.3 将看到，这套模板从此就是模型的分布内格式。
 
-两个配方变体值得单列。**渐进迁移**（LLaVA-OneVision，[Li et al., 2024](../references.md)，arXiv:2408.03326，[A]）：stage 2 内部再分单图阶段 → OneVision 混合阶段（多图+视频+单图复用同训），后阶段在前阶段 checkpoint 上续训；论文 ablation 支撑「视频能力可以从图像迁移获得」的取径（8.4 展开）。**数据全开放**（Molmo，[Deitke et al., 2024](../references.md)，arXiv:2409.17146，[A]）：PixMo 的 caption 不是 web 爬的 alt-text，而是标注者口述图像内容再转写的 dense caption。单条覆盖的对象、属性、空间关系密度远超 web caption，直接对应 §1.3 的 $\eta$ 计算。另有把对象坐标写进回答文本的 pointing 数据，把位置监督变成普通的 next-token 目标。数据与配方全部随权重开放（[allenai/Molmo](../references.md)，[A]），这也是本章把它列为锚点的原因：配方类断言第一次可以逐条对照原始数据复算。
+两个配方变体值得单列。**渐进迁移**（LLaVA-OneVision，[Li et al., 2024](../references.md)，arXiv:2408.03326，[A]）：stage 2 内部再分单图阶段 → OneVision 混合阶段（多图+视频+单图复用同训），后阶段在前阶段 checkpoint 上续训。论文 ablation 支撑「视频能力可以从图像迁移获得」的取径（8.4 展开）。
+
+**数据全开放**（Molmo，[Deitke et al., 2024](../references.md)，arXiv:2409.17146，[A]）：PixMo 的 caption 不是 web 爬的 alt-text，而是标注者口述图像内容再转写的 dense caption。单条覆盖的对象、属性、空间关系密度远超 web caption，直接对应 §1.3 的 $\eta$ 计算。另有把对象坐标写进回答文本的 pointing 数据，把位置监督变成普通的 next-token 目标。数据与配方全部随权重开放（[allenai/Molmo](../references.md)，[A]），这也是本章把它列为锚点的原因：配方类断言第一次可以逐条对照原始数据复算。
 
 ### 2.3 stage 3：偏好对齐与幻觉专项数据
 
-偏好对齐的算法本体（reward model、DPO/RLHF 族）归 training 维度，本书不展开；VLM 侧独有的增量是**偏好数据的构造对象**。文本侧的偏好标注没有 ground truth 锚点，标注质量靠人味；VLM 有锚，图像本身就是：对同一图采样模型回答，用检测器或人工核对断言的对象存在性，把「图像支持的回答」与「含幻觉对象的回答」配成 chosen/rejected 对。负样本还可以半自动构造：往 faithful caption 里注入图中不存在的对象或错误属性，即得 rejected。当代开放旗舰的配方均含这一阶段（按 Qwen2.5-VL 的 tech report，[Bai et al., 2025](../references.md)，arXiv:2502.13923，[A]）。§4 将看到，这一阶段治理的正是「language prior 压过视觉证据」的机制后果：偏好信号把「说图里没有的东西」的隐式奖励压成负的。
+偏好对齐的算法本体（reward model、DPO/RLHF 族）归 training 维度，本书不展开；VLM 侧独有的增量是**偏好数据的构造对象**。文本侧的偏好标注没有 ground truth 锚点，标注质量只能靠人的主观判断。VLM 有锚，图像本身就是：对同一图采样模型回答，用检测器或人工核对断言的对象存在性，把「图像支持的回答」与「含幻觉对象的回答」配成 chosen/rejected 对。负样本还可以半自动构造：往 faithful caption 里注入图中不存在的对象或错误属性，即得 rejected。
+
+当代开放旗舰的配方均含这一阶段（按 Qwen2.5-VL 的 tech report，[Bai et al., 2025](../references.md)，arXiv:2502.13923，[A]）。§4 将看到，这一阶段治理的正是「language prior 压过视觉证据」的机制后果：偏好信号把「说图里没有的东西」的隐式奖励压成负的。
 
 ### 2.4 各家配方对照
 
@@ -89,7 +99,7 @@ caption 数据             模板与 special token 定型        幻觉专项（
 
 ### 3.1 `<image>` 占位符展开
 
-数据集的原始样本是「文本 + 图像文件指针」，图像不进 tokenizer。交错图文（interleaved image-text）样本的机制链条分三步。第一，文本里的 `<image>` 被编成 special token id，在 ids 序列里占一个位置。第二，collate 时按 8.1 式 (3) 把该位置展开成 $M$ 个视觉 embedding 行；实现有两路：id 层把占位符重复 $M$ 次、embedding 查表后整段替换为 $v$，或者干脆不把占位符编进 ids、按段拼接 embedding。第三，labels 同步：占位符与视觉段恒为 $-100$（§1.2 第二条细节）。
+数据集的原始样本是「文本 + 图像文件指针」，图像不进 tokenizer。交错图文（interleaved image-text）样本的机制链条分三步。第一，文本里的 `<image>` 被编成 special token id，在 ids 序列里占一个位置。第二，collate 时按 8.1 式 (3) 把该位置展开成 $M$ 个视觉 embedding 行。实现有两路：id 层把占位符重复 $M$ 次、embedding 查表后整段替换为 $v$；或者干脆不把占位符编进 ids，按段拼接 embedding。第三，labels 同步：占位符与视觉段恒为 $-100$（§1.2 第二条细节）。
 
 > **坑**：在 embedding 查表之前替换占位符 id——查出来的是一行废值，图像特征被静默写成垃圾，loss 不报错。整段替换必须在查表之后执行（或按段拼接、占位符根本不进 ids）。
 
@@ -97,7 +107,9 @@ caption 数据             模板与 special token 定型        幻觉专项（
 
 ### 3.2 多图的位置编码排布
 
-多图样本 = 多个 `<image>` 占位符按出现顺序逐段展开。位置编码用 8.2 式 (14) 的 M-RoPE 三元组：每图内部 $(h, w)$ 网格从各自段基址起、互不干扰；文本计数跳过视觉段占掉的 $\max(T, H_g, W_g)$ 区间（8.2 §9.4 伪码的 `pos` 推进规则）；图与图的先后由段基址 $t_0$ 的递增表达。一条推论直接可用：**图像段的插入不改变文本段的相对结构**（8.2 §9.4 性质 (a)：RoPE 的 score 平移不变 ⇒ 文本内部任意两 token 的差不变）。这就是为什么交错图文训练不需要为「图插在句中」发明新的位置方案：每图领走一段三元组地址，文本的 1D 结构原样保留。
+多图样本 = 多个 `<image>` 占位符按出现顺序逐段展开。位置编码用 8.2 式 (14) 的 M-RoPE 三元组。每图内部 $(h, w)$ 网格从各自段基址起，互不干扰。文本计数跳过视觉段占掉的 $\max(T, H_g, W_g)$ 区间（8.2 §9.4 伪码的 `pos` 推进规则）。图与图的先后由段基址 $t_0$ 的递增表达。
+
+一条推论直接可用：**图像段的插入不改变文本段的相对结构**（8.2 §9.4 性质 (a)：RoPE 的 score 平移不变 ⇒ 文本内部任意两 token 的差不变）。这就是为什么交错图文训练不需要为「图插在句中」发明新的位置方案：每图领走一段三元组地址，文本的 1D 结构原样保留。
 
 ### 3.3 训练/推理格式一致性
 
@@ -117,7 +129,7 @@ $$
 \rho = \frac{\left| A(y) \setminus S(x_{img}) \right|}{\left| A(y) \right|} \qquad (2)
 $$
 
-操作化两条路线：**判别探针**（问「图中有 X 吗」，统计 yes/no 准确率——可控、可自动评分，但只测存在性这一类断言）与**开放生成**（自由 caption 后标注断言真假——贴近部署形态、标注贵）。VCD 论文的评测全部落在判别路线：对象存在性探针 POPE 与综合评测 MME，均为 yes/no 判别式协议（[Leng et al., 2023](../references.md)，arXiv:2311.16922，[A]）。
+操作化有两条路线。**判别探针**问「图中有 X 吗」，统计 yes/no 准确率：可控、可自动评分，但只测存在性这一类断言。**开放生成**让模型自由 caption，再标注断言真假：贴近部署形态，但标注贵。VCD 论文的评测全部落在判别路线：对象存在性探针 POPE 与综合评测 MME，均为 yes/no 判别式协议（[Leng et al., 2023](../references.md)，arXiv:2311.16922，[A]）。
 
 ### 4.2 机制假设：language prior 压过视觉证据
 
@@ -129,13 +141,13 @@ $$
 
 **符号**：右端是同一模型在视觉条件缺失下的输出分布。 $G_t \approx 0$ 意味着第 $t$ 步的生成与闭眼无异——该位置的词是语言先验选的。压低 $G_t$ 的三个机制性因素（机制假设级表述：各论文的探针与消融方向一致，但「VLM 内部何时何地丢失视觉证据」没有闭合理论，本节不断言超出论文的结论）：
 
-(a) **监督的不对称**：式 (1) 只监督文本 token——caption 的文本先验（「街景常配车」「餐桌常配餐具」这类对象共现统计）是降低训练 loss 的合法 shortcut，视觉证据只是特征之一，先验在式 (1) 下不受任何惩罚；
-(b) **条件占比与稀释**：视觉段 $M$ 相对全序列小，decode 到长回答后段时文本前缀主导 attention（8.1 §4 的 token 预算在生成侧的再现）——「回答后段更易退化」的经典观察出自 CHAIR 系工作（仅作背景，未列入本章参考文献）；
+(a) **监督的不对称**：式 (1) 只监督文本 token。caption 的文本先验（「街景常配车」「餐桌常配餐具」这类对象共现统计）是降低训练 loss 的合法 shortcut。视觉证据只是特征之一，先验在式 (1) 下不受任何惩罚；
+(b) **条件占比与稀释**：视觉段 $M$ 相对全序列小，decode 到长回答后段时文本前缀主导 attention（8.1 §4 的 token 预算在生成侧的再现）。「回答后段更易退化」的经典观察出自 CHAIR 系工作（仅作背景，未列入本章参考文献）；
 (c) **数据的先验泄漏**：web caption 本身不完全接地（alt-text 与图像内容错位），先验从 stage 1 起就被写进 connector 与 LLM。
 
-VCD 论文的机制分析与 (a)(c) 同向：**视觉不确定性放大语言先验与统计偏差**。给输入图像逐级加噪（视觉不确定性增大）后，模型对高频对象、以及与图内对象高频共现的对象的幻觉倾向上升。先验的具体形态，即训练语料中的对象分布不均与虚假共现相关（对照实验设定，[Leng et al., 2023](../references.md)，arXiv:2311.16922，[A]）。
+VCD 论文的机制分析与 (a)(c) 同向：**视觉不确定性放大语言先验与统计偏差**。给输入图像逐级加噪（视觉不确定性增大）后，模型对高频对象、以及与图内对象高频共现的对象的幻觉倾向上升。先验的具体形态，就是训练语料里对象分布不均与虚假的共现相关（对照实验设定，[Leng et al., 2023](../references.md)，arXiv:2311.16922，[A]）。
 
-式 (3) 同时给出一个探针：逐位置算 $G_t$、找生成路径上 $G_t$ 塌陷的区间，就是「闭眼续写」的高发位。注意方向： $G_t \approx 0$ 推出该位置不接地，是幻觉的高发条件；反过来 $G_t$ 大并不保证 faithful（图像可以改变分布、但改向错误方向）——精确表述与反例构造留作练习 3。
+式 (3) 同时给出一个探针：逐位置算 $G_t$、找生成路径上 $G_t$ 塌陷的区间，就是「闭眼续写」的高发位。注意方向： $G_t \approx 0$ 推出该位置不接地，是幻觉的高发条件。反过来 $G_t$ 大并不保证 faithful（图像可以改变分布、但改向错误方向），精确表述与反例构造留作练习 3。
 
 ### 4.3 缓解：数据侧与解码侧
 
@@ -178,7 +190,9 @@ $$
 
 ### 5.3 claimed vs 真实能力
 
-tech report 的分数是「在作者的评测协议下」的数字：prompt 模板、few-shot 设置、答案抽取规则（正则还是模型判分）每一项都能移动若干点；web 规模训练数据与公开测试集的重叠也不可完全排除（基准污染）。读表纪律三条：**看协议**（模板与抽取规则是否公开可复现）、**看基线**（随机与盲测各是多少）、**看开放生成证据**（多选高分不保证自由回答 faithful——§4.1 两条操作化路线给出的模型排名可以不一致，幻觉专项探针的意义正在于此）。claimed 能力与真实能力的差，就是协议、基线、形态三项未对齐部分的和。对工程选型的含义很直接：在自己的任务分布上跑一个小规模开放生成评测，胜过搬运任何一张总表。
+tech report 的分数是「在作者的评测协议下」的数字。prompt 模板、few-shot 设置、答案抽取规则（正则还是模型判分）每一项都能移动若干点；web 规模训练数据与公开测试集的重叠也不可完全排除（基准污染）。读表纪律有三条：**看协议**（模板与抽取规则是否公开可复现）、**看基线**（随机与盲测各是多少）、**看开放生成证据**（多选高分不保证自由回答 faithful）。§4.1 两条操作化路线给出的模型排名可以不一致，幻觉专项探针的意义正在于此。
+
+claimed 能力与真实能力的差，就是协议、基线、形态三项未对齐部分的和。对工程选型的含义很直接：在自己的任务分布上跑一个小规模开放生成评测，胜过搬运任何一张总表。
 
 本章讲的是训练信号与数据形式，想继续深入的读者按下表跳转：
 

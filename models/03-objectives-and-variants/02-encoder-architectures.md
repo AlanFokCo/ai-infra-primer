@@ -1,6 +1,6 @@
 # 3.2 Encoder-only 与 Encoder-Decoder（Encoder-only and Encoder-Decoder Architectures）
 
-> 本章回答两个问题。第一，双向 attention 堆出的 encoder 形态能做什么、不能做什么——它不能自回归生成，本章给完整证明。第二，把「读」与「写」拆成两个栈的 encoder-decoder 形态靠什么结构接起来（cross-attention），这个分工又在什么任务上占优 | 前置：1.1（ $(x', M, \ell)$ 三元组、链式分解）、2.2（weight tying）、2.3（attention 公式）、2.4（mask 数学、KV cache 计算）、3.1（objective 与 corruption 方案） | 锚点：ModernBERT-base/large config [A]、ELECTRA 官方 repo [A]、openai/whisper repo [A]；BERT [A]、RoBERTa [A]、ALBERT [A]、ELECTRA [A]、T5 [A]、Whisper [A]
+> encoder 与 decoder 的架构差异只差一个 mask 对象，但这一个对象决定了模型能不能自回归生成。本章证明全零 mask 不可生成，再看 encoder-decoder 分工如何绕开这条边界。| 前置：1.1（ $(x', M, \ell)$ 三元组、链式分解）、2.2（weight tying）、2.3（attention 公式）、2.4（mask 数学、KV cache 计算）、3.1（objective 与 corruption 方案） | 锚点：ModernBERT-base/large config [A]、ELECTRA 官方 repo [A]、openai/whisper repo [A]；BERT [A]、RoBERTa [A]、ALBERT [A]、ELECTRA [A]、T5 [A]、Whisper [A]
 
 ## 1. Encoder-only：M ≡ 0 的形态定义
 
@@ -21,8 +21,6 @@ $$
 **符号**： $x'$：实际输入序列（可能经腐蚀，3.1）； $L$：层数； $d$：隐藏维。每一行 $h_t^{(L)}$ 都是全序列的函数——这个依赖方向是 §2 的全部麻烦的来源，也是 §3 全部接口的资产。
 
 输入格式上还有两个保留至今的约定：序列前置特殊 token [CLS]，句对之间与末尾插 [SEP]（BERT 的输入模板，词表为 30522 的 WordPiece）。这两个特殊 token 不携带词汇内容，作用分别是序列级读出位（§3）与句对边界标记（§4）。
-
-本章的数值设定：参数量统一按 BERT-base 字段计算（词表 30522、隐藏维 768、12 层、FFN 宽 3072）；cross-attention 的 cache 按 T5-base 字段计算（12 层、12 头、head 宽 64、bf16）；ModernBERT 一节的字段以 config 实测为准。后两处换用字段随节说明。
 
 ## 2. 能力边界：无法自回归生成的证明
 
@@ -92,7 +90,7 @@ $$
 
 证据是消融而不是论证。RoBERTa（[Liu et al., 2019](../references.md)，arXiv:1907.11692，[A]）把输入格式与 NSP 分四档对照：SEGMENT-PAIR 与 SENTENCE-PAIR 保留 NSP；FULL-SENTENCES（可跨文档边界的长序列块）与 DOC-SENTENCES（单文档内的完整句子块，不跨文档）去掉 NSP。论文的结论：去掉 NSP 后下游整体持平或略升。逐指标看并非单调——例如 SEGMENT-PAIR 换到 SENTENCE-PAIR 时 SQuAD1.1 从 90.4 降到 88.7（这两档都保留 NSP），提升主要来自输入格式的更换而非 NSP 的移除本身。结论：NSP 的净贡献为零或负，BERT 预训练的收益全部在 MLM 一侧，RoBERTa 因此只训 MLM。
 
-机制修正的反面构造来自 ALBERT：把负样本换成「同一文档中连续两句交换顺序」（sentence-order prediction, SOP）。主题一致性由构造保证，分类面上只剩连贯性信号（[Lan et al., 2019](../references.md)，arXiv:1909.11942，[A]）。SOP 的存在本身就是对「任务混淆」诊断的确认：把易信号从负样本里剔除，任务才迫使模型学目标信号。在 3.1 的 $(x', M, \ell)$ 框架里，NSP 是第四个对象：它不动三元组中的任何一个，是挂在读出接口上的辅助 loss。RoBERTa 的消融说明辅助 loss 不是免费的（这里「免费」指不占用监督信号、不干扰表示质量，与计算量无关），设计错了会污染表示。
+机制修正的反面构造来自 ALBERT：把负样本换成「同一文档中连续两句交换顺序」（sentence-order prediction, SOP）。主题一致性由构造保证，分类面上只剩连贯性信号（[Lan et al., 2019](../references.md)，arXiv:1909.11942，[A]）。SOP 的存在本身就是对「任务混淆」诊断的确认：把易信号从负样本里剔除，任务才迫使模型学目标信号。在 3.1 的 $(x', M, \ell)$ 框架里，NSP 是第四个对象：它不动三元组中的任何一个，是挂在读出接口上的辅助 loss。RoBERTa 的消融说明辅助 loss 不是免费的，设计错了会污染表示。「免费」在这里指不占用监督信号、不干扰表示质量，与计算量无关。
 
 ## 5. ALBERT：参数效率的两个杠杆
 
@@ -126,7 +124,7 @@ $$
 
 MLM 的监督密度是结构性短板：BERT 设定下只有 15% 的位置计 loss（选中与替换方案见 3.1），一条序列 85% 位置的表示参与前向却不直接受训。ELECTRA（[Clark et al., 2020](../references.md)，arXiv:2003.10555，[A]；官方 repo [google-research/electra](../references.md)，[A]）把任务换成逐位置二分类，让每个位置都出信号。
 
-结构是两级：一个小型 generator $G$ 按 MLM 训练（15% 腐蚀），在它的输出分布上采样替换 token 得到腐蚀序列 $x^{c}$；判别器 $D$（全尺寸 encoder）逐位置判断「该位置是否被替换过」——替换 token 检测（replaced token detection, RTD）：
+结构是两级。一个小型 generator $G$ 按 MLM 训练（15% 腐蚀），再从它的输出分布上采样替换 token，得到腐蚀序列 $x^{c}$。判别器 $D$（全尺寸 encoder）逐位置判断「该位置是否被替换过」。这个任务叫替换 token 检测（replaced token detection, RTD）：
 
 $$
 L_{G} = - \sum_{t \in \mathcal{M}} \log q_G(x_t | \tilde{x}), \qquad L_{D} = - \sum_{t=1}^{T} \left[ y_t \log D(h_t) + (1 - y_t) \log (1 - D(h_t)) \right] \qquad (10)
@@ -134,7 +132,9 @@ $$
 
 **符号**： $\mathcal{M}$：被腐蚀的位置集； $\tilde{x}$：腐蚀输入； $q_G$：generator 的 MLM 分布； $`x^{c}_t \sim q_G(\cdot | \tilde{x})`$（ $t \in \mathcal{M}$）； $y_t$：替换指示， $`x^{c}_t \neq x_t`$ 时为 1、否则为 0； $D(h_t) = \mathrm{sigmoid}(w^{\top} h_t)$：判别器输出「被替换」的概率。总 loss 为 $L_G + \lambda L_D$，论文取 $\lambda$ = 50——最终拿去用的模型是 $D$，训练信号以它为主， $G$ 只是供负例的脚手架。
 
-与 GAN 的界线要划清。式 (10) 里的采样 $`x^{c}_t \sim q_G`$ 不可微， $L_D$ 的梯度到不了 $G$； $G$ 只被自己的 MLM loss 训练。两个网络各训各的——这不是 min-max 对抗，而是「用一个会进步的噪声源给判别器供负例」。收益恰好来自 $G$ 会进步：训练早期负例离谱（ $D$ 轻松学会粗边界）；随 $G$ 变好，负例越来越微妙， $D$ 的决策边界被迫贴近真实数据分布的细结构。负例难度自适应，且不需要对抗训练的任何稳定性技巧。 $G$ 刻意做小（ELECTRA-base 设定 $G$ 宽 256、 $D$ 宽 768）并与 $D$ 共享 token embedding： $G$ 太准会让 $y$ 几乎全 0、 $D$ 没信号，太弱则负例过易学不到细表示。
+与 GAN 的界线要划清。式 (10) 里的采样 $`x^{c}_t \sim q_G`$ 不可微， $L_D$ 的梯度到不了 $G$； $G$ 只被自己的 MLM loss 训练。两个网络各训各的——这不是 min-max 对抗，而是「用一个会进步的噪声源给判别器供负例」。
+
+收益恰好来自 $G$ 会进步：训练早期负例离谱（ $D$ 轻松学会粗边界）；随 $G$ 变好，负例越来越微妙， $D$ 的决策边界被迫贴近真实数据分布的细结构。负例难度自适应，且不需要对抗训练的任何稳定性技巧。 $G$ 刻意做小（ELECTRA-base 设定 $G$ 宽 256、 $D$ 宽 768）并与 $D$ 共享 token embedding： $G$ 太准会让 $y$ 几乎全 0、 $D$ 没信号，太弱则负例过易学不到细表示。
 
 样本效率一行就能算清： $L_D$ 的支撑集是全部 $T$ 个位置， $L_{\mathrm{MLM}}$ 是 $0.15 T$——同等 token 吞吐下，直接受训的位置数多 $1 / 0.15 \approx 6.7$ 倍。单看一个位置，二分类的监督（约 1 bit 级）远弱于 $V$ 类分类；密度的 6.7 倍把总量扳回。论文的同算力对照（固定 FLOPs 比下游分）显示 ELECTRA 一致高于同规模 MLM 系——监督铺满全序列是该收益的机制解释。
 
@@ -148,7 +148,7 @@ $$
 
 **符号**： $x_{1:S}$：完整已知的输入； $y_{1:T}$：待生成的输出。链式法则作用在 $y$ 上， $x$ 全程作条件变量、不进乘积。§2 的障碍被绕开的方式很直接：双向性只施加于「已经存在的对象」。
 
-机制：encoder 栈把 $x_{1:S}$ 编成 $H^{\mathrm{enc}} \in \mathbb{R}^{S \times d}$（式 (1) 的全可见，一次前向）；decoder 每层含两个 attention 子层——causal self-attention（对已生前缀，2.4 的 KV cache 全套适用）与 cross-attention：
+机制按两个栈看。encoder 栈把 $x_{1:S}$ 编成 $H^{\mathrm{enc}} \in \mathbb{R}^{S \times d}$（式 (1) 的全可见，一次前向）。decoder 每层含两个 attention 子层：causal self-attention（对已生前缀，2.4 的 KV cache 全套适用）与 cross-attention：
 
 $$
 q_t = u_t W^{Q}, \qquad K^{\mathrm{enc}} = H^{\mathrm{enc}} W^{K}, \qquad V^{\mathrm{enc}} = H^{\mathrm{enc}} W^{V} \qquad (12)
@@ -188,7 +188,7 @@ T5（[Raffel et al., 2019](../references.md)，arXiv:1910.10683，[A]）是这�
 
 **理解侧的表征密度。** causal mask 下位置 $i$ 的表征只暴露于 $i$ 个 token，整序列平均暴露 $S/2$；双向栈每位置恒见全部 $S$ 个——同为 12 层，encoder 每参数的上下文暴露量约为 decoder-only 读同一输入时的 2 倍。这是「理解任务的参数效率双向栈更高」的粗略估计来源：参数相同，每 token 表征的信息进量翻倍。
 
-两项合起来看：任务的输入与输出可分离时，enc-dec 把「读」的预算放在全暴露的双向栈、「写」的预算放在串行成本打 6 折的因果栈，两头都比单一混合栈划算。反方向同样成立：输入与输出同源同链（开放续写、对话）时，decoder-only 让 prompt 与生成共享同一份前缀计算（KV cache 直接续写），分离反而只剩开销（这里指只为分工付出的计算与内存，无质量收益）——那条线的展开在 3.3。
+两项合起来看：任务的输入与输出可分离时，enc-dec 把「读」的预算放在全暴露的双向栈、「写」的预算放在串行成本打 6 折的因果栈，两头都比单一混合栈划算。反方向同样成立：输入与输出同源同链（开放续写、对话）时，decoder-only 让 prompt 与生成共享同一份前缀计算（KV cache 直接续写），分离反而只剩开销。「开销」在这里指只为分工付出的计算与内存，没有质量收益；那条线的展开在 3.3。
 
 ## 9. 何时 enc-dec 占优：固定输入任务与 Whisper 活例
 
@@ -210,9 +210,9 @@ BERT 的架构字段停在 2018 年的零件上（可学绝对位置 embedding�
 
 按 2.5 的波长计算：base 越大，低频分量的波长越长，远程相对位置的相位差越缓。要服务 8192 全程依赖的 global 层，配大 base；总窗宽 128（每侧 64）的 local 层用小 base 保高频分辨。同一模型内位置编码按层职责分配，这是 2.5 的零件在 encoder 侧的精细化用法。
 
-**(2) local/global 交替。** `global_attn_every_n_layers=3`：每 3 层一个 full attention（式 (1) 全可见），其余层为滑窗 local（`local_attention=128`，指总窗宽 128 token——论文原文 "a 128 token, local sliding window attention"；HF `modeling_modernbert.py` 中 `sliding_window = local_attention // 2`，即每位置见左右各 64）。BERT 时代每层都付 $O(T^{2})$ 的 global attention 开销；ctx 拉到 8192 后 attention 项 $2LT^{2}d$（1.2 式 (6)）不再可忽略。交替结构是 sparse attention 谱系（4.2）在 encoder 侧的实例——SWA 堆叠感受野 $L \cdot w$ 的推导同样适用，global 层周期性把局部信息混回全局；与 decoder 侧 Gemma 3 的 5:1 local:global（4.2）同族，比例不同。
+**(2) local/global 交替。** `global_attn_every_n_layers=3`：每 3 层一个 full attention（式 (1) 全可见），其余层为滑窗 local，`local_attention=128` 指总窗宽 128 token。论文原文是 "a 128 token, local sliding window attention"；HF `modeling_modernbert.py` 中 `sliding_window = local_attention // 2`，即每位置见左右各 64。BERT 时代每层都付 $O(T^{2})$ 的 global attention 开销；ctx 拉到 8192 后 attention 项 $2LT^{2}d$（1.2 式 (6)）不再可忽略。交替结构是 sparse attention 谱系（4.2）在 encoder 侧的实例：SWA 堆叠感受野 $L \cdot w$ 的推导同样适用，global 层周期性把局部信息混回全局；与 decoder 侧 Gemma 3 的 5:1 local:global（4.2）同族，比例不同。
 
-**(3) 反填充（unpadding）。** 变长序列批处理的旧方案是 pad 到 batch 最大长度、attention mask 屏蔽 padding 位——padding 位置照样吃 FLOPs。unpadding 把 batch 内全部序列首尾拼接成单条长序列（shape $[\sum_i T_i, d]$），用边界标记（cu_seqlens / position ids 复位）让 attention 只在各序列内部发生（FlashAttention 的 varlen 接口，4.1）。attention 项从 $B \cdot T_{\max}^{2}$ 降到 $\sum_i T_i^{2}$，序列长度方差大的批（检索、分类流量）收益直接；逐 token 的参数项不变。对 encoder 的主战场（嵌入服务、rerank——吞吐敏感、长度参差），它与交替 attention 的组合是实测提速的主要来源。
+**(3) 反填充（unpadding）。** 变长序列批处理的旧方案是 pad 到 batch 最大长度、attention mask 屏蔽 padding 位——padding 位置照样吃 FLOPs。unpadding 把 batch 内全部序列首尾拼接成单条长序列（shape $[\sum_i T_i, d]$）。边界标记（cu_seqlens / position ids 复位）让 attention 只在各序列内部发生，这就是 FlashAttention 的 varlen 接口（4.1）。attention 项从 $B \cdot T_{\max}^{2}$ 降到 $\sum_i T_i^{2}$，序列长度方差大的批（检索、分类流量）收益直接；逐 token 的参数项不变。encoder 的主战场是嵌入服务与 rerank：吞吐敏感、长度参差。unpadding 与交替 attention 的组合在那里是实测提速的主要来源。
 
 ```
 ModernBERT-base 结构一瞥（22 层，global 周期 3，示意）
@@ -228,7 +228,7 @@ ModernBERT-base 结构一瞥（22 层，global 周期 3，示意）
 输出：同形表征 → MLM head（与输入 embedding 权重绑定，vocab 50368）
 ```
 
-走完一遍收一句：形态没变—— $M \equiv 0$、MLM、读出式接口；变的是每个零件。encoder 的「现代化」是把第 2 章的组件库整体移植，这反向说明第 2 章的逐件分析是形态无关的。
+回头看整节：形态没变—— $M \equiv 0$、MLM、读出式接口；变的是每个零件。encoder 的「现代化」是把第 2 章的组件库整体移植，这反向说明第 2 章的逐件分析是形态无关的。
 
 ## 总结
 

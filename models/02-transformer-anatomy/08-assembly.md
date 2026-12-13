@@ -1,10 +1,10 @@
 # 2.8 组装完整 Decoder Block（Assembling the Full Decoder Block）
 
-> 本章把 2.1–2.7 拆开的组件装回整机。先给现代标准配方的完整 block 公式（全下标，GQA + RoPE + SwiGLU），再给 Llama-3.1-8B config.json 的逐字段 ↔ 公式映射表。代码两侧都走一遍：约 150 行的 minimal decoder-only PyTorch 教学实现，以及 transformers `modeling_llama.py` 官方实现逐行讲解。计算也算到底：单层单 token FLOPs 全算、参数量精确到个位的逐项核对。最后讲并行块（parallel block，PaLM / GPT-J / Falcon）的公式与梯度/吞吐含义，以及四条常见误解 | 前置：2.1–2.7 全部（公式编号沿用各章），1.1（ $q_\theta(\cdot \mid x_{\lt t})$），1.2（ $2N$ 公式与 $N$ 的两种取法约定）| 锚点：Llama-3.1-8B config [A]（主）、OLMo-2-7B config [A]（对照）、nanoGPT（教学参照）；Vaswani et al. [A]、Grattafiori et al. [A]、Team OLMo et al. [A]
+> Llama-3.1-8B 的「8B」其实是 8030261248 个参数——五个整数加词表就能把这个数算到个位。本章把 2.1–2.7 的组件装回整机公式，对照走一遍教学实现与官方代码，并讲清并行块省的是什么、不省的是什么。| 前置：2.1–2.7 全部（公式编号沿用各章），1.1（ $q_\theta(\cdot \mid x_{\lt t})$），1.2（ $2N$ 公式与 $N$ 的两种取法约定）| 锚点：Llama-3.1-8B config [A]（主）、OLMo-2-7B config [A]（对照）、nanoGPT（教学参照）；Vaswani et al. [A]、Grattafiori et al. [A]、Team OLMo et al. [A]
 
 ## 1. 整机公式：全下标的标准配方
 
-2.1 式 (1) 用 $`\mathrm{Attn}_{\ell}`$ 与 $`\mathrm{FFN}_{\ell}`$ 两个黑箱搭起了 residual stream 递推；本节把黑箱打开，按 Llama-3.1-8B 的标准配方（RMSNorm + Pre-LN + GQA + RoPE + SwiGLU，全无 bias）写出单个 block 的完整形式。取层号 $\ell \in \lbrace1, \ldots, L\rbrace$，输入 $x^{(\ell-1)} \in \mathbb{R}^{B \times T \times d}$：
+2.1 式 (1) 用 $`\mathrm{Attn}_{\ell}`$ 与 $`\mathrm{FFN}_{\ell}`$ 两个黑箱搭起了 residual stream 递推；本节把黑箱打开，按 Llama-3.1-8B 的标准配方（RMSNorm + Pre-LN + GQA + RoPE + SwiGLU，全无 bias）写出单个 block 的完整形式。本章全部计算、逐行讲解与代码默认取这个主锚点的 config 数值（[Llama-3.1-8B config](../references.md)，[A]）；OLMo-2-7B 只作对照锚点，出现处自带字段值。取层号 $\ell \in \lbrace1, \ldots, L\rbrace$，输入 $x^{(\ell-1)} \in \mathbb{R}^{B \times T \times d}$：
 
 $$
 \begin{aligned}
@@ -30,7 +30,9 @@ $$
 
 **符号**： $u_t^{(\ell)} \in \mathbb{R}^{d}$：层 $\ell$ 位置 $t$ 的归一化后 stream（行向量约定，同 2.3）； $W_h^{Q} \in \mathbb{R}^{d \times D}$：第 $h$ 个 Q head 的投影（实现中全部 $W_h^{Q}$ 拼成一块 $d \times H_q D$ 的 `q_proj`，按列切片即得，见 §4）； $W_g^{K}, W_g^{V} \in \mathbb{R}^{d \times D}$：第 $g$ 个 KV head 的投影； $W^{O} \in \mathbb{R}^{H_q D \times d}$：输出投影； $D$：head 维； $g(h) = \mathrm{div}\left( h - 1,\ H_q / H_{kv} \right) + 1$：Q head 到 KV head 的分组映射（ $\mathrm{div}$ 为整除；Llama-3.1-8B 下每 4 个连续 Q head 共享一对 K/V）； $R_t$：2.5 式 (12) 的块对角旋转矩阵，频率 schedule $\theta_j = base^{-2j/D}$（2.5 式 (16)），只作用于 q、k 不作用于 v（2.5 §4.3）；求和上限 $t$ 即 causal mask 的可见集形式（2.4 式 (2)(3)）； $1/\sqrt{D}$ 即 2.3 式 (4) 的缩放。
 
-读式 (2) 按三个顺序要点。其一，**先投影后旋转**：RoPE 作用于投影后的 head 向量（ $R_t (u_t W_h^{Q})$），不作用于 stream——位置信息全程不进入 $x^{(\ell)}$ 本身，这是 2.5 §1「attention 内注入」的公式形态，也是 2.1 §2「 $x^{(0)}$ 只含内容向量」在整机公式里的落实。其二，**分组映射只出现在 k/v 侧**： $g(h)$ 让 8 个 KV 头服务 32 个 Q 头，但 score 的数量与输出头数仍按 $H_q$ 计——GQA 削减的是 K/V 投影宽度与 cache（2.4 §5 的 4 倍削减），不削减打分与加权和的计算（1.2 §6 已按此取法计算）。其三，**求和上限 $t$ 就是 mask**：式 (2) 的逐位置写法与 2.4 式 (7) 是同一对象的两种记法；矩阵形态（2.3 式 (4) + 2.4 式 (1) 的加性 $M$）是它按行堆叠的样子，两种形态在 §3 / §4 的代码里各出现一次。
+读式 (2) 按三个顺序要点。其一，**先投影后旋转**：RoPE 作用于投影后的 head 向量（ $R_t (u_t W_h^{Q})$），不作用于 stream。位置信息全程不进入 $x^{(\ell)}$ 本身，这是 2.5 §1「attention 内注入」的公式形态，也是 2.1 §2「 $x^{(0)}$ 只含内容向量」在整机公式里的落实。
+
+其二，**分组映射只出现在 k/v 侧**： $g(h)$ 让 8 个 KV 头服务 32 个 Q 头，但 score 的数量与输出头数仍按 $H_q$ 计。GQA 削减的是 K/V 投影宽度与 cache（2.4 §5 的 4 倍削减），不削减打分与加权和的计算（1.2 §6 已按此取法计算）。其三，**求和上限 $t$ 就是 mask**：式 (2) 的逐位置写法与 2.4 式 (7) 是同一对象的两种记法；矩阵形态（2.3 式 (4) + 2.4 式 (1) 的加性 $M$）是它按行堆叠的样子，两种形态在 §3 / §4 的代码里各出现一次。
 
 FFN 子层（SwiGLU 三矩阵，2.6 式 (6)）：
 
@@ -48,7 +50,7 @@ $$
 
 **符号**： $E \in \mathbb{R}^{V \times d}$：输入 embedding（查表，2.2 式 (7)）； $`\mathrm{RMSNorm}_f`$：final norm（其必要性 = Pre-LN stream 范数随 $\sqrt{L}$ 增长，2.7 式 (12)）； $W_U \in \mathbb{R}^{V \times d}$：输出头，tie_word_embeddings = false 时与 $E$ 独立（2.2 §9）； $z_t \in \mathbb{R}^{V}$：位置 $t$ 的 logits； $q_\theta(\cdot | x_{\lt t})$：1.1 式 (2) 的逐位置条件分布。
 
-式 (4) 的两端各管一件事： $E$ 把整数下标变成 $d$ 维向量（gather，不进 FLOPs 计算，1.2 §3 的取法）； $`\mathrm{RMSNorm}_f`$ 把随 $\sqrt{L}$ 变粗的 stream 压回 $O(\sqrt{d})$ 再交给输出头； $W_U$ 做一次 $d \to V$ 的 matmul（每 token $2Vd$ FLOPs，不可忽略，§5）；softmax 把 logits 变成分布，采样属 1.1 §8。整机公式在两个工作模式下是同一套：训练 / prefill 时 $T > 1$ 并行打分全部位置（teacher forcing，1.1 §4）；decode 时 $T = 1$、式 (2) 的求和上限由 KV cache 的当前长度扮演（2.4 §4.4）——式 (1)–(4) 一行不改，改的只有输入形状与 $k_{s,g}$、 $v_{s,g}$ 的来源（现算 vs 缓存）。
+式 (4) 的两端各管一件事。 $E$ 把整数下标变成 $d$ 维向量（gather，不进 FLOPs 计算，1.2 §3 的取法）。 $`\mathrm{RMSNorm}_f`$ 把随 $\sqrt{L}$ 变粗的 stream 压回 $O(\sqrt{d})$ 再交给输出头。 $W_U$ 做一次 $d \to V$ 的 matmul（每 token $2Vd$ FLOPs，不可忽略，§5）。softmax 把 logits 变成分布，采样属 1.1 §8。整机公式在两个工作模式下是同一套：训练 / prefill 时 $T > 1$ 并行打分全部位置（teacher forcing，1.1 §4）；decode 时 $T = 1$、式 (2) 的求和上限由 KV cache 的当前长度扮演（2.4 §4.4）——式 (1)–(4) 一行不改，改的只有输入形状与 $k_{s,g}$、 $v_{s,g}$ 的来源（现算 vs 缓存）。
 
 接线图（一个 block；shape 为 Llama-3.1-8B 数值）：
 
@@ -83,8 +85,6 @@ logits z [B, T, V]  ──softmax──►  q_θ(· | x_{<t})
 
 **变体注记（对照锚点，归属严格按 2.7 §9）**。OLMo-2-7B 不是 Pre-LN：norm 在子层输出侧（reordered）， $x \leftarrow x + \mathrm{RMSNorm}(f(x))$（[Team OLMo et al., 2025](../references.md)，arXiv:2501.00656，[A]）；其 attention 另在 q/k 投影后各过一次 RMSNorm（QK-norm 全维变体，`modeling_olmo2.py` 的 `q_norm` / `k_norm`，[HuggingFace, modeling_olmo2.py](../references.md)，[A]）。logit 稳定器各家不同：Llama-3.1 无（仅 $1/\sqrt{D}$ 缩放）；Gemma 2 用 soft-capping（attn 50.0 / final 30.0，无 QK-norm）；Gemma 3 以 QK-norm 取代 soft-capping，且每个子层前后各一次 RMSNorm。这些替换都只动式 (1)(2) 的局部，动不了整机骨架。
 
-数值设定：本章全部计算、逐行讲解与代码默认取主锚点（Llama 8B 档）的 config 数值；OLMo-2-7B 只作对照锚点，出现处自带字段值。
-
 ## 2. config.json ↔ 公式映射表（逐字段）
 
 Llama-3.1-8B 的 config.json 逐字段映射到式 (1)–(4) 的符号（数值：[Llama-3.1-8B config](../references.md)，[A]）：
@@ -110,15 +110,17 @@ Llama-3.1-8B 的 config.json 逐字段映射到式 (1)–(4) 的符号（数值�
 
 注：rms_norm_eps 的 Llama-3.1-8B 字段值本书未独立核实（HF gated repo）；已核实的对照值是 Qwen3-8B 与 OLMo-2-7B 的 $10^{-6}$（各 config 条目，[A]）。
 
-读表三条规矩。其一，**导出字段与显式字段分开**：head_dim 在该 config 中不出现、按 $d / H_q$ 导出；新版 modeling 代码允许它被显式覆盖（§8 误解一）。其二，**缺省字段按默认理解**：attention_dropout 等训练侧字段不进推理公式。其三，**每个结构字段都能在公式里找到对应位置**——反过来，读一个陌生模型的 config 时，把每个字段在这张表里对号入座，五个整数（ $L, d, H_q, H_{kv}, d_{\mathrm{ff}}$）加 $V$ 就锁定了参数量与 FLOPs（§5、§6），剩下的是 norm 摆放与 logit 稳定器两个不进 config 标准字段的配方差异（§1 末表）。这张字典表是 5.6「30 分钟拆解新模型」checklist 的字段级底稿。
+读表三条规矩。其一，**导出字段与显式字段分开**：head_dim 在该 config 中不出现、按 $d / H_q$ 导出；新版 modeling 代码允许它被显式覆盖（§8 误解一）。其二，**缺省字段按默认理解**：attention_dropout 等训练侧字段不进推理公式。其三，**每个结构字段都能在公式里找到对应位置**。反过来，读一个陌生模型的 config 时，把每个字段在这张表里对号入座，五个整数（ $L, d, H_q, H_{kv}, d_{\mathrm{ff}}$）加 $V$ 就锁定了参数量与 FLOPs（§5、§6），剩下的是 norm 摆放与 logit 稳定器两个不进 config 标准字段的配方差异（§1 末表）。这张字典表是 5.6「30 分钟拆解新模型」checklist 的字段级底稿。
 
 > **坑**：读陌生 config 时拿 hidden_size 整除 num_attention_heads 硬算 head_dim——若该模型把 head_dim 写成显式字段且与整除值不等，投影形状、参数量、RoPE 通道数会连环错。先查显式字段，再整除。
 
-把同一张表套到对照锚点上走一遍，验证它的可迁移性。OLMo-2-7B（[OLMo-2-7B config](../references.md)，[A]）： $L = 32$、 $d = 4096$、 $H_q = H_{kv} = 32$、 $d_{\mathrm{ff}} = 11008$、 $V = 100352$、rope_theta = 500000、rms_norm_eps = $10^{-6}$、attention_bias = false、tie = false。式 (2) 里唯一的结构变化是 $g(h)$ 退化为恒等映射（ $H_q / H_{kv} = 1$，每头各配一对 K/V，MHA 标准形）；式 (3) 不变，只是 $d_{\mathrm{ff}}$ 收窄到 $2.69d$。这一步映射能直接读出的是参数与 FLOPs 的变化（§6 练习设定）；读不出的是两件事——norm 摆在子层输出侧（reordered）与 q/k 投影后的两次 RMSNorm——它们不写进 config 的任何标准字段，只能去 `modeling_olmo2.py`（[A]）里看 `Olmo2DecoderLayer.forward` 的接线顺序与 `Olmo2Attention` 的 `q_norm` / `k_norm`。这就是本表的能力边界，也是它的用法：config 管「形状与参数量」，modeling 代码管「接线与归一化位置」，两边各读一遍才算读完一个模型。
+把同一张表套到对照锚点上走一遍，验证它的可迁移性。OLMo-2-7B（[OLMo-2-7B config](../references.md)，[A]）： $L = 32$、 $d = 4096$、 $H_q = H_{kv} = 32$、 $d_{\mathrm{ff}} = 11008$、 $V = 100352$、rope_theta = 500000、rms_norm_eps = $10^{-6}$、attention_bias = false、tie = false。式 (2) 里唯一的结构变化是 $g(h)$ 退化为恒等映射（ $H_q / H_{kv} = 1$，每头各配一对 K/V，MHA 标准形）；式 (3) 不变，只是 $d_{\mathrm{ff}}$ 收窄到 $2.69d$。
+
+这一步映射能直接读出的是参数与 FLOPs 的变化（§6 练习设定）。读不出的是两件事：norm 摆在子层输出侧（reordered）与 q/k 投影后的两次 RMSNorm。它们不写进 config 的任何标准字段，只能去 `modeling_olmo2.py`（[A]）里看 `Olmo2DecoderLayer.forward` 的接线顺序与 `Olmo2Attention` 的 `q_norm` / `k_norm`。这就是本表的能力边界，也是它的用法：config 管「形状与参数量」，modeling 代码管「接线与归一化位置」，两边各读一遍才算读完一个模型。
 
 ## 3. minimal 实现：约 150 行整合全部组件
 
-教学用，非优化实现：显式物化 $[B, H, T, T]$ scores（2.3 §7 的 $O(T^{2})$ 内存照付）、无 KV cache（2.4 的 cache 版 forward 可直接换装）、无 kernel 融合；组件逐一对应 2.2–2.7 的教学版。
+把式 (1)–(4) 写成代码长什么样？教学用，非优化实现：显式物化 $[B, H, T, T]$ scores（2.3 §7 的 $O(T^{2})$ 内存照付）、无 KV cache（2.4 的 cache 版 forward 可直接换装）、无 kernel 融合；组件逐一对应 2.2–2.7 的教学版。
 
 ```python
 import torch
@@ -255,7 +257,7 @@ assert n == expect
 
 这份实现刻意不含的东西同样值得逐一列出：初始化方案（`nn.Linear` 默认初始化，未按 2.2 §8 的 0.02 惯例重设）、混合精度（全程 fp32 默认 dtype，无 fp32 归约）、KV cache（2.4 的 cache 版 forward 留作练习 3）、dropout 与训练循环、分布式钩子。它们每一条在官方实现里都对应一层工程代码（§4 末表），但都不是式 (1)–(4) 的内容——教学版的边界就是公式的边界。冒烟测试把 config 缩到 $d = 256$ 是为了在 CPU 上秒级跑完；把默认参数（Llama-3.1-8B 原尺寸）实例化出来需要约 32 GB 内存（fp32 权重），数学上同一台机器，工程上另是一项内存开销（1.2 式 (7) 的 4 字节版本）。
 
-教学参照对照：nanoGPT（[Karpathy, nanoGPT](../references.md)，教学参照）是 GPT-2 配方（[Radford et al., 2019](../references.md)，[W]）的最小实现，其 `Block.forward` 与 §3 的 `DecoderBlock` 骨架相同（`x = x + attn(ln_1(x))`、`x = x + mlp(ln_2(x))`，外加 final `ln_f`）——式 (1) 的「归一化读、加法写」自 GPT-2 起就是这个形态（GPT-2 报告 §2.2：LN 移到每个子块输入侧、末块后再加一次 LN，即 Pre-LN + final norm）。两代配方的差异全部在组件层：
+教学参照对照：nanoGPT（[Karpathy, nanoGPT](../references.md)，教学参照）是 GPT-2 配方（[Radford et al., 2019](../references.md)，[W]）的最小实现。其 `Block.forward` 与 §3 的 `DecoderBlock` 骨架相同：`x = x + attn(ln_1(x))`、`x = x + mlp(ln_2(x))`，外加 final `ln_f`。式 (1) 的「归一化读、加法写」自 GPT-2 起就是这个形态（GPT-2 报告 §2.2：LN 移到每个子块输入侧、末块后再加一次 LN，即 Pre-LN + final norm）。两代配方的差异全部在组件层：
 
 | 组件 | nanoGPT / GPT-2 | §3 / Llama-3.1 配方 |
 | --- | --- | --- |
@@ -283,7 +285,7 @@ hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
 return self.weight * hidden_states.to(input_dtype)
 ```
 
-与 2.7 式 (5) 逐行对应，参数只有 `weight`（即 $\gamma$，无 $\beta$）；与 §3 教学版的唯一实质差异是精度处理：归约与除法在 fp32 里做、再降回输入 dtype——bf16 下 `pow(2).mean` 的归约误差被这一步挡在门外。OLMo 2 的 `q_norm` / `k_norm`（`modeling_olmo2.py`，[A]）是同一形态搬进 attention 内部（2.7 §7）。
+与 2.7 式 (5) 逐行对应，参数只有 `weight`（即 $\gamma$，无 $\beta$）。与 §3 教学版的唯一实质差异是精度处理：归约与除法在 fp32 里做、再降回输入 dtype——bf16 下 `pow(2).mean` 的归约误差被这一步挡在门外。OLMo 2 的 `q_norm` / `k_norm`（`modeling_olmo2.py`，[A]）是同一形态搬进 attention 内部（2.7 §7）。
 
 **`LlamaAttention.__init__`** 的四行决定式 (2) 的形状：
 
@@ -313,7 +315,7 @@ attn_output = attn_output.reshape(*input_shape, -1).contiguous()
 attn_output = self.o_proj(attn_output)
 ```
 
-三步与式 (2) 的对应：投影 + view/transpose 得到 $[B, H, T, D]$；`apply_rotary_pos_emb` 是 2.5 §4.8 的 half-split 旋转（`x * cos + rotate_half(x) * sin`），只作用 q、k；`past_key_values.update` 是 2.4 §4.4 读写模式的生产形态（预分配 Cache 对象，不是教学版的 `torch.cat`）。打分发派给 `attention_interface`：eager 路径的 `eager_attention_forward` 与式 (2) 逐行对应，逐行对照：
+三步与式 (2) 的对应如下。投影 + view/transpose 得到 $[B, H, T, D]$。`apply_rotary_pos_emb` 是 2.5 §4.8 的 half-split 旋转（`x * cos + rotate_half(x) * sin`），只作用 q、k。`past_key_values.update` 是 2.4 §4.4 读写模式的生产形态（预分配 Cache 对象，不是教学版的 `torch.cat`）。打分发派给 `attention_interface`：eager 路径的 `eager_attention_forward` 与式 (2) 逐行对应，逐行对照：
 
 | eager 代码行 | 式 (2) 的对应 |
 | --- | --- |
@@ -346,9 +348,11 @@ hidden_states = self.mlp(hidden_states)
 hidden_states = residual + hidden_states
 ```
 
-**`LlamaModel` / `LlamaForCausalLM`**（式 (4)）：`embed_tokens` 查表后依次过 `self.layers`，`self.norm` 收尾，`lm_head` 出 logits；`tie_word_embeddings` 为 true 时 `lm_head.weight` 与 `embed_tokens.weight` 共享同一参数（Llama-3.1-8B 为 false）。`LlamaForCausalLM.forward` 的训练分支把 logits 与 labels 交给 loss 工具做移位对齐—— $z_{t-1}$ 对 $x_t$ 的逐位置错位监督（1.1 §4 的 teacher forcing 设定），这一步在 block 结构之外，式 (4) 末行的条件分布写法就是它的数学形态。位置编码的组装位置值得单独说明：模型级持有一个 `LlamaRotaryEmbedding`，每次 forward 以 `position_embeddings = self.rotary_emb(hidden_states, position_ids)` 现算一次 cos/sin，传给全部层共享（RoPE 只依赖位置与频率，与层无关）。其内部只有 `inv_freq` 是预存 buffer；cos/sin 由 `inv_freq` 与 `position_ids` 逐前向外积现算（fp32 下 `freqs = inv_freq @ position_ids`，再 `cat([freqs, freqs])` 后取 cos/sin）。这与 2.5 §4.8 的写法一致，不是「初始化时预建 $[T_{\max}, D]$ 大表」的旧式实现。decode 时 `position_ids` 携带全局绝对位置，与 2.5 §4.3 的接缝注记（q 必须按全局位置旋转）咬合。
+**`LlamaModel` / `LlamaForCausalLM`**（式 (4)）：`embed_tokens` 查表后依次过 `self.layers`，`self.norm` 收尾，`lm_head` 出 logits；`tie_word_embeddings` 为 true 时 `lm_head.weight` 与 `embed_tokens.weight` 共享同一参数（Llama-3.1-8B 为 false）。`LlamaForCausalLM.forward` 的训练分支把 logits 与 labels 交给 loss 工具做移位对齐—— $z_{t-1}$ 对 $x_t$ 的逐位置错位监督（1.1 §4 的 teacher forcing 设定），这一步在 block 结构之外，式 (4) 末行的条件分布写法就是它的数学形态。
 
-mask 的组装同样在模型级完成一次：`LlamaModel.forward` 依据 attention 实现类型生成一份加性 causal mask（下三角外为 $-\infty$，2.4 式 (3) 的加性形态），与 cos/sin 一起作为参数传给每层——每个 block 收到的「位置与可见性」输入因此完全相同，层间差异全部来自各自的权重矩阵。对照教学版：§3 把 mask 的构造放在了每个 attention 内部（逐层重复造同一张上三角），这是教学上的就近原则，不是语义差异。
+位置编码的组装位置值得单独说明：模型级持有一个 `LlamaRotaryEmbedding`，每次 forward 以 `position_embeddings = self.rotary_emb(hidden_states, position_ids)` 现算一次 cos/sin，传给全部层共享（RoPE 只依赖位置与频率，与层无关）。其内部只有 `inv_freq` 是预存 buffer；cos/sin 由 `inv_freq` 与 `position_ids` 逐前向外积现算（fp32 下 `freqs = inv_freq @ position_ids`，再 `cat([freqs, freqs])` 后取 cos/sin）。这与 2.5 §4.8 的写法一致，不是「初始化时预建 $[T_{\max}, D]$ 大表」的旧式实现。decode 时 `position_ids` 携带全局绝对位置，与 2.5 §4.3 的接缝注记（q 必须按全局位置旋转）咬合。
+
+mask 的组装同样在模型级完成一次：`LlamaModel.forward` 依据 attention 实现类型生成一份加性 causal mask（下三角外为 $-\infty$，2.4 式 (3) 的加性形态），与 cos/sin 一起作为参数传给每层。每个 block 收到的「位置与可见性」输入因此完全相同，层间差异全部来自各自的权重矩阵。对照教学版：§3 把 mask 的构造放在了每个 attention 内部（逐层重复造同一张上三角），这是教学上的就近原则，不是语义差异。
 
 教学版与官方版的差异汇总：
 
@@ -366,7 +370,7 @@ mask 的组装同样在模型级完成一次：`LlamaModel.forward` 依据 atten
 
 > **提点**：表中「张量并行」（tensor parallelism）指把单层权重矩阵按行/列切分到多张卡、行并行 GEMM 的尾部需要一次 all-reduce 合并部分和的分布式方案；其系统展开训练侧归 training 5.1、serving 侧归 inference 8.1，硬件互联归 gpu（NVLink → 7.1 / 7.2，机间 → 9.1 / 10.1），本书只用到「每层 all-reduce 次数」这一个数（§7）。
 
-核对方式也是现成的：把 §3 教学版与该文件并排打开，逐类对照上表七行；任何一行对不上，要么是你读漏了生产钩子，要么是 modeling 代码升级改了接线——后者值得停下来查 commit，因为接线变化就是配方变化（§1 变体注记的各家差异在代码里就体现为这些行）。
+核对方式也是现成的：把 §3 教学版与该文件并排打开，逐类对照上表七行。任何一行对不上，要么是你读漏了生产钩子，要么是 modeling 代码升级改了接线——后者值得停下来查 commit，因为接线变化就是配方变化（§1 变体注记的各家差异在代码里就体现为这些行）。
 
 ## 5. 单层单 token FLOPs 全算
 
@@ -394,9 +398,11 @@ $$
 
 数值闭环：matmul 行合计 $4.362 \times 10^{8}$，乘 $L = 32$ 得 $1.396 \times 10^{10} = 2N$（层参数值 $N = 6.98 \times 10^{9}$，1.2 §9）——式 (5) 与「每参数一次 FMA」互相验证。低阶行合计约 $3.9 \times 10^{5}$，占 matmul 行的 0.09%，比值约千倍、与 $d = 4096$ 同量级——1.2 §3「elementwise 相对 $2N$ 低约一个 $d$ 因子」的忽略取法在这里被量化而非断言。整机 per-token 前向：层部分 $1.396 \times 10^{10}$ + 输出头 $2Vd = 1.05 \times 10^{9}$ ≈ $1.50 \times 10^{10}$ FLOPs； $T = 4096$ 时 attention 本体再加 $1.07 \times 10^{9}$（占 6.7%）。
 
-decode 注记：上表是训练 / prefill 的并行前向（ $T$ 个位置一次打完，第 3 行按 causal 平均 $T/2$ 计）。逐 token 生成时（2.4 §3 的 decode 阶段），第 1、5、8 行的 per-token 数值逐项不变（投影与 FFN 本就是逐位置的），第 3 行变成 $4td$（当前 query 对 $t$ 个缓存 K/V 的打分与加权和，2.4 §4.4），mask 行整行消失（cache 的定义域即可见集）——同一张表的两个读法，对应 2.4 式 (8) 的两项。
+decode 注记：上表是训练 / prefill 的并行前向（ $T$ 个位置一次打完，第 3 行按 causal 平均 $T/2$ 计）。逐 token 生成时（2.4 §3 的 decode 阶段），第 1、5、8 行的 per-token 数值逐项不变（投影与 FFN 本就是逐位置的），第 3 行变成 $4td$（当前 query 对 $t$ 个缓存 K/V 的打分与加权和，2.4 §4.4），mask 行整行消失（cache 的定义域即可见集）。同一张表的两个读法，对应 2.4 式 (8) 的两项。
 
-九行里只有第 3、4 两行随 $T$ 变，这正是式 (5) 把 $2Td$ 单列的原因。 $T$ 方向的走向可以直接推：令 attention 行等于同层 matmul 行， $2Td = 2d\left( H_q + 2H_{kv} \right) D + 2d^{2} + 6 d\thinspace d_{\mathrm{ff}}$，解出 $T = \left( H_q + 2H_{kv} \right) D + d + 3 d_{\mathrm{ff}} = 6144 + 4096 + 43008 \approx 5.3 \times 10^{4}$——与 1.2 §6 的交叉点 $`T^{*} = N / (Ld) \approx 5.3 \times 10^{4}`$ 是同一方程的两种写法（彼处按全机层参数计，此处按单层逐行计，数值相合）。 $T = 131072$（满窗）时第 3 行涨到 $1.07 \times 10^{9}$，超过 matmul 三行之和的两倍——1.2 §6 三档表（6.7% / 36% / 70%）的行级来源就是这张表。读这张表的方式与 1.2 §7 相同：公式列是推导（每个系数来自式 (2)(3) 的哪个运算），代入列的每个整数都能在 §2 的映射表里指回一个 config 字段——换任何模型的 config 照此重算，这就是「config 决定全部计算」的操作含义。
+九行里只有第 3、4 两行随 $T$ 变，这正是式 (5) 把 $2Td$ 单列的原因。 $T$ 方向的走向可以直接推：令 attention 行等于同层 matmul 行， $2Td = 2d\left( H_q + 2H_{kv} \right) D + 2d^{2} + 6 d\thinspace d_{\mathrm{ff}}$，解出 $T = \left( H_q + 2H_{kv} \right) D + d + 3 d_{\mathrm{ff}} = 6144 + 4096 + 43008 \approx 5.3 \times 10^{4}$。这与 1.2 §6 的交叉点 $`T^{*} = N / (Ld) \approx 5.3 \times 10^{4}`$ 是同一方程的两种写法（彼处按全机层参数计，此处按单层逐行计，数值相合）。
+
+ $T = 131072$（满窗）时第 3 行涨到 $1.07 \times 10^{9}$，超过 matmul 三行之和的两倍。1.2 §6 三档表（6.7% / 36% / 70%）的行级来源就是这张表。读这张表的方式与 1.2 §7 相同：公式列是推导（每个系数来自式 (2)(3) 的哪个运算），代入列的每个整数都能在 §2 的映射表里指回一个 config 字段。换任何模型的 config 照此重算，这就是「config 决定全部计算」的操作含义。
 
 ## 6. 参数量精确核对：从 $12Ld^{2}$ 到个位数
 
@@ -424,7 +430,7 @@ $$
 
 两档精度各有用武之地。速算档（2.1 式 (3) 的 $12Ld^{2}$ + $2Vd$）用于扫读：看到一个新模型先算它，量级与偏差签名（GQA、宽 FFN）三十秒内可读。精算档（式 (6)）用于逐项算清：各家案例的逐家核对、复现实现的参数断言（§3 冒烟测试）、MoE 激活参数换算（4.5 的前置）都要个位级闭环——对不上的每一百万参数都对应一个具体的结构字段，不许用「约」字糊弄过去。
 
-对照锚点再算一遍，把「接线差异进不进参数量」这个问题做实。OLMo-2-7B（ $L = 32$、 $d = 4096$、 $H_{kv} = 32$ MHA、 $d_{\mathrm{ff}} = 11008$、 $V = 100352$、untied）：每层 attention $4d^{2} = 67108864$、FFN $3 d\thinspace d_{\mathrm{ff}} = 135266304$，矩阵层计 $202375168$，乘 32 得 $6476005376$；embedding 加输出头 $2Vd = 822083584$。norm 侧多一项：reordered 接线下每层仍是两个子层 norm（作用于子层输出，参数量不变），但 attention 内部多了 `q_norm` / `k_norm` 两个全投影维 RMSNorm（2.7 §7 的全维变体，各 $d = 4096$ 个增益），即每层 4 个 norm、 $4d = 16384$ 个参数，全机 norm 参数 $32 \times 16384 + 4096 = 528384$——是 Llama-3.1-8B 同项（266240）的两倍。合计 $6476005376 + 822083584 + 528384 = 7298617344 \approx 7.30 \times 10^{9}$，与 2.1 §4 表的总量级一致。结构差异（reordered、QK-norm）不改变式 (2)(3) 的矩阵形状，只改变 norm 增益的个数与接线位置——这就是为什么 config 逐字段表（§2）能定参数量、却定不了全部结构，两边各读一遍的分工在参数量上同样成立。
+对照锚点再算一遍，把「接线差异进不进参数量」这个问题做实。OLMo-2-7B（ $L = 32$、 $d = 4096$、 $H_{kv} = 32$ MHA、 $d_{\mathrm{ff}} = 11008$、 $V = 100352$、untied）：每层 attention $4d^{2} = 67108864$、FFN $3 d\thinspace d_{\mathrm{ff}} = 135266304$，矩阵层计 $202375168$，乘 32 得 $6476005376$；embedding 加输出头 $2Vd = 822083584$。norm 侧多一项：reordered 接线下每层仍是两个子层 norm（作用于子层输出，参数量不变），但 attention 内部多了 `q_norm` / `k_norm` 两个全投影维 RMSNorm（2.7 §7 的全维变体，各 $d = 4096$ 个增益），即每层 4 个 norm、 $4d = 16384$ 个参数，全机 norm 参数 $32 \times 16384 + 4096 = 528384$，是 Llama-3.1-8B 同项（266240）的两倍。合计 $6476005376 + 822083584 + 528384 = 7298617344 \approx 7.30 \times 10^{9}$，与 2.1 §4 表的总量级一致。结构差异（reordered、QK-norm）不改变式 (2)(3) 的矩阵形状，只改变 norm 增益的个数与接线位置——这就是为什么 config 逐字段表（§2）能定参数量、却定不了全部结构，两边各读一遍的分工在参数量上同样成立。
 
 ## 7. 结构变体：并行块（parallel attention/FFN block）
 
@@ -455,16 +461,18 @@ $$
 
 **符号**： $a_{\ell} = \mathrm{Attn}^{(\ell)}(\mathrm{Norm}(x^{(\ell-1)}))$； $J_{\mathrm{Norm}}$：归一化的 Jacobian（2.7 式 (10) 一族）。串行形的第一式里 $\partial a_{\ell} / \partial x^{(\ell-1)}$ 就是那条「经 attention 输出的间接路径」：FFN 的梯度要过 attention 的 Jacobian 回流到层输入。并行形的第二式没有这一项——反向图上每层少一条跨分支边，两条分支的梯度各自只经自己的子层 Jacobian 与同一个 $J_{\mathrm{Norm}}$ 到达 $x^{(\ell-1)}$。表示侧的对称事实：串行的 FFN 加工的是「刚混完上下文」的 stream，并行的 FFN 只能读「本层 attention 动手之前」的快照；跨 block 的接力仍在（下一层的 norm 读到加和后的 stream），所以并行形损失的是层内接力，不是层间接力。
 
-吞吐含义全部来自「两分支读同一输入」。代入 Llama-3.1-8B 的形状走一遍：串行形里 attention 侧读 $`\mathrm{Norm}_1`$ 输出的是一个 $d \times 6144$ 的 QKV GEMM，FFN 侧读 $`\mathrm{Norm}_2`$ 输出的是一个 $d \times 28672$ 的 gate/up GEMM——两次发射、两个输入张量、中间隔着 attention 的全部计算；并行形里两者读同一份归一化输出，可以列拼成一个 $4096 \times 34816$ 的 GEMM 一次发射；输出侧的 out（ $4096 \times 4096$）与 down（ $14336 \times 4096$）同样可以行拼，结果相加。GEMM 变大变少，tensor core 利用率上升、kernel 发射与调度气泡减少；张量并行下每层两次行并行 all-reduce 合并为一次（两分支输出先求和再通信）；norm 归约每层两次变一次。式 (5) 的计算一项不动——省的是墙钟时间里的非计算成分，不是 FLOPs。这与 2.4 §4.4 的 cache 结论结构相同：两处都是「省墙钟 ≠ 省 FLOPs」。
+吞吐含义全部来自「两分支读同一输入」。代入 Llama-3.1-8B 的形状走一遍：串行形里 attention 侧读 $`\mathrm{Norm}_1`$ 输出的是一个 $d \times 6144$ 的 QKV GEMM，FFN 侧读 $`\mathrm{Norm}_2`$ 输出的是一个 $d \times 28672$ 的 gate/up GEMM。两次发射、两个输入张量，中间隔着 attention 的全部计算。并行形里两者读同一份归一化输出，可以列拼成一个 $4096 \times 34816$ 的 GEMM 一次发射。输出侧的 out（ $4096 \times 4096$）与 down（ $14336 \times 4096$）同样可以行拼，结果相加。
 
-推理侧同理：decode 每步是 $B \times 1$ 的小 GEMM，权重读取主导（2.4 §6 的算术强度分析），融合不减少权重字节数，但减少每步的 kernel 发射次数与调度间隙——在小 GEMM  regime 里这些非计算成分的占比更大，并行块的墙钟收益在 decode 端只会更明显。
+GEMM 变大变少，tensor core 利用率上升、kernel 发射与调度气泡减少；张量并行下每层两次行并行 all-reduce 合并为一次（两分支输出先求和再通信）；norm 归约每层两次变一次。式 (5) 的计算一项不动——省的是墙钟时间里的非计算成分，不是 FLOPs。这与 2.4 §4.4 的 cache 结论结构相同：两处都是「省墙钟 ≠ 省 FLOPs」。
+
+推理侧同理：decode 每步是 $B \times 1$ 的小 GEMM，权重读取主导（2.4 §6 的算术强度分析），融合不减少权重字节数，但减少每步的 kernel 发射次数与调度间隙。在小 GEMM  regime 里这些非计算成分的占比更大，并行块的墙钟收益在 decode 端只会更明显。
 
 采用记录：PaLM、GPT-J、Falcon 走并行块换训练吞吐；Llama 谱系主配方保持串行（式 (1)）。实证取舍（并行形在其规模下的质量差与速度收益）属各家训练报告，本书不引数字；机制层面的全部差别已在上表与式 (9)。
 
 ## 8. 常见误解清单
 
-1. **head_dim = hidden_size / num_attention_heads 是巧合不是定义**。Llama-3.1-8B 的 $128 = 4096 / 32$ 恰好整除成立；Qwen3-8B 的 config 则把 head_dim = 128 写成了显式字段（[Qwen3-8B config](../references.md)，[A]）——同一数值，一种是导出、一种是声明；DeepSeek-V3 的 qk head 维 $= 128$（nope） $+ 64$（rope） $= 192 \neq$ hidden/heads（[DeepSeek-V3 config](../references.md)，[A]；2.3 §5、2.5 §4.7 已用）是显式字段脱离整除关系的实例。代码侧的根据：`LlamaAttention.__init__` 先查显式 `head_dim` 字段、缺省才整除导出（§4）。读陌生 config 时先查有没有显式 head_dim，再决定能不能整除；参数量（ $W_h^{Q}$ 的形状）与 RoPE 通道数（ $D/2$）都跟在 head_dim 后面，硬整除会连环错。
-2. **bias 的有无是配方分野，不是默认值问题**。attention_bias 字段三家全为 false（Llama-3.1-8B、Qwen3-8B、OLMo-2-7B，各 config 条目，[A]）；FFN 侧 Llama-3.1-8B 另有显式 mlp_bias = false，Qwen3 / OLMo-2 的 config 无此字段、其 FFN 无 bias 以 modeling 代码为准（OLMo 2 侧见 `modeling_olmo2.py` 的 `Olmo2MLP`，三个投影硬编码 bias=False，[HuggingFace, modeling_olmo2.py](../references.md)，[A]）——这正呼应 §2 的分工：config 管形状与参数量，接线与缺省在代码里。GPT-2 与 nanoGPT 老配方全为 true（[Radford et al., 2019](../references.md)，[W]；[Karpathy, nanoGPT](../references.md)，教学参照）。bias 参数只占 $O(Ld)$ 低阶（2.1 §4 的取法），去掉它不是「bias 被证明有害」，是现代配方的收敛点；照抄 nanoGPT 的 bias=True 去复现 Llama 类模型是错配。另外两件事不要混：投影的 bias 与 norm 的 $\beta$——LayerNorm 有 $\beta$（2.7 式 (1)），RMSNorm 没有（2.7 式 (5)），「这个模型无 bias」断言的是前者。
+1. **head_dim = hidden_size / num_attention_heads 是巧合不是定义**。Llama-3.1-8B 的 $128 = 4096 / 32$ 恰好整除成立。Qwen3-8B 的 config 则把 head_dim = 128 写成了显式字段（[Qwen3-8B config](../references.md)，[A]）——同一数值，一种是导出、一种是声明。DeepSeek-V3 的 qk head 维 $= 128$（nope） $+ 64$（rope） $= 192 \neq$ hidden/heads（[DeepSeek-V3 config](../references.md)，[A]；2.3 §5、2.5 §4.7 已用）是显式字段脱离整除关系的实例。代码侧的根据：`LlamaAttention.__init__` 先查显式 `head_dim` 字段、缺省才整除导出（§4）。读陌生 config 时先查有没有显式 head_dim，再决定能不能整除；参数量（ $W_h^{Q}$ 的形状）与 RoPE 通道数（ $D/2$）都跟在 head_dim 后面，硬整除会连环错。
+2. **bias 的有无是配方分野，不是默认值问题**。attention_bias 字段三家全为 false（Llama-3.1-8B、Qwen3-8B、OLMo-2-7B，各 config 条目，[A]）。FFN 侧 Llama-3.1-8B 另有显式 mlp_bias = false，Qwen3 / OLMo-2 的 config 无此字段、其 FFN 无 bias 以 modeling 代码为准（OLMo 2 侧见 `modeling_olmo2.py` 的 `Olmo2MLP`，三个投影硬编码 bias=False，[HuggingFace, modeling_olmo2.py](../references.md)，[A]）。这正呼应 §2 的分工：config 管形状与参数量，接线与缺省在代码里。GPT-2 与 nanoGPT 老配方全为 true（[Radford et al., 2019](../references.md)，[W]；[Karpathy, nanoGPT](../references.md)，教学参照）。bias 参数只占 $O(Ld)$ 低阶（2.1 §4 的取法），去掉它不是「bias 被证明有害」，是现代配方的收敛点；照抄 nanoGPT 的 bias=True 去复现 Llama 类模型是错配。另外两件事不要混：投影的 bias 与 norm 的 $\beta$——LayerNorm 有 $\beta$（2.7 式 (1)），RMSNorm 没有（2.7 式 (5)），「这个模型无 bias」断言的是前者。
 3. **tied vs untied 差的是一整个 $Vd$**。tie_word_embeddings = false 时输出头是独立的第二份词表矩阵：Llama-3.1-8B 为 $0.53 \times 10^{9}$、占总参数 6.5%；GPT-2 为 tied（[W]，2.2 §9 的 124M 核对）。核对时漏掉这个字段就凭空「丢」5 亿参数（§6 的四种错法之一）；梯度耦合的取舍（同一份 $E$ 两路梯度）在 2.2 §9，此处只给出判定规则：只看 config 一个布尔字段。
 4. **block 之外的参数与 FLOPs 不要漏**。「整机 = $L$ 个 block」的算法会漏掉三样：final RMSNorm（ $d$ 个参数 + 每 token 一次归约，2.7 §5.2 给出它必须存在的理由）、输入 embedding（ $Vd$ 参数、0 FLOPs——查表不是 matmul，1.2 §3）、输出头（ $Vd$ 参数 + $2Vd$ FLOPs，Llama-3.1-8B 上占前向约 7%，1.2 §3 式 (2) 符号表）。§5、§6 的闭环之所以精确到个位，靠的就是这三样都计入。
 

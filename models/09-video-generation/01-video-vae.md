@@ -1,12 +1,10 @@
 # 9.1 视频 VAE（Video VAE）
 
-> 一段 5 秒 720p 视频是 $3.3 \times 10^{8}$ 个数值，直接进 DiT 的 attention 不可行。Video VAE 的职责是把它压成 $t \times h \times w \times c$ 的连续 latent：通用档 $(\tau, s, s) = (4, 8, 8)$、 $c = 16$，数值体积缩约 48 倍。结构上靠两件事让图像与视频共享同一套 latent：时间维用因果卷积，首帧只做空间压缩。全章先算清一段视频有多少数据，再推 3D causal conv 的结构与因果性公式，然后盘点典型配置与 token 数、逐家对照，最后回答压缩率的边界在哪（CogVideoX ablation 与 DC-AE 式深压缩），并以 720p 实例的内存与算力收尾 | 前置：6.3（VAE/ELBO 式 (3)(8)、scaling factor 式 (24)、DC-AE §7.3）、7.6（latent 空间两阶段分工 §1、scaling factor 的扩散语义 §2、DC-AE f32 §8.2）、2.4（KV cache——feature caching 的同构物）、2.7（RMSNorm） | 锚点：CogVideoX [A]、HunyuanVideo [A]、Wan [A]（论文三家）；zai-org/CogVideo、Tencent-Hunyuan/HunyuanVideo、Wan-Video/Wan2.1（官方 repo）[A]；cogvideox-config / hunyuanvideo-vae-config / autoencoderkl-wan（config 与 diffusers 实现实测）[A]；Wan2.2（高压缩 VAE，官方 README）[A]；LTX-Video [A]、StepVideo-T2V [A]、Open-Sora 2.0 [A]、Open-Sora-Plan / WF-VAE [A]；Mochi [C]
-
-记号约定（本 Part 统一）：原始视频记 $V \in \mathbb{R}^{T \times H \times W \times 3}$，latent 记 $z \in \mathbb{R}^{t \times h \times w \times c}$。压缩率记 $(\tau, s, s)$，含义是时间维压 $\tau$ 倍、空间维压 $s \times s$ 倍。token 数 $N = t \cdot h \cdot w$，统一按 patchify 等效边长 1 计；各家在 latent 之上的 patchify 逐家不同，是 9.2 的主题。本章的数值基准：除随文另注明外，视频实例取 720p、每秒 24 帧，VAE 取通用档，字节数按 bf16 计。
+> 5 秒 720p 视频是 3.3 亿个数值，压 48 倍才进得了 attention。本章推 Video VAE 的因果结构，算清 token 预算与压缩率的边界。| 前置：6.3（VAE/ELBO 式 (3)(8)、scaling factor 式 (24)、DC-AE §7.3）、7.6（latent 空间两阶段分工 §1、scaling factor 的扩散语义 §2、DC-AE f32 §8.2）、2.4（KV cache——feature caching 的同构物）、2.7（RMSNorm） | 锚点：CogVideoX [A]、HunyuanVideo [A]、Wan [A]（论文三家）；zai-org/CogVideo、Tencent-Hunyuan/HunyuanVideo、Wan-Video/Wan2.1（官方 repo）[A]；cogvideox-config / hunyuanvideo-vae-config / autoencoderkl-wan（config 与 diffusers 实现实测）[A]；Wan2.2（高压缩 VAE，官方 README）[A]；LTX-Video [A]、StepVideo-T2V [A]、Open-Sora 2.0 [A]、Open-Sora-Plan / WF-VAE [A]；Mochi [C]
 
 ## 1. 一段视频有多少数据： $T \times H \times W \times 3$ 的乘法
 
-一段 5 秒、720p（ $1280 \times 720$）、24 fps 的视频含 $T = 120$ 帧、 $1.1 \times 10^{8}$ 个像素，写成张量形式：
+一段 5 秒、720p（ $1280 \times 720$）、24 fps 的视频含 $T = 120$ 帧、 $1.1 \times 10^{8}$ 个像素。除随文另注明外，本章的视频实例都取 720p、每秒 24 帧，字节数按 bf16 计。原始视频记 $V \in \mathbb{R}^{T \times H \times W \times 3}$，数值体积就是四个维度的乘积：
 
 $$|V| = T \cdot H \cdot W \cdot 3 = 120 \times 720 \times 1280 \times 3 \approx 3.32 \times 10^{8} \qquad (1)$$
 
@@ -18,7 +16,7 @@ $$|V| = T \cdot H \cdot W \cdot 3 = 120 \times 720 \times 1280 \times 3 \approx 
 
 Video VAE 的数学骨架与 6.3 的图像 VAE 完全一致：对角高斯后验 $q_\phi(z \mid V)$、reparameterization 采样 $z = \mu + \sigma \odot \varepsilon$、目标函数 $`L = -\mathbb{E}_{q_\phi}\left[ \log p_\theta(V \mid z) \right] + \beta \cdot \mathrm{KL}\left( q_\phi(z \mid V)\thinspace \Vert\thinspace p(z) \right)`$（6.3 式 (8)，推导不重复）。其中 KL 项在视频语境下的角色值得单独点出：它把后验往标准高斯先验上拉，保证「从 $\mathcal{N}(0, I)$ 采样 $z$ → decoder」这条生成路径与 encoder 产出的 latent 同分布。视频 latent 的数值体积比单帧图像大一到两个数量级，标定不良的后果——扩散模型在失配分布上回归——也被同等放大。两阶段分工与 7.6 §1 一致：VAE 负责感知压缩，扩散负责语义生成。LDM 的同预算消融同时给出警示：压缩率存在质量上限，压缩因子过大时，autoencoder 的重建误差会封顶整体样本质量。这个上限在视频侧的量化证据见 §5。
 
-latent 形状由压缩率直接写出：
+压缩率记 $(\tau, s, s)$，含义是时间维压 $\tau$ 倍、空间维压 $s \times s$ 倍。latent 记 $z \in \mathbb{R}^{t \times h \times w \times c}$，它的形状由压缩率直接写出：
 
 $$t = 1 + \left\lceil \frac{T - 1}{\tau} \right\rceil, \qquad h = \frac{H}{s}, \qquad w = \frac{W}{s} \qquad (2)$$
 
@@ -28,7 +26,9 @@ $$N = t \cdot h \cdot w \qquad (3)$$
 
 **符号**： $t, h, w$ 就是式 (2) 给出的 latent 时间帧数与空间分辨率； $N$ 即 DiT 侧 attention 面对的序列长（按 patchify 等效边长 1 计）。
 
-数值压缩率（取长视频极限、忽略首帧 $+1$）：
+各家在 latent 之上的 patchify 逐家不同，本章的 $N$ 统一按等效边长 1 计，逐家差异是 9.2 的主题。
+
+数值压缩率（取长视频极限、忽略首帧 $+1$）。除随文另注明外，本章的 VAE 都取通用档 $(\tau, s, c) = (4, 8, 16)$：
 
 $$R = \frac{T \cdot H \cdot W \cdot 3}{t \cdot h \cdot w \cdot c} \approx \frac{3 \tau s^{2}}{c} \qquad (4)$$
 
@@ -40,7 +40,7 @@ $$R = \frac{T \cdot H \cdot W \cdot 3}{t \cdot h \cdot w \cdot c} \approx \frac{
 
 ## 2. 3D 因果卷积 VAE：结构与时间因果性
 
-Video VAE 与 6.3 图像 VAE 的结构差异归结为一处：全部卷积换成 3D 因果卷积（causal conv3d），下采样栈从空间两维扩到时空三维。这一结构在两家的官方实现与论文里都能找到实据。HunyuanVideo 的 VAE 实现类名直接写作 `AutoencoderKLCausal3D`（[hunyuanvideo-vae-config](../references.md)，[A]）；CogVideoX 侧类名为 `AutoencoderKLCogVideoX`（[cogvideox-config](../references.md)，[A]），3D causal VAE 的出处是其论文（[Yang et al., 2024](../references.md)，arXiv:2408.06072，[A]）。其余部件原样继承：encoder 末层分出后验参数 $\mu$ 与 $\sigma$（对角高斯，6.3 §2.1），decoder 与 encoder 镜像、输入是采样后的 $z$。变的是两件事：卷积核多出一个时间维，时间维上的 padding 与下采样规则也随之改变——后者就是 §2.1 要推的公式。
+从 6.3 的图像 VAE 到视频，结构上到底改了什么？答案归结为一处：全部卷积换成 3D 因果卷积（causal conv3d），下采样栈从空间两维扩到时空三维。这一结构在两家的官方实现与论文里都能找到实据。HunyuanVideo 的 VAE 实现类名直接写作 `AutoencoderKLCausal3D`（[hunyuanvideo-vae-config](../references.md)，[A]）；CogVideoX 侧类名为 `AutoencoderKLCogVideoX`（[cogvideox-config](../references.md)，[A]），3D causal VAE 的出处是其论文（[Yang et al., 2024](../references.md)，arXiv:2408.06072，[A]）。其余部件原样继承：encoder 末层分出后验参数 $\mu$ 与 $\sigma$（对角高斯，6.3 §2.1），decoder 与 encoder 镜像、输入是采样后的 $z$。变的是两件事：卷积核多出一个时间维，时间维上的 padding 与下采样规则也随之改变——后者就是 §2.1 要推的公式。
 
 ```
 V ∈ R^{T×H×W×3}                    例：121×720×1280×3（Wan 式「首帧+120 帧」写法，bf16 ≈ 669 MB）
@@ -62,7 +62,7 @@ V̂ ∈ R^{T×H×W×3}
 
 ### 2.1 因果卷积公式：时间维的非对称 padding
 
-对时间核长 $k_{t}$、空间核 $k_{h} \times k_{w}$ 的 3D 卷积，因果版本保留空间维的对称 padding、时间维改为只在左端补 $k_{t} - 1$ 帧：
+卷积核怎样才能只看见过去？改动只在 padding 上。对时间核长 $k_{t}$、空间核 $k_{h} \times k_{w}$ 的 3D 卷积，因果版本保留空间维的对称 padding，时间维改为只在左端补 $k_{t} - 1$ 帧：
 
 $$y[c_o, t, i, j] = \sum_{c_i} \sum_{a = 0}^{k_t - 1} \sum_{b = 0}^{k_h - 1} \sum_{d = 0}^{k_w - 1} w[c_o, c_i, a, b, d] \cdot \tilde{x}[c_i, t + a, i + b, j + d] \qquad (5)$$
 
@@ -83,9 +83,11 @@ y[0] ←  pad,x0, x1    ← 首帧读未来  y[0] ←      ·,  ·, x0   ← 首
 
 ### 2.2 为什么必须因果：三个机制理由
 
-**图像 = 单帧视频兼容。** Wan 论文 §4.1.1 原文：「the first frame is only spatially compressed… following MagViT-v2」（[Team Wan, 2025](../references.md)，arXiv:2503.20314，[A]；MagViT-v2 见 [Yu et al., 2023](../references.md)，arXiv:2310.05737，[A]，6.3/8.5 已拆）。机制链条很直接：因果结构下，第 0 帧的 latent 只依赖第 0 帧自己（上图右列 $y[0]$）。于是一张孤立图像过 encoder 的输出，与它作为视频首帧的输出逐位一致——同一套 VAE、同一个 latent 空间服务两种数据。这是图视频混训与 T2I 权重继承（9.3 的训练配方）成立的结构前提。反过来看对称 padding 的情形： $y[0]$ 会读进第 1 帧（上图左列），而孤立图像没有「第 1 帧」，无论补零还是复制边界帧，得到的 latent 都与视频首帧的 latent 分属两个分布，两种数据无法共享一个生成空间。
+**图像 = 单帧视频兼容。** Wan 论文 §4.1.1 原文：「the first frame is only spatially compressed… following MagViT-v2」（[Team Wan, 2025](../references.md)，arXiv:2503.20314，[A]；MagViT-v2 见 [Yu et al., 2023](../references.md)，arXiv:2310.05737，[A]，6.3/8.5 已拆）。机制链条很直接：因果结构下，第 0 帧的 latent 只依赖第 0 帧自己（上图右列 $y[0]$）。于是一张孤立图像过 encoder 的输出，与它作为视频首帧的输出逐位一致——同一套 VAE、同一个 latent 空间服务两种数据。这是图视频混训与 T2I 权重继承（9.3 的训练配方）成立的结构前提。反过来看对称 padding 的情形： $y[0]$ 会读进第 1 帧（上图左列），而孤立图像没有「第 1 帧」。无论补零还是复制边界帧，得到的 latent 都与视频首帧的 latent 分属两个分布，两种数据无法共享一个生成空间。
 
-**分块流式编解码（feature caching）。** 因果卷积按时间分块推进时，块间只需保留前块末尾 $k_{t} - 1$ 帧的特征作状态。这与 2.4 的 KV cache 同构：状态就是一个有限的过去窗口。状态大小也好算——单层因果卷积的跨块状态是 $k_{t} - 1$ 帧特征， $L$ 层堆叠的总状态是各层 $k_{t}^{(i)} - 1$ 帧特征之和，与层数线性、与视频总长无关。diffusers 的 Wan-VAE 实现就是这个结构：`WanCausalConv3d` 自定义 3D 因果卷积，加时间维因果 padding，加 feature caching（[autoencoderkl-wan](../references.md)，[A]）。编解码内存因此从 $O(T)$ 降到 $O(\text{chunk})$，这是长视频可编解码的前提。decoder 侧对称成立：生成完的 latent 可以逐块解成像素、流式吐出。生成侧的分块推进范式（9.3），在 VAE 一侧也靠这个接口。
+**分块流式编解码（feature caching）。** 因果卷积按时间分块推进时，块间只需保留前块末尾 $k_{t} - 1$ 帧的特征作状态。这与 2.4 的 KV cache 同构：状态就是一个有限的过去窗口。状态大小也好算——单层因果卷积的跨块状态是 $k_{t} - 1$ 帧特征， $L$ 层堆叠的总状态是各层 $k_{t}^{(i)} - 1$ 帧特征之和，与层数线性、与视频总长无关。
+
+diffusers 的 Wan-VAE 实现就是这个结构：`WanCausalConv3d` 自定义 3D 因果卷积，加时间维因果 padding，加 feature caching（[autoencoderkl-wan](../references.md)，[A]）。编解码内存因此从 $O(T)$ 降到 $O(\text{chunk})$，这是长视频可编解码的前提。decoder 侧对称成立：生成完的 latent 可以逐块解成像素、流式吐出。生成侧的分块推进范式（9.3），在 VAE 一侧也靠这个接口。
 
 **命题（latent 帧序无未来泄漏）**：latent 帧 $j$ 只含第 $j\tau$ 帧及之前的输入信息。证明要点：因果卷积栈的每一层只向过去读（上一小节的因果 padding 公式），层数复合不改变这个方向；具体的覆盖区间依赖层栈，完整推导留作练习 2。任何「以过去 latent 为条件推进下一块」的生成范式因此是良定义的。换成非因果 VAE，第 $j$ 块 latent 会混入第 $j + 1$ 块的像素，自回归条件就被污染了。
 
@@ -149,16 +151,22 @@ scaling factor 是 VAE 与扩散之间的分布标定接口。 $z' = s \cdot z$ 
 
 ## 5. 压缩率的边界：收敛、重建与 DC-AE 式深压缩
 
-压缩率不是可以随便拧的旋钮：拧过头要付出重建质量与收敛性的代价。本书收录的同系 VAE 压缩率对照只有一组，来自 CogVideoX 论文的 ablation（论文 Table 1，记号 = 空间 × 空间 × 时间；此处按本书 $(\tau, s, s, c)$ 记号实列通道）。六档分别是 Baseline $(1, 8, 8, 4)$、A $(4, 8, 8, 8)$、B $(4, 8, 8, 16)$（预训练采用）、C $(4, 8, 8, 32)$、D $(8, 8, 8, 32)$、E $(8, 16, 16, 128)$。逐档代入式 (4)：数值压缩 $R$ = 48 / 96 / 48 / 24 / 48 / 48。通道随压缩率同步加宽， $R$ 始终停在 24–96 区间；真正被推高的是 token 密度 $\tau s^{2}$ = 64 / 256 / 256 / 256 / 512 / 2048。撞墙的是 E 档。原文结论是「even if the channel dimensions are correspondingly increased, the convergence of the model also becomes extremely difficult」——128 通道把 $R$ 压回 48×，仍救不回 $\tau s^{2} = 2048$（8 倍于采用的 B 档）带来的收敛崩塌。最终选定的是 B 档 $(4, 8, 8, 16)$（[Yang et al., 2024](../references.md)，arXiv:2408.06072，[A]）。
+压缩率不是可以随便拧的旋钮：拧过头要付出重建质量与收敛性的代价。本书收录的同系 VAE 压缩率对照只有一组，来自 CogVideoX 论文的 ablation（论文 Table 1）。原表记号是空间 × 空间 × 时间，此处按本书 $(\tau, s, s, c)$ 记号实列通道。
+
+六档分别是 Baseline $(1, 8, 8, 4)$、A $(4, 8, 8, 8)$、B $(4, 8, 8, 16)$（预训练采用）、C $(4, 8, 8, 32)$、D $(8, 8, 8, 32)$、E $(8, 16, 16, 128)$。逐档代入式 (4)：数值压缩 $R$ = 48 / 96 / 48 / 24 / 48 / 48。通道随压缩率同步加宽， $R$ 始终停在 24–96 区间；真正被推高的是 token 密度 $\tau s^{2}$ = 64 / 256 / 256 / 256 / 512 / 2048。
+
+撞墙的是 E 档。原文结论是「even if the channel dimensions are correspondingly increased, the convergence of the model also becomes extremely difficult」——128 通道把 $R$ 压回 48×，仍救不回 $\tau s^{2} = 2048$（8 倍于采用的 B 档）带来的收敛崩塌。最终选定的是 B 档 $(4, 8, 8, 16)$（[Yang et al., 2024](../references.md)，arXiv:2408.06072，[A]）。
 
 两条机制读法：
 
 1. **重建误差是生成质量的天花板**——7.6 §1 的 LDM 压缩率消融结论在视频侧原样适用：decoder 画不回去的细节，DiT 生成得再好也落不了地。时间维的重建误差集中暴露在快速运动与动态纹理上。 $\tau$ 帧合 1 意味着帧间差分必须全部塞进 $c$ 个通道；运动越剧烈，每个 latent 位点要携带的信息越多， $c$ 固定时 $\tau$ 的信息瓶颈先于空间维到达。式 (4) 的 $R$ 还可以换一个读法：「每个 latent 数值要还原的像素数值数」。Wan 档 48、Wan2.2 档 64、Mochi 档 96、LTX 档 192——压缩越狠，单点信息越稠密，这与 §4 的 $c$ 兑换是同一枚硬币的两面。
 2. **深压缩的 latent 本身更难被生成**：每位点信息量上升、位点间统计更尖锐，DiT 的回归目标变难。E 档证实了这条：通道加到 128、 $R$ 回到 48×，收敛仍然崩。这说明撞墙的量是 token 密度 $\tau s^{2}$（它决定 $N$ 与每位点信息量），而不是数值体积比 $R$。CogVideoX 说的「convergence extremely difficult」是 DiT 侧收敛困难，不只是 VAE 侧重建变差。压缩率的选择因此是 VAE 重建与 DiT 可学性的联合约束。
 
-两条机制各自给出一个可观测预测（机制推理，非收录的实证结论）。VAE 侧撞边界时，重建视频的运动区域发虚、高频动态纹理被抹平——重建误差集中在帧间差分大的区域。DiT 侧撞边界时，训练 loss 停在高位平台——latent 逐位点信息量被拉大后，扩散目标中难回归分量的占比上升。两个症状指向不同的修法：加 $c$ 或降 $\tau$ 放宽重建的信息瓶颈，救前者；救后者要降的是 token 密度 τs² 本身（降 τ 或降 s），而不是靠加通道把 $R$ 压回去——E 档已经证明那条路救不了收敛。排查时先定位，再动手。
+两条机制各自给出一个可观测预测（机制推理，非收录的实证结论）。VAE 侧撞边界时，重建视频的运动区域发虚、高频动态纹理被抹平，因为重建误差集中在帧间差分大的区域。DiT 侧撞边界时，训练 loss 停在高位平台：latent 逐位点信息量被拉大后，扩散目标中难回归分量的占比上升。两个症状指向不同的修法：加 $c$ 或降 $\tau$ 放宽重建的信息瓶颈，救前者；救后者要降的是 token 密度 τs² 本身（降 τ 或降 s），而不是靠加通道把 $R$ 压回去。E 档已经证明那条路救不了收敛。排查时先定位，再动手。
 
-DC-AE 式的回答是：要把压缩率继续推高、同时保住重建，需要专门的优化技术。图像版 DC-AE 已经给出范式（6.3 §7.3：residual autoencoding 把 shortcut 挂进每个下采样/上采样 block，可学支路只拟合本级残差，外加三阶段适配，把压缩率推到 $f = 32/64$；[Chen et al., 2024](../references.md)，arXiv:2410.10733，[A]）。视频侧的官方实例是 Open-Sora 2.0：Video DC-AE + MMDiT（[Zheng et al., 2025](../references.md)，arXiv:2503.09642，[A]）。Wan2.2 走了同方向的另一解： $(4, 16, 16)$、 $c = 48$。空间压缩从 8 翻倍到 16，由通道从 16 加宽到 48 买单， $R = 64$；TI2V-5B 在 VAE 之上再叠 patchify，token 网格等效 $4 \times 32 \times 32$，5B dense 主干即可跑 720P@24fps（[Wan2.2 官方 README](../references.md)，[A]，无论文；48 通道为 HF config 实测，[wan2.2-a14b-hf](../references.md)，[A]）。两条路线的分工很清楚：DC-AE 式把优化技术投在 VAE 训练上，Wan2.2 式把信息量摊到更多通道上。目标相同——把 $R$ 推过 48×，而不撞 CogVideoX ablation 那堵收敛墙。
+DC-AE 式的回答是：要把压缩率继续推高、同时保住重建，需要专门的优化技术。图像版 DC-AE 已经给出范式（6.3 §7.3；[Chen et al., 2024](../references.md)，arXiv:2410.10733，[A]）：residual autoencoding 把 shortcut 挂进每个下采样/上采样 block，可学支路只拟合本级残差，外加三阶段适配，把压缩率推到 $f = 32/64$。视频侧的官方实例是 Open-Sora 2.0：Video DC-AE + MMDiT（[Zheng et al., 2025](../references.md)，arXiv:2503.09642，[A]）。
+
+Wan2.2 走了同方向的另一解： $(4, 16, 16)$、 $c = 48$。空间压缩从 8 翻倍到 16，由通道从 16 加宽到 48 买单， $R = 64$。TI2V-5B 在 VAE 之上再叠 patchify，token 网格等效 $4 \times 32 \times 32$，5B dense 主干即可跑 720P@24fps（[Wan2.2 官方 README](../references.md)，[A]，无论文；48 通道为 HF config 实测，[wan2.2-a14b-hf](../references.md)，[A]）。两条路线的分工很清楚：DC-AE 式把优化技术投在 VAE 训练上，Wan2.2 式把信息量摊到更多通道上。目标相同——把 $R$ 推过 48×，而不撞 CogVideoX ablation 那堵收敛墙。
 
 重建质量怎么评估？对「编码 → 解码」往返的重建样本算 FID/FVD（与生成样本同指标、同特征空间），记作 rFID/rFVD 以示区分。它度量的是 VAE 单模块的保真上限，与端到端生成质量解耦。这是 §4 各档选型的可比依据，但只在同一数据集、同一评测设定下可比，跨论文比较没有意义；本书不引未收录的基准数字。
 
@@ -176,9 +184,11 @@ DC-AE 式的回答是：要把压缩率继续推高、同时保住重建，需�
 | 对照： $\tau = 1$ 逐帧 2D VAE | $N = 120 \times 90 \times 160$ | 1,728,000 | $N^{2}$ bf16 ≈ 5.97 TB | 时间 4× 压缩把二次项砍约 15× |
 | 对照：Wan2.2 档（同负载） | latent $31 \times 45 \times 80 \times 48$； $N = 111{,}600$ | $N^{2} = 1.25 \times 10^{10}$ | $N^{2}$ bf16 ≈ 24.9 GB | 配 TI2V-5B 主干 $d = 3072$：单层 $4N^{2}d \approx 1.5 \times 10^{14}$ FLOPs |
 
-末行与 Wan2.1-14B 行的比值约 27×，可以分解成两个因子：VAE 贡献 16×（ $N^{2}$： $(446{,}400/111{,}600)^{2} = 4^{2}$），主干宽度贡献约 1.7×（ $5120/3072$）。深压缩 VAE 与小主干是乘性配合（该档 HF config 实测 dim 3072/30 层，[wan2.2-a14b-hf](../references.md)，[A]；注意 TI2V-5B 实机还叠 patchify $2 \times 2$，token 数在此基础上再除 4，§4）。
+末行与 Wan2.1-14B 行的比值约 27×，可以分解成两个因子：VAE 贡献 16×（ $N^{2}$： $(446{,}400/111{,}600)^{2} = 4^{2}$），主干宽度贡献约 1.7×（ $5120/3072$）。深压缩 VAE 与小主干是乘性配合（该档 HF config 实测 dim 3072/30 层，[wan2.2-a14b-hf](../references.md)，[A]）。注意 TI2V-5B 实机还叠 patchify $2 \times 2$，token 数在此基础上再除 4（§4）。
 
-压缩比核验： $3.32 \times 10^{8} / 7.14 \times 10^{6} \approx 46.5$（长视频极限 48×，差额即首帧特判的 $+1$）。这个结果要这样读：VAE 把存储量砍掉约 46×，但留下的 $N = 4.46 \times 10^{5}$ 仍让 full attention 的单层 FLOPs 处在 PFLOPs 级。VAE 决定 DiT 成本的数量级，9.2 的 attention 拓扑与逐家 patchify 决定剩下的常数。再记两个灵敏度。时长方向： $N$ 线性、attention 项二次（§3 的表）。分辨率方向： $h \cdot w$ 随边长二次增长， $N$ 二次、attention 项四次——1080p 相对 720p 的 attention 代价是 $(3/2)^{4} \approx 5$ 倍。编码器/解码器自身的激活内存与 DiT 训练内存另有专门讨论，不属本章。
+压缩比核验： $3.32 \times 10^{8} / 7.14 \times 10^{6} \approx 46.5$（长视频极限 48×，差额即首帧特判的 $+1$）。这个结果要这样读：VAE 把存储量砍掉约 46×，但留下的 $N = 4.46 \times 10^{5}$ 仍让 full attention 的单层 FLOPs 处在 PFLOPs 级。VAE 决定 DiT 成本的数量级，9.2 的 attention 拓扑与逐家 patchify 决定剩下的常数。
+
+再记两个灵敏度。时长方向上， $N$ 随帧数线性增长，attention 项随 $T^{2}$ 二次增长（§3 的表）。分辨率方向上， $h \cdot w$ 随边长二次增长，于是 $N$ 二次增长、attention 项四次增长：1080p 相对 720p 的 attention 代价是 $(3/2)^{4} \approx 5$ 倍。编码器/解码器自身的激活内存与 DiT 训练内存另有专门讨论，不属本章。
 
 本章只管 VAE 这一层，想继续深入的读者按下表跳转：
 

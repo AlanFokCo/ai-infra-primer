@@ -1,14 +1,12 @@
 # 2.1 架构总览与设计约束（Architecture Overview and Design Constraints）
 
-> 本章回答一个问题：现代 decoder-only Transformer 长什么样，为什么用 attention 而不用 recurrence。先固定三件全书复用的东西——residual stream 递推式「 $x$ ← $x + f(\mathrm{LN}(x))$」、一次 forward 的完整 shape 逐行讲解（ $[B, T, H, D]$ 记法）、参数量 $12Ld^{2}$ 标尺；再用 Transformer 原文 Table 1 的三指标（每层计算量 / 串行操作数 / 最大路径长度）给出回答 | 前置：1.1（ $f_\theta$、 $x_{\lt t}$、 $V$、 $d$），1.2（ $2mnk$ 计算量、 $C = 6ND$ 的 $N$ 取法） | 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config [A]；Vaswani et al. [A]、Llama 3 herd [A]、OLMo 2 [A]
+> 十个整数唯一决定一台 8B 机器的全部张量形状与参数量。本章沿 Llama-3.1-8B 的 config 画出结构全景，推出 $12Ld^{2}$ 参数量标尺，再用原文三指标回答 attention 凭什么取代 recurrence。| 前置：1.1（ $f_\theta$、 $x_{\lt t}$、 $V$、 $d$），1.2（ $2mnk$ 计算量、 $C = 6ND$ 的 $N$ 取法） | 锚点：Llama-3.1-8B config [A]、OLMo-2-7B config [A]；Vaswani et al. [A]、Llama 3 herd [A]、OLMo 2 [A]
 
 ## 1. 一张 config.json 确定一台机器
 
 先看一个具体的东西：Llama-3.1-8B 的 config.json。它的有效字段约十个： $L=32$、 $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $d_{\mathrm{ff}}=14336$、 $V=128256$ 等（[Llama-3.1-8B config](../references.md)，[A]）。这十个整数唯一决定了 $8.03 \times 10^{9}$ 个参数的组织方式，也唯一决定了一次 forward 的全部张量形状。本章结束时，每个字段在结构图里的位置都是确定的（第 8 节逐字段映射）。
 
-本章设定：结构图、shape 逐行讲解与参数量计算一律取这台 8B 机器的 config 数值，OLMo-2-7B 只作对照锚点。例外有一处：第 6 节的信息瓶颈算例取 GPT-2 词表，只为取一个中等词表量级。
-
-先把全景画出来。decoder-only 架构是一次 forward 中依次执行的 tensor 变换组合：
+先把全景画出来。decoder-only 架构是一次 forward 中依次执行的 tensor 变换组合。结构图与后文的 shape 逐行讲解、参数量计算，都代入这台 8B 机器的 config 数值（[Llama-3.1-8B config](../references.md)，[A]）：
 
 ```
 token ids  x_1..x_T             [B, T]         ← 整数下标（1.1 第 1 节）
@@ -33,7 +31,9 @@ logits  z  [B, T, V]
 q_θ(· | x_{<t}) ∈ Δ^{V-1}     ← 1.1 式 (1) 的值域
 ```
 
-读这张图只需要抓住一个结构性事实：**全部运算分两类。attention 是唯一跨位置（在 $T$ 维上）混合信息的算子；其余一切——embedding 查表、RMSNorm、FFN、输出头、残差加——都逐位置独立**。这个二分法是第 5 节设计约束分析的枢纽。后面三章也各自站在它上面：2.4 的 causality 只需在 attention 的 mask 上落实；2.6 的 FFN 可逐 token 理解；4.1 的 KV cache 只缓存 attention 的中间量。另外一点：tie_word_embeddings = false 的模型里， $E$ 与 $W_U$ 是独立的两份 $V \times d$ 参数（Llama-3.1-8B、OLMo-2-7B 均如此），weight tying 的取舍见 2.2。
+读这张图只需要抓住一个结构性事实：**全部运算分两类。attention 是唯一跨位置（在 $T$ 维上）混合信息的算子；其余一切——embedding 查表、RMSNorm、FFN、输出头、残差加——都逐位置独立**。这个二分法是第 5 节设计约束分析的枢纽。后面三章也各自站在它上面：2.4 的 causality 只需在 attention 的 mask 上落实；2.6 的 FFN 可逐 token 理解；4.1 的 KV cache 只缓存 attention 的中间量。
+
+tie_word_embeddings = false 的模型里， $E$ 与 $W_U$ 是独立的两份 $V \times d$ 参数（Llama-3.1-8B、OLMo-2-7B 均如此），weight tying 的取舍见 2.2。
 
 参数只住在三处： $E$ 、每层两个子层内部的投影矩阵、 $W_U$ 。RMSNorm 每层只带两个 $d$ 维增益向量，是 $O(Ld)$ 的低阶项；残差加没有参数。换句话说，所有带箭头的变换里只有 matmul 携带参数。
 
@@ -41,7 +41,7 @@ q_θ(· | x_{<t}) ∈ Δ^{V-1}     ← 1.1 式 (1) 的值域
 
 ## 2. Residual stream：一条只加不覆盖的总线
 
-一层的输出经一条逐层递推变成下一层的输入。用 Llama-3.1 的标准配方（RMSNorm + Pre-LN）写出；OLMo 2 的 norm 位置变体在式 (1) 之后注记：
+下一层的输入从哪里来？不是换一条向量，而是把这一层的输出加回同一条向量。这条递推用 Llama-3.1 的标准配方（RMSNorm + Pre-LN）写出；OLMo 2 的 norm 位置变体在式 (1) 之后注记：
 
 $$
 \begin{aligned}
@@ -76,7 +76,7 @@ $$
 
 ## 3. 一次 forward 的完整 shape 逐行讲解
 
-一次 forward 里每个张量的形状可以逐行讲解。先固定记法：全书 shape 统一 $[B, T, H, D]$ ， $B$ = batch 中的序列数， $T$ = 序列长度， $H$ = head 数， $D$ = 每 head 维（即 1.2 的 $d_{\mathrm{head}}$ ）。MHA / GQA 标准形下 $d = H_q D$ 。逐行讲解（Llama-3.1-8B 数值： $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $D=128$、 $d_{\mathrm{ff}}=14336$、 $V=128256$）：
+一次 forward 里每个张量是什么形状？下表逐行给出，数值代入 Llama-3.1-8B： $d=4096$、 $H_q=32$、 $H_{kv}=8$、 $D=128$、 $d_{\mathrm{ff}}=14336$、 $V=128256$。记法全书统一：shape 记 $[B, T, H, D]$ ， $B$ = batch 中的序列数， $T$ = 序列长度， $H$ = head 数， $D$ = 每 head 维（即 1.2 的 $d_{\mathrm{head}}$ ）。MHA / GQA 标准形下 $d = H_q D$ 。
 
 | 步 | 运算 | 输入 shape | 输出 shape | 数值实例 |
 | --- | --- | --- | --- | --- |
@@ -127,7 +127,7 @@ $$
 现代配方对标准形有两处系统性偏离，核对用两个锚点（config 数值：[Llama-3.1-8B config](../references.md)、[OLMo-2-7B config](../references.md)，均 [A]）：
 
 - **GQA 使 attention 项小于 $4d^{2}$** ：K/V 投影宽度缩为 $H_{kv} D$ 。Llama-3.1-8B 的 $H_{kv} D = 1024 = d/4$ ，QKV + out 合计 $d^{2} + 2 \cdot d \cdot (d/4) + d^{2} = 2.5d^{2}$（41943040 个参数），比标准形省 $1.5d^{2}$ 。
-- **SwiGLU 三矩阵使 FFN 项依赖 $d_{\mathrm{ff}}$ 取值** ：等参数规则取 $d_{\mathrm{ff}} = 8d/3$ 时 $3 d \thinspace d_{\mathrm{ff}} = 8d^{2}$ ，与两矩阵标准形持平（[Shazeer, 2020](../references.md)，arXiv:2002.05202，[B]；推导在 2.6）。实际取值偏离此规则：OLMo-2-7B 取 $d_{\mathrm{ff}} = 11008 \approx 2.69d$（贴 $8d/3 \approx 10923$ 、向上取整到 256 的倍数），FFN $= 8.06d^{2}$ ；Llama-3.1-8B 取 $d_{\mathrm{ff}} = 14336 = 3.5d$ ，FFN $= 10.5d^{2}$（「为什么更宽」的预算取舍见 2.6）。
+- **SwiGLU 三矩阵使 FFN 项依赖 $d_{\mathrm{ff}}$ 取值** ：等参数规则取 $d_{\mathrm{ff}} = 8d/3$ 时 $3 d \thinspace d_{\mathrm{ff}} = 8d^{2}$ ，与两矩阵标准形持平（[Shazeer, 2020](../references.md)，arXiv:2002.05202，[B]；推导在 2.6）。实际取值偏离此规则：OLMo-2-7B 取 $d_{\mathrm{ff}} = 11008 \approx 2.69d$（贴 $8d/3 \approx 10923$ 、向上取整到 256 的倍数），FFN $= 8.06d^{2}$ 。Llama-3.1-8B 取 $d_{\mathrm{ff}} = 14336 = 3.5d$ ，FFN $= 10.5d^{2}$（「为什么更宽」的预算取舍见 2.6）。
 
 代入两个锚点（每层、以 $d^{2}$ 为单位， $d^{2} = 16777216$ ）：
 
@@ -148,7 +148,7 @@ Llama-3.1-8B 的两处偏离一负一正：GQA 省 $1.5d^{2}$ ，宽 FFN 加 $2.
 
 ## 5. 设计约束三指标：为什么是 attention
 
-attention 取代 recurrence 的理由，Transformer 原文用三个指标给序列建模层打分（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，Table 1；原文序列长度记 $n$ ，本书统一记 $T$ ）：
+attention 凭什么取代 recurrence？Transformer 原文用三个指标给序列建模层打分（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，Table 1；原文序列长度记 $n$ ，本书统一记 $T$ ）：
 
 | 指标 | self-attention | recurrent |
 | --- | --- | --- |
@@ -156,13 +156,13 @@ attention 取代 recurrence 的理由，Transformer 原文用三个指标给序�
 | 串行操作数（sequential operations） | $O(1)$ | $O(T)$ |
 | 任意两位置的最大路径长度 | $O(1)$ | $O(T)$ |
 
-原文 Table 1 还有两行值得写明。一是 self-attention (restricted)：每位置只 attend 半径 $r$ 的窗口，每层计算量降为 $O(rTd)$ ，串行操作数仍为 $O(1)$ ，路径长度升为 $O(T/r)$ 。二是卷积层（kernel 宽 $k$ ）： $O(kTd^{2})$ 、串行 $O(1)$ 、路径 $O(\log_k T)$ 。这两行预告了 4.1–4.4 各章的方向——稀疏 attention（4.2）就是把 restricted 行做实做细；所有替代架构都可以读作在这张三指标表上重新选点。
+原文 Table 1 还有两行值得写明。一是 self-attention (restricted)：每位置只 attend 半径 $r$ 的窗口，每层计算量降为 $O(rTd)$ ，串行操作数仍为 $O(1)$ ，路径长度升为 $O(T/r)$ 。二是卷积层（kernel 宽 $k$ ）：每层计算量 $O(kTd^{2})$ ，串行操作数 $O(1)$ ，路径长度 $O(\log_k T)$ 。这两行预告了 4.1–4.4 各章的方向——稀疏 attention（4.2）就是把 restricted 行做实做细；所有替代架构都可以读作在这张三指标表上重新选点。
 
 逐行读主表。
 
-**每层计算量**。attention 的 $T^{2} d$ 是 $QK^{\top}$ 与 $PV$ 两笔：一层 full（双向）为 $4T^{2}d$ 、causal 为 $2T^{2}d$（1.2 式 (6)）；recurrent 每位置一次 $d \times d$ 矩阵乘， $T$ 步合计 $O(Td^{2})$ 。令 causal 情形两侧相等： $2T^{2}d = 2Td^{2}$ ，交叉点 $T = d$ —— $T < d$ 时 attention 的纯计算量反而更省。现代工作点 $d = 4096$ 而训练 $T$ 从数千到十余万，attention 在长序列端已经更贵；它赢的是下面两行。
+**每层计算量**。attention 的 $T^{2} d$ 来自 $QK^{\top}$ 与 $PV$ 两个 matmul：一层 full（双向）为 $4T^{2}d$ 、causal 为 $2T^{2}d$（1.2 式 (6)）；recurrent 每位置一次 $d \times d$ 矩阵乘， $T$ 步合计 $O(Td^{2})$ 。令 causal 情形两侧相等： $2T^{2}d = 2Td^{2}$ ，交叉点 $T = d$ —— $T < d$ 时 attention 的纯计算量反而更省。现代工作点 $d = 4096$ 而训练 $T$ 从数千到十余万，attention 在长序列端已经更贵；它赢的是下面两行。
 
-**串行操作数**。指前向计算图中必须按顺序执行的最长运算链。attention 一层的 $T^{2}$ 个 score 互不依赖，全部可并行，链长 $O(1)$ ；recurrent 的 $h_t$ 依赖 $h_{t-1}$ ，链长 $O(T)$ 。这一行决定训练吞吐： $O(1)$ 串行意味着 $T$ 个位置的运算可以一次性铺开到硬件的全部并行单元上，1.1 第 4 节 teacher forcing 的并行性在架构层面的根据就是它； $O(T)$ 串行则意味着序列越长硬件闲置越多（第 6 节展开）。
+**串行操作数**。指前向计算图中必须按顺序执行的最长运算链。attention 一层的 $T^{2}$ 个 score 互不依赖，全部可并行，链长 $O(1)$ ；recurrent 的 $h_t$ 依赖 $h_{t-1}$ ，链长 $O(T)$ 。这一行决定训练吞吐。 $O(1)$ 串行意味着 $T$ 个位置的运算可以一次性铺开到硬件的全部并行单元上，1.1 第 4 节 teacher forcing 的并行性在架构层面的根据就是它。 $O(T)$ 串行则意味着序列越长硬件闲置越多（第 6 节展开）。
 
 **最大路径长度**。指任意两个位置之间信号要经过的最长变换链。位置 1 的信息传到位置 $T$ ：attention 里是一次 score，路径 $O(1)$ ；recurrence 里是 $T-1$ 次状态转移的复合，路径 $O(T)$ 。路径长度决定长程依赖的学习难度——每多一步，梯度多一次雅可比连乘、信号多一次被中间变换覆盖的机会；原文以此论证 self-attention 对长程依赖的可达性。代价被摊到了第一行的 $T^{2}$ 与 KV cache 上（2.4）。
 
@@ -170,7 +170,7 @@ attention 取代 recurrence 的理由，Transformer 原文用三个指标给序�
 
 ## 6. Recurrence 的两个数学代价
 
-三指标表右列的 O(T) 来自两条机制，逐条展开。recurrent 层
+三指标表右列的 O(T) 来自两条机制，逐条展开。先看 recurrent 层的定义：
 
 $$
 h_t = f\left(h_{t-1}, x_t; \theta\right), \qquad h_t \in \mathbb{R}^{d_h} \qquad (5)
@@ -178,7 +178,9 @@ $$
 
 **符号**： $h_t$ ：位置 $t$ 的隐状态； $d_h$ ：隐状态维； $f$ ：共享参数的转移函数。
 
-**代价一：依赖链不可并行**。计算图里 $h_1 \to h_2 \to \cdots \to h_T$ 是一条深度 $T$ 的链，每步以前一步的输出为输入。关键路径长度 $T$ 是图的结构性质，与实现无关，任何调度都无法压缩。训练时 $B$ 维可以并行，时间维不行： $h_t$ 的 matmul 必须等 $h_{t-1}$ 就绪。teacher forcing 能让 $T$ 个位置的 loss 并行计算，但前向隐状态仍要串行走完全链。硬件吞吐由「可用并行度 ÷ 关键路径」决定：序列每加长一倍，recurrence 的墙上时间跟着涨一倍，加卡救不了时间维。attention 正相反：关键路径是常数（一层内所有 score 同时可算），序列加长只加并行工作量、不加串行深度，多出来的活由硬件并行度吸收。这就是三指标表第二行 $O(T)$ 与 $O(1)$ 之差的机制内容。
+**代价一：依赖链不可并行**。计算图里 $h_1 \to h_2 \to \cdots \to h_T$ 是一条深度 $T$ 的链，每步以前一步的输出为输入。关键路径长度 $T$ 是图的结构性质，与实现无关，任何调度都无法压缩。训练时 $B$ 维可以并行，时间维不行： $h_t$ 的 matmul 必须等 $h_{t-1}$ 就绪。teacher forcing 能让 $T$ 个位置的 loss 并行计算，但前向隐状态仍要串行走完全链。硬件吞吐由「可用并行度 ÷ 关键路径」决定：序列每加长一倍，recurrence 的墙上时间跟着涨一倍，加卡救不了时间维。
+
+attention 正相反：关键路径是常数（一层内所有 score 同时可算），序列加长只加并行工作量、不加串行深度，多出来的活由硬件并行度吸收。这就是三指标表第二行 $O(T)$ 与 $O(1)$ 之差的机制内容。
 
 **代价二：固定维状态的信息瓶颈**。前缀 $x_{\le t}$ 有 $V^{t}$ 种取值，区分它们所需的信息量随 $t$ 线性涨（均匀分布上界为每 token $\log_{2} V$ bits）。而 $h_t$ 的维度 $d_h$ 与 $t$ 无关，容量被封顶。按工程存储算一个上界：fp32 存储下状态容量约 $32 \thinspace d_h$ bits；当 $t \log_{2} V > 32 \thinspace d_h$ 时映射必然多对一，旧信息被新信息挤出。
 
@@ -188,7 +190,7 @@ $$
 
 ## 7. 三种架构形态（结构侧，细节见 3.1 / 3.2）
 
-同一套组件能组装出三种机器。按可见性 mask $M$（1.1 第 7 节）与连接方式的不同，同一套 residual stream + attention 组件组装成三种形态：
+同一套 residual stream + attention 组件能组装出三种机器。差别只在可见性 mask $M$（1.1 第 7 节）与连接方式：
 
 ```
 encoder-only              encoder-decoder                     decoder-only

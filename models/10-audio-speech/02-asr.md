@@ -1,6 +1,6 @@
 # 10.2 语音识别（Automatic Speech Recognition）
 
-> 本章回答一件事：输入是 100 fps 的声学帧序列，输出是约 10 fps 量级的文本标签，两者之间的对齐事先未知——这时 $P(y \mid x)$ 怎么定义、怎么训练、怎么解码？三条结构路线各给一个完整答案：CTC 把对齐枚举为路径集合并精确边缘化（本章给 forward-backward 全推导与可复算数例）；RNN-T 把输出依赖塞进同一格点；AED 用 cross-attention 隐式对齐，换最强的输出先验。随后是四个逐行讲解对象：Whisper 的 AED 形态与多任务前缀、流式 chunk attention 的 lookahead 延迟、2024–2026 开放系统（SenseVoice / FireRedASR / Qwen3-ASR）、LLM-based ASR 与 8.1 connector 的同构 | 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
+> 1 秒语音 100 帧却只有约 10 个字，帧与字的对齐训练时从不给出。本章推 CTC、RNN-T、AED 各自怎么处理这个缺失的中间变量。| 前置：1.1（NLL 与 teacher forcing）、2.3（attention）、3.2 §7（encoder-decoder 与 cross-attention，式 (11)–(13)）、8.1（encoder → connector → LLM 组件链，式 (2)）、10.1（log-mel 特征与帧率） | 锚点：openai/whisper [A]、espnet/espnet [A]（CTC/RNN-T 标准第三方实现）、QwenAudio/SenseVoice [A]；CTC 原文（Graves et al., ICML 2006，venue+DOI）[B]、RNN-T [B]、Whisper [A]、SenseVoice [A]、FireRedASR [A]、Qwen3-ASR [A]
 
 ## 1. 形式化：长度不匹配是 ASR 的第一约束
 
@@ -11,8 +11,6 @@ P(y \mid x), \qquad U \ll T \qquad (1)
 $$
 
 **符号**： $x_t \in \mathbb{R}^{80}$：第 $t$ 帧 log-mel 向量（80 通道取 Whisper 档，§6.1）； $y_u \in \mathcal{V}$：第 $u$ 个标签， $\mathcal{V}$ 为标签词表； $T$、 $U$：两条序列的长度，训练数据只给 $(x, y)$ 对、不给帧与标签的对应关系。
-
-本章统一设定：声学侧沿用前一章的 Whisper 特征档（100 fps log-mel）；CTC 的数例统一用同一张三帧概率表；Whisper 逐行讲解取其 large-v3 config。后文的开放系统三例只引各自论文数字，不进本章的统一设定。
 
 困难不在「条件」而在「对齐」。1 秒语音约 100 帧，对应约 10 个标签；帧到标签的映射是未知的多对一单调映射。监督信号里缺失的这个中间变量——对齐（alignment）——决定了一个 ASR 模型的结构长什么样。本章的三条路线，正是处理缺失对齐的三种方式：
 
@@ -144,7 +142,7 @@ $$
 
 复杂度：状态网格 $T \times S$，每格 $O(1)$，合计 $O(TU)$ 时间；只存相邻两行时滚动空间 $O(S)$。另有一层可达性剪枝： $t$ 帧最多走到 $s = 2t$（每帧至多两格），距终点差 $S - s$ 格至少需要 $\lceil (S-s)/2 \rceil$ 帧。实现只算带内格子。
 
-**可复算数例**： $y = ab$、 $T = 3$，帧概率表
+**可复算数例**： $y = ab$、 $T = 3$。本章的 CTC 数例统一用同一张帧概率表：
 
 | $t$ | $P_t(a)$ | $P_t(b)$ | $P_t(\varnothing)$ |
 | --- | --- | --- | --- |
@@ -307,7 +305,7 @@ $$
 
 ## 6. Whisper 逐行讲解：AED 路线的弱监督极限
 
-Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]，whisper/model.py 文件级实测）是 AED 路线「结构不变、数据换鲁棒」的标本。骨架是未改动的 encoder-decoder Transformer——3.2 §7 的式 (11)–(13) 原样成立，3.2 已用它做 enc-dec 形态的活例。全部新意在三处：前端约定、多任务前缀、数据规模。
+Whisper（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]；官方 repo [openai/whisper](../references.md)，[A]，whisper/model.py 文件级实测）是 AED 路线「结构不变、数据换鲁棒」的标本。骨架是未改动的 encoder-decoder Transformer——3.2 §7 的式 (11)–(13) 原样成立，3.2 已用它做 enc-dec 形态的活例。全部新意在三处：前端约定、多任务前缀、数据规模。config 数字统一取 large-v3 档（§6.1 实测）。
 
 ### 6.1 前端与 30 秒定长窗
 
@@ -353,6 +351,8 @@ $$
 
 ## 8. 2024–2026 开放系统三例
 
+三条路线在开放系统里怎么落地？看三个例子；数字只引各自论文，不改变前文的计算设定。
+
 **SenseVoice**（[An et al., 2024](../references.md)，arXiv:2407.04051，[A]；repo [QwenAudio/SenseVoice](../references.md)，[A]——FunAudioLLM/SenseVoice 已 301 重定向至此）：非自回归（non-autoregressive）端到端架构，单模型同时输出多语转写、情感识别与音频事件检测；论文声明推理速度超 Whisper-small 5 倍以上、超 Whisper-large 15 倍以上。机制注记：非 AR 解码把「 $U$ 步串行 decoder」从延迟方程里整个删掉，识别延迟与转写长度解耦——与 §6 的 AED 形态恰好构成自回归税的正反例。其多任务侧与 Whisper 的前缀路线不同：非 AR 架构下没有逐 token 解码器，情感与事件标签和转写并列输出，而非进前缀。
 
 **FireRedASR**（[Xu et al., 2025](../references.md)，arXiv:2501.14350，[A]；repo FireRedTeam/FireRedASR，[A]）：工业级中文 ASR 开源双型号。FireRedASR-AED 是本章 §5 右列的完整实例（attention-based encoder-decoder），论文同时定位其「serve as an effective speech representation module in LLM-based speech models」；FireRedASR-LLM 即 encoder + adapter + LLM，是 §9 结构的直接产品化。一家的两个型号，恰好覆盖本章 AED 与 LLM-based 两个端点。
@@ -361,7 +361,7 @@ $$
 
 ## 9. LLM-based ASR：与 8.1 connector 的同构
 
-LLM-based ASR 的组件链是 audio encoder → projector → LLM，与 8.1 的 vision encoder → connector → LLM 逐槽同构（8.1 式 (2)）。数据流分三步：encoder 出帧级特征 $f(x) \in \mathbb{R}^{T' \times d_a}$；projector 做宽度转换 $d_a \to d_{\mathrm{llm}}$，并通常附带速率转换（ $k$ 帧拼接为一个软 token），产出 $v \in \mathbb{R}^{M \times d_{\mathrm{llm}}}$（ $M \le T'$）；这段向量拼进 LLM 输入嵌入序列，识别变成条件文本生成：
+LLM-based ASR 的组件链是 audio encoder → projector → LLM，与 8.1 的 vision encoder → connector → LLM 逐槽同构（8.1 式 (2)）。数据流分三步。encoder 出帧级特征 $f(x) \in \mathbb{R}^{T' \times d_a}$。projector 做宽度转换 $d_a \to d_{\mathrm{llm}}$，并通常附带速率转换（ $k$ 帧拼接为一个软 token），产出 $v \in \mathbb{R}^{M \times d_{\mathrm{llm}}}$（ $M \le T'$）。这段向量拼进 LLM 输入嵌入序列，识别变成条件文本生成：
 
 $$
 P(y \mid x) = \prod_{u=1}^{U} P\left( y_u \mid y_{\lt u},\ v_{1:M} \right) \qquad (23)

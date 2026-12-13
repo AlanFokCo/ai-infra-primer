@@ -1,12 +1,10 @@
 # 10.3 语音合成（Text-to-Speech Synthesis）
 
-> 合成是识别的逆问题，但不是它的镜像： $P(x \mid y)$ 是一对多映射——同一文本有无数种合法读法——所以必须有一个潜变量来吸收「说话方式」（时长、韵律、音高、音色）。三条路线正是这个潜变量的三种安置方案：级联管线把它拆成显式监督模块（duration/pitch/energy）；LM 路线把它压进 codec token 上的 softmax 分布；FM 路线把它交给噪声与 infilling 构造。本章给每条路线一个推导锚点：HiFi-GAN 的 MPD 质数周期折叠与 feature matching（vocoder 的对抗工程）、VITS 的 VAE+flow+MAS 统一目标、VALL-E 的 AR+NAR 两阶段分解、F5-TTS 的 infilling CFM 与 Sway Sampling；最后落到级联 / LM / FM 三路线对照表 | 前置：1.1（CE 与采样）、2.4（KV cache 开销）、6.3（ELBO 式 (3)、VQ/RVQ、LFQ）、7.1（GAN minimax 式 (3)、flow change-of-variables 式 (4)）、7.5（FM 式 (7)、CFM 式 (9)、rectified flow、timestep shift）、7.6（DiT）、7.7（mask-predict）、10.1（codec 六家参数与式 (7) bitrate、semantic vs acoustic 对照）、10.2（对齐作为潜变量的另一种处理、前缀条件化式 (21)） | 锚点：jik876/hifi-gan（models.py）[A]、jaywalnut310/vits [A]、QwenAudio/CosyVoice [A]、SWivid/F5-TTS [A]、open-mmlab/Amphion（MaskGCT）[A]；VALL-E / VALL-E 2 / E2-TTS / VoiceBox / NS3 均 [B]（无官方代码，公式引论文原文）
-
-记号约定（沿用 10.1/10.2）。文本序列 $y = (y_1, \ldots, y_U)$：音素或字符级， $U$ 约 10 fps 量级。声学侧两种形态：mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级）与 codec 码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times n_q}$（ $c_{t,j}$ = 帧 $t$ 第 $j$ 个量化器的码，RVQ 记号同 10.1）。波形记 $x[n]$。两处 $K$ 各自定义（mel 通道数 / 码本大小），随 10.1 惯例并置、按上下文区分。本章统一设定：特征侧继续用 100 fps mel 与 24 kHz 波形档；LM 路线的步数统一按 VALL-E 的 8 码本、75 fps 档估；各系统自身配置（如 CosyVoice 2 的 25 Hz token rate）只在其小节内生效，不算换设定。
+> 合成是识别的逆问题，但不是镜像：同一文本有无数种合法读法，「说话方式」必须交给潜变量吸收。本章推这个潜变量的三种安置方案：级联、LM 与 FM。| 前置：1.1（CE 与采样）、2.4（KV cache 开销）、6.3（ELBO 式 (3)、VQ/RVQ、LFQ）、7.1（GAN minimax 式 (3)、flow change-of-variables 式 (4)）、7.5（FM 式 (7)、CFM 式 (9)、rectified flow、timestep shift）、7.6（DiT）、7.7（mask-predict）、10.1（codec 六家参数与式 (7) bitrate、semantic vs acoustic 对照）、10.2（对齐作为潜变量的另一种处理、前缀条件化式 (21)） | 锚点：jik876/hifi-gan（models.py）[A]、jaywalnut310/vits [A]、QwenAudio/CosyVoice [A]、SWivid/F5-TTS [A]、open-mmlab/Amphion（MaskGCT）[A]；VALL-E / VALL-E 2 / E2-TTS / VoiceBox / NS3 均 [B]（无官方代码，公式引论文原文）
 
 ## 1. 形式化：一对多映射是 TTS 的第一约束
 
-10.2 式 (1) 把识别写成 $P(y \mid x)$ 且 $U \ll T$；合成是它的反向：
+10.2 式 (1) 把识别写成 $P(y \mid x)$ 且 $U \ll T$；合成是它的反向。文本序列 $y = (y_1, \ldots, y_U)$ 为音素或字符级， $U$ 约 10 fps 量级；声学侧沿用 10.1 的特征档， $x$ 为 mel 帧序列 $x \in \mathbb{R}^{T \times K}$（ $T$ 帧，100 fps 量级， $K$ 为 mel 通道数）：
 
 $$
 P(x \mid y), \qquad T \gg U \qquad (1)
@@ -56,7 +54,7 @@ $$
 
 **符号**： $h_u$：第 $u$ 个音素的隐向量（文本编码器输出）； $d_u$：该音素占据的帧数； $\mathrm{LR}$：length regulator，纯复制展开，无参数。算例：5 个音素、时长依次为（50, 80, 40, 90, 60）帧，展开后共 320 帧，按 100 fps 折合约 3200 ms 音频。
 
-FastSpeech2（[Ren et al., 2020](../references.md)，arXiv:2006.04558，[B]——微软未释官方代码，机制按论文表述）在这条链上补 variance adaptor：「the variance adaptor adds different variance information such as duration, pitch and energy into the hidden sequence」——音素级、非自回归；pitch 与 energy 从语音中提取、各配一个小预测器，展开后逐帧加进 hidden：
+FastSpeech2（[Ren et al., 2020](../references.md)，arXiv:2006.04558，[B]——微软未释官方代码，机制按论文表述）在这条链上补 variance adaptor：「the variance adaptor adds different variance information such as duration, pitch and energy into the hidden sequence」。该模块音素级、非自回归；pitch 与 energy 从语音中提取、各配一个小预测器，展开后逐帧加进 hidden：
 
 $$
 \tilde{x}_t = \mathrm{LR}(h, d)_t + E_p(\hat{p}_t) + E_e(\hat{e}_t) \qquad (4)
@@ -72,7 +70,7 @@ vocoder 的任务：100 fps 量级的 mel 到 24 kHz 波形，每秒要撑起 24
 
 **Generator**：上采样栈（转置卷积级联，各级 stride 之积等于 mel 帧的 hop）把帧级特征逐级升到采样率，每级之间挂 MRF（multi-receptive field fusion：多组不同 kernel/dilation 组合的残差块并联、输出求和）。不同感受野分支各盯一个时间尺度（音高周期级、包络级）；并联求和，相当于让生成器在每个尺度上同时过一遍质量控制。
 
-**MPD（multi-period discriminator）**是本节要精算的部件。语音的关键结构是周期性，但周期性在 1D 时间轴上的呈现是「相距 $p$ 个样本的点强相关」。小 kernel 的 1D 卷积一次只看到相邻十几个样本，看不见相距一个基音周期的两个样本之间的关系。MPD 的处理是折叠：把 1D 波形按周期 $p$ 重排成 2D（原文：「we first reshape 1D raw audio of length $T$ into 2D data of height $T/p$ and width $p$ and then apply 2D convolutions」）：
+**MPD（multi-period discriminator）**是本节要精算的部件。语音的关键结构是周期性，但周期性在 1D 时间轴上的呈现是「相距 $p$ 个样本的点强相关」。小 kernel 的 1D 卷积一次只看到相邻十几个样本，看不见相距一个基音周期的两个样本之间的关系。MPD 的处理是折叠：波形记 $x[n]$（离散时间采样，沿用 10.1 记号），按周期 $p$ 重排成 2D（原文：「we first reshape 1D raw audio of length $T$ into 2D data of height $T/p$ and width $p$ and then apply 2D convolutions」）：
 
 $$
 X_p[i, j] = x[i \cdot p + j], \qquad i = 0, \ldots, T/p - 1, \quad j = 0, \ldots, p - 1 \qquad (5)
@@ -174,7 +172,7 @@ $$
 
 ## 6. LM 路线：VALL-E 的两阶段分解
 
-10.1 §6.3 的离散 token 进 LM 分析，在此兑现其生成侧一半：codec token 把语音变成离散序列后，TTS 与文本条件生成同构——对 LM 而言，acoustic token 等价于又一种待建模的离散语言。设定：10.1 §4 骨架的 RVQ codec， $n_q = 8$ 个量化器（论文公式中 $j \in [2, 8]$ 的写法），码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times 8}$；文本侧转为音素序列 $y$；另有一段 acoustic prompt $\tilde{C}$（参考录音的 codec 码）。
+10.1 §6.3 的离散 token 进 LM 分析，在此兑现其生成侧一半：codec token 把语音变成离散序列后，TTS 与文本条件生成同构——对 LM 而言，acoustic token 等价于又一种待建模的离散语言。设定：10.1 §4 骨架的 RVQ codec， $n_q = 8$ 个量化器（论文公式中 $j \in [2, 8]$ 的写法），码矩阵 $C \in \lbrace0, \ldots, K-1\rbrace^{T \times 8}$， $c_{t,j}$ 为帧 $t$ 第 $j$ 个量化器的码（RVQ 记号同 10.1）；此处 $K$ 为码本大小，与 §1 的 mel 通道数同名，按上下文区分。文本侧转为音素序列 $y$；另有一段 acoustic prompt $\tilde{C}$（参考录音的 codec 码）。
 
 VALL-E（[Wang et al., 2023](../references.md)，arXiv:2301.02111，[B]——微软未释官方代码与权重，公式引论文原文）把联合分布按量化器层做链式分解，再在每层内选择时间结构：
 
@@ -215,7 +213,7 @@ NAR LM：j = 2..8 逐层推进，层内 T 帧并行 ──► c_{:,2}, …, c_{:
 codec decoder ──► 波形 x̂[n]
 ```
 
-为什么这样切？三个理由。第一，RVQ 的第一级承载最粗结构（6.3 §5 残差递推： $e_1$ 最接近 $z$ 本身，后续各级只补残差细节）——内容与韵律的全局连贯主要在第 1 层，自回归的全局一致性花在刀刃上。第二，第 2–8 层是逐级精修：给定全部低层码后，高层码的帧间依赖弱，并行化的建模误差代价小。第三，步数：把 $8T$ 个码全部摊平自回归是 $8T$ 步严格串行；两阶段是 $T$ 步 AR 加 7 趟层内并行前向。按 10.1 §4.2 的 8 码本档帧率（75 fps）估：每秒音频的串行步数从约 600 降到 75 步加 7 趟——延迟结构完全不同。
+为什么这样切？三个理由。第一，RVQ 的第一级承载最粗结构（6.3 §5 残差递推： $e_1$ 最接近 $z$ 本身，后续各级只补残差细节）——内容与韵律的全局连贯主要在第 1 层，自回归的全局一致性花在刀刃上。第二，第 2–8 层是逐级精修：给定全部低层码后，高层码的帧间依赖弱，并行化的建模误差代价小。第三，步数：把 $8T$ 个码全部摊平自回归是 $8T$ 步严格串行；两阶段是 $T$ 步 AR 加 7 趟层内并行前向。本章 LM 路线的步数统一按 VALL-E 的 8 码本、75 fps 档估（10.1 §4.2）：每秒音频的串行步数从约 600 降到 75 步加 7 趟——延迟结构完全不同。
 
 **3 秒 prompt 的 in-context cloning**（原文：「only a 3-second enrolled recording of an unseen speaker as an acoustic prompt」）：机制是前缀条件化——与 10.2 式 (21) 的 Whisper 前缀同一原理、方向相反（那里前缀指定任务，这里前缀指定音色）。训练样本里，prompt 与目标是同一说话人同一录音的片段，LM 学到的是「延续 prompt 的音色与声学环境」。推理时把前缀换成 3 秒未见说话人的录音，条件分布的音色轴随前缀移动。无 speaker embedding、无微调。LM 路线对级联路线 d-vector 模块的结构性替代就在这一步：音色控制从「一个外挂模块的输出」变成「序列条件本身的属性」。
 
@@ -265,13 +263,13 @@ $$
 
 **第三，去掉 text encoder 与 speaker embedding**，直用预训练文本 LLM 主干（Qwen2.5-0.5B）——文本理解整个外包给语言模型先验；speaker 信息随之改由序列条件携带（机制读法：与 §6 的 in-context prompt 逻辑合流）。
 
-**第四，token rate 25 Hz**（原文：「Our speech tokenizer works at a token rate of 25 Hz, i.e., 25 speech tokens per second」）——LM 侧序列长度是 75 fps 档的三分之一（单码本流的 token/s = fps 本身，10.1 §6.1 对照表的 fps 列），式 (16) 的 AR 段每秒 25 步。
+**第四，token rate 25 Hz**（原文：「Our speech tokenizer works at a token rate of 25 Hz, i.e., 25 speech tokens per second」）——LM 侧序列长度是 75 fps 档的三分之一（单码本流的 token/s = fps 本身，10.1 §6.1 对照表的 fps 列），式 (16) 的 AR 段每秒 25 步。这类系统自身配置只在其小节内生效，不算更换全章的统一估算档。
 
 **CosyVoice 3**（[Du et al., 2025](../references.md)，arXiv:2505.17589，[A]）：FSQ 模块改插 **MinMo** voice encoder（CV2 为 SenseVoice-Large ASR encoder——两代差异原文直述），主线转向 scale-up + post-training，定位 in-the-wild 语音生成。
 
 ## 8. FM 路线：VoiceBox → E2-TTS → F5-TTS（infilling 逐行讲解）
 
-这条路线从一个更激进的问题出发：级联要 duration model、LM 要 codec——两个都不要行不行？**VoiceBox**（[Le et al., 2023](../references.md)，arXiv:2306.15687，[B]——Meta 未开源）把 TTS 改写成填空：「text-guided speech infilling task, where the goal is to generate masked speech given its surrounding audio and text transcript」——任意位置挖掉一段语音，条件为上下文音频 + 文本转写，用 flow matching（optimal transport path——7.5 §6 的直线路径族）学回填。任意 mask 位置意味着编辑、去噪等多任务共用同一模型。更关键的是对齐成本被重新安置：构造自带「挖空段内容必与其文本段对应」的锚定关系（边界处的文本-音频配对），帧级对齐并不在输入中，由模型内学。duration 问题因此从显式建模降为隐式学习。
+这条路线从一个更激进的问题出发：级联要 duration model、LM 要 codec——两个都不要行不行？**VoiceBox**（[Le et al., 2023](../references.md)，arXiv:2306.15687，[B]——Meta 未开源）把 TTS 改写成填空：「text-guided speech infilling task, where the goal is to generate masked speech given its surrounding audio and text transcript」。任意位置挖掉一段语音，条件为上下文音频 + 文本转写，用 flow matching（optimal transport path，即 7.5 §6 的直线路径族）学回填。任意 mask 位置意味着编辑、去噪等多任务共用同一模型。更关键的是对齐成本被重新安置：构造自带「挖空段内容必与其文本段对应」的锚定关系（边界处的文本-音频配对），帧级对齐并不在输入中，由模型内学。duration 问题因此从显式建模降为隐式学习。
 
 **E2-TTS**（[Eskimez et al., 2024](../references.md)，arXiv:2406.18009，[B]——微软未开源）把这个任务推到极简：「text input is converted into a character sequence with filler tokens……flow-matching-based mel spectrogram generator……trained based on the audio infilling task……does not require additional components (e.g., duration model, grapheme-to-phoneme)」——逐字符 + filler 的输入形态在此成型，G2P 一并省掉。
 
@@ -285,7 +283,7 @@ $$
 
 **符号**： $T$：mel 帧数； $S_u$：第 $u$ 个字符实际占据的帧段（训练时即该字符的真实跨度，数据侧构造、无需模型）——帧 $t$ 落在字符 $u$ 的跨度内则该位取字符 $y_u$，全部跨度之外的帧位取 filler。
 
-机制读法：§1 式 (2) 的 $z$ 中最硬的一块——每个音素占多少帧——被这一构造直接消解：对齐不再是潜变量，而是输入张量的位置对应。停在这里回看全章：CTC 的边缘化、VITS 的 MAS、FastSpeech 的 duration model 是同一个问题的三种回答；filler 补齐是第四种——把答案写进输入。代价同步转移到推理侧：目标长度 $T$ 从「模型要学」变成「调用方要给」，zero-shot 用法里按参考音频语速与文本长度比估计（机制推论）。
+机制读法：§1 式 (2) 的 $z$ 中最硬的一块是每个音素占多少帧，这一构造把它直接消解：对齐不再是潜变量，而是输入张量的位置对应。停在这里回看全章：CTC 的边缘化、VITS 的 MAS、FastSpeech 的 duration model 是同一个问题的三种回答；filler 补齐是第四种——把答案写进输入。代价同步转移到推理侧：目标长度 $T$ 从「模型要学」变成「调用方要给」，zero-shot 用法里按参考音频语速与文本长度比估计（机制推论）。
 
 **CFM 目标**（见 7.5 式 (9) 与 §6 rectified 路径）：取线性插值路径与闭式目标速度
 
@@ -314,7 +312,9 @@ mel 帧轴  t = 1..T
 
 训练与推理的任务同构：训练 = 随机挖一段学回填；zero-shot 推理 = 把目标整句挖掉，条件给「参考音频 + 参考文本 + 目标文本」——音色从参考段经双向上下文条件流入。与 VALL-E 的对照：一个靠 AR 前缀延续（式 (16)），一个靠掩码上下文场（式 (21)）。这是「3 秒克隆」的两种机制实现。全 NAR 的延迟结构：生成一句 mel 的串行步数 = ODE 求积步数，与句长无关——式 (16) 的 $T$ 步 AR 税在这里整个不存在。
 
-**Sway Sampling**（推理时策略；原文：「inference-time Sway Sampling strategy……can be easily applied to existing flow matching based models without retraining」）：ODE 求积的均匀步点 $t_i = i/N$ 换成 warped 步点 $\tau_i = g(t_i)$，其中 $g: [0,1] \to [0,1]$ 单调、 $g(0) = 0$、 $g(1) = 1$。算一下有效步长：第 $i$ 步的 $\Delta \tau_i \approx g'(\xi_i)/N$。 $g'$ 小处步点密、局部截断误差小； $g'$ 大处步点稀。sway 形曲线把密度预算向某一端倾斜（端点固定保证积分区间不变），倾斜方向由一个 sway 系数控制。这与 7.5 §8 训练侧 timestep shift 是同一思想搬到推理调度上：不改权重、只改求积节点，所以任何 FM 模型免重训即插——这正是原文强调的迁移性。方向性读法：数据端（ $t \to 0$）附近轨迹决定细节纹理，噪声端（ $t \to 1$）附近决定全局结构。往哪端倾斜是质量-步数权衡上的可调旋钮；最优方向随数据与骨干而变，属推理超参而非训练配方。
+**Sway Sampling**（推理时策略；原文：「inference-time Sway Sampling strategy……can be easily applied to existing flow matching based models without retraining」）：ODE 求积的均匀步点 $t_i = i/N$ 换成 warped 步点 $\tau_i = g(t_i)$，其中 $g: [0,1] \to [0,1]$ 单调、 $g(0) = 0$、 $g(1) = 1$。算一下有效步长：第 $i$ 步的 $\Delta \tau_i \approx g'(\xi_i)/N$。 $g'$ 小处步点密、局部截断误差小； $g'$ 大处步点稀。sway 形曲线把密度预算向某一端倾斜（端点固定保证积分区间不变），倾斜方向由一个 sway 系数控制。
+
+这与 7.5 §8 训练侧 timestep shift 是同一思想搬到推理调度上：不改权重、只改求积节点，所以任何 FM 模型免重训即插——这正是原文强调的迁移性。方向性读法：数据端（ $t \to 0$）附近轨迹决定细节纹理，噪声端（ $t \to 1$）附近决定全局结构。往哪端倾斜是质量-步数权衡上的可调旋钮；最优方向随数据与骨干而变，属推理超参而非训练配方。
 
 一句话收拢三条路线的任务观：infilling 把 TTS、编辑、去噪统一成同一个条件生成——mask 位置即任务指定符。与 10.2 §6.2 Whisper 的前缀 token 对照：一个用前缀指定任务，一个用 mask 几何指定任务，都是「单一模型、多任务」的便宜实现。
 
@@ -364,7 +364,9 @@ $$
 | 典型失败模式 | 误差在模块链上逐级累积、拼接感 | 重复坍缩/漏字（repetition aware sampling 的对象） | 长度外生错配（ $T$ 给错全盘偏） |
 | 本章证据形态 | HiFi-GAN/VITS [A]，FastSpeech2 [B] | VALL-E 系 [B]，CosyVoice 系 [A] | VoiceBox/E2/NS3 [B]，F5-TTS [A] |
 
-读法两条。第一，「音色克隆」列是同一需求的三种机制答案——模块嵌入、上下文条件、掩码条件——共同点是都不微调权重。这一格也是三条路线互相借件最多的地方：CosyVoice 2 把 speaker embedding 拆掉改走 prompt，正是 LM 列方案向 FM 解码器侧的渗透。第二，「对齐」行是本章主线：显式监督（级联）→ 模型内隐式学（LM）→ 写进输入构造（infilling）。对齐这个潜变量的处理方向，是逐层外包给数据与构造。音质数字的横向对比刻意缺席：各家的 MOS / 偏好评估设定互不兼容，且多家无官方代码可复现（[B] 行），本书只引各家摘要级主张。想深入的方向见下表：
+读法两条。第一，「音色克隆」列是同一需求的三种机制答案——模块嵌入、上下文条件、掩码条件——共同点是都不微调权重。这一格也是三条路线互相借件最多的地方：CosyVoice 2 把 speaker embedding 拆掉改走 prompt，正是 LM 列方案向 FM 解码器侧的渗透。
+
+第二，「对齐」行是本章主线：显式监督（级联）→ 模型内隐式学（LM）→ 写进输入构造（infilling）。对齐这个潜变量的处理方向，是逐层外包给数据与构造。音质数字的横向对比刻意缺席：各家的 MOS / 偏好评估设定互不兼容，且多家无官方代码可复现（[B] 行），本书只引各家摘要级主张。想深入的方向见下表：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

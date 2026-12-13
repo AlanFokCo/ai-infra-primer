@@ -1,6 +1,6 @@
 # 7.3 Score-Based 视角与 SDE/ODE（The Score-Based View: SDE and Probability-Flow ODE）
 
-> 本章把 7.2 的离散加噪链连续化成随机微分方程（SDE）。先证明 denoising score matching（DSM）与真 score 回归同梯度（Vincent 定理）——这就是「不知道数据分布也能学 score」的机制。再由 Anderson 逆时定理与 Fokker-Planck 方程推出三条共享同一边缘密度族的采样动力学：逆时 SDE、probability-flow ODE（PF-ODE）与它们的离散化。DDPM / DDIM / ODE solver 由此收进同一张表 | 前置：7.2（前向闭式解、 $\varepsilon$-参数化、 $L_{simple}$、SNR 权重；本章式号独立编号）、6.3（ELBO）、1.1（KL） | 锚点：score-SDE [A]、EDM [A]、Vincent 2011 [A]；yang-song/score_sde_pytorch [A]
+> 不知道数据分布也能学 score——高斯核下回归靶只是注入噪声的线性缩放，训练时免费可得。本章把加噪链连续化成 SDE，证明 DSM 与真 score 回归同梯度，把 DDPM/DDIM/ODE 求解器收进同一张表。| 前置：7.2（前向闭式解、 $\varepsilon$-参数化、 $L_{simple}$、SNR 权重；本章式号独立编号）、6.3（ELBO）、1.1（KL） | 锚点：score-SDE [A]、EDM [A]、Vincent 2011 [A]；yang-song/score_sde_pytorch [A]
 
 ## 1. score：密度景观的坡度，也是采样的接口
 
@@ -12,19 +12,19 @@ $$
 
 **符号**： $x \in \mathbb{R}^d$：数据向量（图像拉直，CIFAR-10 规模 $d = 3072$）； $s(x) \in \mathbb{R}^d$：与 $x$ 同 shape 的向量场。
 
+本章的维度数字一律取 CIFAR-10 规格 $d = 3072$。
+
 两个直接性质决定它的工程地位。**(i) 归一化常数被消掉**。任何能量式模型 $p(x) = \tilde p(x) / Z$ 的 score 是 $s(x) = \nabla_x \log \tilde p(x)$——配分函数 $Z$ 是常数，梯度下消失。密度只知道「形状」不知道「归一化」的模型，score 照样可算。**(ii) 几何上它是密度景观的坡度**： $s(x)$ 指向 $\log p$ 上升最快的方向，模长是坡的陡度。数据流形附近 score 大致指向流形（把离流形的点拉回去），低密度区之间 score 把样本推向最近的 mode。正例：标准高斯的 score 是输入取负，处处指向原点——正是把样本拉回高密度区的方向。
 
-score 还是采样的接口：给定任意可评估的向量场 $s(x)$，Langevin 动力学 $x \leftarrow x + \eta\thinspace s(x) + \sqrt{2\eta}\thinspace z$（ $z \sim \mathcal{N}(0, I)$， $\eta$ 为步长）在 $s = \nabla \log p$ 时以 $p$ 为平稳分布。也就是说，**只要拿到 score，采样问题就解了**——不需要会算 $p(x)$ 本身。本章的全部工作可以概括成一句话：7.2 训出来的 $\varepsilon_\theta$ 换一层皮就是 score（§3），而 score 喂给的动力学不止 Langevin 一种——SDE 框架给出完整菜单（§4-§7）。
+score 还是采样的接口：给定任意可评估的向量场 $s(x)$，Langevin 动力学 $x \leftarrow x + \eta\thinspace s(x) + \sqrt{2\eta}\thinspace z$（ $z \sim \mathcal{N}(0, I)$， $\eta$ 为步长）在 $s = \nabla \log p$ 时以 $p$ 为平稳分布。也就是说，**只要拿到 score，采样问题就解了**——不需要会算 $p(x)$ 本身。本章的全部工作可以概括成一句话：7.2 训出来的 $\varepsilon_\theta$ 换一层皮就是 score（§3）。而 score 喂给的动力学不止 Langevin 一种，SDE 框架给出完整菜单（§4-§7）。
 
-先约定一个后面反复用的记号：本章起时间连续化， $t \in [0, 1]$，**$t = 0$ 数据端、 $t = 1$ 噪声端**；前向（加噪） $t: 0 \to 1$，采样 $t: 1 \to 0$。7.2 离散下标 $t \in \lbrace1, ..., T\rbrace$ 与连续坐标的对应是 $t_{\mathrm{cont}} = t / T$； $\bar\alpha_t$（离散）的连续对应写作 $\bar\alpha(t)$。前向加噪的边缘分布记
+要把加噪过程写成随时间演化的密度族，先把时间连续化： $t \in [0, 1]$，**$t = 0$ 数据端、 $t = 1$ 噪声端**；前向（加噪） $t: 0 \to 1$，采样 $t: 1 \to 0$。7.2 离散下标 $t \in \lbrace1, ..., T\rbrace$ 与连续坐标的对应是 $t_{\mathrm{cont}} = t / T$； $\bar\alpha_t$（离散）的连续对应写作 $\bar\alpha(t)$。离散下标只在与 7.2 对照时出现。前向加噪的边缘分布记
 
 $$
 q_t(x_t) = \int q(x_t \mid x_0)\thinspace p_{\mathrm{data}}(x_0)\thinspace dx_0
 $$
 
 **符号**： $q(x_t \mid x_0)$：人为给定的高斯加噪核（7.2 §2.2 的闭式解）； $q_t$：数据分布被加噪涂抹后的第 $t$ 时刻边缘密度——未知（依赖 $p_{\mathrm{data}}$），但样本可采（采 $x_0$ 再加噪）。
-
-本章约定：维度数字一律取 CIFAR-10 规格 d = 3072；时间一律用连续坐标，离散下标只在与上一章对照时出现。
 
 ## 2. score matching：目标很直白，梯度拿不到
 
@@ -52,7 +52,7 @@ $$
 
 **符号**： $\nabla \cdot s_\theta = \mathrm{tr}\left( \partial s_\theta / \partial x \right)$：score 场的散度，即 $d \times d$ Jacobian 的迹； $C = \frac{1}{2} \mathbb{E} \Vert\nabla \log p_{\mathrm{data}}\Vert^2$：与 $\theta$ 无关的常数。
 
-式 (3) 右边只含样本与网络，确实可算——但代价写在散度里：trace 要对 $d$ 个输入维各做一次反向传播，**每样本每步训练开销是 $d$ 次 backward**（ $d = 3072$ 时即三千余倍于一次前向的代价量级）。这条路在数学上成立、在高维图像上不可行。
+式 (3) 右边只含样本与网络，确实可算——但代价写在散度里：trace 要对 $d$ 个输入维各做一次反向传播，**每样本每步训练开销是 $d$ 次 backward**。 $d = 3072$ 时即三千余倍于一次前向的代价量级。这条路在数学上成立、在高维图像上不可行。
 
 **出路二：换一个已知的回归靶**。不去回归边缘 score $\nabla \log q_t$，改回归**条件 score** $\nabla_{x_t} \log q(x_t \mid x_0)$——加噪核是人为给定的高斯，它对 $x_t$ 的梯度有闭式。这一换之所以合法，是下一节的定理：两个目标的梯度完全相同。
 
@@ -60,7 +60,7 @@ $$
 
 1. **支集问题**。自然图像被认为集中在 $d$ 维空间的低维流形附近（这是流形假设，本书不作证明）， $p_{\mathrm{data}}$ 相对环境空间的 Lebesgue 测度没有密度—— $\nabla \log p_{\mathrm{data}}$ 在流形外根本没有定义，而采样轨迹恰恰要经过流形外。高斯卷积把任何分布涂抹成全支集： $t > 0$ 时 $q_t$ 处处为正，score 处处有定义。
 2. **低密度区估计失效**。即使密度处处存在，两个 mode 之间的低密度谷底鲜有样本，score 估计在那里方差极大；而 Langevin 采样要穿越的正是这些谷底——训练信号最弱的地方恰是动力学最关键的路段。大 $t$ 的噪声把 mode 的尾部抹开、谷底填平，小 $t$ 恢复细节：噪声阶梯就是一条退火路径。
-3. **单一网络摊销全部尺度**。让每个 $t$ 各训一个网络的代价不可接受； $s_\theta(x, t)$ 以 $t$ 为条件（注入方式同 7.2 §5.3 的 U-Net 契约），一个网络覆盖整条阶梯——这正是 7.2 里「 $t$ 均匀采样 + $L_{simple}$」训练循环的 score 读法。
+3. **单一网络摊销全部尺度**。让每个 $t$ 各训一个网络的代价不可接受。 $s_\theta(x, t)$ 以 $t$ 为条件（注入方式同 7.2 §5.3 的 U-Net 契约），一个网络覆盖整条阶梯。这正是 7.2 里「 $t$ 均匀采样 + $L_{simple}$」训练循环的 score 读法。
 
 所以本章的训练对象从来不是「一个 score」，而是**一族噪声条件下的 score** $\lbrace s_\theta(x, t)\rbrace_{t \in [0,1]}$；DSM 定理（下一节）对其中每个 $t$ 分别成立。
 
@@ -161,7 +161,9 @@ $$
 
 **符号**： $C_t'$：与 $\theta$ 无关项；权重 $1 / (1 - \bar\alpha_t)$ 在低噪声端（ $\bar\alpha_t \to 1$）发散。
 
-三种目标于是排成一行： $L_{simple}$ 权重恒 1（7.2 §4.3）；裸 DSM（对 $t$ 均匀、不另加权）权重 $1/(1-\bar\alpha_t)$，重压小噪声端；严格 ELBO 权重 $\approx \frac{1}{2} \Delta_t \log \mathrm{SNR}$（7.2 §4.3 的推导），也压小噪声端，但比裸 DSM 的发散轻得多——相对裸 DSM 等于把权重从极端小噪声端挪向中段（7.2 §4.3 的「近 50 倍」画像）。**损失权重从来不是定理强制的，是设计自由度**——score-SDE 论文取连续权重 $\lambda(t) = g(t)^2$（ $g$ 为扩散系数，§4）使 DSM 目标与似然的变分界对齐（[Song et al., 2021](../references.md)，arXiv:2011.13456，[A]）；EDM 把这条自由度系统化（§8）。
+三种目标于是排成一行。 $L_{simple}$ 权重恒 1（7.2 §4.3）。裸 DSM（对 $t$ 均匀、不另加权）权重 $1/(1-\bar\alpha_t)$，重压小噪声端。严格 ELBO 权重 $\approx \frac{1}{2} \Delta_t \log \mathrm{SNR}$（7.2 §4.3 的推导），也压小噪声端，但比裸 DSM 的发散轻得多。相对裸 DSM 等于把权重从极端小噪声端挪向中段（7.2 §4.3 的「近 50 倍」画像）。
+
+**损失权重从来不是定理强制的，是设计自由度**。score-SDE 论文取连续权重 $\lambda(t) = g(t)^2$（ $g$ 为扩散系数，§4）使 DSM 目标与似然的变分界对齐（[Song et al., 2021](../references.md)，arXiv:2011.13456，[A]）；EDM 把这条自由度系统化（§8）。
 
 ## 4. 连续化：从加噪链到 SDE
 
@@ -209,7 +211,7 @@ $$
 
 **符号**： $\sigma(t)$：单调递增的噪声尺度序列的连续化；漂移 $f = 0$，扩散系数 $g(t) = \sqrt{d\sigma^2/dt}$。
 
-直接积分得边缘 $q(x_t \mid x_0) = \mathcal{N}(x_0, \sigma^2(t) I)$：信号原封不动，噪声方差随 $t$ 膨胀到掩盖一切——VE 之名由此。两族的分工在端点行为：VP 把信号指数压向零，端点趋于标准高斯（先验匹配干净， $p(x_1) \approx \mathcal{N}(0, I)$，残余失配就是 7.2 算过的 ELBO 端点项，数值上约等于零）；VE 保留全部信号均值，用大噪声淹没，端点方差远大于 1。score-SDE 框架把二者收进同一套方程：区别只在 $(f, g)$ 的选取，本章 §5-§7 的所有结论对任意 $(f, g)$ 成立。
+直接积分得边缘 $q(x_t \mid x_0) = \mathcal{N}(x_0, \sigma^2(t) I)$：信号原封不动，噪声方差随 $t$ 膨胀到掩盖一切——VE 之名由此。两族的分工在端点行为。VP 把信号指数压向零，端点趋于标准高斯，先验匹配干净： $p(x_1) \approx \mathcal{N}(0, I)$，残余失配就是 7.2 算过的 ELBO 端点项，数值上约等于零。VE 保留全部信号均值，用大噪声淹没，端点方差远大于 1。score-SDE 框架把二者收进同一套方程：区别只在 $(f, g)$ 的选取，本章 §5-§7 的所有结论对任意 $(f, g)$ 成立。
 
 ### 4.3 Fokker-Planck：密度如何随时间流（结论级）
 
@@ -233,7 +235,7 @@ $$
 
 **符号**： $d\bar W$：逆时间维纳过程； $dt < 0$（积分方向 $1 \to 0$）； $p_t$：前向过程的时刻 $t$ 边缘密度。
 
-逐项读：漂移里的 $f$ 原样保留（弹簧还在）；多出的 $-g^2 \nabla \log p_t$ 是反演的全部代价——**逆着时间走，必须知道密度景观的坡度**，用它抵消扩散的摊平并把轨迹拉回高密度区；扩散项系数不变，逆向仍每步注噪（随机性不消失，只是被 score 项对冲）。对 VP-SDE 代入 $f = -\frac{1}{2}\beta x$、 $g^2 = \beta$：
+逐项读。漂移里的 $f$ 原样保留，弹簧还在。多出的 $-g^2 \nabla \log p_t$ 是反演的全部代价：**逆着时间走，必须知道密度景观的坡度**，用它抵消扩散的摊平并把轨迹拉回高密度区。扩散项系数不变，逆向仍每步注噪——随机性不消失，只是被 score 项对冲。对 VP-SDE 代入 $f = -\frac{1}{2}\beta x$、 $g^2 = \beta$：
 
 $$
 dx = -\frac{1}{2} \beta(t) \left[ x + 2\thinspace \nabla_x \log p_t(x) \right] dt + \sqrt{\beta(t)}\hspace{5mu} d\bar W
@@ -317,7 +319,11 @@ $$
 
 **符号**： $p_1 \approx \mathcal{N}(0, I)$ 已知；积分顺着采样轨迹反向重走一遍。
 
-7.1 的对照表里 diffusion 那格写的是「ELBO；精确可算但贵」——这里把「可算」的算法与成本补上：**PF-ODE 给出精确似然**。代价写在式 (22) 的 trace 里：精确求迹要对 $d$ 个输入维各做一次向量-Jacobian 积（每步 $d$ 次 backward 量级）。score-SDE 论文的实现用 Hutchinson 随机估计器 $`\mathrm{tr}(J) = \mathbb{E}_u[u^\top J u]`$（ $u$ 取 Rademacher 或高斯随机向量，一次 backward 出无偏估计）把每步压到一次额外 backward，再把整条轨迹的散度积分交给黑盒 ODE solver 的容差控制（[Song et al., 2021](../references.md)，[A]；代码对照 [yang-song/score_sde_pytorch](../references.md)，[A]）。该论文以此在 CIFAR-10 上报告了与 flow 家族同一设定的 bits/dim 似然。扩散模型从此同时握住 7.1 表里的两列：高质量采样与精确密度。训练侧的对应物是 §3 末尾的计算：想让 DSM 目标与这个似然对齐，损失权重取 $\lambda(t) = g(t)^2$。
+7.1 的对照表里 diffusion 那格写的是「ELBO；精确可算但贵」——这里把「可算」的算法与成本补上：**PF-ODE 给出精确似然**。代价写在式 (22) 的 trace 里：精确求迹要对 $d$ 个输入维各做一次向量-Jacobian 积（每步 $d$ 次 backward 量级）。
+
+score-SDE 论文的实现用 Hutchinson 随机估计器 $`\mathrm{tr}(J) = \mathbb{E}_u[u^\top J u]`$： $u$ 取 Rademacher 或高斯随机向量，一次 backward 出无偏估计。这把每步压到一次额外 backward，再把整条轨迹的散度积分交给黑盒 ODE solver 的容差控制（[Song et al., 2021](../references.md)，[A]；代码对照 [yang-song/score_sde_pytorch](../references.md)，[A]）。该论文以此在 CIFAR-10 上报告了与 flow 家族同一设定的 bits/dim 似然。
+
+扩散模型从此同时握住 7.1 表里的两列：高质量采样与精确密度。训练侧的对应物是 §3 末尾的计算：想让 DSM 目标与这个似然对齐，损失权重取 $\lambda(t) = g(t)^2$。
 
 ## 7. 统一视角：一个网络，一族采样器
 

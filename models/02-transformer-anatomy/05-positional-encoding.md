@@ -1,6 +1,6 @@
 # 2.5 位置编码全谱系（The Full Landscape of Positional Encodings）
 
-> 本章回答 2.3 留下的问题：attention 本身对输入置换等变，位置信息必须由外部注入，注入方案的工程谱系就是本章内容。先讲绝对位置两支：sinusoidal 的频率几何级数与相对位移性质、learned absolute 的外推未定义性；再讲 score 加性的相对偏置两支：T5 分桶 bias 与 ALiBi 线性惩罚。推导主线是 RoPE：内积不变性（ $\langle R_m q, R_n k \rangle$ 只依赖 $m - n$）从零完整证明（2D 旋转 → 块对角 → 复数视角），外加频率 schedule 与波长表、远程衰减性质、partial RoPE 的 DeepSeek-V3 64/192 拆分、half-split 与 interleaved 两种等价实现。最后讲 NoPE 的隐式位置信号，并以 RoPE 外推失败的机制预告（→ 4.6）收尾 | 前置：2.3（attention 公式、置换等变命题）、2.4（causal mask、KV cache 读写模式） | 锚点：Llama-3.1-8B config [A]（ $\theta = 500000$）、DeepSeek-V3 config [A]（qk_rope_head_dim=64 / qk_nope_head_dim=128、rope_scaling 块）、Qwen3-8B config [A]（ $\theta = 1000000$）、OLMo-2-7B config [A]（ $\theta = 500000$）、GPT-2 config [W]（learned absolute 活化石）；RoFormer [A]、ALiBi [A]、T5 [A]、NoPE [B]
+> attention 本身不知道语序：把输入打乱，输出只是原样跟着打乱，内容不变。本章按三个维度铺开位置编码谱系，从零推出 RoPE 的内积不变性，并解释外推失败为什么总从慢通道开始。| 前置：2.3（attention 公式、置换等变命题）、2.4（causal mask、KV cache 读写模式） | 锚点：Llama-3.1-8B config [A]（ $\theta = 500000$）、DeepSeek-V3 config [A]（qk_rope_head_dim=64 / qk_nope_head_dim=128、rope_scaling 块）、Qwen3-8B config [A]（ $\theta = 1000000$）、OLMo-2-7B config [A]（ $\theta = 500000$）、GPT-2 config [W]（learned absolute 活化石）；RoFormer [A]、ALiBi [A]、T5 [A]、NoPE [B]
 
 ## 1. 必要性：2.3 的推论与设计自由度
 
@@ -23,9 +23,9 @@
 
 一个贯穿全章的注记：2.3 §6 的等变命题以「无 mask」为前提，而 causal mask 已把「前面有几个 token」这一计数级信号锚进计算图（2.4 §2 末）。谱系最后一行 NoPE 不注入任何显式编码、只吃这份信号，它能撑多远由 §5 的实验证据回答。
 
-注入点这一维先展开，它决定位置信息的信息流形态。stream 加性方案只在第 0 层注入一次：位置向量与 token embedding 叠加在同一组基上，后续层要学着把两者分开读；位置信号还得在 $L$ 层残差流的反复改写中「存活」到最后一层。attention 内方案相反：RoPE 在每层 attention 重新旋转，bias 在每层 score 重新加。位置每层重新注入，不占 stream 容量。代价是位置信号进不了 FFN——2.1 §1 的二分法里 FFN 逐位置工作，它对位置的全部感知只能来自 attention 的输出。两条路线没有对错，但失败的部位不同：前者死在信号被 stream 稀释与窗口越界，后者死在 score 先验的形状不合任务。
+注入点这一维先展开，它决定位置信息的信息流形态。stream 加性方案只在第 0 层注入一次：位置向量与 token embedding 叠加在同一组基上，后续层要学着把两者分开读；位置信号还得在 $L$ 层残差流的反复改写中「存活」到最后一层。attention 内方案相反：RoPE 在每层 attention 重新旋转，bias 在每层 score 重新加。位置每层重新注入，不占 stream 容量。代价是位置信号进不了 FFN——2.1 §1 的二分法里 FFN 逐位置工作，它对位置的全部感知只能来自 attention 的输出。
 
-数值设定：本章的 RoPE 频率与波长算例一律取 base = 10000、128 维（64 个频率通道）这一组；sinusoidal 部分沿用原文的 512 维工作点；锚点 config 的真实 base 只在对照表与周期覆盖计算处代入，逐处写明出处。
+两条路线没有对错，但失败的部位不同：前者死在信号被 stream 稀释与窗口越界，后者死在 score 先验的形状不合任务。
 
 ## 2. 绝对位置编码：sinusoidal 与 learned absolute
 
@@ -33,7 +33,7 @@
 
 ### 2.1 sinusoidal：频率几何级数
 
-Transformer 原文的位置编码（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，§3.5）：
+位置向量从哪里来？Transformer 原文给出一套现算的闭式公式（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，§3.5）：
 
 $$
 PE(pos, 2i) = \sin\left(\frac{pos}{10000^{2i/d}}\right), \qquad PE(pos, 2i+1) = \cos\left(\frac{pos}{10000^{2i/d}}\right) \qquad (1)
@@ -41,7 +41,7 @@ $$
 
 **符号**： $pos \in \lbrace0, \ldots, T-1\rbrace$：位置； $i \in \lbrace0, \ldots, d/2 - 1\rbrace$：频率通道； $d$：stream 宽度（原文 $d$ = 512，256 个通道）。 $PE(pos) \in \mathbb{R}^{d}$ 与 token embedding 相加后进入第一层——stream 加性注入点。
 
-PE 与 token embedding 同维相加：两者量级是否匹配是初始化议题——PE 的范数恒为 $\sqrt{d/2}$（练习 1），embedding 范数由 init scale 决定（2.2 §8 的 0.02 惯例），原论文的取法是 embedding 乘 $\sqrt{d}$ 再相加（同篇 §3.4）。
+PE 与 token embedding 同维相加，两者量级是否匹配是初始化议题。PE 的范数恒为 $\sqrt{d/2}$（练习 1），embedding 范数由 init scale 决定（2.2 §8 的 0.02 惯例）。原论文的取法是 embedding 乘 $\sqrt{d}$ 再相加（同篇 §3.4）。
 
 把角频率记作 $\omega_i = 10000^{-2i/d}$，则 $PE(pos, 2i) = \sin(\omega_i \thinspace pos)$。 $i$ 从 0 走到 $d/2 - 1$， $\omega_i$ 从 1 几何衰减到约 $10^{-4}$，公比 $10000^{-2/d}$。对应波长 $\lambda_i = 2\pi / \omega_i = 2\pi \cdot 10000^{2i/d}$：最短通道波长 $2\pi \approx 6.3$，每约 6 个 token 振荡一个周期，编码局部次序；最长通道在 $d$ = 512 时波长为 $2\pi \cdot 10000^{510/512} \approx 6.1 \times 10^{4}$，数万 token 才走完一圈，编码全局位置。几何级数就是在对数刻度上等距铺开，这是多尺度覆盖最省事的取法。同一个思想稍后会在 RoPE 的频率 schedule（§4.5）与 ALiBi 的 slope 级数（§3.2）里各出现一次。sin 与 cos 为什么成对？单用 sin 的话，下一节式 (3) 的线性推移需要在等式右端读到 cos 分量；成对出现才能让两角和公式推得下去，推移变换保持在线性族内。
 
@@ -62,7 +62,7 @@ $$
 \begin{bmatrix} PE(pos+k, 2i) \\ PE(pos+k, 2i+1) \end{bmatrix} = \begin{bmatrix} \cos(\omega_i k) & \sin(\omega_i k) \\ -\sin(\omega_i k) & \cos(\omega_i k) \end{bmatrix} \begin{bmatrix} PE(pos, 2i) \\ PE(pos, 2i+1) \end{bmatrix} \qquad (3)
 $$
 
-全维写法： $PE(pos+k) = M_k \thinspace PE(pos)$， $M_k$ 是每通道一块的块对角矩阵，与 $pos$ 无关。注意这个 2×2 块正是旋转 $-\omega_i k$ 的矩阵——块对角旋转的雏形在这里已经出场：sinusoidal 的 $M_k$ 与 §4 RoPE 的 $R_m$ 是同一种对象、同一套频率 schedule，差别只在作用位置（stream 里的 PE vs attention 里的 q/k）。RoPE 就是把「PE 内部可被线性推移」升级为「q/k 直接被逐位置旋转」。代入一个具体相位看这条矩阵：通道相位推进四分之一周期（90°）时，两维取值从（正弦, 余弦）换成（余弦, 负正弦）——位置平移就这样被翻译成一次线性变换。
+全维写法： $PE(pos+k) = M_k \thinspace PE(pos)$， $M_k$ 是每通道一块的块对角矩阵，与 $pos$ 无关。注意这个 2×2 块正是旋转 $-\omega_i k$ 的矩阵。块对角旋转的雏形在这里已经出场：sinusoidal 的 $M_k$ 与 §4 RoPE 的 $R_m$ 是同一种对象、同一套频率 schedule，差别只在作用位置（stream 里的 PE vs attention 里的 q/k）。RoPE 就是把「PE 内部可被线性推移」升级为「q/k 直接被逐位置旋转」。代入一个具体相位看这条矩阵：通道相位推进四分之一周期（90°）时，两维取值从（正弦, 余弦）换成（余弦, 负正弦）——位置平移就这样被翻译成一次线性变换。
 
 推论（PE 内积的相对性）。两个位置的 PE 内积：
 
@@ -120,7 +120,7 @@ train short / test long 能成立，机制上分三层。(a) $b(\Delta) = -m_h \
 
 ## 4. RoPE：内积不变性的完整推导
 
-RoPE 是本章的推导主线，也是现役开源 LLM 的默认位置方案。构造链分四段：先写出「score 只含相对位移」的目标方程，再在 2 维解出旋转，然后块对角推广到全维，最后落到频率 schedule、实现与变体。
+RoPE 是本章的推导主线，也是现役开源 LLM 的默认位置方案。构造链从「score 只含相对位移」的目标方程出发：在 2 维解出旋转，块对角推广到全维，再落到频率 schedule、实现与变体。
 
 ### 4.1 目标形式化：造一个让 score 只含 $m - n$ 的变换
 
@@ -134,7 +134,7 @@ $$
 
 ### 4.2 2D 旋转引理
 
-2 维旋转矩阵：
+2 维的旋转矩阵长什么样？
 
 $$
 R(\theta) = \begin{bmatrix} \cos\theta & -\sin\theta \\ \sin\theta & \cos\theta \end{bmatrix} \qquad (9)
@@ -199,11 +199,13 @@ $$
 
 **证明**。路线两步：先用正交性与群性质把两次旋转并成一次相对旋转，再按块分解成 2 维块内积之和、逐块套上文的 2 维展开式。第一等式： $\langle R_m q, R_n k \rangle = q^{\top} R_m^{\top} R_n\thinspace k = q^{\top} R_{-m} R_n\thinspace k = q^{\top} R_{n-m}\thinspace k$，逐步用块对角继承的正交性与群性质。第二等式： $R_{n-m}$ 块对角，内积按块分解为各 2 维块内积之和；第 $j$ 块上是 $\langle q_j, R\left((n-m)\theta_j\right) k_j \rangle$，以 $\varphi = (n-m)\theta_j$ 代入式 (11) 得该块贡献；对 $j$ 求和即式 (13)。∎
 
-式 (13) 右端只含 $n - m$——式 (8) 达成，且 $g$ 是显式的：内容提供每块两个系数（同址内积与交叉内积），位置以 $\cos/\sin\left((n-m)\theta_j\right)$ 逐频率调制。一个内积变成 $d/2$ 个频率通道的加权和；score 对绝对位置平移不变——全体位置同加常数 $c$， $m - n$ 不变，score 逐点不变。代入整数位置看平移不变：100 与 200 之间的 score，同 1100 与 1200 之间的 score 逐项相等——差值相同则打分相同，与绝对位置无关。
+式 (13) 右端只含 $n - m$，式 (8) 达成，且 $g$ 是显式的：内容提供每块两个系数（同址内积与交叉内积），位置以 $\cos/\sin\left((n-m)\theta_j\right)$ 逐频率调制。一个内积变成 $d/2$ 个频率通道的加权和；score 对绝对位置平移不变：全体位置同加常数 $c$， $m - n$ 不变，score 逐点不变。代入整数位置看平移不变：100 与 200 之间的 score，同 1100 与 1200 之间的 score 逐项相等——差值相同则打分相同，与绝对位置无关。
 
 实现注记： $R_m$ 是 $d \times d$ 但只有 $2d$ 个非零元，任何实现都不物化它——预存 cos/sin 两张表、逐对套用式 (9) 的坐标公式即可（§4.8），时间与内存都从 $O(d^{2})$ 降到 $O(d)$。
 
-应用位置与接缝： $q_m = R_m (W^{Q} u_m)$、 $k_n = R_n (W^{K} u_n)$， $v$ 不旋转；score $= \langle q_m, k_n \rangle / \sqrt{d_{\mathrm{head}}}$，mask 照旧加在 score 上（2.4 式 (1)）。 $v$ 为什么不旋转？位置只需要决定「谁被注意」，而 attention 权重已经携带全部相对位置结构； $v$ 是被交付的内容，保持位置盲，内容读出才不随平移改变。两条兼容性注记。其一， $R_m$ 正交 ⟹ $\lVert R_m q \rVert = \lVert q \rVert$：旋转只改方向不改范数，2.3 §3 的 $\mathrm{Var}(q \cdot k) = d_k$ 方差计算与 $\sqrt{d_k}$ 缩放结论原样成立，RoPE 不重排 score 的量级预算。其二，旋转在写 KV cache 之前完成：cache 里存的是已旋转的 $k_n$（2.4 §4.2 的不可变性不受影响），decode 第 $t$ 步的 $q$ 必须按全局绝对位置 $t$ 旋转，position_ids 不能按 decode 窗内局部计数。
+应用位置与接缝： $q_m = R_m (W^{Q} u_m)$、 $k_n = R_n (W^{K} u_n)$， $v$ 不旋转；score $= \langle q_m, k_n \rangle / \sqrt{d_{\mathrm{head}}}$，mask 照旧加在 score 上（2.4 式 (1)）。 $v$ 为什么不旋转？位置只需要决定「谁被注意」，而 attention 权重已经携带全部相对位置结构； $v$ 是被交付的内容，保持位置盲，内容读出才不随平移改变。
+
+两条兼容性注记。其一， $R_m$ 正交 ⟹ $\lVert R_m q \rVert = \lVert q \rVert$：旋转只改方向不改范数，2.3 §3 的 $\mathrm{Var}(q \cdot k) = d_k$ 方差计算与 $\sqrt{d_k}$ 缩放结论原样成立，RoPE 不重排 score 的量级预算。其二，旋转在写 KV cache 之前完成：cache 里存的是已旋转的 $k_n$（2.4 §4.2 的不可变性不受影响），decode 第 $t$ 步的 $q$ 必须按全局绝对位置 $t$ 旋转，position_ids 不能按 decode 窗内局部计数。
 
 > **坑**：decode 时给 q 的旋转用窗内局部位置（position_ids 从 0 重新起数）——cache 里的 k 按全局位置存，q 却按局部位置转，相对相位整体错乱，长生成质量断崖。position_ids 必须携带全局绝对位置。
 
@@ -227,7 +229,7 @@ $$
 
 ### 4.5 频率 schedule 与波长表
 
-$\theta_j$ 沿用 sinusoidal 的几何级数（与式 (1) 的 $\omega_i$ 同一 schedule）：
+频率 schedule 从哪里来？ $\theta_j$ 沿用 sinusoidal 的几何级数（与式 (1) 的 $\omega_i$ 同一 schedule）：
 
 $$
 \theta_j = base^{-2j/d}, \qquad \lambda_j = \frac{2\pi}{\theta_j} = 2\pi \cdot base^{2j/d}, \qquad j = 0, \ldots, d/2 - 1 \qquad (16)
@@ -246,9 +248,9 @@ $$
 
 （[Llama-3.1-8B config](../references.md)、[OLMo-2-7B config](../references.md)、[Qwen3-8B config](../references.md)、[DeepSeek-V3 config](../references.md)，均 [A]； $\lambda_{\max}$ 由 config 数值按式 (16) 自算。）
 
-读表的一个角度是 $\lambda_{\max}$ 与原生窗口的比值：Llama-3.1 约 20 倍、Qwen3-8B 约 124 倍、OLMo-2 约 625 倍、DeepSeek-V3 约 11 倍（配 YaRN 扩展）——比值越大，慢通道在窗内覆盖的角度弧越短，越依赖「不出窗」的前提；这不是优劣排名，是各家对「窗口目标 vs 频率分辨率」权衡的不同取点。
+读表的一个角度是 $\lambda_{\max}$ 与原生窗口的比值：Llama-3.1 约 20 倍、Qwen3-8B 约 124 倍、OLMo-2 约 625 倍、DeepSeek-V3 约 11 倍（配 YaRN 扩展）。比值越大，慢通道在窗内覆盖的角度弧越短，越依赖「不出窗」的前提；这不是优劣排名，是各家对「窗口目标 vs 频率分辨率」权衡的不同取点。
 
-按通道轴走一遍具体数字（base = 10000、 $d$ = 128， $\lambda_j = 2\pi \cdot 10^{j/16}$）： $j$ = 0 时 $\lambda_0 = 2\pi \approx 6.3$， $j$ = 16 时约 63， $j$ = 32 时约 628， $j$ = 48 时约 6300， $j$ = 63 时约 $5.4 \times 10^{4}$——每 16 个通道波长乘 10。
+本章的 RoPE 频率与波长算例一律取 base = 10000、 $d$ = 128（64 个频率通道）。按通道轴走一遍具体数字（ $\lambda_j = 2\pi \cdot 10^{j/16}$）： $j$ = 0 时 $\lambda_0 = 2\pi \approx 6.3$， $j$ = 16 时约 63， $j$ = 32 时约 628， $j$ = 48 时约 6300， $j$ = 63 时约 $5.4 \times 10^{4}$——每 16 个通道波长乘 10。
 
 **周期覆盖**。通道 $j$ 在窗口 $W$ 内转满至少一圈 ⟺ $\lambda_j \le W$。注意「窗内不满圈」本身不是缺陷：慢通道在窗内只走一段弧，行为接近「全局位置的单调坐标」，窗内用它分辨大尺度位置反而干净。缺陷只在越窗那一刻触发。
 
@@ -314,7 +316,9 @@ def rope_half_split(x, cos, sin):
 
 ## 5. NoPE：causal mask 自带的隐式位置信号
 
-一个不注入任何位置编码的 decoder-only Transformer 并非位置盲。2.3 §6 的等变命题以「无 mask」为前提，而 causal mask（2.4 式 (3)）已经把位置锚进计算图：第 $t$ 行恰好看见 $t$ 个 key。换句话说，带 causal mask 的 attention 对一般置换本就不再等变——mask 自身就是位置敏感对象，等变命题的前提条件已被架构自己破坏。机制展开：设各位置 value 近似同分布（均值 $\mu$、方差 $\sigma^{2}$），均匀 attention 下位置 $t$ 的输出是 $t$ 个 value 的均值，其方差 $\sigma^{2} / t$ 随 $t$ 单调衰减。「输出的尺度与集中度」本身就是 $t$ 的可读签名，行归一化的分母里也明着含 $t$。第一层即可学出「均分 attention、从响应幅度读出 $1/t$」式的计数电路，位置信息逐层加工。Kazemnejad et al. 在 decoder-only 设置下系统扫描了 NoPE 与各显式编码（[Kazemnejad et al., 2023](../references.md)，arXiv:2305.19466，[B]）：NoPE 在训练窗内与显式方案相当，在其扫描的长度泛化设置（训练窗截断、paraphrase 检索外推等）中不落下风。causal 结构自带的位置信号足以支撑位置行为。
+一个不注入任何位置编码的 decoder-only Transformer 并非位置盲。2.3 §6 的等变命题以「无 mask」为前提，而 causal mask（2.4 式 (3)）已经把位置锚进计算图：第 $t$ 行恰好看见 $t$ 个 key。换句话说，带 causal mask 的 attention 对一般置换本就不再等变——mask 自身就是位置敏感对象，等变命题的前提条件已被架构自己破坏。
+
+机制展开：设各位置 value 近似同分布（均值 $\mu$、方差 $\sigma^{2}$），均匀 attention 下位置 $t$ 的输出是 $t$ 个 value 的均值，其方差 $\sigma^{2} / t$ 随 $t$ 单调衰减。「输出的尺度与集中度」本身就是 $t$ 的可读签名，行归一化的分母里也明着含 $t$。第一层即可学出「均分 attention、从响应幅度读出 $1/t$」式的计数电路，位置信息逐层加工。Kazemnejad et al. 在 decoder-only 设置下系统扫描了 NoPE 与各显式编码（[Kazemnejad et al., 2023](../references.md)，arXiv:2305.19466，[B]）：NoPE 在训练窗内与显式方案相当，在其扫描的长度泛化设置（训练窗截断、paraphrase 检索外推等）中不落下风。causal 结构自带的位置信号足以支撑位置行为。
 
 边界同样清楚。其一，双向（encoder）场景没有 causal mask，NoPE 不适用——该结论只属于 decoder-only。其二，计数信号是「长度」而非「内容寻址的相对位移」：表达「向左 3 位」这类量需网络从计数特征里二次构造，RoPE 则把它免费固定在 score 上（式 (13)）——这里「免费」指不新增参数、不增加逐位置计算量。其三，该论文无官方代码（[B]），结论的外推范围以其实验设置为准。现实坐标：本章四个锚点 config（Llama-3.1 / OLMo-2 / Qwen3 / DeepSeek-V3）全部带 rope_theta 字段，无一家走 NoPE。NoPE 的定位是诊断性对照组：它标出「架构自带的位置信号」这条下限，显式编码的收益都应在它之上衡量。
 
@@ -332,7 +336,7 @@ rope_scaling = { type: "yarn", factor: 40.0, beta_fast: 32, beta_slow: 1,
                  original_max_position_embeddings: 4096 }
 ```
 
-数值对照： $4096 \times 40 = 163840$，恰等于 config 的 max_position_embeddings——factor 即窗口倍率；beta_fast / beta_slow 是分频边界（哪些通道算高频、哪些算低频），mscale 是缩放后的 logit 温度补偿。这组字段的推导（为什么按频率分治、factor 如何进入 $\theta_j$）连同 PI / NTK 的统一形式化在 4.6 展开；本节只给出字段含义——**RoPE 外推失败 = 慢通道角度出训练域**。
+数值对照： $4096 \times 40 = 163840$，恰等于 config 的 max_position_embeddings——factor 即窗口倍率；beta_fast / beta_slow 是分频边界（哪些通道算高频、哪些算低频），mscale 是缩放后的 logit 温度补偿。这组字段的推导（为什么按频率分治、factor 如何进入 $\theta_j$）连同 PI / NTK 的统一形式化在 4.6 展开。本节只给出字段含义——**RoPE 外推失败 = 慢通道角度出训练域**。
 
 另一个对照实例：Qwen2.5-7B-Instruct-1M 的 config 无 rope_scaling 字段，只把 rope_theta 抬到 $10^{7}$ 配 max_position_embeddings = 1010000（config 字段实测）——纯抬 base 与 YaRN 分频缩放是两条路线，对照也在 4.6。
 

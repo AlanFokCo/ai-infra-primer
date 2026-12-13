@@ -1,16 +1,16 @@
 # 4.1 KV 压缩与精确 Attention 加速（KV Compression and Exact Attention Acceleration）
 
-> decoder 有两个绕不开的开销：一个是 2.4 式 (9) 里 KV cache 的字节数，一个是 2.3 §7 里 $O(T^{2})$ scores 矩阵的物化。前半章压 cache 里的 $H_{kv} d_{\mathrm{head}}$ 这一项，分三步：MQA（ $H_{kv} \to 1$）、GQA（ $H_{kv} = H_q / g$）、MLA（低秩 latent + decoupled RoPE，含 RoPE 与低秩压缩冲突的证明与 W_UK / W_UV absorption 的对称推导）。后半章讲 FlashAttention 怎么让 scores 不落 HBM：online softmax 重缩放推导、tiling 流程、精确等价论证与 IO 复杂度对照 | 前置：2.3（attention 公式 (4)、 $O(T^{2})$ 内存开销）、2.4（KV cache 式 (9)、prefill / decode、算术强度式 (11)(12)）、2.5（RoPE 主命题式 (13)、partial RoPE §4.7） | 锚点：DeepSeek-V3 config（MLA 维度字段）[A]、Llama-3.1-8B / 70B config（GQA 8 KV heads）[A]、Dao-AILab/flash-attention repo [A]；MQA [B]、GQA [B]、DeepSeek-V2 / V3 [A]、FlashAttention / FA2 [A]
+> 8B 模型满窗 131072 token，KV cache 占 16 GiB、与权重同量级；训练时单层中间矩阵更达 2 TiB。本章把 cache 压到每 token 576 元素，再让 scores 永不落 HBM。| 前置：2.3（attention 公式 (4)、 $O(T^{2})$ 内存开销）、2.4（KV cache 式 (9)、prefill / decode、算术强度式 (11)(12)）、2.5（RoPE 主命题式 (13)、partial RoPE §4.7） | 锚点：DeepSeek-V3 config（MLA 维度字段）[A]、Llama-3.1-8B / 70B config（GQA 8 KV heads）[A]、Dao-AILab/flash-attention repo [A]；MQA [B]、GQA [B]、DeepSeek-V2 / V3 [A]、FlashAttention / FA2 [A]
 
 ## 1. 两个开销，两条战线
 
-先看 2.4 §5 算过的实例。Llama-3.1-8B 满窗 131072 token 时，单序列 KV cache 占 16 GiB，与 bf16 权重同量级； $B$ = 32 并发即 512 GiB，权重仍是 16 GB。cache 公式是 $\mathrm{bytes} = 2 L H_{kv} d_{\mathrm{head}} T B b$（2.4 式 (9)）。其中 $L$ 由架构给定， $T$、 $B$ 由负载给定， $b$ 的量化归 inference 2.3。本章动的是 $H_{kv} d_{\mathrm{head}}$：每 token 每层必须存下的「键值信息总量」。MQA 与 GQA 直接砍头数；MLA 换一条思路——头数不动，把每个 token 的 KV 内容联合压进一个低秩 latent 向量，cache 只存 latent。
+先看 2.4 §5 算过的实例。本章 cache 实例一律用 8B 档 Llama 形态：32 层、GQA-8、head 维 128、bf16。Llama-3.1-8B 满窗 131072 token 时，单序列 KV cache 占 16 GiB，与 bf16 权重同量级； $B$ = 32 并发即 512 GiB，权重仍是 16 GB。cache 公式是 $\mathrm{bytes} = 2 L H_{kv} d_{\mathrm{head}} T B b$（2.4 式 (9)）。其中 $L$ 由架构给定， $T$ 与 $B$ 由负载给定， $b$ 的量化位宽归 inference 2.3 处理。
+
+本章动的是 $H_{kv} d_{\mathrm{head}}$：每 token 每层必须存下的「键值信息总量」。MQA 与 GQA 直接砍头数；MLA 换一条思路——头数不动，把每个 token 的 KV 内容联合压进一个低秩 latent 向量，cache 只存 latent。
 
 另一条战线在训练与 prefill 侧。2.3 §7 算过：朴素 attention 物化 $[B, H, T, T]$ 的 scores 与 probs 两张矩阵， $T$ = 131072 时单序列单层 2 TiB，任何单卡装不下。这项开销与 cache 无关（decode 从不物化 $T \times T$），卡的是训练与 prefill 的内存墙。FlashAttention 的答案不改数学——输出与标准 attention 逐点相同——改的是执行：分块 + online softmax，scores 永不落 HBM。
 
 两条战线正交：KV 压缩改「存什么」，FlashAttention 改「怎么算」，可以叠加（DeepSeek-V3 即 MLA 与 FlashAttention 的组合）。§2–§4 走第一条线（MQA → GQA → MLA），§5 走第二条。
-
-本章的数值设定：cache 实例一律用 8B 档 Llama 形态（32 层、GQA-8、head 维 128、bf16）。MLA 段改用 DeepSeek-V3 的 config 字段，因为 MLA 维度只有它公开可核；IO 段改用 A100 硬件参数，因为论文 benchmark 平台是它。两处切换都在段内说明。
 
 ## 2. MQA： $H_{kv} = 1$ 的极端形
 
@@ -28,9 +28,13 @@ $$
 
 cache 字节数直接代公式。 $H_{kv} = 1$ 进 2.4 式 (9)，每 token 每层 $2 d_{\mathrm{head}} b$ 字节，与 $H_q$ 无关。代入 Llama-3.1-8B 形态（ $L$ = 32、 $d_{\mathrm{head}}$ = 128、bf16）：每 token 增量从 GQA 的 128 KiB 降到 16 KiB（8 倍），满窗 cache 从 16 GiB 降到 2 GiB。对照该章的反事实 MHA 行（512 KiB / 64 GiB），是 32 倍。
 
-decode 侧还有一项收益。2.4 式 (12) 的分母是「权重读一遍 + 每序列一份 cache 读取」。 $H_{kv}$ = 1 把 cache 项压到 GQA-8 的 1/8、MHA 的 1/32。代入数字走一遍（8B 形态、 $t$ = 131072）：单序列 cache 2 GiB； $B$ = 32 时，batch 的 cache 读取 64 GiB，对权重 16 GB。cache 项仍在分母里，但 batch 饱和强度上界（2.4 §6 对 GQA-8 算出的约 4.9）外推 8 倍。饱和点仍低于 ridge（ $10^{2}$ 量级），memory-bound 的结论不变；变的是「凑 batch 还有用」的区间，被拉长了同一个倍数。MQA 的原始动机正是这个服务侧数字——论文标题就是「one write-head」（[Shazeer, 2019](../references.md)，[B]）。质量上的代价见下文。
+decode 侧还有一项收益。2.4 式 (12) 的分母是「权重读一遍 + 每序列一份 cache 读取」。 $H_{kv}$ = 1 把 cache 项压到 GQA-8 的 1/8、MHA 的 1/32。代入数字走一遍（8B 形态、 $t$ = 131072）：单序列 cache 2 GiB； $B$ = 32 时，batch 的 cache 读取合计 64 GiB，而权重只有 16 GB。
 
-代价写在机制里。回到 2.3 §2 的透镜视角：score 经 rank-$`d_k`$ 双线性型读 stream（列向量约定下 $A_h = (W_h^{Q})^{\top} W_h^{K} \in \mathbb{R}^{d \times d}$，rank ≤ $d_{\mathrm{head}}$），MHA 是 $H$ 个独立低秩透镜并排。MQA 不是减少透镜个数，而是强制全部透镜共用同一片 K 侧玻璃： $A_h^{MQA} = (W_h^{Q})^{\top} W^{K}$。 $H_q$ 个头的 key 侧行空间被固定在同一组基上，检索分辨率塌缩到一份。value 侧同样：整条序列只有一条 $d_{\mathrm{head}}$ 维的输出通道， $H_q$ 个头各自加权求和的是同一些 $v_s$，输出带宽也塌缩到一份。MQA 论文报告的质量差距（[B]，无官方代码，按论文报告引用）就是这两处塌缩的代价。§3 的 GQA 是「塌缩程度可调」的修复。
+cache 项仍在分母里，但 batch 饱和强度上界（2.4 §6 对 GQA-8 算出的约 4.9）外推 8 倍。饱和点仍低于 ridge（ $10^{2}$ 量级），memory-bound 的结论不变；变的是「凑 batch 还有用」的区间，被拉长了同一个倍数。MQA 的原始动机正是这个服务侧数字——论文标题就是「one write-head」（[Shazeer, 2019](../references.md)，[B]）。质量上的代价见下文。
+
+代价写在机制里。回到 2.3 §2 的透镜视角：score 经 rank-$`d_k`$ 双线性型读 stream（列向量约定下 $A_h = (W_h^{Q})^{\top} W_h^{K} \in \mathbb{R}^{d \times d}$，rank ≤ $d_{\mathrm{head}}$），MHA 是 $H$ 个独立低秩透镜并排。MQA 不是减少透镜个数，而是强制全部透镜共用同一片 K 侧玻璃： $A_h^{MQA} = (W_h^{Q})^{\top} W^{K}$。 $H_q$ 个头的 key 侧行空间被固定在同一组基上，检索分辨率塌缩到一份。
+
+value 侧的塌缩同理：整条序列只有一条 $d_{\mathrm{head}}$ 维的输出通道， $H_q$ 个头各自加权求和的是同一些 $v_s$，输出带宽也塌缩到一份。MQA 论文报告的质量差距（[B]，无官方代码，按论文报告引用）就是这两处塌缩的代价。§3 的 GQA 是「塌缩程度可调」的修复。
 
 > **说明**（为 §4 铺垫）：MQA 与 GQA 同 RoPE 无冲突——压缩的是头数，每个幸存的 K/V 头仍逐位置物化、照常旋转（2.5 §4.3 的应用位置不变，cache 里存的是已旋转的共享 $k_n$）。冲突只在「压缩每个 token 的 KV 内容本身」时出现，那是 MLA 要面对的（§4.1 的推导就从这里开始）。
 
@@ -55,11 +59,15 @@ H_kv = 32                H_kv = 8                    H_kv = 1
 
 先看 cache 字节数：式 (3) 进 2.4 式 (9)，得 $\mathrm{bytes} = 2 L (H_q / g) d_{\mathrm{head}} T B b$。GQA-4 对 8B 形态就是 2.4 §5 的实例行（16 GiB 满窗）。参数量则不对称：K/V 两块投影缩 $g$ 倍，Q 与 O 不动（Llama-3.1-8B 的 attention 参数 $2.5 d^{2}$ vs MHA 标准形 $4 d^{2}$，2.1 §4 的算法）。GQA 省的几乎只有 cache 与其带宽，不省参数，也不省训练 FLOPs。这也是它质量损失远小于 MQA 的原因： $H_{kv}$ = 8 时，K 侧行空间从 1 份回到 8 份，检索分辨率只比 MHA 少 4 倍，而不是 32 倍。
 
-实现侧一句：cache 只按 $H_{kv}$ 份存储与回读，组内广播发生在打分前的视图层——K/V 从 $[B, H_{kv}, t, D]$ 扩视到 $[B, H_q, t, D]$，扩视不产生新字节；eager 路径显式 repeat，SDPA / FlashAttention 路径在 kernel 内广播（Llama modeling 代码的 K/V 复用即此形，[HuggingFace, modeling_llama.py](../references.md)，[A]）。2.4 §4.4 逐行看 shape 时也出现过同样的广播（ $s_t$ 是 $[B, 32, 1, t]$ 对 cache $[B, 8, t, 128]$ 的组内匹配）。注意广播不改变开销：省的是存储与带宽，打分 FLOPs 仍按 $H_q$ 个 query 头全付。
+实现侧值得单独说一句。cache 只按 $H_{kv}$ 份存储与回读，组内广播发生在打分前的视图层：K/V 从 $[B, H_{kv}, t, D]$ 扩视到 $[B, H_q, t, D]$，扩视不产生新字节。eager 路径显式 repeat，SDPA / FlashAttention 路径在 kernel 内广播；Llama modeling 代码的 K/V 复用即此形（[HuggingFace, modeling_llama.py](../references.md)，[A]）。2.4 §4.4 逐行看 shape 时也出现过同样的广播（ $s_t$ 是 $[B, 32, 1, t]$ 对 cache $[B, 8, t, 128]$ 的组内匹配）。注意广播不改变开销：省的是存储与带宽，打分 FLOPs 仍按 $H_q$ 个 query 头全付。
 
-**uptraining**。所谓 uptraining，是指把已训好的 MHA checkpoint 迁移成 GQA 架构、再小额续训的配方。GQA 论文给的迁移配方（[B]，按论文引）：从已训好的 MHA checkpoint 出发，把每组内各头的 $W_h^{K}$（同理 $W_h^{V}$）做 mean pooling，用得到的共享 K/V 投影初始化，再花约原预训练算力 5% 的预算继续训练。初始化为什么取 mean？论文对照过三种取法：组内 mean pooling、取组内第一头、随机初始化，mean pooling 最优（[B]）。机制上的直观是：各头的 $W_h^{K}$ 行空间方向不同，任取一头等于把组内其余头的检索结构硬对齐到该头，而 mean 保持组内方向的质心，零阶扰动最小。随后 5% 预算的继续训练把 pooled 权重与网络其余部分重新校准。这条路径的意义是：GQA 可以 retro-fit 到存量 MHA checkpoint 上，不必从头训。
+**uptraining**。所谓 uptraining，是指把已训好的 MHA checkpoint 迁移成 GQA 架构、再小额续训的配方。GQA 论文给的迁移配方（[B]，按论文引）：从已训好的 MHA checkpoint 出发，把每组内各头的 $W_h^{K}$（同理 $W_h^{V}$）做 mean pooling，用得到的共享 K/V 投影初始化，再花约原预训练算力 5% 的预算继续训练。
 
-**Pareto 数据形态**（论文在 T5 族各规模上的 uptraining 对照，[B]）。三个臂的形态是：MQA 的 decode 最快、质量可见下降；GQA-8（8 KV 头）质量与 MHA 基线几乎重合，decode 速度接近 MQA。论文据此把 GQA-8 作为中间点选择（质量对照见 Table 1 / Fig 5，速度对照见 Fig 6）。注意证据边界：论文逐点给的是 MHA / GQA-8 / MQA 三个臂，「再向左（4、2、1）质量快速下滑」的悬崖形状是本书按 §2 塌缩机制做的外推标注，非论文数据。从开销侧读：decode 每步的 cache 读取正比于 $H_{kv}$（2.4 式 (11) 的分母）。从 8 压到 1 只再省 8 倍读取，而质量从「与 MHA 几乎重合」跳到「可见下降」（MQA 臂，按论文报告）。读取收益线性、质量代价非线性，中间点因此合理。落地坐标与之一致：Llama-3.1-8B（ $H_q$ = 32、 $H_{kv}$ = 8， $g$ = 4）与 Llama-3.1-70B（ $H_q$ = 64、 $H_{kv}$ = 8， $g$ = 8）（[Meta, Llama-3.1-8B config](../references.md)、[Meta, Llama-3.1-70B config](../references.md)，均 [A]）——两家都把旋钮停在 $H_{kv}$ = 8。
+初始化为什么取 mean？论文对照过三种取法：组内 mean pooling、取组内第一头、随机初始化，mean pooling 最优（[B]）。机制上的直观是：各头的 $W_h^{K}$ 行空间方向不同，任取一头等于把组内其余头的检索结构硬对齐到该头，而 mean 保持组内方向的质心，零阶扰动最小。随后 5% 预算的继续训练把 pooled 权重与网络其余部分重新校准。这条路径的意义是：GQA 可以 retro-fit 到存量 MHA checkpoint 上，不必从头训。
+
+**Pareto 数据形态**（论文在 T5 族各规模上的 uptraining 对照，[B]）。三个臂的形态是：MQA 的 decode 最快、质量可见下降；GQA-8（8 KV 头）质量与 MHA 基线几乎重合，decode 速度接近 MQA。论文据此把 GQA-8 作为中间点选择（质量对照见 Table 1 / Fig 5，速度对照见 Fig 6）。注意证据边界：论文逐点给的是 MHA / GQA-8 / MQA 三个臂，「再向左（4、2、1）质量快速下滑」的悬崖形状是本书按 §2 塌缩机制做的外推标注，非论文数据。
+
+从开销侧读：decode 每步的 cache 读取正比于 $H_{kv}$（2.4 式 (11) 的分母）。从 8 压到 1 只再省 8 倍读取，而质量从「与 MHA 几乎重合」跳到「可见下降」（MQA 臂，按论文报告）。读取收益线性、质量代价非线性，中间点因此合理。落地坐标与之一致：Llama-3.1-8B（ $H_q$ = 32、 $H_{kv}$ = 8， $g$ = 4）与 Llama-3.1-70B（ $H_q$ = 64、 $H_{kv}$ = 8， $g$ = 8）（[Meta, Llama-3.1-8B config](../references.md)、[Meta, Llama-3.1-70B config](../references.md)，均 [A]）——两家都把旋钮停在 $H_{kv}$ = 8。
 
 ## 4. MLA：低秩 latent + decoupled RoPE 的完整推导
 
@@ -79,7 +87,7 @@ $$
 - **把旋转预先折进压缩矩阵**：需要 $`\tilde{W}^{UK}_n = R_n W^{UK}`$ 逐位置一份，cache 里一份 $c_n$ 无法服务全部未来时刻；
 - **让旋转与压缩换位**：若 $R_\Delta W^{UK} = W^{UK} R_\Delta$ 对全部 $\Delta$ 成立，则可先旋转 latent 再展开，cache 存 $R_n c_n$ 即可。但对全部 $\Delta$ 换位迫使 $W^{UK}$ 保持 RoPE 的每个 2D 频率块互不混合（块对角的 scaled-rotation 形式）——而压缩矩阵的全部意义是跨通道全混合（ $d_c$ 维之间任意重组），二者结构性不相容，一般地 $R_n W^{UK} \neq W^{UK} R_n$。
 
-把第三条的交换子说透。块对角旋转族 $\lbrace R_\Delta : \Delta \in \mathbb{R}\rbrace$ 中，各块的角速度 $\theta_j$ 互不相同， $\Delta$ 变化时各块角度独立取值。与全部 $R_\Delta$ 交换的矩阵只能是逐块的 scaled rotation（第 $j$ 块上形如 $a_j I + b_j J$ 的 2×2 矩阵），跨频率块的混合一概被排除。而 $W^{UK}$ 的工作恰恰是从 $d_c$ = 512 维 latent 跨通道重组出每头 128 维 key，是全混合映射。在交换子内则压缩不成立，做压缩则不在交换子内。
+把第三条的交换子说透。块对角旋转族 $\lbrace R_\Delta : \Delta \in \mathbb{R}\rbrace$ 中，各块的角速度 $\theta_j$ 互不相同， $\Delta$ 变化时各块角度独立取值。与全部 $R_\Delta$ 交换的矩阵只能是逐块的 scaled rotation（第 $j$ 块上形如 $a_j I + b_j J$ 的 2×2 矩阵），跨频率块的混合一概被排除。而 $W^{UK}$ 的工作恰恰是从 $d_c$ = 512 维 latent 跨通道重组出每头 128 维 key，是全混合映射。这里的维度取自 DeepSeek-V3 的 config 字段（[DeepSeek-AI, DeepSeek-V3 config.json](../references.md)，[A]）：MLA 维度只有它公开可核，MLA 段一律用它。在交换子内则压缩不成立，做压缩则不在交换子内。
 
 三条全死。低秩压缩要求 $k$ 是 $c$ 的固定线性像，RoPE 要求 $k$ 携带逐位置旋转，同一条 $k$ 上两个要求不可兼得。反过来，若位置根本不经旋转注入（NoPE，2.5 §5），朴素低秩畅通无阻——4.4 会见到 Kimi-Linear 的 full-attn 层正是「MLA + NoPE」的实例。本节要推导的 decoupled 结构，是为保住 RoPE 付出的设计税。这就是 MLA 的结构出发点（[DeepSeek-AI, 2024](../references.md)，arXiv:2405.04434，[A]，DeepSeek-V2；[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，V3 沿用同一结构）。
 
@@ -216,9 +224,13 @@ $`\widehat{W}_h`$ 同样离线预计算， $W_h^{UV}$ 被吸进 $W^{O}$。两侧
 
 ### 5.1 瓶颈是 IO，不是 FLOPs
 
-先把 2.3 §7 的内存数字再数一遍（单层、 $B$ = 1、 $H$ 头合并、bf16）。朴素实现把 score 矩阵 $S$ 与概率矩阵 $P$ 各物化一份 $[H, T, T]$： $T$ = 131072 时是 2 TiB，且训练反向要用，不能算完即弃。物化的路径是： $Q K^{\top}$ 在片上算出 $S$ → 写 HBM → 读回做 softmax → $P$ 写回 HBM → 再读回算 $P V$。硬件侧的落差（FlashAttention 论文 §2 给出的参数，[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]）：A100 的 HBM 40–80 GB、带宽 1.5–2.0 TB/s；每 SM 片上 SRAM 192 KB、聚合带宽约 19 TB/s。容量差约五个数量级，带宽差约一个数量级。再看算术强度：attention 本体的 matmul FLOPs 是 $\Theta(T^{2} d)$、HBM 流量是 $\Theta(T^{2})$ 元素，算术强度 $\Theta(d)$ ≈ 128，对 ridge $10^{2}$ 只勉强压线。再被 softmax、mask、dropout 这些逐元素非 matmul 操作的往返读写一拖，实测落在 memory-bound 区。
+先把 2.3 §7 的内存数字再数一遍（单层、 $B$ = 1、 $H$ 头合并、bf16）。朴素实现把 score 矩阵 $S$ 与概率矩阵 $P$ 各物化一份 $[H, T, T]$： $T$ = 131072 时是 2 TiB，且训练反向要用，不能算完即弃。物化的路径是一串往返： $Q K^{\top}$ 在片上算出 $S$，写进 HBM；读回做 softmax， $P$ 再写回 HBM；再读回算 $P V$。
 
-朴素实现的执行形态是三个 kernel 接力：matmul 产 $S$、softmax 逐行（含 mask、可能还有 dropout）、matmul 产 $O$。每次接力都经 HBM 中转， $T^{2}$ 对象被写出再读回共四趟。思路因此是：把 $Q, K, V$ 切成能驻留 SRAM 的块，全部中间结果留在片上，HBM 只读写 $Q, K, V, O$ 本身。障碍只有一个：softmax 的行归一化需要整行 score 的最大值与指数和（2.3 式 (10) 的 max 减法），分块后两者都不可得。online softmax（精确定义见下节）就是绕开它的数学工具。
+再看硬件侧的落差。IO 段改用 A100 硬件参数，因为论文 benchmark 平台是它（参数见 FlashAttention 论文 §2，[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]）：A100 的 HBM 40–80 GB、带宽 1.5–2.0 TB/s；每 SM 片上 SRAM 192 KB、聚合带宽约 19 TB/s。容量差约五个数量级，带宽差约一个数量级。
+
+算术强度这边：attention 本体的 matmul FLOPs 是 $\Theta(T^{2} d)$、HBM 流量是 $\Theta(T^{2})$ 元素，算术强度 $\Theta(d)$ ≈ 128，对 ridge $10^{2}$ 只勉强压线。再被 softmax、mask、dropout 这些逐元素非 matmul 操作的往返读写一拖，实测落在 memory-bound 区。
+
+朴素实现的执行形态是三个 kernel 接力：第一个 matmul 产出 $S$，softmax 逐行归一（含 mask、可能还有 dropout），第二个 matmul 产出 $O$。每次接力都经 HBM 中转， $T^{2}$ 对象被写出再读回共四趟。思路因此是：把 $Q, K, V$ 切成能驻留 SRAM 的块，全部中间结果留在片上，HBM 只读写 $Q, K, V, O$ 本身。障碍只有一个：softmax 的行归一化需要整行 score 的最大值与指数和（2.3 式 (10) 的 max 减法），分块后两者都不可得。online softmax（精确定义见下节）就是绕开它的数学工具。
 
 ### 5.2 online softmax：重缩放推导
 
@@ -273,7 +285,9 @@ Q [T, d] 切成 T/B_r 行块          K, V [T, d] 切成 T/B_c 列块
                                   内循环末：O_i ← O_i / l_i，写回 HBM（每块仅此一次）
 ```
 
-块大小怎么定：SRAM 要同时驻留 $K_j, V_j$（各 $B_c d$）、当前 $Q_i$ 与累加器 $O_i$（各 $B_r d$）、中间块 $S_{ij}$（ $B_r B_c$）。FA 论文取 $B_c = \lceil M / (4d) \rceil$、 $B_r = \min(\lceil M / (4d) \rceil, d)$（ $M$ 为可用 SRAM、元素计，[A]）。代入数字： $d$ = 64、 $M \approx 10^{5}$ 时 $B_c$ ≈ 390， $T$ = 16384 时 $Q$ 全程重读约 42 趟。重读是这个设计里唯一的浪费，式 (17) 的 $M$ 进分母正源于此。causal 的省法也说一句：对角线右上方的块对完全不可见，整块跳过（不算也不读），只有对角块内部需要逐元素 mask；工作量与 IO 同步减半，与 2.3 式 (12) 的 causal 系数 2 对应。上图是 FA1 的循环序；§5.4 末 FA2 的「外循环移到 Q 块」改的正是这张图的外层。
+块大小怎么定：SRAM 要同时驻留 $K_j, V_j$（各 $B_c d$）、当前 $Q_i$ 与累加器 $O_i$（各 $B_r d$）、中间块 $S_{ij}$（ $B_r B_c$）。FA 论文取 $B_c = \lceil M / (4d) \rceil$、 $B_r = \min(\lceil M / (4d) \rceil, d)$（ $M$ 为可用 SRAM、元素计，[A]）。代入数字： $d$ = 64、 $M \approx 10^{5}$ 时 $B_c$ ≈ 390， $T$ = 16384 时 $Q$ 全程重读约 42 趟。重读是这个设计里唯一的浪费，式 (17) 的 $M$ 进分母正源于此。
+
+causal 的省法也说一句：对角线右上方的块对完全不可见，整块跳过（不算也不读），只有对角块内部需要逐元素 mask；工作量与 IO 同步减半，与 2.3 式 (12) 的 causal 系数 2 对应。上图是 FA1 的循环序；§5.4 末 FA2 的「外循环移到 Q 块」改的正是这张图的外层。
 
 内存这边合起来看：前向除 $Q, K, V, O$ 本身外只多出每行两个标量（ $m_i, \ell_i$）与反向用的 $L_i$——额外内存 $O(T)$，对照 naive 的 $S, P$ 两张 $O(T^{2})$（2.3 §7 的表： $T$ = 131072 单层 2 TiB）。「满窗序列单层装不下」到「照常训练」的跨越就是这一行。
 
@@ -293,13 +307,15 @@ $$
 
 与 naive 的比值 $\Theta(d^{2} / M)$： $d$ = 64（FA 论文 benchmark 用的 head 维）、 $M \approx 10^{5}$ 元素时约 1/25。 $T$ 增大时两边同涨 $T^{2}$，FA 的常数小一个 $d^{2} / M$ 因子，且彻底免去 $P$ 的落盘与反向重读。
 
-两句定位。其一，FLOPs 一分未省：causal 下每层 $2 T^{2} d$（2.3 式 (12)）照付，收益全部来自访存与调度；实测吞吐数字见 gpu 2.4 / 11.2 的 benchmark。其二，分块归一化作为数值技术早于 FlashAttention 存在；论文的贡献在组合——online softmax + tiling + 反向重算 + IO 复杂度分析——以及可执行的高性能 kernel（[Dao et al., 2022](../references.md)，[A]），并把「attention 的长序列瓶颈是 IO 而非 FLOPs」立为后续 kernel 设计的默认前提。
+最后两句定位。其一，FLOPs 一分未省：causal 下每层 $2 T^{2} d$（2.3 式 (12)）照付，收益全部来自访存与调度；实测吞吐数字见 gpu 2.4 / 11.2 的 benchmark。其二，分块归一化作为数值技术早于 FlashAttention 存在。论文的贡献在组合：online softmax、tiling、反向重算与 IO 复杂度分析，外加可执行的高性能 kernel（[Dao et al., 2022](../references.md)，[A]）。它把「attention 的长序列瓶颈是 IO 而非 FLOPs」立为后续 kernel 设计的默认前提。
 
-FA2 与 FA3 各一句话：FA2（[Dao, 2023](../references.md)，arXiv:2307.08691，[A]）保持同一数学，改并行划分——外循环移到 Q 块以并行化序列维、削减非 matmul FLOPs 与 warp 间冗余分工，同代硬件再快约一倍；FA3 面向 Hopper 代际的异步硬件特性（TMA、warp specialization、FP8）。算法与策略级见 inference 3.1，指令级 kernel 实现归 gpu 6.3，官方 repo Dao-AILab/flash-attention（[Dao-AILab, flash-attention](../references.md)，[A]）。
+FA2（[Dao, 2023](../references.md)，arXiv:2307.08691，[A]）保持同一数学，改并行划分：外循环移到 Q 块以并行化序列维，削减非 matmul FLOPs 与 warp 间冗余分工，同代硬件再快约一倍。FA3 面向 Hopper 代际的异步硬件特性（TMA、warp specialization、FP8）。算法与策略级见 inference 3.1，指令级 kernel 实现归 gpu 6.3，官方 repo Dao-AILab/flash-attention（[Dao-AILab, flash-attention](../references.md)，[A]）。
 
 ## 6. 这些数字后面用在哪
 
-本章给出的两类数字与两组推导，后面都会直接用到。KV cache 的三种形态系数——MHA / GQA 的 $2 H_{kv} d_{\mathrm{head}}$（式 (3)）、MLA 的 $d_c + d_R$ = 576（§4.2 表）——将在 4.6 的长上下文内存对照与 5.2 的 DeepSeek 案例里直接代入；FlashAttention 的 IO 复杂度 $O(T^{2} d^{2} / M)$（式 (17)）是 inference 3.1 的入口（指令级 kernel 实现归 gpu 6.3）。推导方面：RoPE×低秩冲突（§4.1）与 absorption 的对称结构（§4.3–4.4）会在 4.4 的 hybrid 模型（Kimi-Linear 的 MLA + NoPE 变体）中复用。方法论上，§2–§4 改「存什么」，§5 改「怎么算」，4.2（稀疏注意力：改可见集）与 4.3（linear attention：改核函数）改「算什么」——第 4 章上半部分的省算工作，都可以按这三个动词分类。
+本章给出的两类数字与两组推导，后面都会直接用到。KV cache 的三种形态系数——MHA / GQA 的 $2 H_{kv} d_{\mathrm{head}}$（式 (3)）、MLA 的 $d_c + d_R$ = 576（§4.2 表）——将在 4.6 的长上下文内存对照与 5.2 的 DeepSeek 案例里直接代入。FlashAttention 的 IO 复杂度 $O(T^{2} d^{2} / M)$（式 (17)）是 inference 3.1 的入口（指令级 kernel 实现归 gpu 6.3）。
+
+推导方面：RoPE×低秩冲突（§4.1）与 absorption 的对称结构（§4.3–4.4）会在 4.4 的 hybrid 模型（Kimi-Linear 的 MLA + NoPE 变体）中复用。方法论上，§2–§4 改「存什么」，§5 改「怎么算」，4.2（稀疏注意力：改可见集）与 4.3（linear attention：改核函数）改「算什么」——第 4 章上半部分的省算工作，都可以按这三个动词分类。
 
 想继续往下挖的方向：
 

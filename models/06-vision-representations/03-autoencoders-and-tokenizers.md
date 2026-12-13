@@ -1,14 +1,14 @@
 # 6.3 Autoencoder 与 Visual Tokenizer：图像的两种压缩表示（Autoencoders and Visual Tokenizers）
 
-> 本章回答一个问题：图像在进生成模型之前先被压成什么。连续一族讲 VAE：ELBO 完整推导（Jensen 与 KL 非负性两条路径）、reparameterization 的梯度流通推导、Gaussian KL 闭式、posterior collapse 机制。离散一族讲 VQ-VAE：最近邻量化、straight-through 梯度拷贝推导、commitment loss 与 EMA 更新、codebook collapse 机制与缓解。再讲三个扩展：VQGAN 的 LPIPS 感知项与 PatchGAN 对抗项（对抗 loss 就地讲），RVQ 残差递推与码率（第 10 章音频 codec 直接复用），LFQ 的 sign 量化与熵正则。最后是现代 AE 三档——SD-VAE f8/4ch 与 scaling factor 0.18215 的单位方差化、SD3/FLUX f8 16ch、DC-AE f32/f64 深压缩（SANA 基石）——外加离散 vs 连续选择表（供第 7/8 章选用）| 前置：1.1（KL 散度与 CE 分解式 (6)）、2.6（逐位置计算的约定）、6.1（patchify 与 token 数） | 锚点：VAE [A]、VQ-VAE [A]、VQGAN [A]、MAGVIT-v2 [A]、DC-AE [A]；CompVis/taming-transformers [A]、diffusers AutoencoderKL [A]、mit-han-lab/efficientvit [A]、lucidrains/vector-quantize-pytorch（教学参照）
+> 一切生成质量先被压缩器卡一道上限：512×512 图有 786432 个标量，f64 只留 64 个位点。本章推导连续与离散两族的梯度通路与塌缩病理，再把现代 AE 三档算到实数。| 前置：1.1（KL 散度与 CE 分解式 (6)）、2.6（逐位置计算的约定）、6.1（patchify 与 token 数） | 锚点：VAE [A]、VQ-VAE [A]、VQGAN [A]、MAGVIT-v2 [A]、DC-AE [A]；CompVis/taming-transformers [A]、diffusers AutoencoderKL [A]、mit-han-lab/efficientvit [A]、lucidrains/vector-quantize-pytorch（教学参照）
 
 ## 1. 压缩的收益：为什么不在像素空间生成
 
 一张 $512 \times 512$ 的 RGB 图像是 $786432$ 个标量。把它直接塞进 1.1 的样本空间框架，就是一条长 26 万的序列（每像素 3 个 8-bit 值），任何自回归模型都无法在这个长度上工作。6.1 式 (3) 的硬切 patch $N = HW/p^{2}$ 也只是折中： $p$ 取 8 时仍有 4096 个 token，且每个 patch 内部的高频结构被一次线性投影（6.1 式 (2)）提前丢掉，找不回来。
 
-autoencoder 的回答是把「下采样」从固定算子换成可学映射。encoder $E$ 把 $x \in \mathbb{R}^{H \times W \times C}$ 压成 latent $z \in \mathbb{R}^{h \times w \times c}$，空间压缩率 $f = H/h$（全书约定：f8 即 $h = H/8$，f32 即 $h = H/32$）。decoder $D$ 学近似逆映射 $\hat{x} = D(z)$，训练目标让重建误差足够小。同一张 $512^{2}$ 图：f8 留 $64 \times 64 = 4096$ 个位点，f32 留 $16 \times 16 = 256$ 个，f64 只剩 $8 \times 8 = 64$ 个，已经低于 ViT 224/16 的 196 这一量级。与硬切 patch 的差别在信息论意义上：patch 投影是一个固定的线性算子，丢什么由网格决定； $E$ 是被重建目标监督过的非线性压缩，丢什么、留什么由数据决定。本章约定：图像实例一律取 512 px 见方、RGB 三通道，词表与级数的数字默认 1024 与 8；唯一的换档是音频侧的帧率实例，随文单独声明。
+autoencoder 的回答是把「下采样」从固定算子换成可学映射。encoder $E$ 把 $x \in \mathbb{R}^{H \times W \times C}$ 压成 latent $z \in \mathbb{R}^{h \times w \times c}$，空间压缩率 $f = H/h$（全书约定：f8 即 $h = H/8$，f32 即 $h = H/32$）。decoder $D$ 学近似逆映射 $\hat{x} = D(z)$，训练目标让重建误差足够小。本章的图像实例一律取 512 px 见方、RGB 三通道。同一张 $512^{2}$ 图：f8 留 $64 \times 64 = 4096$ 个位点，f32 留 $16 \times 16 = 256$ 个，f64 只剩 $8 \times 8 = 64$ 个，已经低于 ViT 224/16 的 196 这一量级。
 
-压缩出来的 latent 分两族接口，本章按这条划分展开：
+与硬切 patch 的差别在信息论意义上：patch 投影是一个固定的线性算子，丢什么由网格决定； $E$ 是被重建目标监督过的非线性压缩，丢什么、留什么由数据决定。压缩出来的 latent 分两族接口，本章按这条划分展开：
 
 - **连续 latent**（§2、§7）： $z$ 是连续张量，配显式的概率语义（高斯后验 + 高斯先验），下游生成器（diffusion，第 7 章主线）在连续空间里回归它；
 - **离散 token**（§3–§6）： $z$ 被量化成 codebook 下标的网格，图像变成「词表 $K$、长度 $hw$ 的离散序列」，与 1.1 的 token 序列结构相同，下游是 AR/transformer 生成（第 8 章多模态生成）。
@@ -267,7 +267,7 @@ $$
 
 ## 5. RVQ：残差量化递推与码率
 
-单级 VQ 的量化误差由词表大小决定：误差半径量级是 code 间距，要把误差减半， $K$ 得按维度的幂次涨—— $d_e$ 维空间里覆盖同样密度，词表要指数级变大，而 §3.4 的 collapse 风险随 $K$ 一起涨。RVQ（residual vector quantization，残差向量量化）换一条加法路线，像用几个砝码逐级逼近一个重量：先放最接近的大砝码，再用小砝码补差额。具体是用 $n_q$ 个小 codebook 逐级量化残差，
+单级 VQ 的量化误差由词表大小决定：误差半径量级是 code 间距。要把误差减半， $K$ 得按维度的幂次涨—— $d_e$ 维空间里覆盖同样密度，词表要指数级变大，而 §3.4 的 collapse 风险随 $K$ 一起涨。RVQ（residual vector quantization，残差向量量化）换一条加法路线，像用几个砝码逐级逼近一个重量：先放最接近的大砝码，再用小砝码补差额。具体是用 $n_q$ 个小 codebook 逐级量化残差，
 
 $$
 r_1 = z_e, \qquad e_1 = Q_1(r_1); \qquad r_{i+1} = r_i - e_i, \quad e_{i} = Q_{i}(r_{i}), \quad i = 1, \ldots, n_q; \qquad \hat{z} = \sum_{i=1}^{n_q} e_i \qquad (20)
@@ -289,7 +289,7 @@ z_e ─▶ Q1 ─▶ e1 ─┐
 
 两项计算，都按 2.6 的逐位置方法算（先定每位点的量，再乘位点率）：
 
-**容量**。每位点的量化结果是 $n_q$ 元组 $(k_1, \ldots, k_{n_q})$，组合空间大小 $K^{n_q}$——有效词表随级数指数涨，参数只线性涨（ $n_q$ 张 $K \times d_e$ 的表）。 $K = 1024$、 $n_q = 8$：有效词表 $2^{80}$，每位点等效 80 bit，而单级 VQ 要到同样容量得塞 $2^{80}$ 个 entry。加法结构换指数容量，这是 RVQ 的全部卖点。
+**容量**。每位点的量化结果是 $n_q$ 元组 $(k_1, \ldots, k_{n_q})$，组合空间大小 $K^{n_q}$——有效词表随级数指数涨，参数只线性涨（ $n_q$ 张 $K \times d_e$ 的表）。本章的词表与级数实例默认取 $K = 1024$、 $n_q = 8$：有效词表 $2^{80}$，每位点等效 80 bit，而单级 VQ 要到同样容量得塞 $2^{80}$ 个 entry。加法结构换指数容量，这是 RVQ 的全部卖点。
 
 **bitrate**。每位点占 $n_q \log_2 K$ bit，乘上 latent 位点的时间密度 $f_{\mathrm{rate}}$（图像：每图位点数按图均摊；音频：每秒 latent 帧数，即 fps）：
 
@@ -309,7 +309,9 @@ $$
 
 **符号**： $z \in \mathbb{R}^{d}$：encoder 输出（单 latent 位点展平）； $q(z) \in \lbrace -1, +1 \rbrace^{d}$：量化结果。codebook 不再是一张可学表，而是超立方体的顶点集 $\lbrace -1, +1 \rbrace^{d}$——隐式 codebook，大小 $2^{d}$，位点的 token id 就是 sign 模式的二进制编号。没有最近邻检索（lookup-free 的名字由此来），量化是逐维独立的一次符号函数；STE 照旧： $q^{\mathrm{ST}} = z + \mathrm{sg}[\mathrm{sign}(z) - z]$，梯度拷贝同式 (12)(13)。
 
-代价： $2^{d}$ 个顶点里能被 argmin「自然选中」的概念不复存在——没有距离几何，使用率必须由目标函数显式管理。LFQ 的熵正则由两项组成。对第 $i$ 维，样本 $z$ 诱导一个 Bernoulli： $p_i(z) = (z_i + 1)/2$（设 $z_i$ 经有界化落在 $[-1, 1]$， $p_i$ 是「第 $i$ 维取 $+1$」的软概率）。注意该参数化是实现层的操作化写法：原文的 $q(z_i)$ 保持抽象分布记号，官方 magvit 实现按顶点距离的负值过 softmax 得概率再算熵，数值细节以实现为准。其熵 $H(p) = -p \log p - (1 - p) \log(1 - p)$。记 batch 大小 $B$、batch 聚合概率 $`\bar{p}_i = \frac{1}{B} \sum_{b=1}^{B} p_i(z^{(b)})`$，则
+代价： $2^{d}$ 个顶点里能被 argmin「自然选中」的概念不复存在——没有距离几何，使用率必须由目标函数显式管理。LFQ 的熵正则由两项组成。
+
+对第 $i$ 维，样本 $z$ 诱导一个 Bernoulli： $p_i(z) = (z_i + 1)/2$（设 $z_i$ 经有界化落在 $[-1, 1]$， $p_i$ 是「第 $i$ 维取 $+1$」的软概率）。注意该参数化是实现层的操作化写法：原文的 $q(z_i)$ 保持抽象分布记号，官方 magvit 实现按顶点距离的负值过 softmax 得概率再算熵，数值细节以实现为准。其熵 $H(p) = -p \log p - (1 - p) \log(1 - p)$。记 batch 大小 $B$、batch 聚合概率 $`\bar{p}_i = \frac{1}{B} \sum_{b=1}^{B} p_i(z^{(b)})`$，则
 
 $$
 L_{\mathrm{ent}} = \frac{1}{B} \sum_{b=1}^{B} \sum_{i=1}^{d} H\left( p_i(z^{(b)}) \right) \hspace{5mu} - \hspace{5mu} \sum_{i=1}^{d} H\left( \bar{p}_i \right) \qquad (23)

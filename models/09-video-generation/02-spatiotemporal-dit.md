@@ -1,6 +1,6 @@
 # 9.2 时空 DiT（Spatiotemporal DiT）
 
-> 视频 DiT 的主干问题可以压成两件事。第一件：时空 token 数 $N = t \cdot h \cdot w$ 进了 full attention 的二次项之后怎么活下来——本章给出 full 3D vs factorized 的完整 FLOPs 推导、全量交叉点 $N = S + t + 2d$，以及三家 full-3D 系统的质量证据。第二件：条件与时间轴怎么进网——CogVideoX 的 expert adaLN、HunyuanVideo 的 dual→single stream 与 MLLM 文本编码器、Wan 的 cross-attn 与 umT5，外加 3D/分解式 RoPE 的频段切分（与 8.2 M-RoPE 严格同构）。收尾是 Wan2.2 SNR-split MoE 的完整机制：timestep 级确定性路由、27B 总参 / 14B 激活，并与 4.5 的 token 级路由逐项对照 | 前置：9.1（latent 几何 $(\tau, s, s)$、首帧约定 $1 + (T-1)/\tau$）、7.6（DiT/adaLN-Zero 式 (8)、MMDiT 式 (10)-(12)、conditioning 三机制）、7.5（FM 目标式 (22)、log-SNR 式 (29)）、2.5（RoPE 内积不变性式 (13)、频率 schedule 式 (16)）、8.2（M-RoPE 三元组式 (14)-(17)）、4.5（token 级 MoE 路由）、4.1（FlashAttention 的 IO 分析） | 锚点：zai-org/CogVideoX-5b config [A]、Tencent-Hunyuan/HunyuanVideo（`hyvideo/modules/models.py` 的 `rope_dim_list`）[A]、Wan-Video/Wan2.1（`wan/modules/model.py` 的 `rope_apply`）[A]、Wan-Video/Wan2.2 官方 README 与 Wan-AI/Wan2.2-T2V-A14B 双 expert 目录 [A]；CogVideoX [A]、HunyuanVideo [A]、Wan [A]、StepVideo-T2V [A]、LTX-Video [A]、Open-Sora 2.0 [A]、Movie Gen [B]、Sora [C]、Mochi [C]
+> attention 二次项占单层算力 91%，视频 DiT 是一台 score 矩阵机器。本章推 full 3D 与 factorized 的成本与质量取舍，再看条件化与路由。| 前置：9.1（latent 几何 $(\tau, s, s)$、首帧约定 $1 + (T-1)/\tau$）、7.6（DiT/adaLN-Zero 式 (8)、MMDiT 式 (10)-(12)、conditioning 三机制）、7.5（FM 目标式 (22)、log-SNR 式 (29)）、2.5（RoPE 内积不变性式 (13)、频率 schedule 式 (16)）、8.2（M-RoPE 三元组式 (14)-(17)）、4.5（token 级 MoE 路由）、4.1（FlashAttention 的 IO 分析） | 锚点：zai-org/CogVideoX-5b config [A]、Tencent-Hunyuan/HunyuanVideo（`hyvideo/modules/models.py` 的 `rope_dim_list`）[A]、Wan-Video/Wan2.1（`wan/modules/model.py` 的 `rope_apply`）[A]、Wan-Video/Wan2.2 官方 README 与 Wan-AI/Wan2.2-T2V-A14B 双 expert 目录 [A]；CogVideoX [A]、HunyuanVideo [A]、Wan [A]、StepVideo-T2V [A]、LTX-Video [A]、Open-Sora 2.0 [A]、Movie Gen [B]、Sora [C]、Mochi [C]
 
 ## 1. 从 latent 网格到 token 序列：spacetime patchify
 
@@ -14,9 +14,9 @@ $$
 
 **符号**： $t, h, w$：latent 网格的时间/行/列尺寸（本章 $t$ 在 §1–§5 的 FLOPs 计算中指 latent 帧数；扩散时间步在 §4/§5 的 FM 语境（7.5 已讲）与 §6 起登场——两个对象分别沿用 9.1（latent 帧数）与 7.5（扩散时间步）的记号，语境自明处不另立符号）； $p_t, p$：时间/空间 patch 边长； $c$：latent 通道（CogVideoX/HunyuanVideo/Wan 均为 16，9.1）； $d$：transformer 宽度。这个「先压进 latent 再切成时空 patch」的两段式表述出自 Sora 技术页（[OpenAI](../references.md)，[C]——闭源，只引其已披露的原话：视频先压缩到低维 latent 空间，再把表示分解成 spacetime patches，且「Sora is a diffusion transformer」）。
 
-patchify 投影本身的计算量很小，但值得算一次。每个 patch 是 $p_t p^{2} c$ 维向量，线性投影到 $d$ 维，共 $2N \cdot p_t p^{2} c \cdot d$ FLOPs。代入 Wan 几何（patch=1 等效， $c$ = 16， $d$ = 5,120）得 $4.9 \times 10^{10}$ ≈ 0.05 TFLOPs，比 §2.5 单层 attention 的 PFLOPs 级低四个数量级。patchify 的意义不在计算而在接口：它把「3D 网格」翻译成「带三维坐标的序列」，本章之后的讨论都在序列侧展开。
+patchify 投影本身的计算量很小，但值得算一次。每个 patch 是 $p_t p^{2} c$ 维向量，线性投影到 $d$ 维，共 $2N \cdot p_t p^{2} c \cdot d$ FLOPs。本章的 FLOPs 统一按 $p_t = p = 1$ 的等效方式计（ $N = t \cdot h \cdot w$，一个 latent 位点算一个 token）；有实测 patch 配置的系统逐家标注（CogVideoX 官方 config 实测 $p = 2$， $N$ 相应除 4，见 §2.3 表）。代入 Wan 几何（ $c$ = 16， $d$ = 5,120）得 $4.9 \times 10^{10}$ ≈ 0.05 TFLOPs，比 §2.5 单层 attention 的 PFLOPs 级低四个数量级。patchify 的意义不在计算而在接口：它把「3D 网格」翻译成「带三维坐标的序列」，本章之后的讨论都在序列侧展开。
 
-本章的 FLOPs 统一按 $p_t = p = 1$ 的等效方式计（ $N = t \cdot h \cdot w$，一个 latent 位点算一个 token）；有实测 patch 配置的系统逐家标注（CogVideoX 官方 config 实测 $p = 2$， $N$ 相应除 4，见 §2.3 表）。shape 一览：
+shape 一览：
 
 ```
 z [t × h × w × c]   9.1 实例：Wan-VAE，81 帧 720p → 21 × 90 × 160 × 16
@@ -39,7 +39,7 @@ L × DiT block（§3–§6 的四种形态：expert adaLN / dual→single / cros
 
 ### 2.1 单层 full attention 的 FLOPs
 
-计数方式沿用 1.2（乘加 = 2 FLOPs），假设 MHA（ $n_h$ 头、 $d_h = d / n_h$；视频 DiT 普遍全头，无 GQA 压缩）。单层 self-attention 逐组件推：
+单层 full attention 要花多少 FLOPs？逐组件推一遍。计数方式沿用 1.2（乘加 = 2 FLOPs），假设 MHA（ $n_h$ 头、 $d_h = d / n_h$；视频 DiT 普遍全头，无 GQA 压缩）：
 
 - **QKV 投影**： $[N \times d] \times [d \times d]$ 的矩阵乘为 $2Nd^{2}$，Q/K/V 三个共 $6Nd^{2}$；输出投影再 $2Nd^{2}$。合计 $8Nd^{2}$。
 - **score 矩阵** $QK^{\top}$：每头 $[N \times d_{h}] \times [d_{h} \times N]$ = $2N^{2} d_{h}$， $n_h$ 头合计 $2N^{2} d$。
@@ -97,7 +97,11 @@ $$
 
 FLOPs 一边倒，但 2024–2026 的前沿开放系统一边倒选 full 3D。CogVideoX 论文正文五处明示 3D full attention（[Yang et al., 2024](../references.md)，arXiv:2408.06072，[A]）；StepVideo-T2V 摘要明示 DiT with 3D full attention（[Ma et al., 2025](../references.md)，arXiv:2502.10248，[A]）；LTX-Video 摘要明示 full spatiotemporal self-attention（[HaCohen et al., 2025](../references.md)，arXiv:2501.00103，[A]）。中间形态也存在：Open-Sora-Plan v1.5 用稀疏化 3D attention（SUV sparse DiT）而非轴分解（v1.5.0 为官方 repo README 的说法，[PKU-YuanGroup/Open-Sora-Plan](../references.md)，[A]；v1.3 论文为 [Lin et al., 2024](../references.md)，arXiv:2412.00131，[A]）——省 FLOPs，但不放弃学出来的时空耦合模式。
 
-机制层面，factorized 省掉的是什么，可以精确说清。它的 attention 图是 full $N^{2}$ 的一个稀疏子图：token $(t_{1}, p_{1})$ 与 $(t_{2}, p_{2})$（ $p$ 为空间位， $t_{1} \neq t_{2}$、 $p_{1} \neq p_{2}$）之间没有直接边，信息必须经中继 token $(t_{2}, p_{1})$ 或 $(t_{1}, p_{2})$ 两跳到达。可以数一下被砍掉的比例。有直接边的 token 对 = 同帧对 + 同位对 − 自身重复计数 = $tS^{2} + St^{2} - tS$；代入 Wan 几何（ $t$ = 21、 $S$ = 14,400）：直接边 $4.36 \times 10^{9}$，全部 token 对 $N^{2} = 9.14 \times 10^{10}$。**95.2% 的 token 对在 factorized 里没有直接边**。视频里最常见的对角耦合——物体几帧内移过大幅画面， $t$ 变、 $p$ 也变——恰好全部落在那 95.2% 里，只能靠中继位点转发：一层之内（空间、时间各一次），每对跨帧跨位通信可用的两跳中继恰为 $(t_{2}, p_{1})$ 与 $(t_{1}, p_{2})$ 这 2 个位点。同一结构按每 token 读：一个 token 一层内的直接邻居只有 $S + t - 1$ 个，Wan 几何下占 $N$ 的 4.8%，恰为上文 95.2% 的补。full 3D 则把「哪些位点对哪些位点重要」交回给 attention 权重本身去学；轴分解是把这个邻域结构硬编码进架构。这与 2.5 NoPE 一节的读法一致：硬编码省的是 FLOPs，花的是表达力预算。
+机制层面，factorized 省掉的是什么，可以精确说清。它的 attention 图是 full $N^{2}$ 的一个稀疏子图：token $(t_{1}, p_{1})$ 与 $(t_{2}, p_{2})$（ $p$ 为空间位， $t_{1} \neq t_{2}$、 $p_{1} \neq p_{2}$）之间没有直接边，信息必须经中继 token $(t_{2}, p_{1})$ 或 $(t_{1}, p_{2})$ 两跳到达。
+
+可以数一下被砍掉的比例。有直接边的 token 对 = 同帧对 + 同位对 − 自身重复计数 = $tS^{2} + St^{2} - tS$；代入 Wan 几何（ $t$ = 21、 $S$ = 14,400）：直接边 $4.36 \times 10^{9}$，全部 token 对 $N^{2} = 9.14 \times 10^{10}$。**95.2% 的 token 对在 factorized 里没有直接边**。视频里最常见的对角耦合恰好全部落在那 95.2% 里：物体几帧内移过大幅画面， $t$ 变、 $p$ 也变。这样的 token 对只能靠中继位点转发，一层之内（空间、时间各一次）可用的两跳中继恰为 $(t_{2}, p_{1})$ 与 $(t_{1}, p_{2})$ 这 2 个位点。同一结构按每 token 读：一个 token 一层内的直接邻居只有 $S + t - 1$ 个，Wan 几何下占 $N$ 的 4.8%，恰为上文 95.2% 的补。
+
+full 3D 则把「哪些位点对哪些位点重要」交回给 attention 权重本身去学；轴分解是把这个邻域结构硬编码进架构。这与 2.5 NoPE 一节的读法一致：硬编码省的是 FLOPs，花的是表达力预算。
 
 factorized 内部还有两个自由度值得点名（均无本章收录条目，按机制分析给出）。第一是**顺序**：先空间后时间，还是先时间后空间？在残差流（2.1）上，复合顺序会影响中继路径的构成。第二是**堆叠方式**：两个子层合一 block（式 (3) 的算法），还是空间 block 与时间 block 逐层交替？后者投影开销（即投影矩阵乘的 FLOPs）减半，但每个跨帧跨位通信要等两层。这两个自由度都不改变 $O(N(S + t))$ 的主项，只改常数因子与两跳路径的长度。
 
@@ -117,9 +121,9 @@ factorized 内部还有两个自由度值得点名（均无本章收录条目，
 | FFN | $4Nd\thinspace d_{ff}$ | 85.6 TFLOPs | 4.2% |
 | 合计 | | 2.06 PFLOPs | |
 
-×40 层 = 单步去噪 82.3 PFLOPs；×50 步采样 ≈ 4.1 EFLOPs，生成一段 81 帧视频（仅 DiT 前向，不含 VAE decode 与文本编码）。三个读数值得记住。第一，二次项占 91%——720p 档的 Wan 就是一台 score 矩阵机器，§6 的 MoE 与 9.3 的步数蒸馏省的都是这 91% 所在的总成本（蒸馏 50 步 → 4 步，直接砍掉 92% 的生成成本）。第二，文本条件 1.7%，近乎免费（占单层总成本的份额小到可忽略）——文本侧的一切设计空间（§7）都不受成本约束。第三，FFN 只剩 4.2%——LLM 里 FFN 主导参数量的格局（2.6），在视频 DiT 的 FLOPs 里被 $N$ 彻底翻转。
+×40 层 = 单步去噪 82.3 PFLOPs；×50 步采样 ≈ 4.1 EFLOPs，生成一段 81 帧视频（仅 DiT 前向，不含 VAE decode 与文本编码）。三个读数值得记住。第一，二次项占 91%：720p 档的 Wan 就是一台 score 矩阵机器，§6 的 MoE 与 9.3 的步数蒸馏省的都是这 91% 所在的总成本（蒸馏 50 步 → 4 步，直接砍掉 92% 的生成成本）。第二，文本条件只占 1.7%，近乎免费（占单层总成本的份额小到可忽略），文本侧的一切设计空间（§7）因此都不受成本约束。第三，FFN 只剩 4.2%：LLM 里 FFN 主导参数量的格局（2.6），在视频 DiT 的 FLOPs 里被 $N$ 彻底翻转。
 
-这个占比对分辨率敏感。同模型在 480p×81 帧（ $N$ = 131,040）下，二次项 351.7 TFLOPs，线性项按 $N$ 同比缩到约 79.8 TFLOPs，二次项占比降到 81.5%。 $N$ 减半再多一点（302,400 → 131,040），二次项缩 5.3 倍、线性项只缩 2.3 倍，低分辨率档的瓶颈开始向 FFN/投影侧回摆。「二次项占几成」因此不是一个模型属性，而是（模型档 × 分辨率档）的联合函数。
+这个占比对分辨率敏感。同模型在 480p×81 帧（ $N$ = 131,040）下，二次项为 351.7 TFLOPs，线性项按 $N$ 同比缩到约 79.8 TFLOPs，二次项占比降到 81.5%。 $N$ 减半再多一点（302,400 → 131,040），二次项缩 5.3 倍、线性项只缩 2.3 倍，低分辨率档的瓶颈开始向 FFN/投影侧回摆。「二次项占几成」因此不是一个模型属性，而是（模型档 × 分辨率档）的联合函数。
 
 再做一次参数量的自洽校验（config 三字段反推 14B）。每层 self-attn QKVO $4d^{2}$ = 104.9M；cross-attn 四投影近似按 $4d^{2}$ 计 104.9M（文本侧 K/V 投影的输入维度以官方 config 为准，此处按 $d$ 近似，差异为低阶项）；FFN $2 d\thinspace d_{ff}$ = 141.6M。每层合计 351.3M，×40 层 = 14.05B，与官方 14B 档吻合。这个校验同时说明，Wan 的参数几乎全在「逐 token 线性」部分，attention 二次项零参数。参数与 FLOPs 的解耦在视频 DiT 上比在 LLM 上更极端：参数量按 $d^{2}$ 增长，FLOPs 按 $N^{2} d$ 增长， $N$ 是两者的杠杆比。
 
@@ -165,7 +169,7 @@ x_t ─┘ 文本流逐层被去噪状态修正          文本 token 继续在�
 
 ## 5. Wan：DiT + FM + cross-attention 的实现
 
-Wan 的组合是四家主流里「最 LLM 化」的一版：标准 DiT block（self-attn + FFN、adaLN 族时间调制，7.6 式 (8) 一族），加独立的 cross-attention 子层注入文本，训练目标是 Flow Matching（[Team Wan, 2025](../references.md)，arXiv:2503.20314，[A]，论文 §4.2；代码锚点 [Wan-Video/Wan2.1](../references.md)，[A]）。14B 档官方 config 实测： $d$ = 5,120、40 层、40 头（ $d_h$ = 128）、 $d_{ff}$ = 13,824、文本序列长 512；文本编码器为 umT5-XXL（论文 umT5 十五处 + 权重文件名 `models_t5_umt5-xxl-enc-bf16.pth` 互证）。
+Wan 的组合是四家主流里「最 LLM 化」的一版：标准 DiT block（self-attn + FFN、adaLN 族时间调制，7.6 式 (8) 一族），加独立的 cross-attention 子层注入文本。训练目标是 Flow Matching（[Team Wan, 2025](../references.md)，arXiv:2503.20314，[A]，论文 §4.2；代码锚点 [Wan-Video/Wan2.1](../references.md)，[A]）。14B 档官方 config 实测： $d$ = 5,120、40 层、40 头（ $d_h$ = 128）、 $d_{ff}$ = 13,824、文本序列长 512；文本编码器为 umT5-XXL（论文 umT5 十五处 + 权重文件名 `models_t5_umt5-xxl-enc-bf16.pth` 互证）。
 
 ```
 x [N × 5120]        N = t·h·w（patch=1 等效）；时间条件走 adaLN 族调制
@@ -176,7 +180,7 @@ x [N × 5120]        N = t·h·w（patch=1 等效）；时间条件走 adaLN 族
 出口：逐 token 线性层回归 v_θ —— FM 线性路径目标（7.5 式 (22)：v* = ε − x_0）
 ```
 
-训练目标直接复用 7.5： $x_t = (1-t) x_0 + t\varepsilon$，网络回归条件速度 $\varepsilon - x_0$（式 (22)），采样沿 ODE 从 $t$ = 1 积分到 0（7.5 式 (23)）。这套结构的成本已在 §2.5 的全层计算里算清：self-attn 二次项 91%、cross-attn 1.7%、FFN 4.2%。cross-attn 的成本公式 $4NMd$ 对 $M$ 线性——文本长度从 77（CLIP 档）放到 512，代价只是二次项的千分位波动。这就是「文本条件设计不受成本约束」的定量含义。
+训练目标直接复用 7.5： $x_t = (1-t) x_0 + t\varepsilon$，网络回归条件速度 $\varepsilon - x_0$（式 (22)），采样沿 ODE 从 $t$ = 1 积分到 0（7.5 式 (23)）。这套结构的成本已在 §2.5 的全层计算里算清：self-attn 二次项占 91%、cross-attn 占 1.7%、FFN 占 4.2%。cross-attn 的成本公式 $4NMd$ 对 $M$ 线性——文本长度从 77（CLIP 档）放到 512，代价只是二次项的千分位波动。这就是「文本条件设计不受成本约束」的定量含义。
 
 ## 6. Wan2.2 SNR-split MoE：timestep 级路由的完整机制
 
@@ -220,7 +224,7 @@ expert:   [═ high-noise（布局/早期）═|══ low-noise（细节/后期
 官方 README 原文：每个 expert 约 14B 参数，总参数量 27B、每步仅 14B 激活。逐项来看：
 
 - **内存**：27B × 2 bytes（bf16）≈ 54 GB——两个 expert 的权重都要在生成全程可用（切换发生在 $t_{moe}$ 一次），MoE 不省显存，与 4.5 的结论一致。
-- **每步计算**：任一时刻只有一个 expert 在工作，单步 FLOPs 与一台 14B dense 逐步相同（§2.5 的成本原样适用）。对照同存储的假想 dense-27B，省幅取决于放大轴。深度加倍（层数 ×2）时，每步恰省一半。宽度放大（ $d' = \sqrt{2}\thinspace d$）时，二次项只随 $d$ 走而不随参数平方走；按 §2.5 的 91%/9% 混合算总成本为 ×1.47，实省约 32%。区间 32%–50%，全程 $K$ 步同比例。
+- **每步计算**：任一时刻只有一个 expert 在工作，单步 FLOPs 与一台 14B dense 逐步相同（§2.5 的成本原样适用）。对照同存储的假想 dense-27B，省幅取决于放大轴。深度加倍（层数 ×2）时，每步恰省一半。宽度放大（ $d' = \sqrt{2}\thinspace d$）时，二次项只随 $d$ 走而不随参数平方走；按 §2.5 的 91%/9% 混合算总成本为 ×1.47，实省约 32%。省幅区间为 32%–50%，全程 $K$ 步都按同一比例省。
 - **容量分配**：dense-14B 要用 14B 覆盖全部 SNR 段；MoE 版每个 SNR 段独占 14B。赌注是「分段专精的收益 > 单模型全段共享的容量损失」。高噪声段决定布局与运动，低噪声段决定细节质感（README 的分工说法）——这与 7.5 §8 的 log-SNR 读法一致：语义结构在中高噪声段形成，低噪声段的回归残差由高频细节主导，两段的任务统计确实不同。
 - **训练侧推论**（结构层面）：每个 expert 只需在自己的 SNR 段上达到指标，等价于把一条 $t$ 轴上的多任务问题切成两个单任务问题。
 - **步数预算**：均匀 $K$ 步 Euler 采样（ $t_k = 1 - k/K$，7.5 式 (23)）下，high-noise expert 服务 $t \ge t_{moe}$ 的步数份额由式 (9) 给出： $`1 - t^{*} = \sqrt{s^{*}} / (1 + \sqrt{s^{*}})`$。阈值越低（越靠近噪声端切换），low-noise expert 承担的步数越多。timestep shift（7.5 §8 的分辨率相关平移）改变 $t$ 的有效标定，也就等比例移动两 expert 的步数分配。切换点在「步数」与「SNR」两个坐标下是同一事件；SNR 坐标的好处是对 schedule 变换不变——这正是官方 README 用 SNR 而非步数定义切换点的原因（本书机制分析）。
@@ -251,7 +255,9 @@ expert:   [═ high-noise（布局/早期）═|══ low-noise（细节/后期
 | joint stream + 模态分参（MMDiT 族） | 是 | 同上 | 文本流整套 QKV/MLP（≈ 翻倍/block） | HunyuanVideo 双流段；CogVideoX 只分 adaLN（式 (6)，折中） |
 | in-context（7.6 §3(c) 纯拼接） | 是 | 同上 | 0 | HunyuanVideo 单流段 |
 
-两个结构性读数。其一，成本全都不是约束：最大的一项（Wan cross-attn）也不到 2%。文本侧的设计选择可以完全按「条件质量」投票，这正是 §4 MLLM 编码器这类重资产选择可行的前提。其二，「文本是否逐层更新」是唯一实质差异。cross-attn 里，文本表征在整个去噪过程中冻结（只读源）；joint stream 里，文本 token 逐层被视频去噪状态修正。三家各取一个点：HunyuanVideo 把修正集中在双流段、后段转共享；CogVideoX 用 expert adaLN 在共享流内保留模态标尺；Wan 干脆放弃文本侧更新，把预算全给视频自注意力。三种取舍目前都有 [A] 级开放系统背书，尚无公断。文本编码器侧的对照：T5-XXL 系（CogVideoX，4,096 维、226 token；Mochi 单 T5-XXL，[C]）、umT5-XXL（Wan，512 token）、Decoder-Only MLLM + bidirectional refiner（HunyuanVideo，§4）。
+两个结构性读数。其一，成本全都不是约束：最大的一项（Wan cross-attn）也不到 2%。文本侧的设计选择可以完全按「条件质量」投票，这正是 §4 MLLM 编码器这类重资产选择可行的前提。
+
+其二，「文本是否逐层更新」是唯一实质差异。cross-attn 里，文本表征在整个去噪过程中冻结（只读源）；joint stream 里，文本 token 逐层被视频去噪状态修正。三家各取一个点：HunyuanVideo 把修正集中在双流段、后段转共享；CogVideoX 用 expert adaLN 在共享流内保留模态标尺；Wan 干脆放弃文本侧更新，把预算全给视频自注意力。三种取舍目前都有 [A] 级开放系统背书，尚无公断。文本编码器侧的对照：T5-XXL 系（CogVideoX，4,096 维、226 token；Mochi 单 T5-XXL，[C]）、umT5-XXL（Wan，512 token）、Decoder-Only MLLM + bidirectional refiner（HunyuanVideo，§4）。
 
 ## 8. 时空位置编码：3D/分解式 RoPE 与 8.2 M-RoPE 的同构
 
@@ -309,7 +315,7 @@ Qwen2.5-VL:   [0‥15]  t 轴 16 | [16‥39] h 轴 24 | [40‥63] w 轴 24   折
 
 ## 10. 其他开放系统一段式
 
-**StepVideo-T2V**（[Ma et al., 2025](../references.md)，arXiv:2502.10248，[A]）：30B 参数、最长 204 帧，Video-VAE 为 16×16 空间 + 8× 时间压缩（深压缩一侧，9.1 对照表），DiT 用 3D full attention + FM，双语文本编码器两个。30B dense + full 3D 的组合把 §2.5 的成本再抬一档——它是「参数堆容量、full attention 保耦合」路线的最大开放实例。
+**StepVideo-T2V**（[Ma et al., 2025](../references.md)，arXiv:2502.10248，[A]）：30B 参数、最长 204 帧。Video-VAE 为 16×16 空间 + 8× 时间压缩（深压缩一侧，9.1 对照表），DiT 用 3D full attention + FM，配两个双语文本编码器。30B dense + full 3D 的组合把 §2.5 的成本再抬一档——它是「参数堆容量、full attention 保耦合」路线的最大开放实例。
 
 **Open-Sora 2.0**（[Zheng et al., 2025](../references.md)，arXiv:2503.09642，[A]；代码 [hpcaitech/Open-Sora](../references.md)）：11B、训练成本公开为 \$200k，架构为 Video DC-AE + MMDiT——用深压缩 VAE（9.1 的 DC-AE 式取舍）把 $N$ 压下来，再用 MMDiT 式双流（§4 的三种机制）做文本耦合。它回答的是「有限预算下怎么配」：压缩换 token 数、MMDiT 换文本质量。
 

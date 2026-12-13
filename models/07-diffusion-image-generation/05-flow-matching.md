@@ -1,6 +1,6 @@
 # 7.5 Flow Matching 与直线生成路径（Flow Matching and Rectified Flow）
 
-> 本章把生成建模从「逐步去噪的马尔可夫链」换成「沿速度场积分一条 ODE」的连续视角。先建立 CNF：pushforward 密度、连续性方程、精确似然的 trace 公式，并把它的成本算清——这项成本正是 flow matching 要绕开的。然后给出 FM 目标 $L_{FM}$，完整推导 conditional FM 定理：回归条件速度场与回归边际速度场的梯度恒等，关键步是期望交换。接着落到闭式：Gaussian 条件路径的速度场、rectified flow 的线性路径与目标速度 $\varepsilon - x_0$，以及与 DDPM $\varepsilon$-prediction 的同族映射。最后是两个工程旋钮：logit-normal $t$ 采样与分辨率相关的 timestep shift（SD3），外加一张 diffusion↔FM 统一表 | 前置：7.1（家族坐标与约定）、7.2（DDPM 全链推导、 $L_{simple}$、 $\varepsilon$/$`x_0`$/$`v`$ 参数化）、7.3（score 与 probability-flow ODE） | 锚点：Flow Matching [A]（arXiv:2210.02747）、rectified flow [A]（arXiv:2209.03003）、SD3 [A]（arXiv:2403.03206）；facebookresearch/flow_matching [A]、Stability-AI/sd3.5 [A]
+> 精确似然可算但贵：散度 × 积分步数，图像维度下每点上万次反传。FM 绕开这项维度税——边际速度场写得出来却算不出来，回归条件速度场却同梯度。本章推出该定理与线性路径闭式，再对齐与 DDPM 的映射。| 前置：7.1（家族坐标与约定）、7.2（DDPM 全链推导、 $L_{simple}$、 $\varepsilon$/$`x_0`$/$`v`$ 参数化）、7.3（score 与 probability-flow ODE） | 锚点：Flow Matching [A]（arXiv:2210.02747）、rectified flow [A]（arXiv:2209.03003）、SD3 [A]（arXiv:2403.03206）；facebookresearch/flow_matching [A]、Stability-AI/sd3.5 [A]
 
 ## 1. CNF：把生成分布写成一条 ODE 的 pushforward
 
@@ -32,7 +32,7 @@ p_0 = p_data                                  p_1 = N(0, I)
     ●──●──●                         边界条件只钉两端
 ```
 
-**命题**（轨迹互不相交）：过同一点 $(x, t)$ 只有一条轨迹。**证明**：该 ODE 初值问题的解唯一，这是常微分方程的常规结论，本书不证。于是整条流把噪声端与数据端之间的点一一配成对。生成因此是一个确定性映射：固定 $x_1$ 就固定了输出，插值、反演这类操作免费可得（「免费」指不新增网络评估次数，只是同一速度场上换个积分方向；对照 7.4 的 DDIM $\sigma = 0$ 同款性质）。这也标出了 FM 与随机采样式扩散的边界：ancestral sampling 的随机性对应 SDE 的扩散项（7.3），FM/ODE 视角天然是确定性的那一侧。
+**命题**（轨迹互不相交）：过同一点 $(x, t)$ 只有一条轨迹。**证明**：该 ODE 初值问题的解唯一，这是常微分方程的常规结论，本书不证。于是整条流把噪声端与数据端之间的点一一配成对。生成因此是一个确定性映射：固定 $x_1$ 就固定了输出，插值、反演这类操作免费可得。「免费」指不新增网络评估次数，只是同一速度场上换个积分方向；对照 7.4 的 DDIM $\sigma = 0$ 同款性质。这也标出了 FM 与随机采样式扩散的边界：ancestral sampling 的随机性对应 SDE 的扩散项（7.3），FM/ODE 视角天然是确定性的那一侧。
 
 与 7.1 §5 的离散 flow（Glow 式双射堆叠）对照一下。离散版把变量替换写成有限个可逆层的复合，每层要为 $\log|\det|$ 付出架构约束的代价。CNF 把它换成连续极限：层数趋于无穷、每层扰动趋于无穷小，变量替换公式相应地变成顺着轨迹的一个积分（§2 的 trace 公式）。换来的架构自由度是实质性的： $u_t(x)$ 可以是任意神经网络（U-Net、DiT），不再需要可逆层设计。
 
@@ -43,8 +43,6 @@ $$
 $$
 
 **符号**： $\nabla \cdot$：散度， $\nabla \cdot F = \sum_{i=1}^{d} \partial F_i / \partial x_i$； $p_t u_t$：概率质量的通量。式 (3) 读法：某点密度的变化率 = 净流入量的负值——质量不生不灭，只随速度场搬运。式 (3) 是本章一切推导的基础设施：给定 $u_t$ 求 $p_t$ 是解这个偏微分方程，给定 $p_t$ 反推合法的 $u_t$（§3）也要过它。
-
-本章约定一句话：机制例子统一用低维玩具情形（两点数据集、二维散点），工程数字统一取 SD3 档（logit-normal 参数、shift 系数与分辨率随文标注）；全章共用此两套设定。
 
 ## 2. 精确似然：trace 公式与成本
 
@@ -103,7 +101,11 @@ $$
 
 $p_t$ 本身是无闭式的混合密度，而连续性方程式 (3) 里的 $u_t$ 又依赖 $p_t$ 的时空结构——想直接解出 $u_t$ 没有路径。直观地看， $x$ 处在 $t$ 时刻可能来自许多不同的 $x_0$，每个来源推着不同的条件速度，真实的 $u_t(x)$ 是这些来源的某种平均。
 
-一个能手算的最小例子把这层「平均」算清楚。取两点数据集 $p_{\mathrm{data}} = \frac{1}{2}\delta(x_0 - a) + \frac{1}{2}\delta(x_0 + a)$，线性路径（§6 预告） $x_t = (1-t) x_0 + t\varepsilon$。 $t$ 时刻的边际是两个高斯的等权混合 $\frac{1}{2}\mathcal{N}((1-t)a, t^2) + \frac{1}{2}\mathcal{N}(-(1-t)a, t^2)$。在 $x = 0$ 处，两个来源完全对称，后验各占一半，条件速度 $\varepsilon \mp a$ 平均后互相抵消，于是 $u_t(0) = \mathbb{E}[\varepsilon] = 0$——轨迹在此处必须减速让路。靠近 $x = (1-t)a$ 处，后验压倒性偏向 $+a$ 来源， $u_t(x) \approx \mathbb{E}[\varepsilon \mid x] - a$ 恢复单源速度。边际场处处是后验加权平均，而权重随 $x$ 连续变化——这正是「直线条件路径」叠加出「弯曲边际轨迹」的机制（§10 的曲率分析由此而来），也是 $u_t$ 必须依赖 $p_{\mathrm{data}}$ 全部信息的直接证据：它含后验 $p(x_0 \mid x_t)$，后验含数据分布。
+一个能手算的最小例子把这层「平均」算清楚。本章的机制例子统一用低维玩具情形（两点数据集、二维散点），这里取两点数据集 $p_{\mathrm{data}} = \frac{1}{2}\delta(x_0 - a) + \frac{1}{2}\delta(x_0 + a)$，线性路径（§6 预告） $x_t = (1-t) x_0 + t\varepsilon$。 $t$ 时刻的边际是两个高斯的等权混合 $\frac{1}{2}\mathcal{N}((1-t)a, t^2) + \frac{1}{2}\mathcal{N}(-(1-t)a, t^2)$。
+
+在 $x = 0$ 处，两个来源完全对称，后验各占一半，条件速度 $\varepsilon \mp a$ 平均后互相抵消，于是 $u_t(0) = \mathbb{E}[\varepsilon] = 0$——轨迹在此处必须减速让路。靠近 $x = (1-t)a$ 处，后验压倒性偏向 $+a$ 来源， $u_t(x) \approx \mathbb{E}[\varepsilon \mid x] - a$ 恢复单源速度。
+
+边际场处处是后验加权平均，而权重随 $x$ 连续变化。这正是「直线条件路径」叠加出「弯曲边际轨迹」的机制，§10 的曲率分析由此而来。它也是 $u_t$ 必须依赖 $p_{\mathrm{data}}$ 全部信息的直接证据：它含后验 $p(x_0 \mid x_t)$，后验含数据分布。
 
 式 (7) 因此是一个「目标函数写得出来、逐点目标值算不出来」的回归——和 7.2 推导前 $L_{vlb}$ 的处境同构，解法也同构：找一个期望相同（梯度相同）但可采样的替代目标。这就是 conditional FM 定理。
 
@@ -327,7 +329,7 @@ $$
 
 ## 8. $t$ 的采样分布与分辨率相关的 timestep shift（SD3）
 
-式 (7)(22) 里 $t$ 的采样分布是一个自由旋钮：它不改最优解（逐点回归的目标不变），只改各噪声水平分到的训练样本数——是一个纯加权设计。SD3（[Esser et al., 2024](../references.md)，arXiv:2403.03206，[A]）的两个工程选择都落在这个旋钮上。
+式 (7)(22) 里 $t$ 的采样分布是一个自由旋钮：它不改最优解（逐点回归的目标不变），只改各噪声水平分到的训练样本数——是一个纯加权设计。本章的工程数字统一取 SD3 档，logit-normal 参数、shift 系数与分辨率随文标注。SD3（[Esser et al., 2024](../references.md)，arXiv:2403.03206，[A]）的两个工程选择都落在这个旋钮上。
 
 **logit-normal 采样。** 取
 
@@ -349,7 +351,11 @@ $$
 \log \mathrm{SNR} \sim \mathcal{N}\left( -2m,\hspace{5mu} 4s^2 \right) \qquad (29)
 $$
 
-**符号**：logit-normal 的 $t$ 采样 = 在 log-SNR 轴上放一个高斯。作为对照，均匀采 $t$ 时 $\mathrm{logit}(t)$ 的密度 $\propto t(1-t)$：峰在中间、两端按指数衰减，但这条指数尾比 logit-normal 的高斯尾重—— $|logit|$ 很大的两端各占约一成样本，logit-normal 只占约百分之一点四。这两端是什么区间？一端 SNR 极高：近纯数据，回归残差在绝对尺度上微小。另一端 SNR 极低：近纯噪声，边际场近似只指向数据均值，任务退化。图像的语义结构（构图、物体、文字）是在 $\mathrm{SNR} \approx 1$ 的中段被决定的（对照 7.2 §2.3 的频谱读法：交叉频率 $f_c$ 扫过主要能量带的过程发生在中段）。把样本预算压在中段，就是把网络容量压在感知上最敏感的噪声水平上。SD3 论文对均匀、logit-normal、mode 加权等方案做了对照实验，主模型采用 logit-normal $(0, 1)$（[Esser et al., 2024](../references.md)，[A]）。
+**符号**：logit-normal 的 $t$ 采样 = 在 log-SNR 轴上放一个高斯。作为对照，均匀采 $t$ 时 $\mathrm{logit}(t)$ 的密度 $\propto t(1-t)$：峰在中间、两端按指数衰减，但这条指数尾比 logit-normal 的高斯尾重—— $|logit|$ 很大的两端各占约一成样本，logit-normal 只占约百分之一点四。
+
+这两端是什么区间？一端 SNR 极高：近纯数据，回归残差在绝对尺度上微小。另一端 SNR 极低：近纯噪声，边际场近似只指向数据均值，任务退化。图像的语义结构（构图、物体、文字）是在 $\mathrm{SNR} \approx 1$ 的中段被决定的（对照 7.2 §2.3 的频谱读法：交叉频率 $f_c$ 扫过主要能量带的过程发生在中段）。
+
+把样本预算压在中段，就是把网络容量压在感知上最敏感的噪声水平上。SD3 论文对均匀、logit-normal、mode 加权等方案做了对照实验，主模型采用 logit-normal $(0, 1)$（[Esser et al., 2024](../references.md)，[A]）。
 
 **分辨率相关的 timestep shift。** 分辨率升高后，同样的 $t$ 显得「更温和」：像素数增加，而自然图像高度冗余，固定噪声水平下可恢复的信息总量随像素数上升，去噪任务相对变易。SD3 的应对是把采样时刻向噪声端平移：
 
@@ -365,7 +371,7 @@ $$
 \frac{t'}{1 - t'} = s \cdot \frac{t}{1 - t} \qquad \Longleftrightarrow \qquad \mathrm{logit}(t') = \mathrm{logit}(t) + \log s \qquad (31)
 $$
 
-**符号**：shift = logit 空间的常数平移。结合式 (29)（线性路径上 $\log \mathrm{SNR} = -2\thinspace\mathrm{logit}(t)$），shift 在 log-SNR 轴上是 $\log \mathrm{SNR} \to \log \mathrm{SNR} - 2\log s$ 的整体下移——把整条训练/采样的噪声档位曲线向「更噪」平移一个由分辨率决定的常量。这与式 (27) 的 logit-normal 是同坐标系的操作：两者都在 logit/log-SNR 轴上是线性运算，复合顺序不影响解读（先采 $t$ 再平移到 $t'$ 送进训练/采样）。
+**符号**：shift = logit 空间的常数平移。结合式 (29)（线性路径上 $\log \mathrm{SNR} = -2\thinspace\mathrm{logit}(t)$），shift 在 log-SNR 轴上是 $\log \mathrm{SNR} \to \log \mathrm{SNR} - 2\log s$ 的整体下移。这等于把整条训练/采样的噪声档位曲线向「更噪」平移一个由分辨率决定的常量。这与式 (27) 的 logit-normal 是同坐标系的操作：两者都在 logit/log-SNR 轴上是线性运算，复合顺序不影响解读（先采 $t$ 再平移到 $t'$ 送进训练/采样）。
 
 ## 9. diffusion↔FM 统一表
 
@@ -384,9 +390,9 @@ $$
 | $t$ 采样分布 | 均匀（ $L_{simple}$ 设定） | logit-normal $(0,1)$ + shift，式 (27)(30)（SD3） |
 | 训练是否需积分 | 否（闭式 $x_t$ 直达） | 否（simulation-free，同左） |
 
-读表要点：「扩散 vs FM」之争在模型类层面是空的——统一在式 (15)；真实的差异集中在三处可操作的设计上：schedule 形状（VP vs 线性）、回归目标的坐标（ $\varepsilon$ vs 速度）、 $t$ 的加权（均匀 vs logit-normal + shift）。SD3 = 线性路径 + 速度回归 + logit-normal/shift + MMDiT 主干（7.6），正是把这张表右列取全的系统实现。
+读表要点：「扩散 vs FM」之争在模型类层面是空的，统一在式 (15)。真实的差异集中在三处可操作的设计上：schedule 形状（VP vs 线性）、回归目标的坐标（ $\varepsilon$ vs 速度）、 $t$ 的加权（均匀 vs logit-normal + shift）。SD3 正是把这张表右列取全的系统实现：线性路径 + 速度回归 + logit-normal/shift + MMDiT 主干（7.6）。
 
-统一表管不到的两件事也说明一下，防过度外推：(i) **逐 $t$ 的损失加权**是与参数化正交的又一个自由度——7.2 式 (24)(25) 的 SNR 权重、本章 §8 的 $t$ 采样密度、以及回归目标坐标三者共同决定有效权重，换坐标不改最优解但改各噪声水平的梯度量级分配；(ii) **guidance 不在此表**：CFG 作用在 score/$`\varepsilon`$ 层面（7.4 推导），经式 (19)(25) 的换算可原样搬进速度场坐标，SD3 系统侧的做法见 7.7。
+统一表管不到的两件事也说明一下，防过度外推。(i) **逐 $t$ 的损失加权**是与参数化正交的又一个自由度。7.2 式 (24)(25) 的 SNR 权重、本章 §8 的 $t$ 采样密度、以及回归目标坐标三者共同决定有效权重，换坐标不改最优解但改各噪声水平的梯度量级分配。(ii) **guidance 不在此表**：CFG 作用在 score/$`\varepsilon`$ 层面（7.4 推导），经式 (19)(25) 的换算可原样搬进速度场坐标，SD3 系统侧的做法见 7.7。
 
 ## 10. FM 的工程优势：直轨迹 → 少步求解 → 蒸馏友好
 

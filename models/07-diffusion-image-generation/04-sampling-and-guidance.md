@@ -1,6 +1,6 @@
 # 7.4 采样器与 Guidance（Samplers and Guidance）
 
-> 本章回答两个问题。第一个：7.2 留下的 1000 次 NFE 怎么砍——DDIM 的非马尔可夫前向族推导、DDIM σ=0 = PF-ODE 指数积分的精确证明、DPM-Solver 的高阶展开 outline。第二个：采样预算固定时质量怎么换——classifier guidance 的 Bayes 展开、CFG 的完整推导（隐式分类器与 log-likelihood tilt）、失效机制（score norm 膨胀）与缓解（dynamic thresholding / rescaled CFG）。最后是蒸馏族：把「步数」与「引导强度」双双蒸进单模型（progressive distillation / consistency / LCM / reflow / DMD） | 前置：7.2（ε-参数化、 $L_{simple}$、后验 $\tilde\beta_t$、ancestral 采样）、7.3（PF-ODE 式 (20)(21)、score↔ε 换算式 (9)、Tweedie 式 (10)、EDM Heun）、7.5（rectified flow 线性路径——reflow 一节） | 锚点：DDIM [A]、classifier guidance [A]、CFG [A]、consistency models [A]、LCM [A]、DMD/DMD2 [A]、DPM-Solver [A]、progressive distillation [A]、rectified flow [A]、common-diffusion [B]、Imagen [B]；ermongroup/ddim [A]、openai/consistency_models [A]、tianweiy/DMD2 [A]
+> 1000 次串行前向免重训砍到 50、再压到个位数——但决定工业质量的引导不砍成本，反而每步 NFE 翻倍。本章推出跳步、高阶求解器与蒸馏的机制，并算清引导的分布语义与失效形态。| 前置：7.2（ε-参数化、 $L_{simple}$、后验 $\tilde\beta_t$、ancestral 采样）、7.3（PF-ODE 式 (20)(21)、score↔ε 换算式 (9)、Tweedie 式 (10)、EDM Heun）、7.5（rectified flow 线性路径——reflow 一节） | 锚点：DDIM [A]、classifier guidance [A]、CFG [A]、consistency models [A]、LCM [A]、DMD/DMD2 [A]、DPM-Solver [A]、progressive distillation [A]、rectified flow [A]、common-diffusion [B]、Imagen [B]；ermongroup/ddim [A]、openai/consistency_models [A]、tianweiy/DMD2 [A]
 
 ## 1. 两条战线与一个共同接口
 
@@ -20,7 +20,7 @@ return x_0
 
 **符号**：NFE（network function evaluations）：采样全程的网络前向次数——本章统一计量单位（全书约定）； $\sigma_t$：7.2 §5.2 的两个固定选择之一。
 
-1000 次串行前向就是原生 DDPM 的全部生成成本，而且它是串行的——不能并行、不能摊销。本章把砍成本的三条技术路线（换离散化、换求解器、换模型）与一条不砍成本反而翻倍（每步 2 次 NFE）、却决定工业质量的引导轴线放在一起讲，下表四条并排：
+1000 次串行前向就是原生 DDPM 的全部生成成本，而且它是串行的——不能并行、不能摊销。本章的步数与 NFE 成本一律以这个 1000 步训练出的模型为基准。砍成本的技术路线有三条：换离散化、换求解器、换模型。另有一条不砍成本反而翻倍（每步 2 次 NFE）、却决定工业质量的轴线：引导。下表四条并排：
 
 | 路线 | 动什么 | 不动什么 | 代表 | 节 |
 | --- | --- | --- | --- | --- |
@@ -31,11 +31,9 @@ return x_0
 
 **符号**：「长跳」：学生一次前向走教师多步的路程。
 
-四条路线共享同一个接口：一切算法都只通过网络评估 $\varepsilon_\theta(x_t, t)$（或条件版 $\varepsilon_\theta(x_t, t, c)$）接触模型。这个接口事实是整章的组织原则——求解器把它当黑盒向量场（§2-§3），guidance 在接口外侧做向量场的线性组合（§4），蒸馏把接口的组合结果反向蒸进一个新接口（§5）。下游系统（7.6 的 latent 化、7.7 的 T2I 系统）不换这个接口，只换 $x$ 住在哪个空间。
+四条路线共享同一个接口：一切算法都只通过网络评估 $\varepsilon_\theta(x_t, t)$（或条件版 $\varepsilon_\theta(x_t, t, c)$）接触模型。这个接口事实是整章的组织原则。求解器把它当黑盒向量场（§2-§3）；guidance 在接口外侧做向量场的线性组合（§4）；蒸馏把接口的组合结果反向蒸进一个新接口（§5）。下游系统（7.6 的 latent 化、7.7 的 T2I 系统）不换这个接口，只换 $x$ 住在哪个空间。
 
 一个贯穿全章的判别准则先记下来：**凡是只依赖边缘分布 $q(x_t \mid x_0)$ 的训练目标，都对前向链的联合结构不敏感**。 $L_{simple}$（7.2 式 (26)）的期望只经过 $x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1-\bar\alpha_t}\thinspace \varepsilon$ 这一个边缘采样式，从没碰过转移核 $q(x_t \mid x_{t-1})$。这个观察是 DDIM 的立足点（§2），也是蒸馏可行的一半原因（§5）。
-
-本章约定：步数与 NFE 成本一律以 1000 步训练出的模型为基准；质量数字不跨表转录，以各论文原表为准。
 
 ## 2. DDIM：同一批边缘分布的一族前向过程
 
@@ -51,7 +49,7 @@ $$
 
 **符号**： $\sigma_t \ge 0$：每步的自由方差参数（一族前向过程用一个序列 $\lbrace\sigma_t\rbrace$ 索引）；均值第一项是「数据锚点」，第二项是「 $x_t$ 中超出 $\sqrt{\bar\alpha_t} x_0$ 的部分按缩小后的噪声系数回传」——系数 $\sqrt{1-\bar\alpha_{t-1}-\sigma_t^2}$ 的构造马上由归纳证明强制出来。 $\sigma_t^2 \le 1 - \bar\alpha_{t-1}$ 保证根号内非负。
 
-联合分布定义为 $q_\sigma(x_{1:T} \mid x_0) = q_\sigma(x_T \mid x_0) \prod_{t=2}^{T} q_\sigma(x_{t-1} \mid x_t, x_0)$，其中 $q_\sigma(x_T \mid x_0) = \mathcal{N}(\sqrt{\bar\alpha_T} x_0, (1-\bar\alpha_T) I)$。注意生成方向读这个因子分解：给定 $x_0$ 先采 $x_T$，再依次「反向」地采 $x_{T-1}, ..., x_1$——前向族的写法用了反向的条件方向，这正是「非马尔可夫」（相对加噪方向）的来源： $x_{t-1}$ 的生成同时依赖 $x_t$ 与 $x_0$，不是只依赖 $x_{t}$ 的马尔可夫链。
+联合分布定义为 $q_\sigma(x_{1:T} \mid x_0) = q_\sigma(x_T \mid x_0) \prod_{t=2}^{T} q_\sigma(x_{t-1} \mid x_t, x_0)$，其中 $q_\sigma(x_T \mid x_0) = \mathcal{N}(\sqrt{\bar\alpha_T} x_0, (1-\bar\alpha_T) I)$。注意生成方向读这个因子分解：给定 $x_0$ 先采 $x_T$，再依次「反向」地采 $x_{T-1}, ..., x_1$。前向族的写法用了反向的条件方向，这正是「非马尔可夫」（相对加噪方向）的来源。 $x_{t-1}$ 的生成同时依赖 $x_t$ 与 $x_0$，不是只依赖 $x_{t}$ 的马尔可夫链。
 
 ### 2.2 边缘匹配引理（归纳推导）
 
@@ -93,7 +91,7 @@ $$
 
 **符号**： $\hat x_0 = \hat x_0(x_t, t)$：当前步的去噪估计。读法：「先预测到数据端，再按 $t-1$ 的噪声预算重新加回预测噪声」——每一步都过一遍 $x_0$ 空间这个中转站。
 
-式 (5) 的结构值得拆一眼：右端两项是「信号方向」与「噪声方向」在以 $\hat x_0$ 为新原点的坐标系里的重新配比，配比只由 $\bar\alpha_{t-1}$ 决定。轨迹完全确定——同一个 $x_T$ 永远生成同一张图。这带来两个工程性质：(i) **可逆与插值**：噪声种子 ↔ 图像是近似双射，可以做 latent 插值与图像反演（把真实图像正向推回噪声端）；(ii) **误差全是截断**：没有随机项帮忙平均掉模型误差，步数与误差的关系是纯数值分析的问题，§3 的求解器军备竞赛由此而来。
+式 (5) 的结构值得拆一眼：右端两项是「信号方向」与「噪声方向」在以 $\hat x_0$ 为新原点的坐标系里的重新配比，配比只由 $\bar\alpha_{t-1}$ 决定。轨迹完全确定——同一个 $x_T$ 永远生成同一张图。这带来两个工程性质。(i) **可逆与插值**：噪声种子 ↔ 图像是近似双射，可以做 latent 插值与图像反演（把真实图像正向推回噪声端）。(ii) **误差全是截断**：没有随机项帮忙平均掉模型误差，步数与误差的关系是纯数值分析的问题，§3 的求解器军备竞赛由此而来。
 
 一般取 $\sigma_t = \eta\thinspace \sqrt{\tilde\beta_t}$（ $\eta \in [0, 1]$）在两个端点之间滑动，DDIM 原文记 $\eta$；该取值的边缘合法性留作练习 1。 $\eta$ 是随机性滑杆，7.3 §7 末尾的「注噪量可调的逆时扩散族」是它的连续对应。
 
@@ -187,7 +185,7 @@ $$
 
 剩下的问题是怎么拿到 $\varepsilon_\theta^{(k)}$。有两条路，DPM-Solver 都用了。**(i) 多步法（multistep）**：把前若干步的网络评估值缓存下来，用有限差分组合出各阶导数的估计。历史评估免费复用（不增加任何网络评估，NFE 不变）——这是实际部署的主力形式（每步仍 1 次网络前向）。**(ii) 单步多阶段法**：在当前步内补采中间点（类似 Runge-Kutta 的级），每步 2-3 次 NFE 换更高的阶。 $K = 1$ 时式 (13) 退化为式 (11)，即 DDIM 是 DPM-Solver 的第 1 阶； $K = 2, 3$ 时每步误差降到 $O(\Delta\lambda^3)$、 $O(\Delta\lambda^4)$ 量级。
 
-结论性的成本（出处即论文标题与按摘要）：在 $K = 2$ 或 $3$、配合格点在 $\lambda$ 坐标下均匀或按经验规则放置时，CIFAR-10 / ImageNet 规模上 **10 次上下 NFE 即可逼近数百步 DDPM ancestral 的样本质量**，同预算下优于 1 阶 DDIM 跳步（[Lu et al., 2022](../references.md)，[A]，具体 FID 数字以原表为准——数值随数据集与评估协议而变，本章不跨表转录）。对照 7.3 §8 的 EDM Heun（预测-校正、每步 2 NFE、二阶）：Heun 把同样的二阶精度买在通用 ODE 框架里；DPM-Solver 则利用扩散 ODE 的半线性结构，把线性项精确积分掉、只对网络场展开。同样阶数下后者的有效精度更高，因为误差只作用于网络项而非整个向量场。
+结论性的成本（出处即论文标题与按摘要）：在 $K = 2$ 或 $3$、配合格点在 $\lambda$ 坐标下均匀或按经验规则放置时，CIFAR-10 / ImageNet 规模上 **10 次上下 NFE 即可逼近数百步 DDPM ancestral 的样本质量**，同预算下优于 1 阶 DDIM 跳步（[Lu et al., 2022](../references.md)，[A]）。具体 FID 数字以原表为准：数值随数据集与评估协议而变，本章不跨表转录。对照 7.3 §8 的 EDM Heun（预测-校正、每步 2 NFE、二阶）：Heun 把同样的二阶精度买在通用 ODE 框架里；DPM-Solver 则利用扩散 ODE 的半线性结构，把线性项精确积分掉、只对网络场展开。同样阶数下后者的有效精度更高，因为误差只作用于网络项而非整个向量场。
 
 ### 3.2 步数-质量曲线的形状与读法
 
@@ -235,7 +233,9 @@ $$
 
 **符号**：负号是换算的自然产物（score 与 ε 反向）； $\sqrt{1-\bar\alpha_t}$：score 与 ε 之间的尺度桥。
 
-用 $\tilde\varepsilon$ 替换 ancestral 或 DDIM 更新里的 $\varepsilon_\theta$ 即得引导采样。这条路线是 Dhariwal & Nichol 的 ADM/ADM-G 的技术核心（[Dhariwal & Nichol, 2021](../references.md)，arXiv:2105.05233，[A]；注意该文标题是 *Diffusion Models Beat GANs on Image Synthesis*，classifier guidance 是其实现这一目标的技术贡献——标题与贡献勿张冠李戴）：论文在类别条件 ImageNet 上以足够大的 $w$ 把类别条件生成质量推过同期 GAN。 $w > 1$ 才有效这件事本身是一条信息：真实的 $p(x \mid y)$（ $w = 1$）不够好，采样器需要的是**比真后验更尖**的分布。§4.3 给它的分布语义。
+用 $\tilde\varepsilon$ 替换 ancestral 或 DDIM 更新里的 $\varepsilon_\theta$ 即得引导采样。这条路线是 Dhariwal & Nichol 的 ADM/ADM-G 的技术核心（[Dhariwal & Nichol, 2021](../references.md)，arXiv:2105.05233，[A]）。该文标题是 *Diffusion Models Beat GANs on Image Synthesis*，classifier guidance 是其实现这一目标的技术贡献，标题与贡献勿张冠李戴。论文在类别条件 ImageNet 上以足够大的 $w$ 把类别条件生成质量推过同期 GAN。
+
+$w > 1$ 才有效这件事本身是一条信息：真实的 $p(x \mid y)$（ $w = 1$）不够好，采样器需要的是**比真后验更尖**的分布。§4.3 给它的分布语义。
 
 成本与隐患有三：
 
@@ -269,7 +269,9 @@ $$
 
 **符号**： $w$：引导强度（guidance scale）； $\tilde\varepsilon$：替换采样更新里的 $\varepsilon_\theta$。
 
-式 (18) 是当前 T2I 采样环的标准组件。三个端点读法： $w = 0$ 退回无条件采样；**$w = 1$ 退回纯条件采样**（ $\tilde\varepsilon = \varepsilon_\theta(x_t, t, c)$），注意 classifier guidance 里 $w = 1$ 对应真后验，CFG 继承了同一标定； $w > 1$ 沿「条件方向」外推。工业典型区间 $w \in [2, 15]$（经验注记），远超 1。条件采样在实践中从来不是采真后验，而是采一个刻意加尖的分布。
+式 (18) 是当前 T2I 采样环的标准组件。三个端点读法。 $w = 0$ 退回无条件采样。**$w = 1$ 退回纯条件采样**（ $\tilde\varepsilon = \varepsilon_\theta(x_t, t, c)$）；classifier guidance 里 $w = 1$ 对应真后验，CFG 继承了同一标定。 $w > 1$ 沿「条件方向」外推。
+
+工业典型区间 $w \in [2, 15]$（经验注记），远超 1。条件采样在实践中从来不是采真后验，而是采一个刻意加尖的分布。
 
 等价的差分写法把机制看得更清： $\tilde\varepsilon = (1 - w)\thinspace \varepsilon_\theta(\varnothing) + w\thinspace \varepsilon_\theta(c)$——两个 score 的仿射组合，系数和为 1 但一正一负（ $w > 1$ 时无条件项系数为负），不是凸组合。成本：每步两次网络前向（条件与无条件各一），可拼成一个 batch 维翻倍的批——**NFE 计 2**，墙钟时间通常远小于 2 倍（GPU 并行吃掉一部分）。
 
@@ -433,7 +435,9 @@ $$
 
 机制读法：在 $x$ 处 $s_{\mathrm{fake}} > s_{\mathrm{real}}$（fake 密度坡度更陡）意味着该处 fake 质量过剩，梯度把生成器输出往反方向推——质量从过密区迁往欠密区，直到两 score 处处相等（即 $p_\psi = p_{\mathrm{real}}$，KL 的唯一不动点）。
 
-两个 score 的来源不对称，这是 DMD 的结构要点。**$s_{\mathrm{real}}$ 免费**：冻结的预训练教师经 score↔ε 换算（7.3 式 (9)）直接给出（把 fake 样本加噪到某 $t$、读教师 $\varepsilon_\theta$ 即得该噪声水平下的 real score）。**$s_{\mathrm{fake}}$ 要在线养**： $p_\psi$ 随训练时刻在变，没有现成 score，于是并行训一个小 score 网络，用标准 DSM（7.3 §3）在生成器当前输出上回归。生成器每更新一步，fake 分布变一点，fake score 网络跟着追。主循环是两者的交替优化。论文另配一项回归损失（在教师预生成的 $(z, x_0)$ ODE 配对上做 L2）作初始化与稳定器。成果设定：1 步生成、质量逼近多步教师（具体 FID 见原表）。
+两个 score 的来源不对称，这是 DMD 的结构要点。**$s_{\mathrm{real}}$ 免费**：冻结的预训练教师经 score↔ε 换算（7.3 式 (9)）直接给出。把 fake 样本加噪到某 $t$、读教师 $\varepsilon_\theta$，即得该噪声水平下的 real score。**$s_{\mathrm{fake}}$ 要在线养**： $p_\psi$ 随训练时刻在变，没有现成 score，于是并行训一个小 score 网络，用标准 DSM（7.3 §3）在生成器当前输出上回归。
+
+生成器每更新一步，fake 分布变一点，fake score 网络跟着追。主循环是两者的交替优化。论文另配一项回归损失（在教师预生成的 $(z, x_0)$ ODE 配对上做 L2）作初始化与稳定器。成果设定：1 步生成、质量逼近多步教师（具体 FID 见原表）。
 
 **DMD2 注记**（[Yin et al., 2024](../references.md)，arXiv:2405.14867，[A]；官方实现 [tianweiy/DMD2](../references.md)，[A]）：改进两点——(i) 去掉对教师生成数据配对的回归依赖（免教师数据）；(ii) **在分布匹配梯度之外加 GAN 分支**（判别器分真伪、生成器梯度与之叠加）补偿大步数压缩下的细节损失。
 

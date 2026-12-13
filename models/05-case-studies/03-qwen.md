@@ -1,6 +1,6 @@
 # 5.3 Qwen 谱系：双轨规模化与 hybrid 转向（The Qwen Lineage）
 
-> 本章把 Qwen 谱系读成一条架构演化链，逐代看每个型号动了哪些组件：Qwen1.5 承接标准配方（[W]，无 arXiv 论文）；Qwen2 全系普及 GQA，并给出 dense→MoE upcycling 的公开实例；Qwen2.5 补齐全尺寸档与 1M 长上下文版；Qwen3 确立 dense 6 档 + MoE 2 档双轨，并以 QK-Norm 换掉 QKV bias；Qwen3-Next 把前面各章的零件（GDN、3:1 hybrid、512-expert MoE、MTP、zero-centered norm）整体装配；Qwen3-Max 转入 API-only（[C]）。展开顺序：先配置谱系表，再做标志性架构决策的公式级分析，然后算 vocab 151936 的多语言压缩率收益与成本，再精读 Qwen3-Next-80B-A3B-Instruct 的 config 与 modeling 代码，最后列技术开放问题 | 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 波长计算）、2.7（QK-Norm、zero-centered 增益）、2.8（head_dim 误解）、4.1（GQA）、4.3（GDN）、4.4（hybrid 内存计算）、4.5（MoE 稀疏度与 MTP）、4.6（DCA 与 YaRN 温度） | 锚点：Qwen/Qwen3-Next-80B-A3B-Instruct（config + transformers `modeling_qwen3_next.py`）[W]、Qwen3-235B-A22B-Instruct-2507 config（HF 实测 2026-11-12）[A]、Qwen3-8B config [A]；论文：Qwen1 [A]、Qwen2 [A]、Qwen2.5 [A]、Qwen2.5-1M [A]、Qwen3 [A]；[W]：Qwen1.5、Qwen3-Next；[C]：Qwen3-Max
+> Qwen3-Next 没有新层型，四件套全是前面各章的零件，创新在装配。本章读双轨谱系，算清 vocab 151936 的收益与成本，再精读 Next 的 config 与代码。| 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 波长计算）、2.7（QK-Norm、zero-centered 增益）、2.8（head_dim 误解）、4.1（GQA）、4.3（GDN）、4.4（hybrid 内存计算）、4.5（MoE 稀疏度与 MTP）、4.6（DCA 与 YaRN 温度） | 锚点：Qwen/Qwen3-Next-80B-A3B-Instruct（config + transformers `modeling_qwen3_next.py`）[W]、Qwen3-235B-A22B-Instruct-2507 config（HF 实测 2026-11-12）[A]、Qwen3-8B config [A]；论文：Qwen1 [A]、Qwen2 [A]、Qwen2.5 [A]、Qwen2.5-1M [A]、Qwen3 [A]；[W]：Qwen1.5、Qwen3-Next；[C]：Qwen3-Max
 
 ## 1. 配置谱系表
 
@@ -24,15 +24,17 @@ Qwen3-235B-A22B-Instruct-2507 的 config.json 里，`num_attention_heads=64` 而
 
 其二，total/active 不是 config 字段：30.5B/3.3B 与 235B/22B 引 Qwen3 report（[Yang et al., 2025](../references.md)，arXiv:2505.09388，[A]）；80B/3B 引 model card（[W]，2026-11-11 实测），照抄官方数字不自行换算。
 
-其三，两个长度字段勿混：Qwen3-8B config 的 max_position_embeddings=40960 是原生窗口，同 repo tokenizer_config 的 model_max_length=131072 是 YaRN 扩展值（1.1 已核）；Qwen2.5-1M 的 config **无 rope_scaling 字段**——它的 1M 靠 rope_theta $10^{7}$ + dual-chunk attention + YaRN 温度修正的组合（4.6 §2.5 已拆），不是频率侧的 YaRN ramp。
+其三，两个长度字段勿混。Qwen3-8B config 的 max_position_embeddings=40960 是原生窗口，同 repo tokenizer_config 的 model_max_length=131072 是 YaRN 扩展值（1.1 已核）。Qwen2.5-1M 的 config **无 rope_scaling 字段**：它的 1M 靠 rope_theta $10^{7}$ + dual-chunk attention + YaRN 温度修正的组合（4.6 §2.5 已拆），不是频率侧的 YaRN ramp。
 
 其四，Qwen3-235B 行为 Instruct-2507 修订版的 config 实测（2026-11-12）；report 首版数字以 arXiv:2505.09388 为准。
 
 rope_theta 一列也值得竖着读： $10^{6}$（Qwen3-8B）→ $5 \times 10^{6}$（235B）→ $10^{7}$（Qwen3-Next 与 Qwen2.5-1M）。规律是目标窗口越长、base 越高：最长波长 $\lambda_{\max} = 2\pi \cdot \mathrm{base}^{1 - 2/d}$ 随之抬升（2.5 式 (16) 的波长计算），慢通道的旋转周期才罩得住长窗里的位置差。
 
-读表得出的结构性观察是双轨制。Qwen2 已有一档 MoE（57B-A14B），但主线是 dense；Qwen3 把双轨制度化——dense 线 6 个尺寸档（谱系表以实测的 Qwen3-8B 为代表）+ MoE 线 2 档（30B-A3B、235B-A22B，report 数字 [A]）；到 Qwen3-Next 一代只发 MoE hybrid，dense 线缺席。命名也把 MoE 激活数写进型号：A3B / A22B 即 active 参数量。Qwen3 另有一条模型侧之外的主线：thinking / non-thinking 双模式。这是训练侧配方（post-training 与 RL），架构字段上无改动，归 training 维度；本章只注明其 token 层面的痕迹（§3 的 `<think>` 特殊 token）。计算逐例落到对应型号的 config 实测字段，旗舰与小档对照处随文注明。
+读表得出的结构性观察是双轨制。Qwen2 已有一档 MoE（57B-A14B），但主线是 dense。Qwen3 把双轨制度化：dense 线 6 个尺寸档（谱系表以实测的 Qwen3-8B 为代表）+ MoE 线 2 档（30B-A3B、235B-A22B，report 数字 [A]）。到 Qwen3-Next 一代只发 MoE hybrid，dense 线缺席。
 
-Qwen3-Max 单独一段，按 [C] 级约束写。截至 2026-11-12，该模型无 arXiv 论文、无开放权重（HF Qwen/Qwen3-Max 返回 404，实测），仅以 API 形式服务；「>1T 参数」为厂商宣称（公告 URL 在案，页面为 JS 渲染、无法机械取证）。旁证渠道（OpenRouter 模型清单，2026-11-12）显示该 API 线已迭代至 qwen3.7-max / qwen3.8-max-prime（ctx 标称 1M）。除「2025-09 起作为 API-only 旗舰线存在」与上述厂商宣称外，本章不断言它的任何架构字段——它是谱系表里唯一填不出数字的一行，本身就是 [C] 级证据边界的实例。
+命名也把 MoE 激活数写进型号：A3B / A22B 即 active 参数量。Qwen3 另有一条模型侧之外的主线：thinking / non-thinking 双模式。这是训练侧配方（post-training 与 RL），架构字段上无改动，归 training 维度；本章只注明其 token 层面的痕迹（§3 的 `<think>` 特殊 token）。
+
+截至 2026-11-12，Qwen3-Max 无 arXiv 论文、无开放权重（HF Qwen/Qwen3-Max 返回 404，实测），仅以 API 形式服务。「>1T 参数」为厂商宣称（公告 URL 在案，页面为 JS 渲染、无法机械取证）。旁证渠道（OpenRouter 模型清单，2026-11-12）显示该 API 线已迭代至 qwen3.7-max / qwen3.8-max-prime（ctx 标称 1M）。除「2025-09 起作为 API-only 旗舰线存在」与上述厂商宣称外，本章不断言它的任何架构字段。它是谱系表里唯一填不出数字的一行，本身就是 [C] 级证据边界的实例。
 
 ## 2. 标志性架构决策的公式级分析
 
@@ -52,7 +54,7 @@ $$
 
 ### 2.2 QK-Norm 替代 QKV bias：logit 幅度的结构性上界
 
-Qwen3 config 实测 `attention_bias=false`（Qwen3-8B 与 235B 一致，[A]），report 架构节写明引入 QK-Norm 替代此前谱系的 QKV bias（[Yang et al., 2025](../references.md)，arXiv:2505.09388，[A]；QK-Norm 原始出处 [Henry et al., 2020](../references.md)，arXiv:2010.04245，[B]，2.7 已定位）。换掉什么、买到什么？先把 2.3 的失效模式摆出来。attention logit 是 $z = \langle q, k \rangle / \sqrt{d_k}$；若 $q, k$ 的幅度在训练中漂移， $z$ 进入 softmax 饱和区，Jacobian $\mathrm{diag}(p) - p p^{\top}$ 的行梯度按 $p_i(\delta_{ij} - p_j)$ 消失——这就是 logit 失控的链条。QK-Norm 在每个 head 内对 $q$、 $k$ 做 RMSNorm（单位增益）：
+Qwen3 config 实测 `attention_bias=false`（Qwen3-8B 与 235B 一致，[A]），report 架构节写明引入 QK-Norm 替代此前谱系的 QKV bias（[Yang et al., 2025](../references.md)，arXiv:2505.09388，[A]；QK-Norm 原始出处 [Henry et al., 2020](../references.md)，arXiv:2010.04245，[B]，2.7 已定位）。换掉什么、买到什么？先把 2.3 的失效模式摆出来。attention logit 是 $z = \langle q, k \rangle / \sqrt{d_k}$。若 $q, k$ 的幅度在训练中漂移， $z$ 进入 softmax 饱和区，Jacobian $\mathrm{diag}(p) - p p^{\top}$ 的行梯度按 $p_i(\delta_{ij} - p_j)$ 消失。这就是 logit 失控的链条。QK-Norm 在每个 head 内对 $q$、 $k$ 做 RMSNorm（单位增益）：
 
 $$
 \hat{q} = \sqrt{d_k}\thinspace \frac{q}{\lVert q \rVert}, \qquad \hat{k} = \sqrt{d_k}\thinspace \frac{k}{\lVert k \rVert}, \qquad z_{mn} = \frac{\langle R_m \hat{q},\ R_n \hat{k} \rangle}{\sqrt{d_k}} \qquad (2)
@@ -64,7 +66,7 @@ $$
 |z_{mn}| \le \frac{\lVert R_m \hat{q} \rVert \cdot \lVert R_n \hat{k} \rVert}{\sqrt{d_k}} = \frac{\sqrt{d_k} \cdot \sqrt{d_k}}{\sqrt{d_k}} = \sqrt{d_k} \qquad (3)
 $$
 
-$d_k$ = 128 时，全部 logit 落在 $[-11.3, 11.3]$，与位置差 $m - n$ 无关、与输入幅度无关——饱和区被结构性排除，不再依赖训练运气。带可学增益时上界如何变化，留作练习 2。注意归一化与 RoPE 的顺序在这里无关：旋转不改变范数，先归一还是先旋转，式 (3) 的界都成立。买到的是这个上界；换掉的是 bias 提供的逐通道常数位移自由度——RMSNorm 无 re-centering（2.7）， $q, k$ 的均值方向信息被移除。QKV bias 的参数量本身微不足道（235B 每层 $(64 + 2 \times 4) \times 128 = 9216$ 个）。这次替换的实质，是把「logit 稳定」从可学参数手里收归结构。
+$d_k$ = 128 时，全部 logit 落在 $[-11.3, 11.3]$，与位置差 $m - n$ 无关、与输入幅度无关——饱和区被结构性排除，不再依赖训练运气。带可学增益时上界如何变化，留作练习 2。注意归一化与 RoPE 的顺序在这里无关：旋转不改变范数，先归一还是先旋转，式 (3) 的界都成立。买到的是这个上界；换掉的是 bias 提供的逐通道常数位移自由度。RMSNorm 无 re-centering（2.7）， $q, k$ 的均值方向信息被移除。QKV bias 的参数量本身微不足道（235B 每层 $(64 + 2 \times 4) \times 128 = 9216$ 个）。这次替换的实质，是把「logit 稳定」从可学参数手里收归结构。
 
 同一问题有另一条解法作对照：Gemma 2 用 logit soft-capping（ $c \cdot \tanh(z / c)$，逐 logit 压回有界区间），Gemma 3 与 Qwen3 一样转用 QK-Norm（2.7 已注明，勿张冠李戴）。两条路线的差别在作用点：soft-capping 在 logit 算完之后压形状，QK-Norm 在 logit 算之前归一化输入。前者保留 $\lVert q \rVert \cdot \lVert k \rVert$ 的相对大小信息再截断，后者直接把幅度信息从 score 里拿掉。Qwen3 的选择意味着它的 attention score 完全由方向（夹角）决定，幅度通道让位给结构的其余部分。公开材料未见该项的逐项消融，独立贡献量化列入 §5 开放问题。
 
@@ -80,7 +82,7 @@ $$
 
 **符号**： $`\widetilde{W}^{\mathrm{dense}}_{\mathrm{FFN}}`$：源 dense FFN 参数（SwiGLU 三矩阵同法处理）复制 $\lceil n h_E / h_{\mathrm{FFN}} \rceil$ 份后的总参数； $\Pi$：逐拷贝不同的中间维置换（shuffle）； $P_i$：第 $i$ 个 expert 的切片选择（从 shuffle 后拷贝中抽取 $h_E$ 宽的一段，剩余维度丢弃；fine-grained 切分思想同 4.5 式 (14)）； $M_i \in \lbrace0,1\rbrace$：逐参数保留掩码，50% 的位置保留继承值； $R_i$：随机初始化值； $1 - M_i$ 按广播理解；router 打分投影 $W_g \in \mathbb{R}^{d \times N_e}$（4.5 式 (1)）不继承任何旧权重，随机初始化。
 
-数字：57B total / 14B active。继承的覆盖是部分的：FFN 侧每个 expert 只有一半参数来自 dense checkpoint，另一半与 router 一起从零学起；attention 与 embedding 与 Qwen2-7B 逐项同 shape（3584 hidden / 28 层），直接继承。对照 4.5 式 (1) 的解耦框架：upcycling 用已有 dense checkpoint 替 MoE 的 $N_{\mathrm{tot}}$ 维度预付一部分预训练成本， $N_{\mathrm{act}}$ 数字决定此后的续训与推理价格。
+数字：57B total / 14B active。继承的覆盖是部分的：FFN 侧每个 expert 只有一半参数来自 dense checkpoint，另一半与 router 一起从零学起；attention、embedding 与 Qwen2-7B 逐项同 shape（3584 hidden / 28 层），直接继承。对照 4.5 式 (1) 的解耦框架：upcycling 用已有 dense checkpoint 替 MoE 的 $N_{\mathrm{tot}}$ 维度预付一部分预训练成本， $N_{\mathrm{act}}$ 数字决定此后的续训与推理价格。
 
 对称性论证也随之改写。朴素拷贝（ $N_e$ 份完全相同拷贝）的隐患是：均匀路由下各 expert 收相同梯度，分化只能后验发生。Qwen2 的实际程序在初始化时刻就人为打破对称，两道机制叠加：维度 shuffle 使各 expert 拿到 dense FFN 的不同中间维切片，50% 随机重初始化再去掉切片内部的一半相关性。于是开放问题不再是「分化需要多少 token」，而是这组超参数（50% 比例、shuffle 方案）的取舍依据——公开材料无消融（§5）。Qwen3 的 MoE 双档是否沿用这一初始化路径，官方未说明。
 
@@ -112,7 +114,7 @@ $$
 T = \frac{B}{\rho_{\mathrm{tok}}} \qquad (5)
 $$
 
-个 token。代一组整数进去：800 MB 的语料在压缩率 4 bytes/token 下切成 2 亿个 token；压缩率掉到 2 bytes/token，同一语料就翻倍到 4 亿——token 数与压缩率严格反比。byte-level BPE 的保底是 byte fallback：一个 UTF-8 中文字符占 3 字节，词表覆盖不到时按 3 个 byte token 编码。词表规模决定多少常见字符与高频片段能进单 token 档——词表越大，merge 表越长，长尾片段的 $\rho_{\mathrm{tok}}$ 越高，且这一收益在非拉丁文字上最陡（拉丁字母语言的 byte fallback 下界只是 1 token/字符，CJK 是 3）。
+个 token。代一组整数进去：800 MB 的语料在压缩率 4 bytes/token 下切成 2 亿个 token；压缩率掉到 2 bytes/token，同一语料就翻倍到 4 亿。token 数与压缩率严格反比。byte-level BPE 的保底是 byte fallback：一个 UTF-8 中文字符占 3 字节，词表覆盖不到时按 3 个 byte token 编码。词表规模决定多少常见字符与高频片段能进单 token 档。词表越大，merge 表越长，长尾片段的 $\rho_{\mathrm{tok}}$ 越高，且这一收益在非拉丁文字上最陡：拉丁字母语言的 byte fallback 下界只是 1 token/字符，CJK 是 3。
 
 $\rho_{\mathrm{tok}}$ 上升同时改善三个量：同一文本的 $T$ 下降（固定 ctx 窗口装下的实际文本变多），每文本训练 FLOPs $6ND$ 中的 $D$ 下降，perplexity 的统计基准变化（1.1 的陷阱二：CE/token 跨 tokenizer 不可比）。2.2 的五档对照（50257 / 128256 / 151936 / 256128 / 262144）是各厂商按语料多语言配比取的不同工作点；Qwen 的 151936 档对应多语言重配比的取点。
 
@@ -124,7 +126,7 @@ $\rho_{\mathrm{tok}}$ 上升同时改善三个量：同一文本的 $T$ 下降�
 
 ## 4. 旗舰精读：Qwen3-Next-80B-A3B-Instruct 的 config 与代码
 
-证据等级 [W]：无 arXiv 论文，架构事实以 HF config.json 与 transformers `modeling_qwen3_next.py` 为准（2026-11-11 实测），训练配方数字按 model card 降级引用。
+48 层 = 36 GDN + 12 full attention、512 个 expert 选 10——这些数字从哪里来？Qwen3-Next 无 arXiv 论文，架构事实以 HF config.json 与 transformers `modeling_qwen3_next.py` 为准（2026-11-11 实测，证据等级 [W]）；训练配方数字按 model card 降级引用。
 
 ### 4.1 逐字段读法
 
@@ -147,7 +149,7 @@ $\rho_{\mathrm{tok}}$ 上升同时改善三个量：同一文本的 $T$ 下降�
 | `vocab_size` | 151936 | §3 的计算 |
 | `moe_intermediate_size` | 512 | routed expert 中间维（与 shared 同宽）；MoE 参数由此闭合： $48 \times 512 \times 3 \times 2048 \times 512 \approx 77.3$ B，加 attention / GDN 投影、shared expert、router 等小项后与官方「非 embedding 79B」吻合（按 model card） |
 
-> **坑**：用 hidden_size ÷ num_attention_heads 反推 head_dim——本模型得到 2048 ÷ 16 = 128，与实际 256 不符，上游投影的 shape 全部推错。读 config 先查显式 head_dim 字段，查不到再回看 modeling 代码的投影定义。
+> **坑**：不要用 hidden_size ÷ num_attention_heads 反推 head_dim。本模型得到 2048 ÷ 16 = 128，与实际 256 不符，上游投影的 shape 全部推错。读 config 先查显式 head_dim 字段，查不到再回看 modeling 代码的投影定义。
 
 > **提点**：hybrid 的层型配比在 config 里有三种写法。Qwen3-Next 用 `full_attention_interval` 周期生成；Kimi Linear 用 `linear_attn_config` 下两个显式列表（`kda_layers` / `full_attn_layers`，还带末层例外）；MiniMax-01 用 `attn_type_list` 全列表。同一结构决策的三种序列化方案，5.6 的字段字典表会对照这三种写法。
 
@@ -163,7 +165,7 @@ full_attention_interval: 4  ──►  layer_types[i] = "full_attention"  (i+1) 
 rope_theta: 1e7                    所有 full 层共享频率 base；GDN 层不吃 RoPE
 ```
 
-一层 full 的逐 token KV 是 $2 \times 2 \times 256 = 1024$ 元素（2 KiB，bf16）——12 层合计 24 KiB/token，即 §2.4 表里的斜率来源；GDN 层每 token 读出/写入约 $4 \times 32 \times 128 \times 128 \approx 2.1$ M FLOPs，与 $T$ 无关（4.4 §1 的第二笔斜率）。
+一层 full 的逐 token KV 是 $2 \times 2 \times 256 = 1024$ 元素（2 KiB，bf16），12 层合计 24 KiB/token，即 §2.4 表里的斜率来源。GDN 层每 token 读出/写入约 $4 \times 32 \times 128 \times 128 \approx 2.1$ M FLOPs，与 $T$ 无关（4.4 §1 的第二笔斜率）。
 
 ### 4.3 modeling 代码的三处实现级证据
 

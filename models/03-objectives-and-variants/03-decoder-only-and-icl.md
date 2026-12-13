@@ -1,6 +1,6 @@
 # 3.3 Decoder-only 与 In-Context Learning（Decoder-Only and In-Context Learning）
 
-> 本章回答两个问题。第一，为什么生成式语言模型收敛到 decoder-only 形态——把「自回归作为通用接口」拆成三条机制论证（任务空间、增量计算经济学、训练-推理一致性）。第二，为什么把示例写进 prompt 就能在不更新参数的情况下改变模型行为——建立 in-context learning 的形式化与三层理论解释（隐式梯度下降、induction heads、任务识别）。最后讲 Olsson et al. 的训练相变观测与 Pythia 公共复现底座 | 前置：1.1（自回归分解、CE、teacher forcing、祖先采样）、1.3（emergence 的测量学分析）、2.4（causal mask、KV cache 推导与计算、prefill / decode）、3.1（objective 与 mask 的统一框架）、3.2（encoder 形态生成边界的完整证明）| 锚点：Pythia（16 模型 × 154 checkpoints）[A]、TransformerLens [A]、GPT-2 [W]；GPT-3 [B]、von Oswald [B]、Akyürek [B]、Dai [B]、Min [B]、Olsson（induction heads，transformer-circuits.pub）[B]
+> 把示例写进 prompt 就能不动参数改变模型行为——这种「学习」藏在哪里？本章给出 decoder-only 收敛的三条机制论证，再形式化 ICL 并给出三层理论解释。| 前置：1.1（自回归分解、CE、teacher forcing、祖先采样）、1.3（emergence 的测量学分析）、2.4（causal mask、KV cache 推导与计算、prefill / decode）、3.1（objective 与 mask 的统一框架）、3.2（encoder 形态生成边界的完整证明）| 锚点：Pythia（16 模型 × 154 checkpoints）[A]、TransformerLens [A]、GPT-2 [W]；GPT-3 [B]、von Oswald [B]、Akyürek [B]、Dai [B]、Min [B]、Olsson（induction heads，transformer-circuits.pub）[B]
 
 ## 1. 论证一（任务空间）：任何条件建模任务都可写成序列续写
 
@@ -12,7 +12,9 @@ $$
 
 **符号**： $c$ ：任务规范与输入的序列化（instruction、演示、query 输入拼成的总前缀）； $|c|$ ：前缀 token 数； $y = (z_{|c|+1}, \ldots, z_{|c|+T_y})$ ：输出段。右式每个因子都是 CLM 前向在对应位置上的 next-token 条件分布，不是什么新对象。
 
-式 (1) 的读法：条件任务是 CLM 联合分布在一个位置区间上的切片。对照 1.1 的 $(x', M, \ell)$ 三元组（objective 侧在 3.1 展开），它对应「 $x' = z$ 原样、 $M$ 取 causal 下三角、 $\ell$ 只在 $y$ 区段为 1」——纯 CLM 的一个 loss mask 取值。因此 CLM 训练天然覆盖所有「前缀 → 后继」形态的条件任务：teacher forcing 对语料中每条序列的每个前缀都计 loss（1.1 §4），等价于对语料可识别的全部条件结构做混合 MLE。GPT-2 的报告把这个观察立为方法论（[Radford et al., 2019](../references.md)，[W]）：自然语料本身含有翻译对照、问答对、原文与摘要等隐式任务实例，足够通用的 LM 目标就是一种无监督的多任务学习。GPT-2 的 zero-shot 任务评测（不给示例、只在 prompt 里写任务格式）即据此设计。GPT-3 再推进一步：把任务规范本身也搬进前缀 $c$ ，得到第 4 节的 in-context learning（ICL，上下文学习）。
+式 (1) 的读法：条件任务是 CLM 联合分布在一个位置区间上的切片。对照 1.1 的 $(x', M, \ell)$ 三元组（objective 侧在 3.1 展开），它对应「 $x' = z$ 原样、 $M$ 取 causal 下三角、 $\ell$ 只在 $y$ 区段为 1」——纯 CLM 的一个 loss mask 取值。因此 CLM 训练天然覆盖所有「前缀 → 后继」形态的条件任务：teacher forcing 对语料中每条序列的每个前缀都计 loss（1.1 §4），等价于对语料可识别的全部条件结构做混合 MLE。
+
+GPT-2 的报告把这个观察立为方法论（[Radford et al., 2019](../references.md)，[W]）：自然语料本身含有翻译对照、问答对、原文与摘要等隐式任务实例，足够通用的 LM 目标就是一种无监督的多任务学习。GPT-2 的 zero-shot 任务评测（不给示例、只在 prompt 里写任务格式）即据此设计。GPT-3 再推进一步：把任务规范本身也搬进前缀 $c$ ，得到第 4 节的 in-context learning（ICL，上下文学习）。
 
 与 encoder 形态对照，任务接口的位置不同：
 
@@ -24,13 +26,13 @@ $$
 
 「接口是数据而不是参数」是 ICL 存在的前提。它的成本由后两条论证算清，能力边界由第 4–8 节回答。序列化本身不损失信息，链式法则对任意顺序成立。但有一个实现级约束：序列化必须把输入放在输出之前，否则式 (1) 的每个条件因子里混入未知量，自回归采样无从起步。模板 $\tau$ 在演示与 query 间保持一致，则是让模型把前缀识别为「同一任务的实例列」的最低结构要求（第 7 节会看到，格式本身是演示信息构成的大头之一）。序列化不保证模型学会了利用这种结构，那是实证问题。
 
-本章没有统一的数值设定：机制论证用玩具规模（线性回归、两层 attention-only），测量实例用 GPT-2 small，服务成本用 8B 档模型——三处各随节说明。
-
 ## 2. 论证二（增量计算经济学）：KV cache 只适配 causal
 
 2.4 已把计算量算完，这里只取结论。可生成的判定是可见集条件（2.4 式 (4)）： $V(i) \subseteq \lbrace1, \ldots, i\rbrace$ 对每个位置成立；causal mask 是满足该条件的最大可见集——每个位置看见全部过去，一个 token 都不浪费。prefix-LM 是它的折中（前缀块内双向、续写区因果，2.4 §2 的对照表），MLM 的全 0 mask 处处违反（不能自回归生成的完整证明，含「多轮迭代采样不能绕过」的论证，在 3.2）。
 
-经济学含义分两层。其一，可缓存性与因果性是同一性质的两面（2.4 §4.2）。双向模型追加一个 token 会改变所有位置的 stream，下游全部重算，cache 无物可存。朴素逐 token 生成的总计算量是 $\approx NT^{2} + \frac{2}{3}LT^{3}d$（2.4 式 (5)），而 cache decode 是 $2NT + 2LT^{2}d$（2.4 式 (8)）：attention 项差约 $T/3$ 倍，满窗 $T$ = 131072 时约 $4.4 \times 10^{4}$ 倍。生成式服务的可行性挂在这条不等式上。其二，cache 的内存形态（2.4 式 (9)：每 token 每层 $2 H_{kv} d_{\mathrm{head}} b$ 字节、随 $T$ 线性增长）使「长 prompt + 短输出」型任务的成本可预测、可定价。ICL 恰好是这个形状： $K$ 个演示的 prefill 一次付清（compute-bound 的大 matmul，2.4 §6），同一会话的后续 query 复用同一份 cache。
+经济学含义分两层。其一，可缓存性与因果性是同一性质的两面（2.4 §4.2）。双向模型追加一个 token 会改变所有位置的 stream，下游全部重算，cache 无物可存。朴素逐 token 生成的总计算量是 $\approx NT^{2} + \frac{2}{3}LT^{3}d$（2.4 式 (5)），而 cache decode 是 $2NT + 2LT^{2}d$（2.4 式 (8)）：attention 项差约 $T/3$ 倍。服务成本的实例取 8B 档 Llama-3.1-8B（[Llama-3.1-8B config](../references.md)，[A]），满窗 $T$ = 131072 时差距约 $4.4 \times 10^{4}$ 倍。生成式服务的可行性挂在这条不等式上。
+
+其二，cache 的内存形态（2.4 式 (9)：每 token 每层 $2 H_{kv} d_{\mathrm{head}} b$ 字节、随 $T$ 线性增长）使「长 prompt + 短输出」型任务的成本可预测、可定价。ICL 恰好是这个形状： $K$ 个演示的 prefill 一次付清（compute-bound 的大 matmul，2.4 §6），同一会话的后续 query 复用同一份 cache。
 
 把三条论证连起来看，ICL 还是一次成本移位：任务适配的代价从「训练侧的一次性梯度回路」（fine-tune：额外数据、额外优化、产出新权重）搬到「推理侧的每请求 prefill」。两项成本的结构性差异（一次性训练成本对每请求前缀成本）在练习 1 展开；哪个划算取决于请求量与任务数量，但「存在推理侧选项」本身改变了适配的工程形态。
 
@@ -101,7 +103,9 @@ $$
 
 **符号**： $X$ ：演示输入堆成的矩阵； $y$ ：演示标签向量； $\lambda$ ：ridge 正则系数。
 
-以及不同步数、不同学习率的显式 GD，并用探针从各层隐状态恢复中间估计量。结果：训练后的 transformer，其预测与这些标准估计量高度贴合，隐状态中含有逐层精炼的估计——前向过程的行为与一个显式优化算法的运行轨迹对得上。Dai et al.（arXiv:2212.10559，[B]）是并列证据：meta-optimizer 视角把预训练 SGD 视为外循环（更新 $\theta$ ），把 ICL 视为内循环（attention 对演示的聚合充当对「工作记忆」的元更新），并给出 ICL 与显式 fine-tune 的行为对照实验。三篇的证据强度要分级引用：von Oswald 是构造性定理（在假设内精确成立），Akyürek 是统计识别（在测量精度内成立），Dai 是类比加行为实验。同向但不同级，引用时不可混为一谈。
+以及不同步数、不同学习率的显式 GD，并用探针从各层隐状态恢复中间估计量。结果：训练后的 transformer，其预测与这些标准估计量高度贴合，隐状态中含有逐层精炼的估计——前向过程的行为与一个显式优化算法的运行轨迹对得上。
+
+Dai et al.（arXiv:2212.10559，[B]）是并列证据：meta-optimizer 视角把预训练 SGD 视为外循环（更新 $\theta$ ），把 ICL 视为内循环（attention 对演示的聚合充当对「工作记忆」的元更新），并给出 ICL 与显式 fine-tune 的行为对照实验。三篇的证据强度要分级引用：von Oswald 是构造性定理（在假设内精确成立），Akyürek 是统计识别（在测量精度内成立），Dai 是类比加行为实验。同向但不同级，引用时不可混为一谈。
 
 ## 6. 解释层 (b)：induction heads 的两层回路
 
@@ -126,7 +130,7 @@ $$
 
 **符号**： $E_{x_j} \in \mathbb{R}^{d}$ ：token $x_j$ 的嵌入（residual stream 初值）； $W_{OV}^{(1)}$ ：第 1 层的 OV 矩阵；近似号用 $`A^{(1)}_{j+1,\thinspace j} \approx 1`$ 。效果：位置 $i+1$ 的 stream 同时编码「我是 B」与「我的前驱是 A」。
 
-第 2 层 **induction head**（归纳头）：当前位置 $t$（第二个 A）的 query 去匹配「前驱是 A 的位置」的 key——这一步叫 prefix matching（前缀匹配）；命中位置 $i+1$ 后，OV 侧把该位置的 token 表征（B）搬到 $t$ ——这一步叫 copying（复制），经 unembedding $W_U$ 抬升 B 的 logit。把式 (6) 代入第 2 层 score，展开组合双线性型：
+第 2 层 **induction head**（归纳头）：当前位置 $t$（第二个 A）的 query 去匹配「前驱是 A 的位置」的 key，这一步叫 prefix matching（前缀匹配）。命中位置 $i+1$ 后，OV 侧把该位置的 token 表征（B）搬到 $t$ ，这一步叫 copying（复制），经 unembedding $W_U$ 抬升 B 的 logit。把式 (6) 代入第 2 层 score，展开组合双线性型：
 
 $$
 s^{(2)}_{t,\thinspace i+1} = \frac{1}{\sqrt{d}} \left\langle W_Q^{(2)} x_t^{(1)},\thinspace W_K^{(2)} x_{i+1}^{(1)} \right\rangle = \frac{1}{\sqrt{d}} \left( E_{x_t} \right)^{\top} \underbrace{\left( W_Q^{(2)} \right)^{\top} W_K^{(2)} W_{OV}^{(1)}}_{\text{token-match}} E_{x_i} + \cdots \qquad (7)
@@ -148,7 +152,7 @@ Min et al.（arXiv:2202.12837，[B]）的 ablation 直接拆演示的信息构�
 | input 分布（换成分布外句子，映射保持） | 明显下降 |
 | 模板格式 / 演示整体移除 | 下降最多 |
 
-含义：在这些任务上，演示的主要贡献是（i）label 空间（合法答案的集合）、（ii）input 分布（领域与文本样式）、（iii）格式——三者帮助模型从预训练学到的混合任务分布中识别当前任务（task recognition），而不是把一条新映射学进前向。
+含义：在这些任务上，演示的主要贡献是三样东西：label 空间（合法答案的集合）、input 分布（领域与文本样式）与格式。三者帮助模型从预训练学到的混合任务分布中识别当前任务（task recognition），而不是把一条新映射学进前向。
 
 三层解释的适用域由此划开，互不冲突。(c) 的论断限于「映射已被预训练覆盖」的任务族（常见 NLU 分类 / 多选）。演示里的映射本身是新的时候（合成映射、打乱标签的重映射任务），random label 的破坏是致命的，(a) 的 GD 侧刻画接管。(b) 刻画复制类结构的电路，与映射学习正交。把任何一层当成 ICL 的完整理论都是过度外推。
 

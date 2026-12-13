@@ -1,10 +1,10 @@
 # 2.2 Tokenization 与 Embedding（Tokenization and Embeddings）
 
-> 本章拆开数据进模型的第一道关口（tokenizer）与参数表里的第一个、最后一个矩阵（embedding 与输出头）。先讲三套 tokenizer 训练算法：BPE、WordPiece、Unigram（含手算例与 EM outline）；再算 vocab size 的 T × V × d 三方权衡；然后看 embedding 查表的等价性与稀疏梯度、weight tying 的梯度耦合；最后给 softmax 瓶颈的完整推导，并以 tokenizer-free 的 BLT 作对照 | 前置：1.1（token / vocab / bits per byte / softmax 瓶颈引入）、2.1（2Vd 参数取法）| 锚点：Qwen3-8B tokenizer 文件 [A]、Llama-3.1-8B config [A]、GPT-2 [W]；Sennrich et al.（BPE）[A]、Kudo（Unigram）[A]、Wu et al.（WordPiece）[B]、Press & Wolf（tying）[B]、Yang et al.（softmax bottleneck）[A]、Pagnoni et al.（BLT）[A]
+> 两份词表矩阵占掉 8B 模型 13% 的参数，输出头的表达力还被 rank d+2 封顶，主干再深也绕不开。本章把 tokenizer 当压缩问题求解，算清 vocab size 的三方权衡，并讲明 tying 的梯度耦合。| 前置：1.1（token / vocab / bits per byte / softmax 瓶颈引入）、2.1（2Vd 参数取法）| 锚点：Qwen3-8B tokenizer 文件 [A]、Llama-3.1-8B config [A]、GPT-2 [W]；Sennrich et al.（BPE）[A]、Kudo（Unigram）[A]、Wu et al.（WordPiece）[B]、Press & Wolf（tying）[B]、Yang et al.（softmax bottleneck）[A]、Pagnoni et al.（BLT）[A]
 
 ## 1. tokenizer 在数据链路中的位置
 
-先看一对对不上的数字：Qwen3-8B 的 config.json 写着 vocab_size = 151936，而同一 repo 里的 vocab.json 只有 151643 个条目。差值的去向：26 个 added special token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>` 、`<think>` 、`</think>` ），其余为向上对齐的 padding（[Qwen3-8B config](../references.md)，[A]）。config 的 $V$ 决定 embedding 矩阵的行数，vocab.json 决定文本能被切成什么。「词表」在这两个文件里不是同一个对象，本章两个含义都会用到。
+先看一对对不上的数字：Qwen3-8B 的 config.json 写着 vocab_size = 151936，而同一 repo 里的 vocab.json 只有 151643 个条目。差值有两个去向：26 个 added special token（id 151643–151668，含 `<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>` 、`<think>` 、`</think>` ），其余为向上对齐的 padding（[Qwen3-8B config](../references.md)，[A]）。config 的 $V$ 决定 embedding 矩阵的行数，vocab.json 决定文本能被切成什么。「词表」在这两个文件里不是同一个对象，本章两个含义都会用到。
 
 从字符串到向量的一段链路：
 
@@ -23,8 +23,6 @@ embedding 向量序列  [T, d]  →  residual stream 起点（2.1 式 (1)）
 
 tokenizer 的训练是一次性的压缩问题求解，先于 LM 训练完成；一旦冻结，训练与推理全程不再改变。这个决定的代价与收益就是 §7 的三方权衡。后面会反复用到本章两个结论：§7 的 vocab 取值分析（各家案例章核对时引用）与 §9 的 tied / untied 梯度分析（2.8 复用）。
 
-本章设定：tokenizer 机制的手算例统一用第 2 节的四词小语料；词表与参数数值一律取真实 config（Qwen3-8B、8B 的 Llama、GPT-2、Gemma 两家、OLMo-2-7B），逐家取值差异本身就是第 7 节的主题。
-
 ## 2. BPE：频率驱动的 merge
 
 BPE（byte-pair encoding）让词表从语料里自己长出来：反复把最高频的相邻对焊成新符号。它用于 NLP 分词的形式来自 Sennrich et al.（[Sennrich et al., 2016](../references.md)，arXiv:1508.07909，[A]）。输入是按词（或预切分单元）统计好频次的语料。初始切分把每个单元拆成基元符号（字符或 byte），然后循环 merge：统计相邻对频次，把最高频的一对焊成新符号加入词表，并重写语料。每轮的形式化：
@@ -35,7 +33,7 @@ $$
 
 **符号**： $n(w)$ ：词 $w$ 的出现次数；$`\#_w(a, b)`$ ： $w$ 的当前切分中相邻对 $(a, b)$ 的出现次数。词表初始为基元集，每轮 +1，直到达到预算 $V$ 。每条 merge 的学习顺序编号即它的优先级（rank），编码时要靠它（见下）。
 
-**手算例**。语料取四个词：low ×5、lower ×2、newest ×6、widest ×3（词频为演示而设）。初始基元 10 个（l, o, w, e, r, n, s, t, i, d），语料总长 $5 \times 3 + 2 \times 5 + 6 \times 6 + 3 \times 6 = 79$ 个符号。前四轮 merge：
+**手算例**。语料取四个词：low ×5、lower ×2、newest ×6、widest ×3（词频为演示而设）。本章 tokenizer 机制的手算例统一用这份四词小语料。初始基元 10 个（l, o, w, e, r, n, s, t, i, d），语料总长 $5 \times 3 + 2 \times 5 + 6 \times 6 + 3 \times 6 = 79$ 个符号。前四轮 merge：
 
 | 轮 | merge | 加权频次 | merge 后语料总长 |
 | --- | --- | --- | --- |
@@ -96,7 +94,7 @@ def encode(word, merges):
 
 ## 3. byte-level BPE：OOV 在机制上的消除
 
-基元取 256 个 byte 值而不是 Unicode 字符，**未登录词（out-of-vocabulary, OOV）** 在机制上就不存在：任何字符串经 UTF-8 编码都是 byte 序列，最坏情况退化到每 byte 一个 token，编码函数对任意输入有定义。两个真实词表的分解印证这个结构：
+基元取 256 个 byte 值而不是 Unicode 字符，**未登录词（out-of-vocabulary, OOV）** 在机制上就不存在。任何字符串经 UTF-8 编码都是 byte 序列，最坏情况退化到每 byte 一个 token，编码函数对任意输入有定义。两个真实词表的分解印证这个结构：
 
 - GPT-2： $V$ = 50257 = 256（byte 基元）+ 50000（merge 数）+ 1（特殊 token `<|endoftext|>` ）（[Radford et al., 2019](../references.md)，[W]）。
 - Qwen3-8B：151936 = 151643（vocab.json，基元与 merge 产物）+ 26（added special token）+ padding（[Qwen3-8B config](../references.md)，[A]）。
@@ -105,7 +103,7 @@ def encode(word, merges):
 
 ## 4. WordPiece：似然驱动的 merge
 
-选对规则除了频次还能看似然。WordPiece（[Wu et al., 2016](../references.md)，arXiv:1609.08144，[B]；出自 GNMT 论文，无独立开源实现，常见实现为社区重写）的答案：看**合并给语料似然带来的增益**。它与 BPE 共享同一副自底向上的 merge 骨架，差别只在选对规则。把当前切分当作 unigram 语言模型 $p(u) = n(u) / N$（ $N$ 为符号总数），merge $(a, b)$ 的得分取
+选对规则除了频次还能看似然。WordPiece 的答案是看**合并给语料似然带来的增益**（[Wu et al., 2016](../references.md)，arXiv:1609.08144，[B]；出自 GNMT 论文，无独立开源实现，常见实现为社区重写）。它与 BPE 共享同一副自底向上的 merge 骨架，差别只在选对规则。把当前切分当作 unigram 语言模型 $p(u) = n(u) / N$（ $N$ 为符号总数），merge $(a, b)$ 的得分取
 
 $$
 \mathrm{score}(a, b) = \frac{p(ab)}{p(a) \thinspace p(b)} = \frac{n(a, b) \cdot N}{n(a) \thinspace n(b)} \qquad (2)
@@ -113,11 +111,11 @@ $$
 
 **符号**： $p(ab)$ ：合并后新符号的经验概率；分母是 $a$ 、 $b$ 独立假设下的共现概率。式 (2) 是 WordPiece 选对准则的社区标准重述——GNMT 原文只描述「合并使训练语料似然增益最大」的准则，未给显式公式。
 
-逐轮选 score 最大的对。式 (2) 的读法：它是共现对独立性的偏离度——频次高、但各自更高频的对（如 e+s）被压下去，「黏性强」的对优先合并。代入第 2 节手算例的第 1 轮走一遍：符号总数 79，e 出现 17 次，s 与 t 各 9 次，(e,s) 与 (s,t) 的共现都是 9 次。BPE 规则下两对并列；WordPiece 规则下 score(e,s) = 9 × 79 / (17 × 9) = 79/17，score(s,t) = 9 × 79 / (9 × 9) = 79/9——(s,t) 胜出，因为 s 比 e 低频、黏性强。编码端是另一套规矩：从串首开始的贪心最长匹配，子词间的续写关系由实现侧的标记表达。这与 BPE 编码的 rank 序贪心不同，两套规矩不通用（§12 常见误解）。
+逐轮选 score 最大的对。式 (2) 的读法：它是共现对独立性的偏离度——频次高、但各自更高频的对（如 e+s）被压下去，「黏性强」的对优先合并。代入第 2 节手算例的第 1 轮走一遍：符号总数 79，e 出现 17 次，s 与 t 各 9 次，(e,s) 与 (s,t) 的共现都是 9 次。BPE 规则下两对并列；WordPiece 规则下 score(e,s) = 9 × 79 / (17 × 9) = 79/17，score(s,t) = 9 × 79 / (9 × 9) = 79/9。(s,t) 胜出，因为 s 比 e 低频、黏性强。编码端是另一套规矩：从串首开始的贪心最长匹配，子词间的续写关系由实现侧的标记表达。这与 BPE 编码的 rank 序贪心不同，两套规矩不通用（§12 常见误解）。
 
 ## 5. Unigram LM：把切分建成概率模型
 
-不构造 merge 规则、直接从一个大词表往下剪，是 Unigram 方案（[Kudo, 2018](../references.md)，arXiv:1804.10959，[A]；SentencePiece 为其官方实现）的方向：给「切分」本身一个概率模型，从一个远大于目标的种子词表出发自顶向下剪枝。
+Unigram 方案反着走：不构造 merge 规则，而是给「切分」本身一个概率模型，从一个远大于目标的种子词表出发自顶向下剪枝（[Kudo, 2018](../references.md)，arXiv:1804.10959，[A]；SentencePiece 为其官方实现）。
 
 模型假设有三条。第一，词表 $\mathcal{V}$ 上每个 token 有概率 $p(v)$ ， $\sum_{v \in \mathcal{V}} p(v) = 1$ 。第二，字符串 $x$ 的合法切分全体记为 $S(x)$ ——切法数的上限是 $2^{n-1}$ （每对相邻位置切或不切），词表约束再筛掉一批。第三，切分 $z = (z_1, \ldots, z_k)$ 的概率取独立乘积 $p(z) = \prod_{i=1}^{k} p(z_i)$ 。字符串的边缘似然是全部切分之和，训练目标为
 
@@ -127,7 +125,7 @@ $$
 
 **符号**： $\theta = \lbrace p(v) \rbrace_{v \in \mathcal{V}}$ ：词表上的 unigram 分布； $D$ ：语料；内层求和把指数多个切分边缘化。
 
-双重求和直接优化不可行，走 EM：
+双重求和无法直接优化，用 EM 交替求解：
 
 **E 步**：在每个 $x$ 上求切分的后验 $q(z \mid x) = p(z) / p(x)$ 。利用格结构，边缘似然用 forward 递推求得：记 $\alpha_i$ 为前缀 $x_{1:i}$ 的边缘似然，
 
@@ -170,11 +168,11 @@ $$
 
 **符号**：fertility：平均每词 token 数，应按语言分别统计； $r_{\mathrm{comp}}$ ：平均每 token 字节数（压缩率）； $T$ ：语料 token 总数； $n_{\mathrm{byte}}$ ：语料字节总数。
 
-fertility 低 = 切得粗 = 同一文本的 token 序列更短。但 per-token 指标跨 tokenizer 不可比（1.1 §6 的两个陷阱：token 数一变，per-token CE 的平均项数就变，PPL 刻度跟着变）。公平的模型间比较指标是 bits per byte：总 NLL 折 bits 除以字节数，tokenizer 从公式里消掉。工程侧 $T$ 本身就是成本：固定字节预算下， $T$ 决定训练序列预算与推理的串行 decode 步数（2.4）。 $r_{\mathrm{comp}}$ 每提高一分，全链路的 token 成本同比例下降。
+fertility 越低，切得越粗，同一文本的 token 序列就越短。但 per-token 指标跨 tokenizer 不可比（1.1 §6 的两个陷阱：token 数一变，per-token CE 的平均项数就变，PPL 刻度跟着变）。公平的模型间比较指标是 bits per byte：总 NLL 折 bits 除以字节数，tokenizer 从公式里消掉。工程侧 $T$ 本身就是成本：固定字节预算下， $T$ 决定训练序列预算与推理的串行 decode 步数（2.4）。 $r_{\mathrm{comp}}$ 每提高一分，全链路的 token 成本同比例下降。
 
 ## 7. vocab size 的三方权衡
 
-词表取 5 万还是 26 万，由三股力量拉扯决定。先看五个真实词表锚点：
+词表取 5 万还是 26 万，由三股力量拉扯决定。本章的词表与参数数值一律取真实 config（Qwen3-8B、Llama-3.1-8B、GPT-2、Gemma 两家、OLMo-2-7B），逐家取值差异本身就是本节的主题。先看五个真实词表锚点：
 
 | 模型 | $V$ | tokenizer | 出处 |
 | --- | --- | --- | --- |
@@ -196,7 +194,7 @@ $V$ 同时挤压三个方向，这就是 T × V × d 三方权衡：
 
 ## 8. embedding 层：one-hot 等价、稀疏梯度与初始化
 
-embedding 层把整数 id 变成向量：它是整数下标到向量的映射。记 one-hot 行向量 $o_t = \mathrm{onehot}(x_t) \in \lbrace0, 1\rbrace^{V}$ ，则
+embedding 层怎么把整数 id 变成向量？答案是查表，不是乘法。记 one-hot 行向量 $o_t = \mathrm{onehot}(x_t) \in \lbrace0, 1\rbrace^{V}$ ，则
 
 $$
 e_t = o_t \thinspace E = E_{x_t, :}, \qquad E \in \mathbb{R}^{V \times d} \qquad (7)
@@ -239,7 +237,7 @@ $d$ = 4096、 $\sigma$ = 0.02 时 $\mathrm{std}(z_v) \approx 1.28$ ：初始 log
 
 ## 9. weight tying：一份参数干两份活
 
-输出头和输入 embedding 可以共用一份参数：**权重绑定（weight tying）**就是这么干——输出头与输入 embedding 共享同一矩阵， $W_U = E$ ，logits 由 $z_t = E h_t$ 给出，参数量从 $2Vd$ 降为 $Vd$（[Press & Wolf, 2017](../references.md)，arXiv:1608.05859，[B]）。GPT-2 是 tying 收益的标准算例：层参数 $12Ld^{2} = 12 \times 12 \times 768^{2} \approx 84.9 \times 10^{6}$ ，tied 词表矩阵 $Vd = 50257 \times 768 \approx 38.6 \times 10^{6}$ ，合计约 123.5M，与通行的 124M 数值一致（[Radford et al., 2019](../references.md)，[W]）。若 untie，这个量级的模型要多出约 31% 的参数。而 Llama-3.1-8B、Qwen3-8B、OLMo-2-7B 的 tie_word_embeddings 全为 false（各 config 条目，[A]）：8B 量级上 $2Vd$ 只占 13%–15%，买得起了。
+输出头和输入 embedding 可以共用一份参数，这就是**权重绑定（weight tying）**： $W_U = E$ ，logits 由 $z_t = E h_t$ 给出，参数量从 $2Vd$ 降为 $Vd$（[Press & Wolf, 2017](../references.md)，arXiv:1608.05859，[B]）。GPT-2 是 tying 收益的标准算例：层参数 $12Ld^{2} = 12 \times 12 \times 768^{2} \approx 84.9 \times 10^{6}$ ，tied 词表矩阵 $Vd = 50257 \times 768 \approx 38.6 \times 10^{6}$ ，合计约 123.5M，与通行的 124M 数值一致（[Radford et al., 2019](../references.md)，[W]）。若 untie，这个量级的模型要多出约 31% 的参数。而 Llama-3.1-8B、Qwen3-8B、OLMo-2-7B 的 tie_word_embeddings 全为 false（各 config 条目，[A]）：8B 量级上 $2Vd$ 只占 13%–15%，买得起了。
 
 省参数之外，tying 改变的是梯度结构。记每位置 loss 对 logits 的梯度 $r_t = q_t - \delta_{x_{t+1}} \in \mathbb{R}^{V}$（1.1 §4 的 softmax-CE 复合导数），则共享矩阵 $E$ 收到两路梯度：
 
@@ -305,15 +303,15 @@ patch   [b1 b2 b3] [b4 b5] [b6 b7 b8] ...    ← 长度随可预测性变化
 
 机制要点：patch 边界由熵驱动。可预测区段（常见词、固定模板）合并为长 patch，省计算；高不确定区段（专名、随机串）切成短 patch，把算力花在那里。固定 FLOP 预算下，「算力按不确定性分配」是静态码本做不到的事。原论文做了 FLOP 对齐的 scaling 对照（至 8B 参数 / 4T bytes），报告在固定推理 FLOPs 下追平或超过 BPE tokenizer 的 Llama-3 式基线。
 
-代价侧同样明确：byte 序列长度约为 token 序列的 4 倍量级，byte 侧只能用轻量模块，主算力集中在 patch 级 transformer；同时 $2Vd$ 的词表矩阵整个消失（§7 第二项），换来 byte encoder / decoder 的小额固定开销（指参数量与每 token FLOPs，不随序列长度增长）。BLT 目前是研究对照而非主流配方，但它标出了 tokenizer 范式的边界：码本的静态性是工程选择，不是数学必需。
+代价侧同样明确：byte 序列长度约为 token 序列的 4 倍量级，byte 侧只能用轻量模块，主算力集中在 patch 级 transformer。同时 $2Vd$ 的词表矩阵整个消失（§7 第二项），换来 byte encoder / decoder 的小额固定开销（指参数量与每 token FLOPs，不随序列长度增长）。BLT 目前是研究对照而非主流配方，但它标出了 tokenizer 范式的边界：码本的静态性是工程选择，不是数学必需。
 
 ## 12. 真实 tokenizer 逐行讲解：Qwen3-8B 与 Llama-3.1
 
-真实 tokenizer 的文件，拆两个 repo 看。**Qwen3-8B**（repo 文件实测，[Qwen3-8B config](../references.md)，[A]）：tokenizer_class = Qwen2Tokenizer，即 byte-level BPE，与 Qwen2 / 2.5 同一 tokenizer 家族。repo 内三件：vocab.json（token → id，151643 条）、merges.txt（merge 按 rank 排列）、tokenizer.json（HF tokenizers 的编译产物，加载走这条）。added_tokens_decoder 含 26 个特殊 token，占 id 151643–151668（`<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>` 、`<think>` 、`</think>` 等）；config vocab_size 的来历：151643 + 26 = 151669，再向上 padding 到 151936（128 的倍数）。bos_token_id = 151643，eos_token_id = 151645（聊天模板以 `<|im_end|>` 收尾）。两个长度字段不要混：config 的 max_position_embeddings = 40960 是模型原生窗口；tokenizer_config 的 model_max_length = 131072 是 tokenizer 侧上限（1.1 §1 已核对）。
+真实 tokenizer 的文件长什么样？拆两个 repo 看。**Qwen3-8B**（repo 文件实测，[Qwen3-8B config](../references.md)，[A]）：tokenizer_class = Qwen2Tokenizer，即 byte-level BPE，与 Qwen2 / 2.5 同一 tokenizer 家族。repo 内三件：vocab.json（token → id，151643 条）、merges.txt（merge 按 rank 排列）、tokenizer.json（HF tokenizers 的编译产物，加载走这条）。added_tokens_decoder 含 26 个特殊 token，占 id 151643–151668（`<|endoftext|>` 、`<|im_start|>` 、`<|im_end|>` 、`<think>` 、`</think>` 等）；config vocab_size 的来历：151643 + 26 = 151669，再向上 padding 到 151936（128 的倍数）。bos_token_id = 151643，eos_token_id = 151645（聊天模板以 `<|im_end|>` 收尾）。两个长度字段不要混：config 的 max_position_embeddings = 40960 是模型原生窗口；tokenizer_config 的 model_max_length = 131072 是 tokenizer 侧上限（1.1 §1 已核对）。
 
 **Llama-3.1**：config 侧 vocab_size = 128256（[Llama-3.1-8B config](../references.md)，[A]）；Llama 3 论文记录其 tokenizer 为 BPE 家族、128K 词表，并给出压缩率对照：3.94 chars/token 对前一代 Llama 2 tokenizer 的 3.17 chars/token（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]）。与 Qwen3 对照着读：同属 byte-level BPE 路线， $V$ 差约 1.18 倍。§7 的三方权衡（多语言覆盖、 $2Vd$ 、长尾冷启动）就是解读这两家取值的框架。
 
-动手核对入口：HF 侧 `AutoTokenizer.from_pretrained` 之后，`tokenizer.get_vocab()` 给词表，BPE 系的 merge 表看 merges.txt 或 `tokenizer.backend_tokenizer`；Unigram 系（SentencePiece 产物）的 token 概率存在 `.model` 文件里。
+动手核对入口：HF 侧 `AutoTokenizer.from_pretrained` 之后，`tokenizer.get_vocab()` 给词表，BPE 系的 merge 表看 merges.txt 或 `tokenizer.backend_tokenizer`。Unigram 系（SentencePiece 产物）的 token 概率存在 `.model` 文件里。
 
 常见误解三条：
 

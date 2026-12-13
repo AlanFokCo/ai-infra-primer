@@ -1,14 +1,10 @@
 # 10.1 音频表征：特征与 Neural Codec（Audio Representations: Features and Neural Codecs）
 
-> 音频进模型之前只有两种形态：连续谱特征（log-mel，100 fps 量级）和离散 token（semantic / acoustic 两类）。本章把两条线的公式与参数一次讲清——先推 STFT/mel 特征链，再拆 HuBERT 系 semantic token 与 SoundStream 到 X-codec2 六家 neural codec；末尾的 codec 六家对照表（fps / $n_q$ / $K$ / bitrate）是 10.2–10.4 三章的公共底座 | 前置：1.1（CE/NLL）、2.4（KV cache 开销）、3.1（masked prediction/MLM）、6.2（InfoNCE 式 (2)-(5)）、6.3（VQ/RVQ 式 (20)(21)、离散 vs 连续选择表 §7.4）、8.1（VLM connector 同构） | 锚点：facebookresearch/encodec [A]、kyutai-labs/moshi（Mimi 实现 moshi/moshi/models/compression.py）[A]、descriptinc/descript-audio-codec [A]、facebookresearch/fairseq（HuBERT：examples/hubert）[A]、kyutai/mimi config [A]；SoundStream [B]、w2v-BERT [B]
-
-记号约定（10.1–10.4 通用）：波形记 $x[n]$（离散时间采样，采样率 $f_s$）；STFT 谱记 $X[m, k]$， $m$ 是帧下标、 $k$ 是频点下标。RVQ 记号与 6.3 相同： $r_1 = z$， $e_i = Q_i(r_i)$， $r_{i+1} = r_i - e_i$；codebook 数记 $n_q$、大小记 $K$。
-
-**帧率 fps 与 token rate 是两个量**：fps = codec/encoder 每秒帧数；token rate = fps × 每秒并发的 codebook 数，例如 Mimi 的 $8 \times 12.5 = 100$ tok/s。本章统一设定：特征侧一律按 100 fps log-mel（16 kHz、25 ms 窗、10 ms hop、80 通道，即 Whisper 档）举例；六家 codec 的 fps、码本数、码率各不相同，它们本身就是对照对象，逐节给数不算换设定。
+> 24 kHz 原始音频是 384 kbps，SoundStream 压到 6 kbps——差 64 倍。本章推导谱特征与离散 token 两条表征线的公式与参数。| 前置：1.1（CE/NLL）、2.4（KV cache 开销）、3.1（masked prediction/MLM）、6.2（InfoNCE 式 (2)-(5)）、6.3（VQ/RVQ 式 (20)(21)、离散 vs 连续选择表 §7.4）、8.1（VLM connector 同构） | 锚点：facebookresearch/encodec [A]、kyutai-labs/moshi（Mimi 实现 moshi/moshi/models/compression.py）[A]、descriptinc/descript-audio-codec [A]、facebookresearch/fairseq（HuBERT：examples/hubert）[A]、kyutai/mimi config [A]；SoundStream [B]、w2v-BERT [B]
 
 ## 1. 数字音频：采样率三档与 Nyquist 上限
 
-声波怎么变成模型能处理的序列？第一步是均匀采样成 $x[n]$。采样率 $f_s$ 决定可表示的频率上限（Nyquist）：
+声波怎么变成模型能处理的序列？第一步是均匀采样：波形变成离散时间序列 $x[n]$，采样率 $f_s$ 决定可表示的频率上限（Nyquist）：
 
 $$f_{\max} = f_s / 2 \qquad (1)$$
 
@@ -20,7 +16,7 @@ $$f_{\max} = f_s / 2 \qquad (1)$$
 
 ### 2.1 STFT 完整公式
 
-波形直接喂给模型并不好用：它是采样点级的时间序列（24 kHz 意味着每秒 24000 个点），既长，又读不出频率结构。短时傅里叶变换（short-time Fourier transform，STFT）是标准处理：把波形切成重叠的帧，逐帧做 DFT，得到时频联合表征：
+波形直接喂给模型并不好用：它是采样点级的时间序列（24 kHz 意味着每秒 24000 个点），既长，又读不出频率结构。短时傅里叶变换（short-time Fourier transform，STFT）是标准处理：把波形切成重叠的帧，逐帧做 DFT，得到时频联合表征。谱记 $X[m, k]$， $m$ 是帧下标、 $k$ 是频点下标：
 
 $$X[m, k] = \sum_{n} x[n]\thinspace w[n - mH]\thinspace e^{-j 2\pi k n / N} \qquad (2)$$
 
@@ -50,9 +46,11 @@ $$S_{\text{mel}}[m, :] = \log\left(M \cdot |X[m, :]|^2\right) \qquad (5)$$
 
 **符号**： $S_{\text{mel}}[m, :] \in \mathbb{R}^{K}$：第 $m$ 帧的 log-mel 特征向量。两步各有分工。mel 重排把表征密度移到感知敏感的低频段；log 压缩把声强的乘法关系变成加法关系（Weber-Fechner 式的感知对数律），同时压缩动态范围，让数值尺度更适合优化。
 
-一个实例把参数定下来：Whisper 前端就是这条链的标准取值——16 kHz 重采样、25 ms 窗 / 10 ms hop、80 通道 log-mel，帧率 100 fps（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]）。10.2 的 Whisper 逐行讲解直接沿用这套参数。
+一个实例把参数定下来：Whisper 前端就是这条链的标准取值——16 kHz 重采样、25 ms 窗 / 10 ms hop、80 通道 log-mel，帧率 100 fps（[Radford et al., 2022](../references.md)，arXiv:2212.04356，[A]）。本章特征侧的举例统一按这套配置；10.2 的 Whisper 逐行讲解也直接沿用它。
 
 ### 2.4 特征序列长度：100 fps 带来的问题
+
+10 秒音频在各表征下各有多长？摆在一起对照（表中 $n_q$ 为 RVQ 的 codebook 数）：
 
 | 模态 | 单位 | 速率 | 10 秒对应序列长度 |
 | --- | --- | --- | --- |
@@ -62,7 +60,7 @@ $$S_{\text{mel}}[m, :] = \log\left(M \cdot |X[m, :]|^2\right) \qquad (5)$$
 | codec token（Mimi 档） | 同上 | $8 \times 12.5 = 100$ tok/s | 1,000 token |
 | 文本（对照） | token | $\sim$ 10 /s 量级 | $\sim$ 100 |
 
-这张表指向后面三章的两个难点。第一，10.2 的 ASR 要把 100 fps 的声学序列映到 $\sim$ 10 fps 的文本序列：长度差一个数量级，而且训练数据不给逐帧对齐标注。CTC 的对齐路径边缘化就是为这个长度不匹配准备的。第二，10.3/10.4 要让 LM 逐帧建模 codec token，token rate 直接乘进序列长度与 KV cache 开销。600 tok/s 与 100 tok/s 之间是 6 倍成本差——这正是 §5 各家压 fps、减码本数的动机。
+**帧率 fps 与 token rate 是两个量**：fps = codec/encoder 每秒帧数；token rate = fps × 每秒并发的 codebook 数，例如 Mimi 的 $8 \times 12.5 = 100$ tok/s。这张表指向后面三章的两个难点。第一，10.2 的 ASR 要把 100 fps 的声学序列映到 $\sim$ 10 fps 的文本序列：长度差一个数量级，而且训练数据不给逐帧对齐标注。CTC 的对齐路径边缘化就是为这个长度不匹配准备的。第二，10.3/10.4 要让 LM 逐帧建模 codec token，token rate 直接乘进序列长度与 KV cache 开销。600 tok/s 与 100 tok/s 之间是 6 倍成本差——这正是 §5 各家压 fps、减码本数的动机。
 
 ## 3. Semantic tokens：自监督表征的离散化
 
@@ -105,7 +103,7 @@ z ∈ R^{T'×d}（latent，fps = 75）                  │
 训练期另挂判别器（multi-scale STFT 系）作用于 x̂
 ```
 
-量化与码率的数学在 6.3 §5 已推完：残差递推 $r_{i+1} = r_i - e_i$（6.3 式 (20)）、有效词表 $K^{n_q}$、以及本章反复套用的 bitrate 公式（6.3 式 (21)， $f_{\text{rate}}$ 换成音频帧率 fps）：
+量化与码率的数学在 6.3 §5 已推完，记号沿用 6.3： $r_1 = z$， $e_i = Q_i(r_i)$，残差递推 $r_{i+1} = r_i - e_i$（6.3 式 (20)）。codebook 大小记 $K$， $n_q$ 个码本的有效词表为 $K^{n_q}$。本章反复套用的 bitrate 公式是（6.3 式 (21)， $f_{\text{rate}}$ 换成音频帧率 fps）：
 
 $$b = n_q \cdot \log_2 K \cdot fps \qquad (7)$$
 
@@ -191,7 +189,7 @@ $$1 \times 16 \times 50 = 800 \text{ bps} = 0.8 \text{ kbps} \qquad (14)$$
 
 ## 6. 对照与选择：六家 codec、两类 token、进 LM 的形态
 
-六家 codec 怎么比、两类 token 怎么选？先把参数摆进同一张表，再给选择规则。
+六家 codec 怎么比、两类 token 怎么选？六家的 fps、码本数、码率各不相同，它们本身就是对照对象。先把参数摆进同一张表，再给选择规则。
 
 ### 6.1 六家 neural codec 对照表
 

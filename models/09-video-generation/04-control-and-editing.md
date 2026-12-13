@@ -1,10 +1,10 @@
 # 9.4 控制与编辑（Control and Editing）
 
-> 控制一个视频 DiT，能动的只有三种东西。第一，喂给它的条件：I2V 的 latent concat + mask 通道、CLIP 图像 embedding、ControlNet 可训练副本与 zero-conv、相机 Plücker 射线图、drag 轨迹图。第二，它走的去噪轨迹：DDIM inversion 与 null-text 逐步修正。第三，它的权重：LoRA 低秩增量与 DreamBooth 双损失微调。多镜头叙事则是三者之上的组合层（keyframe 链）| 前置：9.1（latent 几何 $(\tau, s, s)$、首帧约定）、9.2（时空 DiT 结构、cross-attn 成本）、7.4（DDIM 更新式 (5)、CFG 式 (18)、DDIM=PF-ODE §2.4）、7.6（adaLN-Zero 式 (8)、conditioning 三机制）、7.3（Tweedie 式 (10)）、7.5（FM 目标式 (22)） | 锚点：Wan-AI/Wan2.1-I2V-14B-720P config [A]、Wan-Video/Wan2.1（`clip_fea` 实现）[A]、Wan-Video/Wan2.2 [A]、lllyasviel/ControlNet [A]、hehao13/CameraCtrl [A]；ControlNet [A]、CameraCtrl [A]、MotionCtrl [A]、null-text inversion [A]、LoRA [A]、DDIM [A]、DreamBooth [B]
+> 给 14B 主干加首帧控制，参数增量约百万分之七：控制的成本在数据与训练步数，不在架构。本章把四族控制机构的机制与代价逐一拆清。| 前置：9.1（latent 几何 $(\tau, s, s)$、首帧约定）、9.2（时空 DiT 结构、cross-attn 成本）、7.4（DDIM 更新式 (5)、CFG 式 (18)、DDIM=PF-ODE §2.4）、7.6（adaLN-Zero 式 (8)、conditioning 三机制）、7.3（Tweedie 式 (10)）、7.5（FM 目标式 (22)） | 锚点：Wan-AI/Wan2.1-I2V-14B-720P config [A]、Wan-Video/Wan2.1（`clip_fea` 实现）[A]、Wan-Video/Wan2.2 [A]、lllyasviel/ControlNet [A]、hehao13/CameraCtrl [A]；ControlNet [A]、CameraCtrl [A]、MotionCtrl [A]、null-text inversion [A]、LoRA [A]、DDIM [A]、DreamBooth [B]
 
 9.2 §7 已经算过，文本条件的成本不到主干的 2%——文本通道的设计空间是全开的。但文本表达不了的东西恰是视频生成的重头：首帧画面长什么样、逐帧的深度/边缘结构、相机怎么动、画面里某个点往哪拖、主体必须是「这一只」。本章按「控制信号改的是什么」把控制机构分成四族：改输入条件（§1–§4）、改去噪轨迹（§5）、改权重（§6）、改生成的组合结构（§7）。
 
-四族共享同一条工程原则——**起点即原模型**：一切控制机构在训练起点必须严格不改变基座的输出；§2 把这条原则的三个实例（adaLN-Zero、zero-conv、LoRA 的 $B$ 因子）归到同一条公式性质上。本章的计算实例沿用上一章的 Wan 14B 主干几何与单位 patch 等效方式，换基准处随文声明。
+四族共享同一条工程原则——**起点即原模型**：一切控制机构在训练起点必须严格不改变基座的输出；§2 把这条原则的三个实例（adaLN-Zero、zero-conv、LoRA 的 $B$ 因子）归到同一条公式性质上。
 
 ## 1. I2V：条件注入公式家族
 
@@ -37,9 +37,9 @@ m    [t × h × w ×  4]  锚点 mask ─────┘         │
                                      X [N × d]  进时空 DiT（9.2）
 ```
 
-拼接后的 $\tilde x_t$ 过常规 patchify + 线性投影（9.2 §1），第一层权重从 $16 \times d$ 换成 $36 \times d$——这是唯一需要新参数的层。算一下（按 patch=1 等效、 $d$ = 5,120 的 Wan 14B 档）：第一层参数增量 $20 \times 5120 \approx 1.0 \times 10^{5}$，相对 14B 主干约百万分之七；每 token 投影 FLOPs 增量 $2 \times 20 \times 5120$，乘 $N$ = 302,400 约 0.06 TFLOPs，对 9.2 §2.5 单层 2.06 PFLOPs 的总成本是十万分之三。I2V 的成本全在数据与训练步数上，不在架构上。
+拼接后的 $\tilde x_t$ 过常规 patchify + 线性投影（9.2 §1），第一层权重从 $16 \times d$ 换成 $36 \times d$——这是唯一需要新参数的层。本章的计算实例沿用上一章的 Wan 14B 主干几何与单位 patch 等效方式，换基准处随文声明。代入 patch=1 等效、 $d$ = 5,120：第一层参数增量 $20 \times 5120 \approx 1.0 \times 10^{5}$，相对 14B 主干约百万分之七；每 token 投影 FLOPs 增量 $2 \times 20 \times 5120$，乘 $N$ = 302,400 约 0.06 TFLOPs，对 9.2 §2.5 单层 2.06 PFLOPs 的总成本是十万分之三。I2V 的成本全在数据与训练步数上，不在架构上。
 
-mask 恰占 4 通道的官方解释同在 §5.1.1：帧级 mask $M \in \lbrace0,1\rbrace^{1 \times T \times h \times w}$ 与目标视频同时间长度，进式 (1) 的拼接前按 Wan-VAE 时间 stride 重排为 $s \times t \times h \times w$（此 $s$ 是论文记号的时间 stride = 4，与 9.1 的 (τ,s,s) 空间 $s$ 同名不同义）——4 个通道即「每个 latent 帧所覆盖的各原始帧位是否 preserved」的逐位指示，首帧 I2V 下只有帧 0 落位为 1。
+mask 恰占 4 通道的官方解释同在 §5.1.1。帧级 mask $M \in \lbrace0,1\rbrace^{1 \times T \times h \times w}$ 与目标视频同时间长度，进式 (1) 的拼接前按 Wan-VAE 时间 stride 重排为 $s \times t \times h \times w$（此 $s$ 是论文记号的时间 stride = 4，与 9.1 的 (τ,s,s) 空间 $s$ 同名不同义）。4 个通道即「每个 latent 帧所覆盖的各原始帧位是否 preserved」的逐位指示，首帧 I2V 下只有帧 0 落位为 1。
 
 工程细节一条，与 §2 的主题互证：Wan 论文 §5.1.1 明示 I2V 新增投影层零初始化（「an additional projection layer is employed, which is initialized with zero values」）——T2V→I2V 的改造在训练起点不扰动基座行为。「起点即原模型」不是 ControlNet 一家的原则，在工业 I2V 配方里同样是显式实践。
 
@@ -61,7 +61,7 @@ $$
 
 ### 1.3 CLIP image embedding cross-attn
 
-第三件走语义通道：条件图像过 CLIP 视觉塔（[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]；训练机制见 6.2），取 image embedding（Wan 代码侧为 1280 维），经 MLP 投影到主干宽度后，作为独立条件注入 cross-attention 子层。代码证据：wan/modules/model.py 实测 `clip_fea` 独立条件输入、`img_emb = MLPProj(1280, dim)`（[Wan-Video/Wan2.1](../references.md)，[A]）；diffusers 官方管线 WanImageToVideoPipeline 用 CLIPVisionModel image_encoder + AutoencoderKLWan（Wan2.1 README 官方示例的说法）。
+第三件走语义通道：条件图像过 CLIP 视觉塔（[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]；训练机制见 6.2），取 image embedding（Wan 代码侧为 1280 维）。embedding 经 MLP 投影到主干宽度后，作为独立条件注入 cross-attention 子层。代码证据：wan/modules/model.py 实测 `clip_fea` 独立条件输入、`img_emb = MLPProj(1280, dim)`（[Wan-Video/Wan2.1](../references.md)，[A]）；diffusers 官方管线 WanImageToVideoPipeline 用 CLIPVisionModel image_encoder + AutoencoderKLWan（Wan2.1 README 官方示例的说法）。
 
 两条图像条件通道的分工（机制读法）：latent concat 携带像素级身份——构图、颜色、边缘的精确位置，且只占首帧一个锚点位；CLIP embedding 携带语义级身份——「这是什么」，对空间错位鲁棒，且在全部去噪步的 cross-attn 里持续可读。前者管「首帧长得一样」，后者管「整段视频里主体还是它」。这套「像素通道 + 语义通道」的双条件，与 7.6 §4 的多编码器分工同族：不同抽象层级的条件各出各的编码器、汇合进同一条件面。成本上两者都不到主干的零头（9.2 §2.5：cross-attn 全部占 1.7%），不存在二选一的预算压力。
 
@@ -91,7 +91,7 @@ $$
 | zero-conv（式 (4)） | 支路进出口的 1×1 conv $W, b$ | 控制支路两端 | 组合网逐位等于基座 |
 | LoRA（式 (10)） | 低秩右因子 $B$ | 权重增量 $\Delta W$ | $\Delta W = 0$， $W = W_0$ |
 
-**DiT 语境。** 原论文的 $F$ 是 U-Net 编码级；搬到时空 DiT（7.6/9.2）时构造原话照读：基座 DiT 冻结，可训练副本取基座的若干 block（原论文对应 U-Net 编码侧全部尺度；DiT 上取哪几层是设计自由度，本书不坐实具体产品的选择）；dense 条件（逐帧深度/边缘/姿态，编码或下采样到 latent 网格）从副本入口进；各副本 block 的输出经零初始化线性层加回基座对应位置的残差流。
+**DiT 语境。** 原论文的 $F$ 是 U-Net 编码级；搬到时空 DiT（7.6/9.2）时构造原话照读。基座 DiT 冻结，可训练副本取基座的若干 block（原论文对应 U-Net 编码侧全部尺度；DiT 上取哪几层是设计自由度，本书不坐实具体产品的选择）。dense 条件（逐帧深度/边缘/姿态，编码或下采样到 latent 网格）从副本入口进；各副本 block 的输出经零初始化线性层加回基座对应位置的残差流。
 
 视频语境有两个增量事实。第一，条件图是逐帧的， $c \in \mathbb{R}^{t \times h \times w \times c_c}$，与 latent 同网格——§1 的 concat 接口与本节的支路接口可叠加。第二，成本：训练时为副本多存一份参数与激活；推理时副本不能合并进基座（它依赖逐样本条件 $c$），每个去噪步多付副本各层的前向——复制几层就是「控制力 vs 每步成本」的旋钮。
 
@@ -127,7 +127,7 @@ $$
 
 **符号**： $\sigma_g$：高斯斑宽度，即「软约束」的空间半径。 $K$ 条轨迹叠成 $K$ 个通道（或按语义合并为少量通道），逐帧堆叠成 $T \times H \times W \times K'$ 的条件张量，下采样到 latent 网格后经条件编码器或 concat 注入——与 §1 的 mask、§3 的 Plücker 图共享同一类 dense 条件通道接口。
 
-机制读法（本书分析）。用高斯斑而不是 delta 尖峰，因为控制目标本来就是软的——用户拖的是「大致往这走」， $\sigma_g$ 把指令的置信半径显式编码进条件。多点轨迹的组合表达力大于单点：两个点的相对运动可以区分平移与旋转/形变。轨迹中途消失（遮挡）时怎么处理——斑消失还是停在末位——这个约定本身也是条件语义的一部分，各实现的做法不同。
+机制读法（本书分析）。用高斯斑而不是 delta 尖峰，因为控制目标本来就是软的——用户拖的是「大致往这走」， $\sigma_g$ 把指令的置信半径显式编码进条件。多点轨迹的组合表达力大于单点：两个点的相对运动可以区分平移与旋转/形变。轨迹中途消失（遮挡）时还有一个约定问题：斑消失还是停在末位。这个约定本身也是条件语义的一部分，各实现的做法不同。
 
 ## 5. 视频编辑：DDIM inversion 与 null-text
 
@@ -135,7 +135,7 @@ $$
 
 ### 5.1 DDIM inversion 推广到视频
 
-本节记号沿用 7.4 的 DDPM 离散步约定（ $t$ 增大 = 噪声增大， $x_0$ 为数据端；与全书 FM 记号（7.5 的 $t \in (0,1]$）相差一个时间轴重标定）。自本节起 $t$ 为扩散步号，与 §1–§4 的 latent 帧数同名不同义（9.2 也有同样的双重含义，语境自明处不另立符号）。7.4 式 (5) 的 DDIM 更新是可逆的——把下标方向反过来，就得到从数据端向噪声端的积分：
+去噪过程能倒着走吗？7.4 式 (5) 的 DDIM 更新是可逆的——把下标方向反过来，就得到从数据端向噪声端的积分。本节记号沿用 7.4 的 DDPM 离散步约定（ $t$ 增大 = 噪声增大， $x_0$ 为数据端；与全书 FM 记号（7.5 的 $t \in (0,1]$）相差一个时间轴重标定）。自本节起 $t$ 为扩散步号，与 §1–§4 的 latent 帧数同名不同义（9.2 也有同样的双重含义，语境自明处不另立符号）。反演更新写作：
 
 $$
 x_{t+1} = \sqrt{\bar\alpha_{t+1}}\hspace{5mu} \hat x_0(x_t, t) + \sqrt{1 - \bar\alpha_{t+1}}\hspace{5mu} \varepsilon_\theta(x_t, t), \qquad t:\hspace{5mu} 0 \to T \qquad (7)

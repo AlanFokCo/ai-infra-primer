@@ -1,6 +1,6 @@
 # 5.1 Llama 谱系：开源参照系（The Llama Lineage）
 
-> 本章读 Llama 四代（1 → 2 → 3.1 → 4）。这条谱系的好处是相邻两代骨架不动、每次只改一两个组件，读起来像一组受控实验。先看配置谱系总表与逐代 diff，再把五个标志性决策（标准配方、GQA、vocab 128K、128K ctx、MoE + iRoPE + early fusion）逐个对到公式与具体数字上，然后逐字段精读 Llama-4 Scout 的 config，最后列出仍然开放的技术问题 | 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 式 (13)、NoPE、外推失效）、2.8（标准配方式 (1)–(4)、参数核算式 (6)）、4.1（GQA 的 cache 计算）、4.5（MoE 路由）、4.6（长上下文四项开销）| 锚点：Llama-1 论文 [A]、Llama-2 论文 [A]、Llama-3 herd 论文 [A]、Llama-3.1-8B/70B config [A]、Llama-4 blog + Scout/Maverick config [W]、meta-llama/llama-models repo [A]
+> Llama 四代骨架不动、每代只改一两个组件，是一组能把代价归因到单一变量的受控实验。本章把五个标志性决策逐个对到公式与实数，再逐字段精读 Scout 的 config。| 前置：2.2（vocab 三方面代价）、2.4（KV cache 式 (9)）、2.5（RoPE 式 (13)、NoPE、外推失效）、2.8（标准配方式 (1)–(4)、参数核算式 (6)）、4.1（GQA 的 cache 计算）、4.5（MoE 路由）、4.6（长上下文四项开销）| 锚点：Llama-1 论文 [A]、Llama-2 论文 [A]、Llama-3 herd 论文 [A]、Llama-3.1-8B/70B config [A]、Llama-4 blog + Scout/Maverick config [W]、meta-llama/llama-models repo [A]
 
 ## 1. 配置谱系总表
 
@@ -23,15 +23,15 @@
 
 表注三件事。
 
-其一，**数字来源**：Llama-1/2 各行的层数、宽度、头数与参数量出自各自论文的架构表（[Touvron et al., 2023a](../references.md)，arXiv:2302.13971，[A]；[Touvron et al., 2023b](../references.md)，arXiv:2307.09288，[A]）；Llama-3.1-8B/70B 为 config 实测（8.03B 即 2.8 式 (7) 核对到个位的值，70B 行参数量按同一来源推算）。**405B 的 config 未公开**（gated 且无公开镜像），该行数字引 herd paper 架构表（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]），无法与 config 互证——这是谱系里唯一的证据缺口。
+其一，**数字来源**：Llama-1/2 各行的层数、宽度、头数与参数量出自各自论文的架构表（[Touvron et al., 2023a](../references.md)，arXiv:2302.13971，[A]；[Touvron et al., 2023b](../references.md)，arXiv:2307.09288，[A]）。Llama-3.1-8B/70B 为 config 实测：8.03B 即 2.8 式 (7) 核对到个位的值，70B 行参数量按同一来源推算。**405B 的 config 未公开**（gated 且无公开镜像），该行数字引 herd paper 架构表（[Grattafiori et al., 2024](../references.md)，arXiv:2407.21783，[A]），无法与 config 互证。这是谱系里唯一的证据缺口。
 
-其二，Llama-4 两行的 config 字段经 unsloth 镜像实测（2026-11-12，meta-llama gated），total/active 参数引官方 blog 原文（[Meta, Llama-4 blog + config](../references.md)，[W]）；norm/activation 等未单列字段以官方 repo 的模型定义为准（[Meta, llama-models repo](../references.md)，[A]）。
+其二，Llama-4 两行的 config 字段经 unsloth 镜像实测（2026-11-12，meta-llama gated）。total/active 参数引官方 blog 原文（[Meta, Llama-4 blog + config](../references.md)，[W]）。norm/activation 等未单列字段以官方 repo 的模型定义为准（[Meta, llama-models repo](../references.md)，[A]）。
 
 其三，active 参数照抄 blog 数字（17B），不自行换算——其精确构成是 §7 的开放问题 3。
 
 顺着四个变量轴读这张表。KV 头数轴上，MHA 在 70B 处先破（Llama-2），随后 GQA-8 普及全系（Llama-3.1）并固定为默认。词表轴上，32000 冻了两代，然后一步跳到 128256，再到 202048。上下文轴上，2048 → 4096 → 131072 → 10485760，每一步都换一套 RoPE 侧工具（base、staged extension、chunk + 缩放）。FFN 轴上，前三代是 dense SwiGLU，Llama-4 换成 MoE top-1。
 
-以下四节逐个轴拆解：每个改动换掉什么、解决什么、代价是什么。全章计算数字取自谱系表与各节标明的 config 实测或论文来源，跨档对照处随文注明型号。
+以下四节沿这四个轴逐个拆解，每个改动都问同样三件事：换掉什么、解决什么、代价是什么。
 
 ## 2. Llama-1：标准配方的确立
 
@@ -77,11 +77,11 @@ $$
 | MHA-64（反事实） | 2.5 MiB | 10 GiB | 320 GiB |
 | GQA-8（实装） | 320 KiB | 1.25 GiB | 40 GiB |
 
-70B 权重 bf16 约 138 GB：MHA 下 $B = 32$ 的 cache（320 GiB ≈ 344 GB）是权重的约 2.5 倍，GQA-8 把它压到 0.3 倍。式 (1) 里 $L, D$ 由架构定、 $T, B$ 由负载定， $H_{kv}$ 是架构侧唯一能动的因子。GQA 做的事就是把这个因子从 64 减到 8，cache 与其读取带宽同步除 8（decode 的 cache 读取在分母里的位置见 2.4 式 (12)，机制展开归 4.1 §3）。
+70B 权重 bf16 约 138 GB：MHA 下 $B = 32$ 的 cache（320 GiB ≈ 344 GB）是权重的约 2.5 倍，GQA-8 把它压到 0.3 倍。式 (1) 里 $L, D$ 由架构定、 $T, B$ 由负载定， $H_{kv}$ 是架构侧唯一能动的因子。GQA 做的事就是把这个因子从 64 减到 8，cache 与其读取带宽同步除 8。decode 的 cache 读取在分母里的位置见 2.4 式 (12)，机制展开归 4.1 §3。
 
-代价写在表示里： $g = 8$ 个 Q 头共享一对 K/V，K 侧行空间从 64 份塌到 8 份（4.1 §2 的分辨率分析）。GQA 论文的 T5 族 uptraining 对照给出 Pareto 形态：GQA-8 质量与 MHA 基线几乎重合、decode 速度接近 MQA，故取 8 KV 头为中间点（[Ainslie et al., 2023](../references.md)，arXiv:2305.13245，[B]，质量/速度对照按其 Table 1 / Fig 6；更左端的外推是本书按机制标注，4.1 §3 已声明边界）。同论文还给出 retro-fit 路径：从 MHA checkpoint 组内 mean-pool 初始化，再加约 5% 预训练算力续训（[B]，按论文）。Llama-2 70B 是否走了 uptraining，论文未声明，本书不断言；这条路径的存在性是 §8 的一个论据。
+代价写在表示里： $g = 8$ 个 Q 头共享一对 K/V，K 侧行空间从 64 份塌到 8 份（4.1 §2 的分辨率分析）。GQA 论文的 T5 族 uptraining 对照给出 Pareto 形态：GQA-8 质量与 MHA 基线几乎重合、decode 速度接近 MQA，故取 8 KV 头为中间点（[Ainslie et al., 2023](../references.md)，arXiv:2305.13245，[B]）。质量/速度对照按其 Table 1 / Fig 6；更左端的外推是本书按机制标注，4.1 §3 已声明边界。同论文还给出 retro-fit 路径：从 MHA checkpoint 组内 mean-pool 初始化，再加约 5% 预训练算力续训（[B]，按论文）。Llama-2 70B 是否走了 uptraining，论文未声明，本书不断言。这条路径的存在性是 §8 的一个论据。
 
-为什么只有 70B 上 GQA？把两个小档也摆出来就看清了。7B 在 $T = 4096$ 的 MHA cache 是每序列 2 GiB（≈2.15 GB），对 13.4 GB 权重， $B = 7$ 起反超；70B 是 10 GiB 对 138 GB， $B$ 一到两位数 cache 就反客为主。cache 压力 $\propto L \cdot T \cdot B$：旗舰的 $L$ 翻倍，又是服务成本的主要承担者，墙先撞到它，它就先换。Llama-3.1 把 GQA-8 普及到 8B，是同一项成本在更长窗口（131072）下对小模型也到期：8B 满窗 MHA 反事实 cache 64 GiB、GQA-8 后 16 GiB（2.4 §5 的实例行）。
+为什么只有 70B 上 GQA？把两个小档也摆出来就看清了。7B 在 $T = 4096$ 的 MHA cache 是每序列 2 GiB（≈2.15 GB），对 13.4 GB 权重， $B = 7$ 起反超。70B 是 10 GiB 对 138 GB， $B$ 一到两位数 cache 就反客为主。cache 压力 $\propto L \cdot T \cdot B$：旗舰的 $L$ 翻倍，又是服务成本的主要承担者，墙先撞到它，它就先换。Llama-3.1 把 GQA-8 普及到 8B，是同一项成本在更长窗口（131072）下对小模型也到期：8B 满窗 MHA 反事实 cache 64 GiB、GQA-8 后 16 GiB（2.4 §5 的实例行）。
 
 ## 4. Llama-3.1：vocab 与 ctx 的两项改动
 
@@ -98,7 +98,7 @@ Llama-3.1 相对 Llama-2 的 config diff 里，变化幅度最大的不是层数
 
 ### 4.1 vocab 32000 → 128256：代价随规模变号
 
-词表改动牵动三方面代价与收益（2.2 §7 的框架），其中两项可以精确算。
+词表从 32000 抬到 128256，牵动三方面代价与收益（2.2 §7 的框架），其中两项可以精确算。
 
 **参数成本**（untied 下输入 embedding 加输出头，2.2 §7 / 2.8 式 (6)）：
 
@@ -116,7 +116,7 @@ $$
 
 即同一语料的 token 数减约 19.5%。这项收益与规模无关：训练 FLOPs $6ND$ 的 $D$、decode 的串行步数、attention 的 $O(T^{2})$ 项都按 token 计，同一份字节预算下全线打八折。
 
-合起来看 8B 档的 per-byte 前向 FLOPs。旧组合（ $V = 32K$）每 token $2N + 2Vd \approx 1.42\times10^{10}$，折成每字符 $1.42\times10^{10} / 3.17 \approx 4.5\times10^{9}$；新组合为 $1.50\times10^{10} / 3.94 \approx 3.8\times10^{9}$，降约 15%（按论文同一 chars/token 基准算相对变化；按字节计随语种分布变，结论方向不变）。到 405B 档，层部分 $2N$ 主导更强，词表改动对 per-token FLOPs 的影响落到 1% 量级，式 (3) 的八折近乎零成本。
+合起来看 8B 档的 per-byte 前向 FLOPs。旧组合（ $V = 32K$）每 token $2N + 2Vd \approx 1.42\times10^{10}$，折成每字符 $1.42\times10^{10} / 3.17 \approx 4.5\times10^{9}$。新组合为 $1.50\times10^{10} / 3.94 \approx 3.8\times10^{9}$，降约 15%（按论文同一 chars/token 基准算相对变化；按字节计随语种分布变，结论方向不变）。到 405B 档，层部分 $2N$ 主导更强，词表改动对 per-token FLOPs 的影响落到 1% 量级，式 (3) 的八折近乎零成本。
 
 第三项算不精确但要写明：长尾冷启动。词表越大，稀有 token 的 embedding 行获得的梯度更新越稀（2.2 §7），这是唯一不随规模摊薄的代价；多语言覆盖（fertility，2.2 §6）则是 128K 的主要收益面。Llama-4 再把词表抬到 202048，机制与计算同式 (2)(3)，[W] 下其 tokenizer 构成无公开拆解。
 
@@ -130,11 +130,11 @@ $$
 
 **符号**： $D = 128$（head 维），指数 $(D-2)/D \approx 0.984$。代入：base $10^{4}$ 时 $\lambda_{\max} \approx 5.4\times10^{4}$；base $5\times10^{5}$ 时 $\lambda_{\max} \approx 2.6\times10^{6}$。对照窗口：Llama-1 的 $2048 / 5.4\times10^{4} \approx 1/26$，Llama-3.1 的 $131072 / 2.6\times10^{6} \approx 1/20$。base 抬了 50 倍，最慢通道在窗内依然转不完一个周期，「窗长 / 最慢波长」的比值保持在同一量级。这就是 4.6 §2 的 base 路线：慢通道的角度不出训练域（2.5 §6 的外推失效机制被结构性避开）。代价是慢通道的位移分辨力在短窗内变粗——所以扩窗不能只调 base，还要配训练侧。
 
-训练侧的做法是 staged extension：从 8K 出发分六个阶段扩到 128K，405B 的扩窗预算约 800B tokens（按 herd paper，[A]；4.6 §4 已拆：阶段化买的是逐段可校验的过程控制，不是 FLOPs 节省）。405B 上的 GQA 收益顺手算一下：满窗 131072 单序列 cache $= 2 \times 126 \times 8 \times 128 \times 131072 \times 2$ 字节 $\approx 63$ GiB；反事实 MHA-128 为 1008 GiB——16 倍差。在 405B + 128K 这个工作点，GQA 不是优化而是前提：没有它，单序列 cache 就超过半张 80GB 卡的显存一个数量级。
+训练侧的做法是 staged extension：从 8K 出发分六个阶段扩到 128K，405B 的扩窗预算约 800B tokens（按 herd paper，[A]）。4.6 §4 已拆过这笔投入买到什么：阶段化买的是逐段可校验的过程控制，不是 FLOPs 节省。405B 上的 GQA 收益顺手算一下：满窗 131072 单序列 cache $= 2 \times 126 \times 8 \times 128 \times 131072 \times 2$ 字节 $\approx 63$ GiB；反事实 MHA-128 为 1008 GiB——16 倍差。在 405B + 128K 这个工作点，GQA 不是优化而是前提：没有它，单序列 cache 就超过半张 80GB 卡的显存一个数量级。
 
 ## 5. Llama-4：MoE、iRoPE 与 early fusion（[W]）
 
-Llama-4 没有论文，本节的证据要分级使用。架构事实以 Scout/Maverick 的 config.json 字段为准（meta-llama gated，经 unsloth 镜像实测 2026-11-12），辅以官方 repo 的模型定义（[A]）；规模数字（109B/17B、400B/17B）以官方 blog 原文为准（[W]）；训练数据、配方、评测一律不断言。逐代 diff：
+Llama-4 没有论文，但改动都写在 config 里：MoE 换掉 dense FFN、每第 4 层去掉 RoPE、vision tower 与文本进同一模型。架构事实以 Scout/Maverick 的 config.json 字段为准（meta-llama gated，经 unsloth 镜像实测 2026-11-12），辅以官方 repo 的模型定义（[A]）；规模数字（109B/17B、400B/17B）以官方 blog 原文为准（[W]）。训练数据、配方、评测一律不断言。逐代 diff：
 
 | 字段 | Llama-3.1 | Llama-4 Scout / Maverick | 技术原因 |
 | --- | --- | --- | --- |
@@ -148,7 +148,7 @@ Llama-4 没有论文，本节的证据要分级使用。架构事实以 Scout/Ma
 
 ### 5.1 MoE：16/128 routed + 1 shared、top-1、层层与隔层
 
-MoE 层把 dense FFN 换成 $N_e$ 份 routed expert 加 router；Llama-4 在此基础上再加一份常驻 shared expert。官方 blog 明写「each token is sent to both the shared expert and one routed expert」（Scout 16 / Maverick 128 routed，各配 1 shared，[W]；官方 modeling 代码同证）——即 4.5 §3.1 的 shared expert 结构。每 token 的 FFN 输出为
+MoE 层把 dense FFN 换成 $N_e$ 份 routed expert 加 router；Llama-4 在此基础上再加一份常驻 shared expert。官方 blog 明写「each token is sent to both the shared expert and one routed expert」（Scout 16 / Maverick 128 routed，各配 1 shared，[W]；官方 modeling 代码同证）。这就是 4.5 §3.1 的 shared expert 结构。每 token 的 FFN 输出为
 
 $$
 y \hspace{5mu}=\hspace{5mu} \sum_{i \in \mathrm{Top1}(s(x))} g_i(x) \thinspace E_i(x) + E_{s}(x) \hspace{5mu}=\hspace{5mu} g_{i^{\ast }}(x) \thinspace E_{i^{\ast }}(x) + E_{s}(x) \qquad (5)
@@ -194,7 +194,7 @@ $$
 
 **符号**： $t$：query 位置； $\mathrm{floor}(t / T_c)$：chunk 序号。在 Scout 满窗 $t \approx 1.05\times10^{7}$ 处， $m \approx 1 + 0.1 \ln(1281) \approx 1.72$。**命题**（乘性温度的一阶补偿）：score 整体放大 $m$ 倍，等效于把可用的 $\Delta$ 预算放大同一倍数——这是对 $\ln T$ 稀释的一阶补偿。形式化证明留作练习 3。要注意，乘性温度不是加性 nat 的精确等价：它同时放大全部 score 差，峰值与噪声一起锐化，这是它的机制边界。诚实声明：3:1 比例、chunk 尺寸、 $\alpha = 0.1$ 三个超参均无公开 ablation；式 (8) 与上文的机制读法是与 2.5/4.6 机制一致的重构，不是论文结论（[W]）。
 
-Scout 另有 `rope_scaling = {rope_type: llama3, factor: 16, original_max_position_embeddings: 8192}`。这是 llama3 型压缩——慢通道压缩、快通道不动，属 4.6 §2 统一压缩率曲线 $\eta_j$ 所收四族（PI / NTK-aware / YaRN / LongRoPE）之外的另一条参数化——把 RoPE 层的基窗标定到 $8192 \times 16 = 131072$，恰与 3.1 的窗口对齐。Maverick 的 rope_scaling 为 null。两者差异的官方解释缺失，与 10M / 1M 窗的定位差异联动（§7 开放问题 6）。10M 这个数字本身按 4.6 §5 的方法论只能算 claimed context：无第三方 RULER 类评测复核，effective context 存疑（§7 开放问题 5）。
+Scout 另有 `rope_scaling = {rope_type: llama3, factor: 16, original_max_position_embeddings: 8192}`。这是 llama3 型压缩：慢通道压缩、快通道不动。它属 4.6 §2 统一压缩率曲线 $\eta_j$ 所收四族（PI / NTK-aware / YaRN / LongRoPE）之外的另一条参数化，把 RoPE 层的基窗标定到 $8192 \times 16 = 131072$，恰与 3.1 的窗口对齐。Maverick 的 rope_scaling 为 null。两者差异的官方解释缺失，与 10M / 1M 窗的定位差异联动（§7 开放问题 6）。10M 这个数字本身按 4.6 §5 的方法论只能算 claimed context：无第三方 RULER 类评测复核，effective context 存疑（§7 开放问题 5）。
 
 ### 5.3 early fusion 多模态
 
@@ -210,7 +210,7 @@ vision tower（34 层，hidden 1408）
 projector ──► 与文本 token 同一 embedding 空间 ──► 同一条 residual stream（48 层）
 ```
 
-448×448 的图以 256 个 token 进流，从第 1 层起就与文本 token 在同一套 attention（含 iRoPE 层型）里互相可见。对照 late fusion（cross-attention 插层、LLM 主干冻结的路线）：early fusion 的代价是图像 token 全程付 LLM 深度的 FLOPs 与 cache（式 (1) 的 $T$ 直接加上 256 量级），收益是跨模态交互从浅层开始、主干无模态专用参数。架构层能讲的到此为止；图文数据、冻结与训练配方未公开（[W]），VLM 侧的完整处理见第 8 章。
+448×448 的图以 256 个 token 进流，从第 1 层起就与文本 token 在同一套 attention（含 iRoPE 层型）里互相可见。对照 late fusion（cross-attention 插层、LLM 主干冻结的路线），early fusion 的代价是图像 token 全程付 LLM 深度的 FLOPs 与 cache，式 (1) 的 $T$ 直接加上 256 量级。收益是跨模态交互从浅层开始、主干无模态专用参数。架构层能讲的到此为止；图文数据、冻结与训练配方未公开（[W]），VLM 侧的完整处理见第 8 章。
 
 ## 6. 旗舰 config 精读：Llama-4 Scout
 
@@ -263,7 +263,7 @@ active 侧同样闭合：attention 3.0B + 每 token 1 routed + 1 shared（ $2 \t
 
 其一，**参数核对可执行**：2.8 式 (6)(7) 那种精确到个位的参数闭环、式 (1) 那种 cache 实际数字，只在「权重 + config 双开」的模型上能跑到底。Llama-3.1-8B 是全书第 2、4 章的锚点模型，原因正在这里；405B 行与 Llama-4 行的证据降级（脚注与 [W] 标注）则从反面划出了这条边界。
 
-其二，**谱系内 diff 近似受控实验**：相邻两代骨架不动、每次只动一两个组件（GQA、vocab、ctx、MoE），跨代对照能把「哪个改动引起哪项成本的变化」分离到单个变量——这是闭源谱系（只有 blog 数字）给不了的结构。
+其二，**谱系内 diff 近似受控实验**：相邻两代骨架不动、每次只动一两个组件（GQA、vocab、ctx、MoE），跨代对照能把「哪个改动引起哪项成本的变化」分离到单个变量。这是闭源谱系（只有 blog 数字）给不了的结构。
 
 其三，**retro-fit 类方法以开放 checkpoint 为前提**：GQA 的 mean-pool 初始化 + 5% 预算续训（4.1 §3，[B]）这类「在存量权重上改架构」的技术路线，其可复现性完全依赖权重公开。Llama 谱系各代 checkpoint 的开放，使这类方法有了标准试验台。
 

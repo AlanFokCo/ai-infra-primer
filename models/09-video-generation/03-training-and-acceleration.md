@@ -1,8 +1,6 @@
 # 9.3 训练配方与加速/流式生成（Training Recipes and Accelerated/Streaming Generation）
 
-> 9.2 已经把成本摆上了桌面：81 帧 720p 的单步去噪 82.3 PFLOPs、50 步 ≈ 4.1 EFLOPs。本章回答两问。第一问，这些成本在训练侧怎么组织：图视频混训的三条结构兼容条件、渐进分辨率/时长课程、logit-normal 接口、视频 CFG 的移植与变体。第二问，推理侧怎么砍掉一个数量级以上：DMD2 的视频化、CausVid 非对称蒸馏 50 → 4 步、KV cache 流式推理——2.4 的 prefill/decode 数学在块因果视频 DiT 上逐项重放。随后是两个改写训练目标本身的框架：Diffusion Forcing（per-token 独立噪声水平，teacher forcing 与全序列扩散的统一）与 Self-Forcing（训练时自 rollout，exposure bias 的形式化与消除）。收尾是 2026 现状表（Causal-Forcing 系、rCM 系）、长视频三路线的成本，以及交互式世界模型展望 | 前置：7.5（FM 目标式 (22)、Euler 采样式 (23)、logit-normal 式 (27)-(29)、timestep shift 式 (30)(31)）、7.4（CFG 式 (18)(19)、guidance 蒸馏 §4.5、DMD 梯度式 (30)-(32)、DMD2 注记 §5.5）、7.3（DSM §3）、2.4（causal mask §1、前缀不可变命题 §4.2、cache 式 (9)、prefill/decode §3、teacher forcing §7）、9.1（latent 几何式 (2)、首帧兼容 §2.2、scaling factor §3）、9.2（attention FLOPs 式 (2)、Wan 14B 单步成本 §2.5、bucket 表 §9、3D RoPE §8、SNR 式 (7)） | 锚点：tianweiy/CausVid（configs/wan_causal_dmd.yaml）[A]、guandeh17/Self-Forcing [A]、thu-ml/Causal-Forcing [A]、NVlabs/rcm [A]、buoyancy99/diffusion-forcing [A]、SkyworkAI/SkyReels-V2 [A]；CausVid [A]、Self-Forcing [A]、Diffusion Forcing [A]、Causal-Forcing / Causal-Forcing++ [A]、rCM / Causal-rCM [A]、SkyReels-V2 [A]、DMD / DMD2 [A]（7.4 已讲）、Movie Gen [B]
-
-记号约定（本章声明）：扩散噪声水平 $t$ 沿用 7.5 的 FM 记号（ $x_0$ = 数据端、 $t = 1$ = 纯噪声端、采样方向 $t : 1 \to 0$；FM 线性路径 $x_t = (1-t) x_0 + t \varepsilon$、目标速度 $\varepsilon - x_0$）；序列元素记 $x^{(i)}$——视频语境下即第 $i$ 个 latent 帧（9.1 的 $z$ 的时间切片， $h \times w \times c$ 网格）；chunk（若干连续 latent 帧组成的分块）用下标 $k = 1..M$；latent 帧数只在时长计算里出现，沿用 9.1 式 (2)（81 帧 → 21 latent 帧），与噪声水平语境不重叠。
+> 一段 81 帧 720p 视频，50 步去噪要 4.1 EFLOPs。本章算清蒸馏与流式怎么砍掉一个数量级，训练配方怎么把成本留在可行域。| 前置：7.5（FM 目标式 (22)、Euler 采样式 (23)、logit-normal 式 (27)-(29)、timestep shift 式 (30)(31)）、7.4（CFG 式 (18)(19)、guidance 蒸馏 §4.5、DMD 梯度式 (30)-(32)、DMD2 注记 §5.5）、7.3（DSM §3）、2.4（causal mask §1、前缀不可变命题 §4.2、cache 式 (9)、prefill/decode §3、teacher forcing §7）、9.1（latent 几何式 (2)、首帧兼容 §2.2、scaling factor §3）、9.2（attention FLOPs 式 (2)、Wan 14B 单步成本 §2.5、bucket 表 §9、3D RoPE §8、SNR 式 (7)） | 锚点：tianweiy/CausVid（configs/wan_causal_dmd.yaml）[A]、guandeh17/Self-Forcing [A]、thu-ml/Causal-Forcing [A]、NVlabs/rcm [A]、buoyancy99/diffusion-forcing [A]、SkyworkAI/SkyReels-V2 [A]；CausVid [A]、Self-Forcing [A]、Diffusion Forcing [A]、Causal-Forcing / Causal-Forcing++ [A]、rCM / Causal-rCM [A]、SkyReels-V2 [A]、DMD / DMD2 [A]（7.4 已讲）、Movie Gen [B]
 
 ## 1. 训练配方：图像-视频联合训练与渐进课程
 
@@ -18,7 +16,7 @@
 
 三条合起来的含义是：T2I DiT 的权重在视频架构上从第 0 步就是良定义的函数，图像数据过视频架构的前向，在数学上就是普通前向的特例。初始化买到的是空间先验——纹理、构图、局部结构，这些从量大价低的图像数据学得；买不到的是时间轴上的耦合，帧间一致性只能由视频数据提供。
 
-联合训练（图像-视频混训）因此不是「顺便用一下图像数据」，而是两种数据各管一个正交能力轴的分工：图像桶继续维持空间质量，防止规模小得多的视频数据把空间先验冲刷掉；视频桶独供时间监督。目标函数结构相同——图像样本以「单 latent 帧序列」的形态进入同一个 FM 损失：
+联合训练（图像-视频混训）因此不是「顺便用一下图像数据」，而是两种数据各管一个正交能力轴的分工：图像桶继续维持空间质量，防止规模小得多的视频数据把空间先验冲刷掉；视频桶独供时间监督。噪声水平 $t$ 沿用 7.5 的 FM 记号： $x_0$ = 数据端、 $t = 1$ = 纯噪声端、采样方向 $t : 1 \to 0$；FM 线性路径 $x_t = (1-t) x_0 + t \varepsilon$、目标速度 $\varepsilon - x_0$。latent 帧数是另一个对象，沿用 9.1 式 (2)（81 帧 → 21 latent 帧），与噪声水平语境不重叠。目标函数结构相同——图像样本以「单 latent 帧序列」的形态进入同一个 FM 损失：
 
 $$L_{joint}(\theta) = \mathbb{E}_{(x_0,\thinspace c) \sim \mathcal{D}} \hspace{5mu} \mathbb{E}_{t \sim \pi,\hspace{5mu} \varepsilon \sim \mathcal{N}(0, I)} \left\Vert v_\theta\left( (1 - t)\thinspace x_0 + t\thinspace \varepsilon,\hspace{5mu} t,\hspace{5mu} c \right) - \left( \varepsilon - x_0 \right) \right\Vert^2 \qquad (1)$$
 
@@ -58,7 +56,7 @@ $$\tilde v_\theta(x_t, t) = v_\theta(x_t, t, \varnothing) + w(t)\thinspace \Delt
 
 **符号**： $w(t)$：逐噪声水平的引导强度 schedule。依据：7.4 §4.2 的推导在逐 $t$ 的 score 空间进行， $w$ 本不必须是常数——每个噪声水平的 tilt 指数可独立选择。引导的收益与失效沿噪声轴分布不均（构图在高噪声段定型——7.4 §4.1 的隐患 (iii) 与 7.5 §8 的 log-SNR 论据同向）， $w(t)$ 把「在哪段噪声水平买对齐」变成显式旋钮。视频系统具体使用的 $w(t)$ schedule 官方未披露，本节只给框架。
 
-流式语境的交互（§4 的前置计算）：chunk-causal 推理下跑 CFG，两个分支的文本侧计算可共享——文本编码一次，cross-attn 的文本侧 K/V 由冻结文本决定、两分支相同。视频侧不可共享：cross-attn 输出从第一层起就在两分支间不同，下游 self-attention 的 K/V 随之全部分叉，cache 与二次项成本双双 ×2。蒸馏语境的标准解法是把引导折进学生：分布匹配的目标分布是教师（含引导）的输出分布，学生整体模仿后即 CFG-free（机制即 7.4 §4.5 guidance 蒸馏；LCM 在图像侧把 CFG 与步数同蒸，7.4 §5.3）。§3 的 CausVid 属同一家族。
+流式语境的交互（§4 的前置计算）：chunk-causal 推理下跑 CFG（chunk 指若干连续 latent 帧组成的分块，下标 $k = 1..M$），两个分支的文本侧计算可共享——文本编码一次，cross-attn 的文本侧 K/V 由冻结文本决定、两分支相同。视频侧不可共享：cross-attn 输出从第一层起就在两分支间不同，下游 self-attention 的 K/V 随之全部分叉，cache 与二次项成本双双 ×2。蒸馏语境的标准解法是把引导折进学生：分布匹配的目标分布是教师（含引导）的输出分布，学生整体模仿后即 CFG-free（机制即 7.4 §4.5 guidance 蒸馏；LCM 在图像侧把 CFG 与步数同蒸，7.4 §5.3）。§3 的 CausVid 属同一家族。
 
 > **坑**：少步学生在推理时再叠 CFG，求值次数直接翻倍——四步学生变成每段八次，蒸馏省下的步数就这样被吃掉一半。规避：在蒸馏阶段就把引导折进学生，推理时不再求第二次值。
 
@@ -100,7 +98,7 @@ $$L_{ODE}(\psi) = \mathbb{E}_{x_1 \sim \mathcal{N}(0, I),\hspace{5mu} j \in \lbr
 
 **符号**： $`x^{teacher}_{s}`$：教师从 $x_1 \sim \mathcal{N}(0, I)$ 出发的 ODE 解轨迹在噪声水平 $s$ 处的取值； $\lbrace s_j\rbrace_{j=1..K}$：学生的 $K = 4$ 个锚点时间（采样网格，方向 $s : 1 \to 0$）； $G_\psi(x, s)$：学生从 $(x, s)$ 一步映射到数据端的预测（ $K$ = 4 步采样由该一步映射经重噪迭代复合而成——few-step 学生的标准用法，7.4 §5 一族）； $`x^{teacher}_{0}`$：该轨迹的教师终态。这一构造与 DMD 初代的配对回归同族（7.4 §5.5），DMD2 删除、CausVid 恢复为独立预训阶段。机制读法（本书分析）：DMD 主阶段的 real score 由教师在「噪声化的学生输出」上评估——学生输出若离数据流形太远，加噪后的输入落在教师的训练分布之外、score 信号失真；ODE 预训先把学生拉到教师解流形附近，主阶段的监督才良性。
 
-**阶段二：非对称 DMD 主目标**（论文 Algorithm 1「Asymmetric Distillation with DMD」）。先把训练输入的构造讲清楚，它是后面式 (6) 里 $x$ 的出处。逐 chunk 采样：**全体** chunk 各自采噪声时间步 $t^{j} \sim \mathrm{Uniform}(\mathcal{T})$（含 0）并各自加噪，历史 chunk 同为带噪的 ground truth。学生以此带噪历史为条件，把当前（ground-truth）chunk 的加噪输入**一步**映到数据端 $`\hat x_0^{(i)} = G_\psi\left( x^{(i)}_{t^{i}},\thinspace t^{i};\thinspace x_{t^{\lt i}}^{(\lt i)} \right)`$，各 chunk 的预测拼接成整段视频 $x$（论文 Algorithm 1 lines 5-9 的做法）。
+**阶段二：非对称 DMD 主目标**（论文 Algorithm 1「Asymmetric Distillation with DMD」）。先把训练输入的构造讲清楚，它是后面式 (6) 里 $x$ 的出处。序列元素记 $x^{(i)}$，视频语境下即第 $i$ 个 latent 帧（9.1 的 $z$ 的时间切片， $h \times w \times c$ 网格）。逐 chunk 采样：**全体** chunk 各自采噪声时间步 $t^{j} \sim \mathrm{Uniform}(\mathcal{T})$（含 0）并各自加噪，历史 chunk 同为带噪的 ground truth。学生以此带噪历史为条件，把当前（ground-truth）chunk 的加噪输入**一步**映到数据端 $`\hat x_0^{(i)} = G_\psi\left( x^{(i)}_{t^{i}},\thinspace t^{i};\thinspace x_{t^{\lt i}}^{(\lt i)} \right)`$，各 chunk 的预测拼接成整段视频 $x$（论文 Algorithm 1 lines 5-9 的做法）。
 
 输入侧的这个构造，在 chunk 粒度上已经是 Diffusion Forcing 方案——论文 §4.2 原文「Each chunk has its own noise time step, following Diffusion Forcing」（Self-Forcing 论文 §2 亦以此定性 CausVid，其对 DF 的刻画为「denoising each frame based on noisy context frames」）。§5 的 DF 框架是同一思想在 token 粒度的推广，并给出变分下界的陈述。
 
@@ -176,7 +174,7 @@ cache 量级给一个直观参照（用已披露的 14B config 算， $L = 40$�
 
 ### 4.3 「合流」的严格表述
 
-视频流式生成与 LLM 推理的合流不是类比，是同一组数学对象的逐项重放：causal mask 的加性 $-\infty$ 语义（2.4 §1）→ 前缀不可变（2.4 §4.2 ↔ 本节命题）→ K/V 可缓存的读写模式（2.4 §4.4）→ prefill/decode 二相分解（2.4 §3 ↔ 本节双层循环）→ cache 线性增长与 decode 的访存主导（2.4 式 (9)、2.4 §6）。视频侧的实质增量只有两个：decode 的「一步」内嵌了 $K$ 步扩散退火（离散采样动作换成 ODE 段子）；cache 的内容是连续 latent 的 K/V 而非离散 token 的（数学结构相同）。加上 9.1 §2.2 的 VAE feature caching（因果卷积的跨块状态 = 有限过去窗口，同一原理的卷积侧同构物），VAE、DiT attention、采样循环三层共享同一条「因果 ⇒ 可缓存」原理。这是全书第一次，同一个机制在三个不同层级上各出现一次。
+视频流式生成与 LLM 推理的合流不是类比，是同一组数学对象的逐项重放。重放链条是：causal mask 的加性 $-\infty$ 语义（2.4 §1）→ 前缀不可变（2.4 §4.2 ↔ 本节命题）→ K/V 可缓存的读写模式（2.4 §4.4）→ prefill/decode 二相分解（2.4 §3 ↔ 本节双层循环）→ cache 线性增长与 decode 的访存主导（2.4 式 (9)、2.4 §6）。视频侧的实质增量只有两个：decode 的「一步」内嵌了 $K$ 步扩散退火（离散采样动作换成 ODE 段子）；cache 的内容是连续 latent 的 K/V 而非离散 token 的（数学结构相同）。加上 9.1 §2.2 的 VAE feature caching（因果卷积的跨块状态 = 有限过去窗口，同一原理的卷积侧同构物），VAE、DiT attention、采样循环三层共享同一条「因果 ⇒ 可缓存」原理。这是全书第一次，同一个机制在三个不同层级上各出现一次。
 
 ## 5. Diffusion Forcing：per-token 噪声水平的训练目标（核心推导）
 
@@ -218,7 +216,7 @@ t_1..t_n 的配置空间（每 token 一个噪声水平，0 = 干净，1 = 纯�
 
 论文给的理论陈述（摘要原文）：式 (9) 的目标「proven to optimize a variational lower bound on the likelihoods of all subsequences」——所有子序列似然的变分下界。可以这样读：扩散目标的 ELBO 性质（7.2 的变分推导一族），在逐 token 噪声水平下推广为对「任意干净/带噪 token 组合对应的边缘与条件分布」的一致覆盖。模型同时为全部噪声水平配置定义了良定义的生成过程，这正是推理侧可自由选择任意 $t_{1:n}$ 退火顺序（全序列联合 / 逐帧 AR / 滑窗）的许可证。本书按摘要引用该定理陈述，证明细节回原论文（[Chen et al., 2024](../references.md)，[A]）。
 
-长视频含义是与 §4 的直接接口：DF 的训练分布天然覆盖流式推理的输入配置——「长历史 clean（或低噪）+ 当前 chunk 有噪 + KV cache 推进」对它不是外推。测度注记（两种写法的校准）：DF 论文原式取离散噪声水平集合（含 0），「历史固定为 0」类配置带正概率质量；本章按连续噪声水平写（ $t_i \stackrel{iid}{\sim} \pi$，FM 线性路径的连续 t，7.5 式 (22)）后，任何具体配置都是零测集，精确表述是「落在支撑集边界上」而非内点。两种写法下结论相同：不是外推。SkyReels-V2 把这条路做成了无限长电影生成系统：MLLM captioner（SkyCaptioner-V1）+ 多阶段预训练 + RL + Diffusion Forcing 框架（全文 23 处提及），[Chen et al., 2025](../references.md)，arXiv:2504.13074，[A]（官方 repo [SkyworkAI/SkyReels-V2](../references.md)，[A]）——长视频「分块 AR」路线的当代代表（§8 路线二）。
+长视频含义是与 §4 的直接接口：DF 的训练分布天然覆盖流式推理的输入配置——「长历史 clean（或低噪）+ 当前 chunk 有噪 + KV cache 推进」对它不是外推。测度注记（两种写法的校准）：DF 论文原式取离散噪声水平集合（含 0），「历史固定为 0」类配置带正概率质量。本章按连续噪声水平写（ $t_i \stackrel{iid}{\sim} \pi$，FM 线性路径的连续 t，7.5 式 (22)）后，任何具体配置都是零测集，精确表述是「落在支撑集边界上」而非内点。两种写法下结论相同：不是外推。SkyReels-V2 把这条路做成了无限长电影生成系统：MLLM captioner（SkyCaptioner-V1）+ 多阶段预训练 + RL + Diffusion Forcing 框架（全文 23 处提及），[Chen et al., 2025](../references.md)，arXiv:2504.13074，[A]（官方 repo [SkyworkAI/SkyReels-V2](../references.md)，[A]）。它是长视频「分块 AR」路线的当代代表（§8 路线二）。
 
 ## 6. Self-Forcing：自 rollout 训练与 exposure bias 的消除（核心推导）
 
@@ -263,7 +261,9 @@ $$L_{SF}(\theta) = \mathbb{E}_{x^{1:M} \sim q_\theta^{rollout}} \left[ \ell_{DM}
 | rCM | 2510.08431（2025-10，ICLR 2026） | —（连续时间一致性一族） | **sCM + score distillation 正则**（forward KL mode-covering + reverse KL mode-seeking 互补） | 1–4 | >10B 规模、Cosmos-Predict2/Wan2.1（≤14B）验证、15–50× 加速、**无 GAN tuning**；FA2 JVP kernel |
 | Causal-rCM | 2606.25473（2026-06） | — | **teacher-forcing（forward/offline CM）与 self-forcing（reverse/on-policy DMD）统一开放配方**（repo README 原文） | few-step | NVlabs/rcm 官方实现 |
 
-读表的三条收敛线。第一，**GAN 全体退场**：CausVid 起方法部分无 GAN，rCM 明示无 GAN tuning；7.4 里 DMD2 的 GAN 分支在视频侧没有被继承（§3.1 的澄清在此落实）。第二，**初始化路线的演进**：ODE 配对回归（CausVid）→ Causal ODE（Causal-Forcing）→ causal consistency distillation（CF++，把 ODE 配对数据本身也取消了）。第三，**训练测度的统一**：Causal-rCM 把 teacher-forcing（forward/offline CM 一侧）与 self-forcing（reverse/on-policy DMD 一侧）写成同一开放配方的两个模式（repo README 的说法），§6.1 的测度之争在配方层被工程化统一。rCM 线另记一条机制：score-regularized continuous-time consistency = sCM（一致性模型的连续时间化，家族接 7.4 §5.2，[Song et al., 2023](../references.md)，arXiv:2303.01469，[A]）+ score 蒸馏正则，forward KL 与 reverse KL 的互补分工与式 (5) 的方向语义互为印证（[Zheng et al., 2025](../references.md)，arXiv:2510.08431，[A]；[Zheng et al., 2026](../references.md)，arXiv:2606.25473，[A]；官方实现 [NVlabs/rcm](../references.md)，[A]）。
+读表的三条收敛线。第一，**GAN 全体退场**：CausVid 起方法部分无 GAN，rCM 明示无 GAN tuning；7.4 里 DMD2 的 GAN 分支在视频侧没有被继承（§3.1 的澄清在此落实）。第二，**初始化路线的演进**：ODE 配对回归（CausVid）→ Causal ODE（Causal-Forcing）→ causal consistency distillation（CF++，把 ODE 配对数据本身也取消了）。第三，**训练测度的统一**：Causal-rCM 把 teacher-forcing（forward/offline CM 一侧）与 self-forcing（reverse/on-policy DMD 一侧）写成同一开放配方的两个模式（repo README 的说法），§6.1 的测度之争在配方层被工程化统一。
+
+rCM 线另记一条机制：score-regularized continuous-time consistency = sCM（一致性模型的连续时间化，家族接 7.4 §5.2，[Song et al., 2023](../references.md)，arXiv:2303.01469，[A]）+ score 蒸馏正则。forward KL 与 reverse KL 的互补分工与式 (5) 的方向语义互为印证（[Zheng et al., 2025](../references.md)，arXiv:2510.08431，[A]；[Zheng et al., 2026](../references.md)，arXiv:2606.25473，[A]；官方实现 [NVlabs/rcm](../references.md)，[A]）。
 
 ## 8. 长视频三路线：keyframe+插值 / 分块 AR / context 扩展
 
@@ -271,7 +271,7 @@ $$L_{SF}(\theta) = \mathbb{E}_{x^{1:M} \sim q_\theta^{rollout}} \left[ \ell_{DM}
 
 **路线二：分块 AR。** 即 §4-§6 的全部内容：历史条件 $q_\theta(x^{(k)} \mid x^{\lt k})$ + KV cache 流式；SkyReels-V2（Diffusion Forcing 框架，§5.3）为当代代表。已知敌人是 exposure bias（§6 修复）；推理上下文 = cache 长度，滑窗截断换有界成本（§4.2 的计算）。时长在原则上无界（流一直推），实际约束是长程一致性随 rollout 复合的残差。
 
-**路线三：context 扩展。** 把双向窗口直接拉长，成本用 9.1/9.2 的算法现推：1 分钟 720p@24fps → $T = 1440$、latent 帧 $361$、 $N = 361 \times 90 \times 160 \approx 5.20 \times 10^{6}$ token， $N^{2} \approx 2.70 \times 10^{13}$；单层二次项 $4 N^{2} d$（ $d = 5120$）≈ 553 PFLOPs，×40 层 ≈ 22.1 EFLOPs **一个去噪步**——这已是 81 帧整段视频全部 50 步总和（9.2 §2.5 的 4.1 EFLOPs）的 5.4 倍；×50 步 ≈ 1.1 ZFLOPs 一段一分钟视频，约为 5 秒段的 270 倍。披露侧的规模点：Movie Gen 最大上下文 73K video token（= 16s@16fps，[Polyak et al., 2024](../references.md)，arXiv:2410.13720，[B]——未开源，只引论文的说法）。裸 full attention 的 context 扩展在分钟级不可行，要么稀疏化（9.2 §2.4 的 SUV 一系），要么退回路线一/二。三条路线不互斥——按「时长 × 一致性 × 预算」的权衡面取点，当代系统多为组合（SkyReels-V2 = 路线二主干 + 多阶段配方）。
+**路线三：context 扩展。** 把双向窗口直接拉长，成本用 9.1/9.2 的算法现推：1 分钟 720p@24fps → $T = 1440$、latent 帧 $361$、 $N = 361 \times 90 \times 160 \approx 5.20 \times 10^{6}$ token， $N^{2} \approx 2.70 \times 10^{13}$；单层二次项 $4 N^{2} d$（ $d = 5120$）≈ 553 PFLOPs，×40 层 ≈ 22.1 EFLOPs **一个去噪步**——这已是 81 帧整段视频全部 50 步总和（9.2 §2.5 的 4.1 EFLOPs）的 5.4 倍；×50 步 ≈ 1.1 ZFLOPs 一段一分钟视频，约为 5 秒段的 270 倍。披露侧的规模点：Movie Gen 最大上下文 73K video token（= 16s@16fps，[Polyak et al., 2024](../references.md)，arXiv:2410.13720，[B]——未开源，只引论文的说法）。裸 full attention 的 context 扩展在分钟级不可行，要么稀疏化（9.2 §2.4 的 SUV 一系），要么退回路线一/二。三条路线不互斥：按「时长 × 一致性 × 预算」的权衡面取点，当代系统多为组合（SkyReels-V2 = 路线二主干 + 多阶段配方）。
 
 ## 9. 展望：交互式世界模型（一段式）
 

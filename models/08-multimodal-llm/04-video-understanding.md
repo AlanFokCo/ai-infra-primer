@@ -1,6 +1,6 @@
 # 8.4 视频理解（Video Understanding）
 
-> 视频理解的第一步计算是乘法： $F$ 帧 × 每帧 $M$ 个 token，1 min @ 1 fps × 256 就是 15,360 级——直接压进 LLM 的 context 硬预算，4.6 的长上下文四堵墙原样适用。全章回答四个问题：帧从哪来（uniform vs dynamic FPS 采样）、token 在哪省（时间压缩的三个位置：3D patch / 时空 pooling / temporal queries resampler）、时间怎么读（Qwen2.5-VL 把绝对时间编码进 M-RoPE $t$ 轴）、答案怎么写（时间戳分桶方案）；最后落在视频-图像混合训练的机制与视频评测方法论（静态捷径检查、时长分档） | 前置：2.4（KV cache 式 (9)）、2.5（RoPE）、4.6（长上下文四项成本、claimed vs effective 方法论）、6.1（ViT patchify $N = HW/p^{2}$）、8.1（token 预算）、8.2（connector 四族、pixel shuffle 式 (9)(10)、M-RoPE 式 (14)-(17) 与 `get_rope_index`） | 锚点：Qwen2.5-VL（dynamic FPS + 绝对时间编码官方实现）[A]、Qwen2.5-VL-7B config（ctx 128000 实测）[A]、QwenLM/Qwen3-VL repo [A]、transformers Qwen2.5-VL modeling [A]、LLaVA-OneVision（单图→OneVision 混合两阶段课程）[A]、Apollo（视频 LMM 设计空间 ablation）[B——代码与权重已下架，只引论文结论]、Flamingo（视频 resampler）[B]
+> 1 分钟视频按 1 fps、每帧 256 token 采样即 15,360 个视觉 token，直接压进 context 硬预算。本章把「帧从哪来、token 在哪省、时间怎么读」算到实数，再给评测的防守检查。| 前置：2.4（KV cache 式 (9)）、2.5（RoPE）、4.6（长上下文四项成本、claimed vs effective 方法论）、6.1（ViT patchify $N = HW/p^{2}$）、8.1（token 预算）、8.2（connector 四族、pixel shuffle 式 (9)(10)、M-RoPE 式 (14)-(17) 与 `get_rope_index`） | 锚点：Qwen2.5-VL（dynamic FPS + 绝对时间编码官方实现）[A]、Qwen2.5-VL-7B config（ctx 128000 实测）[A]、QwenLM/Qwen3-VL repo [A]、transformers Qwen2.5-VL modeling [A]、LLaVA-OneVision（单图→OneVision 混合两阶段课程）[A]、Apollo（视频 LMM 设计空间 ablation）[B——代码与权重已下架，只引论文结论]、Flamingo（视频 resampler）[B]
 
 ## 1. 视频 = 图像 × 时间：总预算
 
@@ -23,13 +23,11 @@ $$
 
 「15K 级」的来源即表中第二行：256 tokens/帧 × 60 帧 = 15,360（全书约定的公式推导值）。这个数字撞上的是硬预算：Qwen2.5-VL-7B 的 context 是 128,000（[Qwen2.5-VL-7B config](../references.md)，[A]）。表中后三行任何一行都吃掉预算的一大块，而视觉段只是输入的一部分——prompt 与生成还要从同一预算里扣。把 4.6 的四项成本代进视频档数字，其中三项立刻变得具体：
 
-- 墙二（KV cache，2.4 式 (9)）：按 Qwen2.5-VL-7B 的 LLM 形态（28 层、4 KV 头、 $d_{head}$ = 128、bf16，[Qwen2.5-VL-7B config](../references.md)，[A]）每 token 占 $2 \times 28 \times 4 \times 128 \times 2$ B = 57,344 B；15,360 个视觉 token ≈ 0.88 GB，86,400 个 ≈ 4.95 GB——单请求的 KV 预算被视觉段独占一头。
+- 墙二（KV cache，2.4 式 (9)）：本章 KV cache 与 FLOPs 的实例统一按 Qwen2.5-VL-7B 的 LLM 形态计算（28 层、4 KV 头、 $d_{head}$ = 128、bf16、context 预算 128,000，[Qwen2.5-VL-7B config](../references.md)，[A]），后文不换设定。每 token 占 $2 \times 28 \times 4 \times 128 \times 2$ B = 57,344 B；15,360 个视觉 token ≈ 0.88 GB，86,400 个 ≈ 4.95 GB，单请求的 KV 预算被视觉段独占一头。
 - 墙一（prefill 的 $O(T^{2})$）： $T$ = 86,400、 $d$ = 3,584 代入单层 $2T^{2}d \approx 5.4 \times 10^{13}$ FLOPs，28 层合计 $\approx 1.5 \times 10^{15}$——已是旗舰卡秒级的理想下界，还没算视觉塔本身的前向。
 - 墙三（softmax 熵稀释）：15K 级视觉 token 摊在同一行归一化里，目标位置所需的 logit 优势随 $\ln T$ 增长（按 4.6 式 (5)）——长视频「看得见但注意不到」与长文本同机制。
 
-本章约定：KV cache 与 FLOPs 的实例统一取上面这档形态（28 层、4 KV 头、头维 128、bf16、context 预算 128,000），后文不换设定。
-
-视频因此不是一个新模态问题，而是 4.6 长上下文问题的一个快速实例：它是把 $T$ 抬进 $10^{4}\text{–}10^{5}$ 档最便宜的途径（这里「便宜」指单位物理时间产出的 token 多，成本只记在 token 预算上）——一秒钟视频就能产生数百上千个 token。全章的技术地图就是对式 (1) 两个因子的操作：
+视频因此不是一个新模态问题，而是 4.6 长上下文问题的一个快速实例：它是把 $T$ 抬进 $10^{4}\text{–}10^{5}$ 档最便宜的途径。这里「便宜」指单位物理时间产出的 token 多，成本只记在 token 预算上——一秒钟视频就能产生数百上千个 token。全章的技术地图就是对式 (1) 两个因子的操作：
 
 - §2 动 $F$：帧从哪来；
 - §4 动 $M$ 与 $F \to$ token 的换算：token 在哪省；
@@ -73,7 +71,7 @@ $$
 
 实证侧的对照实验支持同一方向。Apollo 在控制测试时帧数的条件下消融两种采样规则（[Zohar et al., 2024](../references.md)，arXiv:2412.10360，[B]，Finding 2）：fps 采样在训练与推理两侧均优于 uniform frame-count，且差距可归因于训练阶段的采样方式，而非测试时的帧数差异。
 
-Qwen2.5-VL 走 dynamic FPS 路线：采样率按片长与预算动态调整（[Bai et al., 2025](../references.md)，arXiv:2502.13923，[A]；官方实现见 [QwenLM/Qwen3-VL repo](../references.md)，[A]——Qwen2.5-VL 系列 repo 已归并），并用下一节的绝对时间编码把位置语义从「帧序号」换成「秒」。
+Qwen2.5-VL 走 dynamic FPS 路线，采样率按片长与预算动态调整（[Bai et al., 2025](../references.md)，arXiv:2502.13923，[A]；官方实现见 [QwenLM/Qwen3-VL repo](../references.md)，[A]，Qwen2.5-VL 系列 repo 已归并）。它用下一节的绝对时间编码把位置语义从「帧序号」换成「秒」。
 
 ## 3. 绝对时间编码：把秒写进 M-RoPE 的 $t$ 轴
 
@@ -100,9 +98,9 @@ $$
 
 1. **监督一致**：定位数据的标注以秒为单位（§6 的输出格式），文本侧的时间数字与位置侧的 $t$-id 共用同一时钟——标注「12.0 s」对应的相位差恒为 $12\nu$。若用帧序号 + dynamic FPS，同一标注在不同片长下对应不同相位差，定位监督自带噪声。
 2. **分辨率摆对了位置**：8.2 式 (15) 的频段切分把最高频的 16 个通道分给 $t$ 轴（mrope_section [16,24,24]，[Qwen2.5-VL-7B config](../references.md)，[A]）——高频通道对小的 $\Delta t$ 最敏感，局部时间次序的分辨率最高，恰好是「事件 A 在事件 B 前半秒」这类判断需要的粒度。
-3. **节奏可读**：在 merge 后的帧组粒度下，相邻帧组的 id 差 $= \nu \cdot \tau_p / fps$（ $\tau_p$ 为 §4.1 的时间 patch 长，Qwen2.5-VL 取 2—— $t$-id 挂在 merge 后的帧组上），帧率本身成了可推断量。快放、慢放、变速片段会在位置编码里留下与物理节奏一致的痕迹，而不是被均匀化成无差别的「相邻帧」。
+3. **节奏可读**：在 merge 后的帧组粒度下，相邻帧组的 id 差 $= \nu \cdot \tau_p / fps$，帧率本身成了可推断量。这里 $\tau_p$ 是 §4.1 的时间 patch 长，Qwen2.5-VL 取 2， $t$-id 挂在 merge 后的帧组上。快放、慢放、变速片段会在位置编码里留下与物理节奏一致的痕迹，而不是被均匀化成无差别的「相邻帧」。
 
-实现落点：三元组构造在 `get_rope_index` 的视频分支（8.2 §9.4 伪码的 `tau(f)` 即式 (4)；逐行讲解锚点 [transformers Qwen2.5-VL modeling](../references.md)，[A]），采样器输出的帧时刻 $t_f$ 直接进位置 id——采样与编码由「秒」这个公共单位咬合。
+实现落点：三元组构造在 `get_rope_index` 的视频分支（8.2 §9.4 伪码的 `tau(f)` 即式 (4)；逐行讲解锚点 [transformers Qwen2.5-VL modeling](../references.md)，[A]）。采样器输出的帧时刻 $t_f$ 直接进位置 id，采样与编码由「秒」这个公共单位咬合。
 
 ## 4. 时间压缩：token 省在三个位置
 
@@ -118,7 +116,9 @@ $$
 
 **符号**： $x$：输入视频体 $[F, H, W, 3]$； $\tau_p$：时间 patch 长（Qwen2-VL / 2.5-VL 为 2，即相邻两帧合并，按 tech report 与 config，[Bai et al., 2025](../references.md)，[A]）； $p$ = 14：空间 patch 边长； $W_e$：patch embedding 线性层。token 数从 $F \cdot N$ 变为 $(F/\tau_p) \cdot N$。
 
-代入一分钟基线档：60 帧的视频在 ViT 入口压成 30 个帧组，序列长度同步减半。性质与 8.2 §5.1 的 pixel shuffle 同构：合并发生在任何线性变换之前，是无损重排，取舍集中在 $W_e$ 上—— $\tau_p$ 帧内的差分（运动的一阶信息）被排进通道维，由 $W_e$ 学读取。与 pixel shuffle 的差别在收益位置：合并发生在视觉塔入口，ViT 序列直接短 $\tau_p$ 倍，encoder 侧 FLOPs 同步省掉，自注意力还赚一个平方项。代价同样写在输入处：时间分辨率在 patchify 之后就定为 $\tau_p / fps$ 秒一格，更细的事件边界对 ViT 不可见，只能靠通道里保留的差分间接恢复。M-RoPE 的 $t$ 轴挂在 merge 后的帧组上（8.2 §9.4），与式 (4) 的绝对时间对齐在同一粒度上生效。
+代入一分钟基线档：60 帧的视频在 ViT 入口压成 30 个帧组，序列长度同步减半。性质与 8.2 §5.1 的 pixel shuffle 同构：合并发生在任何线性变换之前，是无损重排，取舍集中在 $W_e$ 上—— $\tau_p$ 帧内的差分（运动的一阶信息）被排进通道维，由 $W_e$ 学读取。与 pixel shuffle 的差别在收益位置：合并发生在视觉塔入口，ViT 序列直接短 $\tau_p$ 倍，encoder 侧 FLOPs 同步省掉，自注意力还赚一个平方项。
+
+代价同样写在输入处：时间分辨率在 patchify 之后就定为 $\tau_p / fps$ 秒一格，更细的事件边界对 ViT 不可见，只能靠通道里保留的差分间接恢复。M-RoPE 的 $t$ 轴挂在 merge 后的帧组上（8.2 §9.4），与式 (4) 的绝对时间对齐在同一粒度上生效。
 
 ### 4.2 位置二：encoder 后时空 pooling
 
@@ -134,7 +134,9 @@ $$
 
 ### 4.3 位置三：connector 侧 temporal queries（resampler 定长瓶颈）
 
-可学 $B$ 个 query 对全部 $F \cdot M$ 个视觉 token 做 cross-attention，输出定长——8.2 式 (8) 的视频用法：Flamingo 即把 $F$ 帧特征拼上时间位置编码后一起当 K/V（[Alayrac et al., 2022](../references.md)，arXiv:2204.14198，[B]，DeepMind 未开源，公式引论文）。成本对照：resampler 每层 $O(B \cdot F \cdot M \cdot d)$，把二次项挡在 LLM 之外；输出 $B$ 个（或按时间段各 $B$ 个）token，视觉段长度与片长解耦——这是长视频预算的最激进方案。代价沿用 8.2 §3.4 的容量与数据匹配关系：取舍函数要从零学。视频版还多一维自由度，「选哪些瞬间」与「瞬间里选哪些区域」相互耦合，训练信号比图像瓶颈更稀。Apollo 的设计空间 ablation 覆盖了这一位置的两个问题（[Zohar et al., 2024](../references.md)，arXiv:2412.10360，[B]，论文 Table 1 与 Fig. 4）。其一，压缩方式上，Perceiver resampler 在降每帧 token 时优于 average pooling 类对照（Finding 6）。其二，预算分配上，每秒 token 数（tps）与 fps 之间存在 tradeoff：8–32 tokens/帧区间在各档 fps 下均取得强性能，且性能对 fps 本身的依赖很弱——每帧 token 数与 tps 是更具决定性的变量（Finding 3）。
+可学 $B$ 个 query 对全部 $F \cdot M$ 个视觉 token 做 cross-attention，输出定长。这是 8.2 式 (8) 的视频用法：Flamingo 把 $F$ 帧特征拼上时间位置编码后一起当 K/V（[Alayrac et al., 2022](../references.md)，arXiv:2204.14198，[B]，DeepMind 未开源，公式引论文）。成本对照：resampler 每层 $O(B \cdot F \cdot M \cdot d)$，把二次项挡在 LLM 之外；输出 $B$ 个（或按时间段各 $B$ 个）token，视觉段长度与片长解耦。这是长视频预算的最激进方案，代价沿用 8.2 §3.4 的容量与数据匹配关系：取舍函数要从零学。视频版还多一维自由度，「选哪些瞬间」与「瞬间里选哪些区域」相互耦合，训练信号比图像瓶颈更稀。
+
+Apollo 的设计空间 ablation 覆盖了这一位置的两个问题（[Zohar et al., 2024](../references.md)，arXiv:2412.10360，[B]，论文 Table 1 与 Fig. 4）。其一，压缩方式上，Perceiver resampler 在降每帧 token 时优于 average pooling 类对照（Finding 6）。其二，预算分配上，每秒 token 数（tps）与 fps 之间存在 tradeoff：8–32 tokens/帧区间在各档 fps 下均取得强性能，且性能对 fps 本身的依赖很弱。每帧 token 数与 tps 是更具决定性的变量（Finding 3）。
 
 三位置对照：
 
@@ -146,9 +148,9 @@ $$
 
 ## 5. 流式与长视频：chunk + 循环 memory（机制描述）
 
-把 4.6 的墙推到极端：直播、监控、小时级视频里 $T$ 无界，任何「全量帧进 context」的方案都有顶。通用结构是 chunk + 循环 memory：视频切成固定时长 chunk $C_k$ 顺序处理，模型维护一个大小与 $k$ 无关的 memory 状态 $S_k$——读侧，问题时刻的 query 对 $S_K$ 与当前 chunk 做 attention；写侧，每个 chunk 处理完把增量信息压入状态 $S_{k+1} \leftarrow \mathrm{Update}(S_k,\thinspace E(C_k))$。
+把 4.6 的墙推到极端：直播、监控、小时级视频里 $T$ 无界，任何「全量帧进 context」的方案都有顶。通用结构是 chunk + 循环 memory：视频切成固定时长 chunk $C_k$ 顺序处理，模型维护一个大小与 $k$ 无关的 memory 状态 $S_k$。读侧，问题时刻的 query 对 $S_K$ 与当前 chunk 做 attention。写侧，每个 chunk 处理完把增量信息压入状态 $S_{k+1} \leftarrow \mathrm{Update}(S_k,\thinspace E(C_k))$。
 
-与本书既有机制的对应是直接的： $S_k$ 就是 4.3 线性注意力「固定大小状态」的语义版——把 $O(T)$ 的记忆换成 $O(1)$ 的有损压缩；chunking 则把 KV cache（墙二）的上界固定在 chunk 长度上，与 4.6 §3 的分块思想同源。三个机制难点没有便宜解：
+与本书既有机制的对应是直接的： $S_k$ 就是 4.3 线性注意力「固定大小状态」的语义版，把 $O(T)$ 的记忆换成 $O(1)$ 的有损压缩。chunking 则把 KV cache（墙二）的上界固定在 chunk 长度上，与 4.6 §3 的分块思想同源。三个机制难点没有便宜解：
 
 - 写入目标决定记忆内容：状态容量有限，在线取舍比 §4.3 的离线瓶颈更苛刻——写入时看不到未来；
 - 状态漂移：压缩误差在 Update 链上逐段累积，长程依赖随链长退化；
@@ -160,7 +162,7 @@ $$
 
 视频特有的输出类型是时间：给定 query（「进球发生在什么时候」），模型要产出时间段 $[t_s, t_e]$。连续时间挤进离散文本通道有两套方案。
 
-**方案一：十进制数字文本**。直接生成「12.5 秒」。零词表改造、量程无限；代价是数字被 BPE 切碎（「12.5」可能占 3-4 个 token，切分边界随 tokenizer 合并表漂移），逐位生成是隐式的自回归回归——数值误差在 token 间累积，监督信号被拆散到多个位置上。
+**方案一：十进制数字文本**。直接生成「12.5 秒」。零词表改造、量程无限。代价是数字被 BPE 切碎（「12.5」可能占 3-4 个 token，切分边界随 tokenizer 合并表漂移），逐位生成是隐式的自回归回归：数值误差在 token 间累积，监督信号被拆散到多个位置上。
 
 **方案二：分桶 special token**。把 $[0, T_{max}]$ 量化进词表，新 token $\langle t_k \rangle$ 对应时刻
 
@@ -178,11 +180,11 @@ $$
 
 结构事实先摆出来：在 $(t, h, w)$ 三元组下，**图像就是 $T = 1$ 的视频**——8.2 式 (14) 的图像支是视频支 $\tau_f$ 恒定的退化。同一套管线、同一套位置系统，图像 batch 与视频 batch 可以在一个训练流里混合，无需任何架构改造。
 
-LLaVA-OneVision 把这种同构直接用作课程，场景维度上分两个阶段：先单图阶段（3.2M 单图指令数据），随后 OneVision 阶段把 1.6M 混合样本同训（350K 视频 + 560K 多图 + 800K 单图复用采样，未引入新单图数据；[Li et al., 2024](../references.md)，[A]，论文 Sec. 4–5 与 Table 1）。完整训练流程在此之前另有对齐与知识学习的前置 stage，与场景课程正交。设计要点在于**视频不独占阶段**：多图与视频在同一阶段混合训练，跨场景迁移于阶段内部完成——论文把视频能力明确归因于图像到视频的 task transfer。序列结构同构（多图与视频只差「帧间是否有时间语义」）解释了这种混合为什么便宜：零架构改造，迁移收益直接落在视频侧。
+LLaVA-OneVision 把这种同构直接用作课程，场景维度上分两个阶段：先单图阶段（3.2M 单图指令数据），随后 OneVision 阶段把 1.6M 混合样本同训（[Li et al., 2024](../references.md)，[A]，论文 Sec. 4–5 与 Table 1）。混合样本的构成是 350K 视频 + 560K 多图 + 800K 单图复用采样，未引入新单图数据。完整训练流程在此之前另有对齐与知识学习的前置 stage，与场景课程正交。设计要点在于**视频不独占阶段**：多图与视频在同一阶段混合训练，跨场景迁移于阶段内部完成——论文把视频能力明确归因于图像到视频的 task transfer。序列结构同构（多图与视频只差「帧间是否有时间语义」）解释了这种混合为什么便宜：零架构改造，迁移收益直接落在视频侧。
 
 混合的机制有两面。视频侧：相邻帧近重复，单位 token 的信息多样性低于图像——视频 token 便宜地提供时间监督（变化、因果、计数），但静态感知监督被稀释。图像侧：每张图独立采样，静态多样性高，是低成本的高密度视觉监督。
 
-Apollo 的数据配比消融（[Zohar et al., 2024](../references.md)，[B]，Finding 10，论文 Fig. 6）给的是混合内部的配比结论，而非「混合 vs 纯视频」的比较——各臂均为文本/图像/多图/视频的混合数据。两个结论：文本占 10–14% 是必要的硬约束，低于 7% 或抬到 25% 都掉点（论文解读为缓解灾难性遗忘）；其余模态之间，略偏视频（slightly video-heavy）的混合在其视频基准套件上最优。论文对该结果的机制解读恰好落在图像一侧：这种配比让模型能学到质量更高、多样性更强的图像数据。
+Apollo 的数据配比消融（[Zohar et al., 2024](../references.md)，[B]，Finding 10，论文 Fig. 6）给的是混合内部的配比结论，而非「混合 vs 纯视频」的比较：各臂均为文本/图像/多图/视频的混合数据。结论有两条。文本占 10–14% 是必要的硬约束，低于 7% 或抬到 25% 都掉点（论文解读为缓解灾难性遗忘）。其余模态之间，略偏视频（slightly video-heavy）的混合在其视频基准套件上最优。论文对该结果的机制解读恰好落在图像一侧：这种配比让模型能学到质量更高、多样性更强的图像数据。
 
 LLaVA-OneVision 的课程设计（单图阶段先行，随后多图与视频在 OneVision 阶段混合同训，[Li et al., 2024](../references.md)，[A]）提供的是另一条证据线：单图阶段建立的静态能力是后续混合阶段的地基。注意这是课程顺序的论据，与配比消融回答的是两个问题。
 
@@ -210,7 +212,7 @@ $$
 
 第二道防线是时长分档：claimed vs effective 的视频版（4.6 §5 的 RULER 方法论平移）。模型卡片声明支持 $F_{max}$ 帧 / $T_{max}$ 分钟，不等于各时长档行为达标。按视频时长分档报告单模型性能曲线，曲线在哪个档崩坏，effective 视频长度就到哪。
 
-这里有一处反面证据值得记录：Apollo 的基准分析发现，时长分档在成熟基准上可能近乎冗余——Video-MME 短/长视频组的模型性能相关达 $R^{2} = 0.94$，LongVideoBench 各时长组间 $R^{2} > 0.92$（[Zohar et al., 2024](../references.md)，[B]，论文 Sec. 2）；其自建的 ApolloBench 因此按任务维度（时间推理、感知等）而非时长档组织。两组读数的对象不同： $R^{2}$ 测的是跨模型的排名相关，claimed vs effective 查的是单模型在窗缘的崩坏。冗余结论不取消分档检查，但提示分档之间的「新信息」可能比直觉少。
+这里有一处反面证据：Apollo 的基准分析发现，时长分档在成熟基准上可能近乎冗余。Video-MME 短/长视频组的模型性能相关达 $R^{2} = 0.94$，LongVideoBench 各时长组间 $R^{2} > 0.92$（[Zohar et al., 2024](../references.md)，[B]，论文 Sec. 2）。其自建的 ApolloBench 因此按任务维度（时间推理、感知等）而非时长档组织。两组读数的对象不同： $R^{2}$ 测的是跨模型的排名相关，claimed vs effective 查的是单模型在窗缘的崩坏。冗余结论不取消分档检查，但提示分档之间的「新信息」可能比直觉少。
 
 > **坑**：跨采样档位比较视频 benchmark 分数——同一题目在不同档位下难度不同，分数不可比。规避：读数永远带两个脚注，帧是怎么采样的（§2）、每帧多少 token（§1）。
 

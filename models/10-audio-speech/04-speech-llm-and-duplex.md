@@ -1,8 +1,6 @@
 # 10.4 Speech LLM 与全双工（Speech LLMs and Full-Duplex Dialogue）
 
-> 前三章把语音的「读、识、写」拆成了独立部件：codec 把波形变成可进 LM 的 token（10.1），CTC/RNN-T/AED 解决对齐（10.2），LM/FM 两条路线解决合成（10.3）。本章把部件装回一个系统。speech LLM 要同时回答三个问题：「怎么听进去」（encoder + adapter，同构 8.1）；「怎么说出来」（Thinker-Talker 双流、Moshi 的 multi-stream + RQ-Transformer 两级分解 + Inner Monologue——本章深拆的三个机制）；「对话延迟从哪来」（帧率 × 级数 × vocoder 的逐项预算，~200 ms 档与秒级档的分界） | 前置：10.1（Mimi split-RVQ 式 (11)(12)、1.1 kbps 码率式 (13)、fps vs token rate 约定）、10.2（LLM-based ASR 式 (23)、流式 chunk attention 式 (22)）、10.3（VALL-E 两阶段、FM decoder、BigVGAN）、8.1（connector 三自由度）、8.2（M-RoPE 三元组式 (14)-(17)）、2.4（KV cache 开销式 (9)）、4.5（MTP）、7.5（FM） | 锚点：kyutai-labs/moshi（官方全栈，含 Mimi 与 RQ-Transformer 实现）[A]、QwenLM/Qwen2.5-Omni [A]、QwenLM/Qwen3-Omni [A]、zai-org/GLM-4-Voice（原 THUDM）[A]、MoonshotAI/Kimi-Audio [A]、stepfun-ai/Step-Audio [A]、ictnlp/LLaMA-Omni [A]；Moshi [A]、Qwen2.5-Omni [A]、Qwen3-Omni [A]、GLM-4-Voice [A]、AudioLM [B]、Kimi-Audio [A]、Step-Audio [A]、LLaMA-Omni [A]、Qwen2-Audio [A]、GPT-4o voice [C]
-
-记号（通用部分沿用 10.1，其余本章专用）：时间步 $s = 1..S$ 固定在 12.5 Hz 帧栅格上（帧长 $\Delta_f = 80$ ms，Mimi 档）； $K = 8$ 为每帧音频 codebook 数。流（stream）用上标区分： $`a^{u}_{s,k}`$ = 用户流第 $s$ 帧第 $k$ 个码本， $`a^{m}_{s,k}`$ = 模型流， $w_s$ = 模型文本流（Inner Monologue）。一帧的全流 token 组记 $`\mathbf{x}_s`$； $`\mathbf{x}_{\lt s} = (\mathbf{x}_1, \ldots, \mathbf{x}_{s-1})`$。本章统一设定：时间轴统一取 80 ms 帧栅格（Mimi 档），每帧 8 个音频码本；Qwen 系与 GLM-4-Voice 各自的帧率与码本配置在各自小节给出，属对照对象而非本章的统一设定。
+> 全双工对话没有「轮到谁说」的变量：话轮与抢话都是联合分布里的事件，端到端延迟被压到两个 80 ms 帧。本章把前三章的部件装回一个系统，把听、说与延迟预算算到实数。| 前置：10.1（Mimi split-RVQ 式 (11)(12)、1.1 kbps 码率式 (13)、fps vs token rate 约定）、10.2（LLM-based ASR 式 (23)、流式 chunk attention 式 (22)）、10.3（VALL-E 两阶段、FM decoder、BigVGAN）、8.1（connector 三自由度）、8.2（M-RoPE 三元组式 (14)-(17)）、2.4（KV cache 开销式 (9)）、4.5（MTP）、7.5（FM） | 锚点：kyutai-labs/moshi（官方全栈，含 Mimi 与 RQ-Transformer 实现）[A]、QwenLM/Qwen2.5-Omni [A]、QwenLM/Qwen3-Omni [A]、zai-org/GLM-4-Voice（原 THUDM）[A]、MoonshotAI/Kimi-Audio [A]、stepfun-ai/Step-Audio [A]、ictnlp/LLaMA-Omni [A]；Moshi [A]、Qwen2.5-Omni [A]、Qwen3-Omni [A]、GLM-4-Voice [A]、AudioLM [B]、Kimi-Audio [A]、Step-Audio [A]、LLaMA-Omni [A]、Qwen2-Audio [A]、GPT-4o voice [C]
 
 ## 1. Speech 理解 LLM：encoder + adapter + LLM 的复用
 
@@ -22,7 +20,7 @@ $$\mathrm{seq} = \big[\ \underbrace{a_{k\Delta r_a : (k+1)\Delta r_a}}_{\text{au
 
 **符号**： $a_{i:j}$：第 $i$ 到 $j$ 个音频帧 token（audio 块）； $v$、 $t$：区间 $I_k$ 内的视频帧与文本段； $\Delta$：交错区间长度（实现超参，本章不取具体数值）。式 (1) 的机制含义：同一时间窗内的多模态证据在序列中相邻，跨模态对齐从「全局软注意力里学」变成「局部邻接里读」。
 
-但序列邻接只是叙事顺序，模型感知「同时」要靠位置编码。8.2 §9 的 M-RoPE 把 position id 扩成三元组 $(t, h, w)$：文本三值同值；图像 $t$ 恒定 + $(h, w)$ 网格；视频 $t$ 按帧序递增。rotary 频段按 [16, 24, 24] 切三段、各挂一轴（8.2 式 (14)-(17)，score 只含三轴相对位移的分段加权和）。Qwen2.5-Omni 的 **TMRoPE（Time-aligned Multimodal RoPE）** 是其直接扩展（原文：「a novel position embedding approach, named TMRoPE (Time-aligned Multimodal RoPE)」；Qwen3-Omni 沿用，原文：「extends M-RoPE by incorporating absolute temporal information」，[Xu et al., 2025a/2025b](../references.md)，arXiv:2503.20215 / arXiv:2509.17765，均 [A]）。差分要说精确。相对 Qwen2-VL 的 M-RoPE（视频 $t$ 按帧序递增，8.2 §9.1），TMRoPE 把三元组的 $t$ 分量改写为**绝对时间坐标**；相对 Qwen2.5-VL（其视频 $t$ 轴已与绝对秒数对齐，8.2 §9.1），增量在**音频流入轴、音/视共享同一 $t$ 坐标**：
+但序列邻接只是叙事顺序，模型感知「同时」要靠位置编码。8.2 §9 的 M-RoPE 把 position id 扩成三元组 $(t, h, w)$：文本三值同值；图像 $t$ 恒定 + $(h, w)$ 网格；视频 $t$ 按帧序递增。rotary 频段按 [16, 24, 24] 切三段、各挂一轴（8.2 式 (14)-(17)，score 只含三轴相对位移的分段加权和）。Qwen2.5-Omni 的 **TMRoPE（Time-aligned Multimodal RoPE）** 是其直接扩展，原文：「a novel position embedding approach, named TMRoPE (Time-aligned Multimodal RoPE)」。Qwen3-Omni 沿用，原文：「extends M-RoPE by incorporating absolute temporal information」（[Xu et al., 2025a/2025b](../references.md)，arXiv:2503.20215 / arXiv:2509.17765，均 [A]）。差分要说精确。相对 Qwen2-VL 的 M-RoPE（视频 $t$ 按帧序递增，8.2 §9.1），TMRoPE 把三元组的 $t$ 分量改写为**绝对时间坐标**；相对 Qwen2.5-VL（其视频 $t$ 轴已与绝对秒数对齐，8.2 §9.1），增量在**音频流入轴、音/视共享同一 $t$ 坐标**：
 
 $$t = \left\lfloor \tau / \Delta_0 \right\rfloor \qquad (2)$$
 
@@ -34,7 +32,7 @@ $$t = \left\lfloor \tau / \Delta_0 \right\rfloor \qquad (2)$$
 
 ### 3.1 Talker 接 hidden：把句子级等待改成 chunk 级等待
 
-级联 speech 对话的延迟结构是硬串行：speech → ASR → LLM → TTS → waveform，后一级等前一级出齐（或至少出端点）。Thinker-Talker（Qwen2.5-Omni，[Xu et al., 2025a](../references.md)，arXiv:2503.20215，[A]；repo [QwenLM/Qwen2.5-Omni](../references.md)，[A]）把中间两级的串行拆开。**Thinker** 是理解 + 文本生成的 LLM：音频输入经 2 秒块 block-wise attention 的音频编码器流式进入，式 (1)(2) 的对齐与位置系统即为此服务。**Talker** 是语音生成端，原文定义为「a dual-track autoregressive model that directly utilizes the hidden representations from the Thinker to produce audio tokens」。写成公式：Talker 在第 $s$ 个输出帧的输入是双轨拼接
+级联 speech 对话的延迟结构是硬串行：speech → ASR → LLM → TTS → waveform，后一级等前一级出齐（或至少出端点）。Thinker-Talker（Qwen2.5-Omni，[Xu et al., 2025a](../references.md)，arXiv:2503.20215，[A]；repo [QwenLM/Qwen2.5-Omni](../references.md)，[A]）把中间两级的串行拆开。**Thinker** 是理解 + 文本生成的 LLM：音频输入经 2 秒块 block-wise attention 的音频编码器流式进入，式 (1)(2) 的对齐与位置系统即为此服务。**Talker** 是语音生成端，原文定义为「a dual-track autoregressive model that directly utilizes the hidden representations from the Thinker to produce audio tokens」。写成公式：输出帧按 $s$ 编号（本章时间轴统一取 80 ms 帧栅格，Mimi 档），Talker 在第 $s$ 帧的输入是双轨拼接
 
 $$u_s = \big[\thinspace e(w_{\pi(s)}) \thinspace;\hspace{5mu} h^{\text{Thinker}}_{\pi(s)} \thinspace\big], \qquad P\big( z_s \mid z_{\lt s},\thinspace u_s \big) \qquad (3)$$
 
@@ -49,7 +47,7 @@ $$u_s = \big[\thinspace e(w_{\pi(s)}) \thinspace;\hspace{5mu} h^{\text{Thinker}}
 > **坑**：把上一代 Omni 的「block-wise DiT + BigVGAN 两级」与新一代的「Code2Wav 一级」混写，会产出事实错误的架构描述——两代的 vocoder 路径没有公共件。
 
 - **Qwen2.5-Omni**：codec code →「transformed into a mel-spectrogram using **Flow-Matching**」（**block-wise DiT**，图 4 的 sliding window block attention）→「followed by a modified **BigVGAN**」回波形。两级：FM 负责 code → mel（条件流匹配，机制见 7.5），BigVGAN 负责 mel → waveform（snake 抗混叠 vocoder，10.3 §4）。流式能力来自 DiT 的块注意力：attention 被限制在滑窗块内，右上下文有界，可以按块出 mel 帧——代价是 FM 的多步采样与两级串联各压一段首包延迟。
-- **Qwen3-Omni**（[Xu et al., 2025b](../references.md)，arXiv:2509.17765，[A]；repo [QwenLM/Qwen3-Omni](../references.md)，[A]）：原文「the waveform stage (**Code2Wav**) **replaces block-wise DiT with a lightweight convolutional network (ConvNet)**」——codec code → 轻量因果 ConvNet 直接出波形，mel 中间态与 BigVGAN 第二级一并取消。配套两处：音频 code rate 收到 **12.5 Hz**（「the input and output audio code rates are reduced to 12.5 Hz」），「the output codec enabling **single-frame, immediate** speech synthesis」——因果 ConvNet 无右上下文，单个 80 ms 帧到达即可出声；Thinker-Talker 也升级为 MoE 形态（文本 119 语言）。
+- **Qwen3-Omni**（[Xu et al., 2025b](../references.md)，arXiv:2509.17765，[A]；repo [QwenLM/Qwen3-Omni](../references.md)，[A]）：原文「the waveform stage (**Code2Wav**) **replaces block-wise DiT with a lightweight convolutional network (ConvNet)**」——codec code → 轻量因果 ConvNet 直接出波形，mel 中间态与 BigVGAN 第二级一并取消。配套两处：音频 code rate 收到 **12.5 Hz**（「the input and output audio code rates are reduced to 12.5 Hz」）；「the output codec enabling **single-frame, immediate** speech synthesis」——因果 ConvNet 无右上下文，单个 80 ms 帧到达即可出声。Thinker-Talker 也升级为 MoE 形态（文本 119 语言）。
 
 一句话把对照定下来：**2.5 = block-wise DiT（FM → mel）+ modified BigVGAN（→ waveform）两级；3 = Code2Wav 因果 ConvNet 一级直达**。Qwen3-Omni 的 Talker 生成侧另有一处结构变化：AR 主链逐帧产出 codec 帧，**MTP 模块并行产出其余残差码本**。一帧多码的层间依赖不再逐级自回归，而是用多 token 预测头的并行草稿一次铺出（MTP 机制见 4.5；与 Moshi 用 depth Transformer 解同一个问题的路线对照，§4.6 收拢）。
 
@@ -59,17 +57,17 @@ Thinker-Talker 相对级联方案的参数规模：省掉独立 ASR 与独立 TT
 
 ## 4. Moshi 深拆：multi-stream、RQ-Transformer、Inner Monologue
 
-Moshi（[Défossez et al., 2024](../references.md)，arXiv:2410.00037，[A]；官方全栈 [kyutai-labs/moshi](../references.md)，[A]）是本章的深拆范例：它是第一个把「全双工对话」写成分布级假设的开放系统——原文定位「the first multi-stream audio language model, i.e. a model that explicitly processes the input and output audio streams jointly into two autoregressive token streams. This altogether removes the concept of speak[er turns]」，并给出「**theoretical latency of 160ms, 200ms in practice**」的一手数字。下面逐个拆它的三个机制：联合分布（§4.2）、两级分解（§4.3）、文本前缀（§4.4）。地基全部已在 10.1 备好：Mimi 12.5 Hz 帧率、split-RVQ $K = 8$（1 语义 VQ + 7 声学 RVQ）、1.1 kbps / 100 tok/s（10.1 式 (11)-(13)）。
+Moshi（[Défossez et al., 2024](../references.md)，arXiv:2410.00037，[A]；官方全栈 [kyutai-labs/moshi](../references.md)，[A]）是本章的深拆范例：它是第一个把「全双工对话」写成分布级假设的开放系统。原文定位：「the first multi-stream audio language model, i.e. a model that explicitly processes the input and output audio streams jointly into two autoregressive token streams. This altogether removes the concept of speak[er turns]」。论文并给出「**theoretical latency of 160ms, 200ms in practice**」的一手数字。下面逐个拆它的三个机制：联合分布（§4.2）、两级分解（§4.3）、文本前缀（§4.4）。地基全部已在 10.1 备好：Mimi 12.5 Hz 帧率、split-RVQ $K = 8$（1 语义 VQ + 7 声学 RVQ）、1.1 kbps / 100 tok/s（10.1 式 (11)-(13)）。
 
 ### 4.1 设定：12.5 Hz 栅格上的三条流
 
-对话被离散化成以 $\Delta_f = 80$ ms 为格长的同步网格。每个栅格 $s$ 上并行挂着三条流：
+对话被离散化成以 $\Delta_f = 80$ ms 为格长的同步网格（12.5 Hz，Mimi 档；本章 Moshi 侧的计算统一取这套栅格）。每个栅格 $s$ 上并行挂着三条流：
 
 - **用户流** $`a^{u}_{s, 1:K}`$：麦克风音频经 Mimi encoder 实时编码的 $K = 8$ 个码本——对模型是**观测量**（每帧到达即得），不是生成目标；
 - **模型音频流** $`a^{m}_{s, 1:K}`$：模型自己的输出语音， $K = 8$ 个码本，**生成目标**；
 - **模型文本流** $w_s$：与模型语音时间对齐的文本 token（Inner Monologue，§4.4），**生成目标**。
 
-记一帧的全流 token 组 $`\mathbf{x}_s = \big( a^{u}_{s,1}, \ldots, a^{u}_{s,K},\thinspace w_s,\thinspace a^{m}_{s,1}, \ldots, a^{m}_{s,K} \big)`$，共 $Q = 2K + 1 = 17$ 个 token。注意：设定里没有任何「轮到谁说」的变量。两条音频流各自在每一帧都必须取某个值（模型侧的「不说话」是一种显式输出状态，§6.1）——这就是「removes the concept of speaker turns」在设定层的含义。
+记一帧的全流 token 组 $`\mathbf{x}_s = \big( a^{u}_{s,1}, \ldots, a^{u}_{s,K},\thinspace w_s,\thinspace a^{m}_{s,1}, \ldots, a^{m}_{s,K} \big)`$，共 $Q = 2K + 1 = 17$ 个 token。注意：设定里没有任何「轮到谁说」的变量。两条音频流各自在每一帧都必须取某个值（模型侧的「不说话」是一种显式输出状态，§6.1）——这就是「removes the concept of speaker turns」在设定层的含义。Qwen 系与 GLM-4-Voice 的帧率与码本配置在各自小节给出，它们是对照对象，不改变本节的栅格设定。
 
 ```
 12.5 Hz 栅格（每格 80 ms）上的三流并行（↓= 该帧生成，● = 输入观测）
@@ -95,7 +93,7 @@ $$P\big( \mathbf{x}_{1:S} \big) = \prod_{s=1}^{S}\ \underbrace{\prod_{k=1}^{K} P
 
 ### 4.3 RQ-Transformer：时间 × 深度的两级分解（本章核心推导）
 
-式 (4) 若朴素实现，要把每帧 $Q$ 个 token 展平成一条长 $Q \cdot S$ 的序列过标准 causal Transformer——长上下文成本与 cache 都乘上 $Q$ 倍（计算在下面）。RQ-Transformer（Moshi 论文 §3.4.1；来源：RQ-Transformer 出自 Lee et al. 2022 的二维 token 网格生成，层次化序列分解思想同族于 MegaByte（Yu et al. 2023，arXiv:2305.07185）——Moshi 论文转引）把二维网格（时间 $s$ × 深度 $k$）拆成两级模型。原文定义：「breaks down a flattened sequence of length $K \cdot S$ into $S$ timesteps for a large **Temporal Transformer** which produces a context embedding used to condition a smaller **Depth Transformer** over $K$ steps」。注意引句的 $K$ 为全流子序列总数 = 本章 $Q$ = 17，记号映射见式 (6) 后的计数说明。
+式 (4) 若朴素实现，要把每帧 $Q$ 个 token 展平成一条长 $Q \cdot S$ 的序列过标准 causal Transformer——长上下文成本与 cache 都乘上 $Q$ 倍（计算在下面）。RQ-Transformer 把二维网格（时间 $s$ × 深度 $k$）拆成两级模型（Moshi 论文 §3.4.1）。它出自 Lee et al. 2022 的二维 token 网格生成；层次化序列分解思想同族于 MegaByte（Yu et al. 2023，arXiv:2305.07185），Moshi 论文转引。原文定义：「breaks down a flattened sequence of length $K \cdot S$ into $S$ timesteps for a large **Temporal Transformer** which produces a context embedding used to condition a smaller **Depth Transformer** over $K$ steps」。注意引句的 $K$ 为全流子序列总数 = 本章 $Q$ = 17，记号映射见式 (6) 后的计数说明。
 
 **第一级：Temporal Transformer**（大模型，Helium 7B 文本 LLM 初始化，2.1T tokens 文本预训练）。帧 $s$ 的输入是该帧已齐 token 的 embedding 求和：
 
@@ -109,7 +107,7 @@ $$g_{s,0} = c_s, \qquad g_{s,j} = f_{\text{depth}}\big( c_s,\thinspace e_{s,0}, 
 
 **符号**：深度序固定为 $x_{s,0} = w_s$（文本第 0 步）、 $`x_{s,j} = a^{m}_{s,j}`$（ $j = 1..K$）； $e_{s,j}$：深度第 $j$ 步已生成 token 的 embedding； $W_j$：第 $j$ 类 token 的输出头（文本头与各码本头分开）。
 
-计数说明（防与原文「over $K$ steps」对不上）。原文的 $K$ 是**全流子序列总数**：§3.4.2 Eq (6) 明确「a total number of $K = 2Q + 1$ streams, with $Q = 8$」即 $K = 17$（其 $Q$ = 每流码本数，对应本章 $K$ = 8；含用户流 8 条——训练时用户流也建模，部署时只喂不采），「the number of steps in the Depth Transformer is at most $K$」按 17 计。本章的 8 步写法对应**官方实现**（kyutai-labs/moshi `lm.py` 实测：`dep_q = 8`、`n_q = 16`，文本由 `text_linear` 从 temporal 输出直出、用户流推理只喂不采）：Depth Transformer 本体只跑 Moshi 侧 8 个码本步，文本步是 $c_s$ 上的线性头。本章 $Q' = 9$（1 文本 + 8 码本）由此而来。
+计数说明（防与原文「over $K$ steps」对不上）。原文的 $K$ 是**全流子序列总数**：§3.4.2 Eq (6) 明确「a total number of $K = 2Q + 1$ streams, with $Q = 8$」，即 $K = 17$。其 $Q$ = 每流码本数，对应本章 $K$ = 8；含用户流 8 条——训练时用户流也建模，部署时只喂不采。「the number of steps in the Depth Transformer is at most $K$」按 17 计。本章的 8 步写法对应**官方实现**：kyutai-labs/moshi `lm.py` 实测 `dep_q = 8`、`n_q = 16`，文本由 `text_linear` 从 temporal 输出直出，用户流推理只喂不采。Depth Transformer 本体只跑 Moshi 侧 8 个码本步，文本步是 $c_s$ 上的线性头。本章 $Q' = 9$（1 文本 + 8 码本）由此而来。
 
 把式 (5)(6) 代回式 (4)，模型流的条件因子全部换成「经 $c_s$ 瓶装」的形式：
 
@@ -143,7 +141,9 @@ RQ-Transformer 一帧的生成流（帧 s；c_s 由 §4.3 式 (5) 在帧 s-1 末
 
 两点结论。**其一，长上下文因子从 $Q^2$ 降回 $1$**：展平基线的随 $S$ 增长项携带 $Q^2 = 289$ 倍乘子，RQ 把它拆成「时间轴 $S$ 项 × 1 倍」加「帧内 $Q'^2$ 的常数项」——后者不随对话长度增长。代入具体数：10 分钟对话 $S = 7500$ 帧，展平基线每帧读约 $17 \times 7500 \approx 1.3 \times 10^5$ 条 cache，RQ 时间轴读 $7.5 \times 10^3$ 条——长上下文读取量差 $17 \times$，且 cache 总增长也慢 $17 \times$。**其二，帧内结构成本被移进小模型**：Depth Transformer 承担每帧 9 步，但它是「smaller」档，9 步浅层前向在 80 ms 的帧预算内是廉价的。大模型的宽度只按帧率（12.5 Hz）计费，不按 token rate（100 tok/s + 文本）计费。这就是「80 ms 一帧出 17 个 token 还能实时」的算术来源。
 
-**参数规模（结构比例）**。分三块。第一块，Temporal：Helium 7B 初始化，是绝对大头（原文表述；7B 级 LLM 的典型宽度 $d_t$ 在 4096 档）。第二块，Depth：原文给全规模（§3.4.1 正文：「As detailed in Table 1, our Depth Transformer has 6 layers, a dimension of 1024, and 16 attention heads」；Table 1 同载 MLP 4096）。按每层 $4 d^2 + 2 d\thinspace d_{\text{mlp}}$（attention 四矩阵 + MLP 上下投影）估， $6 \times (4 \times 1024^2 + 2 \times 1024 \times 4096) \approx 7.5 \times 10^7$——约 75M，恰为 Temporal 7B 的约 1%；「smaller」是百倍级的小，效率表里的 $d_d$ 由此锁定在 1024。第三块，embedding + 输出头表：16 个音频码本（双流 × $K = 8$）× 2048 entry 的输入表、文本词表的输入/输出表、各码本输出头。音频表合计约 $16 \times 2048 \times d_t \approx 3.3 \times 10^4 \times d_t$ 参数， $d_t = 4096$ 档约 1.3 亿，相对 7B 主干是百分位级。结构判断：RQ 的成本结构本质是「把 token rate 的税从宽度上转移到深度（层数极少的小模型）上」——75M 对 7B 的 1% 配比把这个成本对比直接坐实。codebook 越多、帧率越低，这笔转移越划算；反方向（ $K = 1$ 单码本）则根本不需要 Depth 级，§5.2 的 GLM-4-Voice 正是那个极端点。
+**参数规模（结构比例）**。分三块。第一块，Temporal：Helium 7B 初始化，是绝对大头（原文表述；7B 级 LLM 的典型宽度 $d_t$ 在 4096 档）。第二块，Depth：原文给全规模，§3.4.1 正文：「As detailed in Table 1, our Depth Transformer has 6 layers, a dimension of 1024, and 16 attention heads」；Table 1 同载 MLP 4096。按每层 $4 d^2 + 2 d\thinspace d_{\text{mlp}}$（attention 四矩阵 + MLP 上下投影）估， $6 \times (4 \times 1024^2 + 2 \times 1024 \times 4096) \approx 7.5 \times 10^7$，约 75M，恰为 Temporal 7B 的约 1%。「smaller」是百倍级的小，效率表里的 $d_d$ 由此锁定在 1024。
+
+第三块，embedding + 输出头表：16 个音频码本（双流 × $K = 8$）× 2048 entry 的输入表、文本词表的输入/输出表、各码本输出头。音频表合计约 $16 \times 2048 \times d_t \approx 3.3 \times 10^4 \times d_t$ 参数， $d_t = 4096$ 档约 1.3 亿，相对 7B 主干是百分位级。结构判断：RQ 的成本结构本质是「把 token rate 的税从宽度上转移到深度（层数极少的小模型）上」，75M 对 7B 的 1% 配比把这个成本对比直接坐实。codebook 越多、帧率越低，这笔转移越划算；反方向（ $K = 1$ 单码本）则根本不需要 Depth 级，§5.2 的 GLM-4-Voice 正是那个极端点。
 
 ### 4.4 Inner Monologue：时间对齐的文本前缀
 
@@ -189,7 +189,7 @@ $$P = \underbrace{\prod_t P\big( s_t \mid s_{\lt t} \big)}_{\text{semantic}}\ \t
 
 ### 5.2 GLM-4-Voice： $K = 1$ 的删繁路线
 
-GLM-4-Voice（[Zeng et al., 2024](../references.md)，arXiv:2412.02612，[A]；repo [zai-org/GLM-4-Voice](../references.md)，[A]——THUDM 已 301 重定向至此）把 10.1 的 token 三旋钮拧到极简：单码本、12.5 Hz、175 bps 的**监督**语音 tokenizer（原文：「ultra-low bitrate (175bps), single-codebook speech tokenizer with 12.5Hz frame rate derived from an ASR model by incorporating a vector-quantized bottleneck into the encoder」）。bitrate 按 10.1 式 (7) 复算： $175 / 12.5 = 14$ bit/帧 → $K = 2^{14} = 16384$， $1 \times 14 \times 12.5 = 175$ bps ✓；token rate = 12.5 tok/s。
+GLM-4-Voice（[Zeng et al., 2024](../references.md)，arXiv:2412.02612，[A]；repo [zai-org/GLM-4-Voice](../references.md)，[A]——THUDM 已 301 重定向至此）把 10.1 的 token 三旋钮拧到极简：单码本、12.5 Hz、175 bps 的**监督**语音 tokenizer。原文：「ultra-low bitrate (175bps), single-codebook speech tokenizer with 12.5Hz frame rate derived from an ASR model by incorporating a vector-quantized bottleneck into the encoder」。bitrate 按 10.1 式 (7) 复算： $175 / 12.5 = 14$ bit/帧 → $K = 2^{14} = 16384$， $1 \times 14 \times 12.5 = 175$ bps ✓；token rate = 12.5 tok/s。
 
 结构推论直接且重要：**$K = 1$ 时「一帧多码」问题整个消失**——没有层级依赖，RQ 的 Depth 级与 delay 交错都不需要。音频 token 流与文本 token 按块交错（文本/语音交错 token 的流式形态），即可交给标准 decoder-only 逐 token 建模。交错的具体形态是式 (1) 在 $K = 1$、 $r_a = 12.5$ Hz 的实例化——文本块与单码本音频 token 块按时间窗 $I_k$ 交错排布：
 
@@ -199,7 +199,7 @@ $$\mathrm{seq} = \big[\thinspace t_{I_k},\ a_{k\Delta r_a : (k+1)\Delta r_a} \th
 
 ### 5.3 一段式三例：Kimi-Audio / Step-Audio / LLaMA-Omni
 
-**Kimi-Audio**（[KimiTeam, 2025](../references.md)，arXiv:2504.18425，[A]；repo [MoonshotAI/Kimi-Audio](../references.md)，[A]）：开源音频基座，理解 + 生成 + 对话一体；预训练音频数据超 **13 million hours**；从预训练文本 LLM 初始化（与 Moshi 的 Helium 基座同一策略——音频能力嫁接在文本先验上）；生成端回波形用 flow-matching detokenizer。
+**Kimi-Audio**（[KimiTeam, 2025](../references.md)，arXiv:2504.18425，[A]；repo [MoonshotAI/Kimi-Audio](../references.md)，[A]）：开源音频基座，理解 + 生成 + 对话一体。预训练音频数据超 **13 million hours**。从预训练文本 LLM 初始化，与 Moshi 的 Helium 基座同一策略——音频能力嫁接在文本先验上。生成端回波形用 flow-matching detokenizer。
 
 **Step-Audio**（[Huang et al., 2025](../references.md)，arXiv:2502.11946，[A]；repo [stepfun-ai/Step-Audio](../references.md)，[A]）：**130B** 参数的统一语音-文本多模态模型（开源款为 Step-Audio-Chat），配生成式语音数据引擎——统一理解/生成的「大基座 + 数据工程」路线代表。
 
@@ -217,7 +217,7 @@ $$P\big( a^{m} \mid a^{u}_{\text{completed}} \big) \qquad (11)$$
 
 **符号**： $`a^{u}_{\text{completed}}`$：已完成的整段用户话语。「轮到谁」由系统逻辑裁决——生成由端点检测器的外部信号触发，模型本身不建模重叠与抢话；对话动力学全部在分布之外。
 
-**全双工（Moshi 式）**。输出分布必须每帧取值： $w_s$ 与 $`a^{m}_{s,1:K}`$ 的词表里，「这一帧不说话」是一个显式状态（文本 pad $\varnothing$、音频的静音帧——Mimi 对静音段的常规编码），不是「不输出」。always-listen = 用户流每帧照常进（式 (5) 的 $v_s$ 含 $a^{u}$ 项）；always-talk = 模型流每帧照常生成，多数帧采到静音。于是话轮交接、backchannel、打断全部成为式 (4) 联合分布里的事件统计——没有 turn 变量，turn 结构是学出来的边缘行为。训练侧的两个支点已在 §4.5：静音/pad 状态把「不说」变成可监督的类别；Fisher 全双工微调把真实对话的重叠统计灌进分布。
+**全双工（Moshi 式）**。输出分布必须每帧取值： $w_s$ 与 $`a^{m}_{s,1:K}`$ 的词表里，「这一帧不说话」是一个显式状态（文本 pad $\varnothing$、音频的静音帧——Mimi 对静音段的常规编码），不是「不输出」。always-listen 指用户流每帧照常进（式 (5) 的 $v_s$ 含 $a^{u}$ 项）；always-talk 指模型流每帧照常生成，多数帧采到静音。于是话轮交接、backchannel、打断全部成为式 (4) 联合分布里的事件统计——没有 turn 变量，turn 结构是学出来的边缘行为。训练侧的两个支点已在 §4.5：静音/pad 状态把「不说」变成可监督的类别；Fisher 全双工微调把真实对话的重叠统计灌进分布。
 
 ### 6.2 延迟预算：~200 ms 逐项
 
@@ -234,7 +234,7 @@ $$P\big( a^{m} \mid a^{u}_{\text{completed}} \big) \qquad (11)$$
 
 理论 160 ms 的结构读法：第一帧（80 ms）用来攒齐一帧用户音频并完成编码，第二帧（80 ms）内完成 LM 两级推理与解码出声。2 帧 = 帧率选型的直接后果。这张表也给出了帧率选型的正确方向：帧率砍半（如 25 Hz → 12.5 Hz）会让帧长从 40 ms 加倍到 80 ms，「攒帧」一项反而多花一整帧；压帧率的收益在 LM 侧——token rate 随之减半、序列更短（10.1），不在攒帧延迟。要省攒帧的一整帧，得把帧率翻倍、帧长减半（练习 1(a) 算的正是这一步）。而帧率一旦选定，LM 每帧的步数预算（RQ 的 $Q'$ 步、Qwen3 的单帧即时）就被 80 ms 框住。
 
-半双工级联的对照（同为教学估算）：端点检测（等用户说完的静音判据）300–700 ms + LLM TTFT 200–400 ms + TTS 首包 100–300 ms，合计**秒级**。逐段对照可见：差距的来源不是某个环节更慢，而是串行结构本身。级联把「等整句」重复了三次（ASR 等端点、TTS 等文本、播放等首包），全双工把等待压到一个帧栅格。工程含义反过来也成立：帧栅格之外的开销（指非模型计算项——网络、调度、缓冲）在 200 ms 预算里已占可感比例，所以继续压帧长（提帧率）的边际收益会被这些固定项吃掉。
+半双工级联的对照（同为教学估算）：端点检测（等用户说完的静音判据）300–700 ms + LLM TTFT 200–400 ms + TTS 首包 100–300 ms，合计**秒级**。逐段对照可见：差距的来源不是某个环节更慢，而是串行结构本身。级联把「等整句」重复了三次（ASR 等端点、TTS 等文本、播放等首包），全双工把等待压到一个帧栅格。工程含义反过来也成立：帧栅格之外的开销——网络、调度、缓冲这些非模型计算项——在 200 ms 预算里已占可感比例，所以继续压帧长（提帧率）的边际收益会被这些固定项吃掉。
 
 ## 7. 离散 token vs 连续特征进 LLM：adapter 选择分析
 
@@ -255,7 +255,7 @@ $$P\big( a^{m} \mid a^{u}_{\text{completed}} \big) \qquad (11)$$
 
 GPT-4o 的语音交互为闭源系统，官方公开披露极少。按证据等级 [C] 的纪律：只陈述已公开定位（原生语音输入输出的端到端实时交互形态），不引未披露的数字、不推测架构细节为事实。
 
-分析上可以把它放回本章坐标系：本章建立的三个轴——理解侧接口（连续/离散）、一帧多码的解（RQ/MTP/单码本）、延迟预算（帧率 × 级数 × vocoder）——是任何同类系统的必要设计点。闭源系统在这三个轴上的取点未知，但轴本身与开放系统共享。它的参照价值即在于此：§6.2 的预算表与 §7 的对照表给出了检验任何「实时语音对话」主张的算术框架——声称的延迟数字必须能在帧栅格与级数计算上复算，复算不出的部分即披露缺口。想深入的方向见下表：
+分析上可以把它放回本章坐标系：理解侧接口（连续/离散）、一帧多码的解（RQ/MTP/单码本）、延迟预算（帧率 × 级数 × vocoder），这三个轴是任何同类系统的必要设计点。闭源系统在这三个轴上的取点未知，但轴本身与开放系统共享。它的参照价值即在于此：§6.2 的预算表与 §7 的对照表给出了检验任何「实时语音对话」主张的算术框架——声称的延迟数字必须能在帧栅格与级数计算上复算，复算不出的部分即披露缺口。想深入的方向见下表：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

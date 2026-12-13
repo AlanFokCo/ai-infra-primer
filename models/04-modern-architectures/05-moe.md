@@ -1,10 +1,10 @@
 # 4.5 MoE 与 MTP（Mixture-of-Experts and Multi-Token Prediction）
 
-> 本章围绕「每个 token 该算多少」拆两件设计。第一件是 MoE：把 FFN 复制成 $N_e$ 份，每个 token 只激活其中 $k$ 份，参数与计算就此解耦——FLOPs 按激活参数付，容量按总参数付。第二件是 MTP：训练时给主模型挂上预测更远 token 的辅助模块，推理时翻过来当 self-speculative 的草稿。推导主线依次是：Shazeer 2017 的 noisy top-k 门控，负载均衡辅助损失 $\alpha N_e \sum_i f_i P_i$ 的完整推导（协方差分解、对角最小性、梯度动力学），Switch 的 top-1 与容量因子，z-loss，expert choice，DeepSeekMoE 的细粒度加共享，DeepSeek-V3 的 sigmoid 路由、aux-loss-free 偏置控制器与组限定分发，router 病理学，MTP 的目标与接受率公式 | 前置：2.6（FFN 开销、等参数规则式 (8)、MoE 预告 §5）、1.2（ $6ND$ 计数）、1.3（compute-optimal 分配、全生命周期成本式 (8)、MoE scaling §6）| 锚点：DeepSeek-V3（官方推理代码 inference/model.py 的 Gate / MoE 模块）[A]、Mixtral-8x7B（HF modeling_mixtral 的 MixtralSparseMoeBlock）[A]、Qwen3-30B-A3B [A]；Shazeer et al. [B]、GShard [B]、Switch [A]、ST-MoE [B]、expert choice [B]、DeepSeekMoE [A]、DeepSeek-V3 [A]、Medusa [A]、speculative decoding [B]
+> 每 token 计算量不变，容量从 37B 推到 671B——MoE 把参数与计算解耦，代价是路由成为新的失效面。本章推导负载均衡机制与偏置控制器，再把 MTP 翻成推理草稿。| 前置：2.6（FFN 开销、等参数规则式 (8)、MoE 预告 §5）、1.2（ $6ND$ 计数）、1.3（compute-optimal 分配、全生命周期成本式 (8)、MoE scaling §6）| 锚点：DeepSeek-V3（官方推理代码 inference/model.py 的 Gate / MoE 模块）[A]、Mixtral-8x7B（HF modeling_mixtral 的 MixtralSparseMoeBlock）[A]、Qwen3-30B-A3B [A]；Shazeer et al. [B]、GShard [B]、Switch [A]、ST-MoE [B]、expert choice [B]、DeepSeekMoE [A]、DeepSeek-V3 [A]、Medusa [A]、speculative decoding [B]
 
 ## 1. 解耦：容量按总参数付内存，计算按激活付 FLOPs
 
-同一个 FFN，参数翻几十倍而每个 token 的计算量不变，可能吗？2.6 §5 留下的接口在这里兑现。本章的数值设定：数字实例一律落在三家锚点（Mixtral-8x7B、Qwen3-30B-A3B、DeepSeek-V3）的公开 config 上，随式注明。MoE 层把一个 FFN 换成 $N_e$ 个并行 FFN（expert）加一台 router：
+同一个 FFN，参数翻几十倍而每个 token 的计算量不变，可能吗？2.6 §5 留下的接口在这里兑现。MoE 层把一个 FFN 换成 $N_e$ 个并行 FFN（expert）加一台 router：
 
 $$
 \mathrm{MoE}(x) = \sum_{i=1}^{N_e} g_i(x)\thinspace E_i(x), \qquad g_i(x) = \begin{cases} \tilde{g}_i(x), & i \in \mathrm{TopK}\big(s(x), k\big) \\ 0, & \text{otherwise} \end{cases} \qquad (1)
@@ -21,7 +21,7 @@ $$
 
 **符号**： $K_s$：常驻激活的 shared expert 数（§3.1；无 shared 的设计 $K_s = 0$）。参数乘 $N_e$、FLOPs 只乘 $k + K_s$——激活比例 $\rho = (k + K_s)/N_e$ 就是稀疏度。1.2 式 (9) 已按此计算： $C \approx 6 N_{\mathrm{act}} D$——FLOPs 里出现的只有激活参数。
 
-三家锚点的稀疏度谱（数值出处见表内证据等级）：
+本章数字实例一律落在三家锚点（Mixtral-8x7B、Qwen3-30B-A3B、DeepSeek-V3）的公开 config 上，随式注明。三家的稀疏度谱如下（数值出处见表内证据等级）：
 
 | 模型 | routed expert / 层 | shared | $k$ | 总参 / 激活 | $N_{\mathrm{tot}}/N_{\mathrm{act}}$ | 出处 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -41,9 +41,11 @@ $$
 
 实数走一遍 DeepSeek-V3（config [A]：61 层、前 3 层 dense 即 first_k_dense_replace = 3、hidden $d$ = 7168、expert 中间维 2048）：单个 expert 参数 $= 3 \times 7168 \times 2048 \approx 44.0$ M；单 MoE 层参数 $= 257 \times 44.0 \approx 11.3$ B，58 层合计 ≈ 656 B（其余为 dense 层、attention 与 embedding，凑齐 671B）。激活侧：每 token 每层走 9 个 expert ≈ 396 M 参数、per-token MoE FLOPs $= 6 \times 7168 \times 2048 \times 9 \approx 7.9 \times 10^{8}$。对照：同参数的 dense FFN 每 token 要付 $257/9 \approx 28.6$ 倍的 FLOPs。
 
-记忆视角再收一次尾。2.6 §4 把 dense FFN 读成一张 $d_{\mathrm{ff}} \times L$ 条目的键值记忆表；MoE 是这张表按 expert 粒度的分片——每层 $N_e$ 张子表，每个 token 只查 $k$ 张，router 的 top-k 选择相当于把 2.6 式 (10) 的软稀疏系数 $c_i(x)$ 换成条目集合粒度的硬稀疏。2.6 §5 预告的两个接口在此全部落地。第一，单 expert 尺寸按等参数规则起算，§3.1 的式 (14) 是它在稀疏维度的推广。第二，系数视角解释了塌缩为什么是容量的实质损失： $N_e$ 张子表若只用到几张，总参数摊薄容量的承诺就失效。§4 的病理学与 §2.2 的均衡力学由此获得同一读法。
+记忆视角再收一次尾。2.6 §4 把 dense FFN 读成一张 $d_{\mathrm{ff}} \times L$ 条目的键值记忆表；MoE 是这张表按 expert 粒度的分片——每层 $N_e$ 张子表，每个 token 只查 $k$ 张，router 的 top-k 选择相当于把 2.6 式 (10) 的软稀疏系数 $c_i(x)$ 换成条目集合粒度的硬稀疏。
 
-Mixtral 的官方实现是这节计算的最小代码锚点：transformers 的 `modeling_mixtral.py` 中 `MixtralSparseMoeBlock`（[HuggingFace](https://github.com/huggingface/transformers/blob/main/src/transformers/models/mixtral/modeling_mixtral.py)）：router logits 过 softmax、`top_k = 2` 取两家、归一化后按 expert 加权求和——式 (1) 的逐行直译，token-choice 族的最简实例。
+2.6 §5 预告的两个接口在此全部落地。第一，单 expert 尺寸按等参数规则起算，§3.1 的式 (14) 是它在稀疏维度的推广。第二，系数视角解释了塌缩为什么是容量的实质损失： $N_e$ 张子表若只用到几张，总参数摊薄容量的承诺就失效。§4 的病理学与 §2.2 的均衡力学由此获得同一读法。
+
+Mixtral 的官方实现是这节计算的最小代码锚点：transformers 的 `modeling_mixtral.py` 中 `MixtralSparseMoeBlock`（[HuggingFace](https://github.com/huggingface/transformers/blob/main/src/transformers/models/mixtral/modeling_mixtral.py)）。router logits 过 softmax，`top_k = 2` 取两家，归一化后按 expert 加权求和。这是式 (1) 的逐行直译，token-choice 族的最简实例。
 
 ## 2. Router 机制谱系：从噪声探索到辅助损失
 
@@ -63,7 +65,7 @@ $$
 
 **符号**： $W_g \in \mathbb{R}^{d \times N_e}$：打分投影； $W_{\mathrm{noise}}$：噪声幅度投影； $\mathrm{softplus}(u) = \log(1 + e^{u})$ 保证噪声幅度非负； $\varepsilon$：逐次前向重采的标准正态噪声。
 
-两个机制要点。其一，KeepTopK 把 top-k 之外压成精确 $-\infty$，softmax 后精确为 0——硬稀疏由此而来。其二，噪声是 router 的探索项：暂居下风的 expert 偶被抽中，从而获得 token 与梯度；噪声幅度逐 expert 可学，等于把「该不该探索」本身参数化。同论文的 importance 损失（按 expert 的重要度变异系数惩罚不均衡）是下一节主角的雏形。
+机制要点有两个。其一，KeepTopK 把 top-k 之外压成精确 $-\infty$，softmax 后精确为 0——硬稀疏由此而来。其二，噪声是 router 的探索项：暂居下风的 expert 偶被抽中，从而获得 token 与梯度；噪声幅度逐 expert 可学，等于把「该不该探索」本身参数化。同论文的 importance 损失（按 expert 的重要度变异系数惩罚不均衡）是下一节主角的雏形。
 
 ### 2.2 负载均衡辅助损失（aux loss）： $\alpha N_e \sum_i f_i P_i$ 的完整推导
 
@@ -169,7 +171,9 @@ $$
 \binom{m N_e}{m k} \gg \binom{N_e}{k} \qquad (15)
 $$
 
-1.3 §6 已给出组合数论证，此处补全参数不变性一侧：式 (14) 是等参数等算力的纯结构操作（与 2.6 式 (8) 同一思想），收益只能归因于更细的知识单元组合。其二，shared expert：划出 $K_s$ 个 expert 常驻激活、不经路由，捕捉跨 token 的公共知识，让 routed expert 专注差异化内容。效果锚点：DeepSeekMoE 16B（2.8B 激活）以约 40% 计算量达到 LLaMA2-7B 的下游性能（[A]，按论文摘要）。
+1.3 §6 已给出组合数论证，此处补全参数不变性一侧：式 (14) 是等参数等算力的纯结构操作（与 2.6 式 (8) 同一思想），收益只能归因于更细的知识单元组合。
+
+其二，shared expert：划出 $K_s$ 个 expert 常驻激活、不经路由，捕捉跨 token 的公共知识，让 routed expert 专注差异化内容。效果锚点：DeepSeekMoE 16B（2.8B 激活）以约 40% 计算量达到 LLaMA2-7B 的下游性能（[A]，按论文摘要）。
 
 ### 3.2 DeepSeek-V3：sigmoid 亲和度、aux-loss-free 偏置、组限定分发
 
@@ -205,7 +209,7 @@ $$
 
 **seq-mask balancing（序列级兜底）**。控制器保证的是 batch 级均衡，单条序列内仍可能极端集中。V3 补一个序列级辅助损失——式 (6) 的 $f_i$、 $P_i$ 改在单序列内统计（sigmoid 路由下 $P_i$ 按归一化的 sigmoid 分数计），系数取极小（论文原文：extremely small），只保底、不主导。
 
-**node-limited routing（组限定分发）**。256 个 expert 分 8 组，先按组内 top-2 亲和度之和选 top-4 组、再在选中组内取 top-8（V2 的 group-limited 路由沿用，[DeepSeek-AI, 2024](../references.md)，arXiv:2405.04434，[A]；config 字段 n_group = 8、topk_group = 4；官方代码对应行 `scores.topk(2, dim=-1)[0].sum(-1)`）。每 token 的分发目标节点数 $\le 4$——这条规则的收益不在模型侧，在 §7 的通信开销。
+**node-limited routing（组限定分发）**。256 个 expert 分 8 组，先按组内 top-2 亲和度之和选 top-4 组、再在选中组内取 top-8。这条规则沿用 V2 的 group-limited 路由（[DeepSeek-AI, 2024](../references.md)，arXiv:2405.04434，[A]）；config 字段 n_group = 8、topk_group = 4，官方代码对应行 `scores.topk(2, dim=-1)[0].sum(-1)`。每 token 的分发目标节点数 $\le 4$——这条规则的收益不在模型侧，在 §7 的通信开销。
 
 ### 3.3 官方代码逐行看：DeepSeek-V3 inference/model.py 的 Gate
 
@@ -229,7 +233,7 @@ class Gate(nn.Module):                    # 式 (16)(17)(18) 的对应物
         return idx, w
 ```
 
-逐行对照：`sigmoid` ↔ 式 (16)；`choice` 与 `scores` 分离 ↔ 「偏置只进选择不进权重」（性质 ii-a）；`gather` 回原始分数 ↔ 式 (17) 的分子；`requires_grad=False` ↔ 控制器不走梯度（性质 ii-b）。与官方实现的差异：官方版多出 n_group / topk_group 的组掩码（组限定分发的代码落点）与推理路径的 expert 分发。偏置的实际更新发生在训练循环（按式 (18) 统计全步负载后改写），推理代码里它只是常数。
+逐行对照：`sigmoid` 对应式 (16)；`choice` 与 `scores` 分离对应「偏置只进选择不进权重」（性质 ii-a）；`gather` 回原始分数对应式 (17) 的分子；`requires_grad=False` 对应控制器不走梯度（性质 ii-b）。与官方实现的差异：官方版多出 n_group / topk_group 的组掩码（组限定分发的代码落点）与推理路径的 expert 分发。偏置的实际更新发生在训练循环（按式 (18) 统计全步负载后改写），推理代码里它只是常数。
 
 > **坑**：官方推理代码的 bias 字段挂在 hidden 维 7168 的条件分支上——该字段按 V3 的维度硬编码，照抄到别的 hidden 维时偏置形状要自行核对。
 
@@ -249,7 +253,7 @@ MoE 特有的失效全部围绕 router 的反馈回路（素材分散于 Switch 
 
 1.3 §6 已建立框架： $C \approx 6 N_{\mathrm{act}} D$ 下，FLOPs 角色由 $N_{\mathrm{act}}$ 继承，容量项由 $N_{\mathrm{tot}}$ 摊薄。本章补两条实证。
 
-其一，DeepSeekMoE 的 IsoFLOPs 对照（[A]）：同算力下 MoE 的 loss 曲线整体低于 dense，细粒度切分（式 (14)）再压一截，组合自由度（式 (15)）在这里兑现为 loss 差。该论文的粒度消融进一步显示：固定激活参数、只增大切分倍数 $m$，loss 单调改善，直到路由与通信开销（router 计算与 expert 通信的成本，相对的是容量收益）反超。
+其一，DeepSeekMoE 的 IsoFLOPs 对照（[A]）：同算力下 MoE 的 loss 曲线整体低于 dense，细粒度切分（式 (14)）再压一截，组合自由度（式 (15)）在这里兑现为 loss 差。该论文的粒度消融进一步显示：固定激活参数、只增大切分倍数 $m$，loss 单调改善，直到 router 计算与 expert 通信的成本反超容量收益。
 
 其二，工作点的终点形态。DeepSeek-V3 以 671B 总参 / 37B 激活、14.8T token 训练，pre-training 用 2.664M H800 GPU-hours（全训练 2.788M，见 1.2 §9；[A]）。按 $C = 6 N_{\mathrm{act}} D \approx 3.3 \times 10^{24}$ FLOPs 的预算，dense 等价物只养得起 37B 量级的容量；MoE 把容量推到 671B，边际成本不进 FLOPs，进的是内存与 §7 的通信开销。
 
@@ -324,7 +328,7 @@ MoE 的稀疏激活把 dense 层换成一个跨设备分发问题。expert 分�
 
 通信量（每 token 每 MoE 层，bf16，按逐 expert 发送的上界）： $2 \cdot k \cdot d \cdot b = 2 \times 8 \times 7168 \times 2 \approx 229$ KB（按 V3 参数），乘 58 个 MoE 层。node-limited routing（§3.2，每 token $\le 4$ 个目标节点）把 all-to-all 的扇出从「全设备」压成有界子集——路由规则直接为通信服务。负载不均的系统化身是热点卡（straggler）： $f_i$ 不均不只是统计问题，还是尾延迟问题，这是均衡回路的第二层动机。
 
-进一步主题分层归属——训练侧（DualPipe 等计算-通信重叠调度、EP 与 TP 的切分权衡、all-to-all 通信量细化）归 training 维度 5.3 / 5.4；硬件与网络侧（all-to-all 的带宽计算归 gpu 8.1 / 10.3、拓扑归 gpu 10.1），EPLB 的 serving 侧部署与算法归 inference 7.4（8.1 §4 有对应讨论）；本章给出的接口量是路由数学（式 (1)–(18)）加两个数：每 token 每 MoE 层 $2kd$ 个元素（bf16 合 $4kd$ 字节）的通信上界、 $\le M$ 节点的扇出上界。
+进一步的主题分层归属。DualPipe 等计算-通信重叠调度、EP 与 TP 的切分权衡、all-to-all 通信量细化，归 training 维度 5.3 / 5.4。all-to-all 的带宽计算归 gpu 8.1 / 10.3，拓扑归 gpu 10.1；EPLB 的 serving 侧部署与算法归 inference 7.4（8.1 §4 有对应讨论）。本章给出的接口量是路由数学（式 (1)–(18)）加两个数：每 token 每 MoE 层 $2kd$ 个元素（bf16 合 $4kd$ 字节）的通信上界、 $\le M$ 节点的扇出上界。
 
 想继续往下挖的方向：
 

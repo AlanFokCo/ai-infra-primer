@@ -1,16 +1,14 @@
 # 1.2 参数、计算、内存的核算（Accounting for Parameters, Compute, and Memory）
 
-> 本章教你把 config.json 里的几个整数变成两组计算：训练与推理各要多少 FLOPs、多少字节。骨干是三个公式——每 token 前向 ≈ 2N、训练总量 C ≈ 6ND、参数 bf16 = 2N bytes；外加激活与 KV cache 两项随序列长度增长的预算 | 前置：1.1（ $f_\theta$ 、 $d$ 、 $V$ 、 $T$ 记号） | 锚点：Llama-3.1-8B config [A]、DeepSeek-V3 config [A]、Kaplan et al. [B]、DeepSeek-V3 技术报告 [A]
+> DeepSeek-V3 报告里的 2.788M H800 卡时不是死数字：它能用三个公式对着 14.8T token 语料互相核对。本章从 config 整数推出每 token 前向 2N、训练总量 6ND 与显存四项预算，让每个架构决定的代价直接可读。| 前置：1.1（ $f_\theta$ 、 $d$ 、 $V$ 、 $T$ 记号） | 锚点：Llama-3.1-8B config [A]、DeepSeek-V3 config [A]、Kaplan et al. [B]、DeepSeek-V3 技术报告 [A]
 
 ## 1. 真实成本：2.788M H800-hours 从哪来
 
-DeepSeek-V3 技术报告给出四个数：671B 总参数、每 token 激活 37B、预训练语料 14.8T token（三者见摘要与模型架构节）、全训练耗 2.788M H800 GPU-hours——训练时长拆分 pre-training 2664K + context extension 119K + post-training 5K，见论文 Table 1 的成本行（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]；注意这是 GPU-hours，不是货币总成本）。
+DeepSeek-V3 技术报告给出四个数：671B 总参数、每 token 激活 37B、预训练语料 14.8T token、全训练耗 2.788M H800 GPU-hours。前三者见摘要与模型架构节；卡时拆分 pre-training 2664K + context extension 119K + post-training 5K，见论文 Table 1 的成本行（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）。注意这是 GPU-hours，不是货币总成本。
 
 这四个数之间的关系，就是本章的三个公式：每 token 前向 FLOPs $\approx 2N$ ，训练总计算量 $C \approx 6ND$ ，参数内存 $= 2N$ bytes（bf16），其中 $N$ 是非 embedding 参数量、 $D$ 是训练处理的 token 总数。推完之后，pre-training 的 2664K GPU-hours 与 14.8T token 就能互相核对——第 9 节会真正完成这个核对。
 
 这套计算值得先学的原因不是算术本身，而是它的用法：架构设计的每个决定——加宽 $d_{\mathrm{ff}}$ 、砍 KV head、换 MoE、拉长上下文窗口——在工程上都等价于把数字在参数、FLOPs、激活、KV cache 这几项之间搬来搬去。看懂这些数字，config.json 里每个整数的代价就直接可读。
-
-本章记号： $L$ = 层数（1.1 中 loss 写作 $L(\theta)$ ，本章不出现该用法）， $d$ = hidden_size， $d_{\mathrm{ff}}$ = intermediate_size， $H_q$ / $H_{kv}$ = Q / KV head 数， $d_{\mathrm{head}}$ = head 维， $V$ = 词表大小， $T$ = 序列长度， $B$ = batch 中的序列数。锚点数值：Llama-3.1-8B 的 $L=32$ 、 $d=4096$ 、 $d_{\mathrm{ff}}=14336$ 、 $H_q=32$ 、 $H_{kv}=8$ （GQA，grouped-query attention：4 个 Q head 共享一对 K/V，机制见 4.1）、 $d_{\mathrm{head}}=128$ 、 $V=128256$ （[Llama-3.1-8B config](../references.md)，[A]）；DeepSeek-V3 的 $L=61$ 、 $V=129280$ 、 671B 总参数 / 37B 激活（[DeepSeek-V3 config](../references.md)，[A]）。本章设定：计算代入固定用上面列出的 8B 锚点（逐层精确值第 9 节逐项加出）；DeepSeek-V3 只在第 9 节用于 MoE 激活参数的对照，除此之外固定同一模型。
 
 ## 2. 矩阵乘法的计算量：FLOPs = 2mnk
 
@@ -32,9 +30,9 @@ $$
 
 两点注记。第一，硬件一侧的对应物是融合乘加（fused multiply-add, FMA）：一条指令完成一次乘加，GPU 峰值算力按每周期 FMA 数乘 2 标称，所以式 (1) 既是算法侧也是硬件侧的计数。部分文献按 MAC（multiply-accumulate）计数，1 MAC = 2 FLOPs，本书统一用 FLOPs，换算只差系数 2。
 
-第二，训练时左矩阵的 $m$ 是整个 batch 的 token 数 $B \cdot T$ ：teacher forcing（1.1 第 4 节）让一次前向并行打分全部 $T$ 个位置，所以「per token」就是总量除以 token 数，本章默认按 per token 记。
+第二，训练时左矩阵的 $m$ 是整个 batch 的 token 数 $B \cdot T$ ，其中 $B$ 是 batch 中的序列数、 $T$ 是序列长度。teacher forcing（1.1 第 4 节）让一次前向并行打分全部 $T$ 个位置，所以「per token」就是总量除以 token 数，本章默认按 per token 记。
 
-先预演一个具体形状：单 token 通过 4096 → 14336 的投影，是 2 × 4096 × 14336 = 117440512 次浮点运算——第 3 节的 FFN up 投影会用到同一组数。
+先预演一个具体形状：Llama-3.1-8B 的单 token 通过 4096 → 14336 的投影，是 2 × 4096 × 14336 = 117440512 次浮点运算——第 3 节的 FFN up 投影会用到同一组数。本章的计算代入固定用这台 8B 锚点，全部 config 字段与出处见第 7 节。
 
 ## 3. 前向：每 token 2N
 
@@ -50,11 +48,11 @@ $$
 
 约定：输入 embedding 矩阵查表不耗 FLOPs，不计入 $N$ ；tie_word_embeddings = false 时输出头是独立矩阵且做 matmul，应计入 $N$ ——这是式 (2) 的全量范围。第 9 节实例为逐项核对改用层参数范围、输出头单列，两种范围的换算关系在该节开头给出。
 
-输入 embedding 与输出头常被混淆：它们 shape 相同（都是 $V \times d$ ）、在内存里各占一份 $Vd$ ，但 FLOPs 一个是查表（0）、一个是完整的 $2Vd$ ——Llama-3.1-8B 的输出头每 token $1.05 \times 10^{9}$ FLOPs，约占前向的 7%，不可忽略。RMSNorm、SiLU、residual add 等 elementwise 运算每层每 token 只有 $O(d)$ 次，相对 $2N$ 低约一个 $d$ 因子，忽略。
+输入 embedding 与输出头常被混淆：它们 shape 相同（都是 $V \times d$ ， $V$ 是词表大小、 $d$ 是 config 的 hidden_size），在内存里各占一份 $Vd$ ，但 FLOPs 一个是查表（0）、一个是完整的 $2Vd$ 。Llama-3.1-8B 的输出头每 token $1.05 \times 10^{9}$ FLOPs，约占前向的 7%，不可忽略。RMSNorm、SiLU、residual add 等 elementwise 运算每层每 token 只有 $O(d)$ 次，相对 $2N$ 低约一个 $d$ 因子，忽略。
 
 看个具体形状。Llama-3.1-8B 的 FFN up 投影是 $[1, 4096] \times [4096, 14336]$ ：由式 (1) 得 $2 \times 4096 \times 14336 = 1.17 \times 10^{8}$ FLOPs，而该矩阵有 $5.87 \times 10^{7}$ 个参数——恰好 2 倍。QKV 投影 $[1, 4096] \times [4096, 6144]$ 同理得 $5.03 \times 10^{7}$ 。每个线性层都满足这个 2 倍关系，求和即式 (2)。
 
-式 (2) 有个不平凡的推论，写成**命题**（FLOPs 与形状无关）：固定 $N$ 时，per-token 前向 FLOPs 与 $N$ 如何分布在层数与宽度上无关。**证明**（一句话）：求和右端只含参数总量、不含形状——24 层宽模型与 48 层窄模型只要参数量相同，FLOPs 就一样；深浅取舍改变的是并行度、优化行为与表达结构，不是这个数。若只要估算，层参数有经验公式 $N \approx 12Ld^{2}$ （attention $4d^{2}$ + FFN $8d^{2}$ ，推导与 GQA / SwiGLU 对它的偏离在 2.1）；本章第 9 节直接用 config 精确值。
+式 (2) 有个不平凡的推论，写成**命题**（FLOPs 与形状无关）：固定 $N$ 时，per-token 前向 FLOPs 与 $N$ 如何分布在层数与宽度上无关。**证明**（一句话）：求和右端只含参数总量、不含形状——24 层宽模型与 48 层窄模型只要参数量相同，FLOPs 就一样；深浅取舍改变的是并行度、优化行为与表达结构，不是这个数。若只要估算，层参数有经验公式 $N \approx 12Ld^{2}$ ，其中 $L$ 是层数（attention $4d^{2}$ + FFN $8d^{2}$ ，推导与 GQA / SwiGLU 对它的偏离在 2.1）；本章第 9 节直接用 config 精确值。
 
 attention 的打分与加权和（ $QK^{\top}$ 与 $PV$ 两个 batched matmul， $P$ 为 softmax 归一化的 attention 权重矩阵，形式定义见 2.3）不含参数，不进式 (2)——它是随 $T^{2}$ 增长的另一项，第 6 节单算。
 
@@ -106,7 +104,7 @@ $$
 
 ## 6. attention 的二次项： $2LT^{2}d$ 单算
 
-前面的 2N 参数计算漏了一项：attention 的打分与加权和——它随序列长度平方上涨，长上下文下会反超参数项。逐位置数一遍：位置 $t$ 的 query 对 $t$ 个可见 key 各做一次长度 $d_{\mathrm{head}}$ 的内积（ $QK^{\top}$ ），再对 $t$ 个 value 做加权和（ $PV$ ）：每个 head 每个位置 $4 \thinspace t \thinspace d_{\mathrm{head}}$ FLOPs。乘 $H_q$ 个 head（ $H_q \thinspace d_{\mathrm{head}} = d$ ），对位置求和，乘 $L$ 层：
+前面的 2N 参数计算漏了一项：attention 的打分与加权和——它随序列长度平方上涨，长上下文下会反超参数项。逐位置数一遍：位置 $t$ 的 query 对 $t$ 个可见 key 各做一次长度 $d_{\mathrm{head}}$ （head 维）的内积（ $QK^{\top}$ ），再对 $t$ 个 value 做加权和（ $PV$ ）：每个 head 每个位置 $4 \thinspace t \thinspace d_{\mathrm{head}}$ FLOPs。乘 $H_q$ （Q head 数）个 head（ $H_q \thinspace d_{\mathrm{head}} = d$ ），对位置求和，乘 $L$ 层：
 
 $$
 C_{\mathrm{attn}} = L \sum_{t=1}^{T} 4td = 2LT(T+1)d \approx 2LT^{2}d \qquad (6)
@@ -116,7 +114,7 @@ $$
 
 平均每 token $2LTd$ ——对 $T$ 线性，对全序列就是 $T^{2}$ 。注意这项按 $H_q$ 计： $PV$ 的输出有 $H_q$ 个头，GQA 共享 K、V 削减的是 K/V 投影参数与 KV cache（第 7、8 节），不削减打分与加权和本身——所以即使 GQA 模型，式 (6) 里的 $d$ 仍是 $H_q d_{\mathrm{head}} = 4096$ 。
 
-它什么时候追平参数项 $2N$ ？令两者相等解出 $`T^{*} = N/(Ld)`$ 。代入 Llama-3.1-8B（ $N \approx 6.98 \times 10^{9}$ ，层参数范围，第 9 节开头声明并逐项加出；换全量范围 $`T^{*}`$ 差不到 8%，结论不变）： $`T^{*} = 6.98 \times 10^{9} / (32 \times 4096) \approx 5.3 \times 10^{4}`$ 。三个 $T$ 值下 attention 项占每 token 完整前向的比例（分母 = 参数项 $2N$ + 输出头 $\approx 1.50 \times 10^{10}$ ，再加 attention 项本身）：
+它什么时候追平参数项 $2N$ ？令两者相等解出 $`T^{*} = N/(Ld)`$ 。代入 Llama-3.1-8B： $N \approx 6.98 \times 10^{9}$ ，取层参数范围，第 9 节开头声明并逐项加出；换全量范围 $`T^{*}`$ 差不到 8%，结论不变。结果是 $`T^{*} = 6.98 \times 10^{9} / (32 \times 4096) \approx 5.3 \times 10^{4}`$ 。三个 $T$ 值下 attention 项占每 token 完整前向的比例如下表，分母是参数项 $2N$ + 输出头 $\approx 1.50 \times 10^{10}$ ，再加 attention 项本身：
 
 | $T$ | $2LTd$ /token | 占前向比例 |
 | --- | --- | --- |
@@ -130,7 +128,7 @@ $$
 
 ## 7. 每层 FLOPs 分解与 shape 逐项讲解
 
-把式 (2) 展开到单个 decoder 层，代入 Llama-3.1-8B 的数值，per token 前向如下表：
+把式 (2) 展开到单个 decoder 层。先把 8B 锚点的字段一次列齐： $L=32$ 、 $d=4096$ （hidden_size）、 $d_{\mathrm{ff}}=14336$ （intermediate_size）、 $H_q=32$ 、 $H_{kv}=8$ （KV head 数；GQA，grouped-query attention：4 个 Q head 共享一对 K/V，机制见 4.1）、 $d_{\mathrm{head}}=128$ 、 $V=128256$ ，均取 [Llama-3.1-8B config](../references.md)（[A]）；逐层精确值第 9 节逐项加出。per token 前向如下表：
 
 | 运算 | shape（ $[m,k] \times [k,n]$ ） | FLOPs 公式 | 数值 |
 | --- | --- | --- | --- |
@@ -139,7 +137,7 @@ $$
 | out 投影 | $[1, d] \times [d, d]$ | $2d^{2}$ | 33.6 M |
 | FFN（SwiGLU 三矩阵） | $[1, d] \times [d, d_{\mathrm{ff}}]$ 两次 + $[1, d_{\mathrm{ff}}] \times [d_{\mathrm{ff}}, d]$ | $6 d \thinspace d_{\mathrm{ff}}$ | 352.3 M |
 
-GQA 的痕迹在第一行： $H_q + 2H_{kv} = 32 + 16 = 48$ 个 head 维而非 MHA（multi-head attention， $H_{kv} = H_q$ 的标准形，2.3 展开）的 $3H_q = 96$ ，QKV 投影比 MHA 减半。FFN 占层内 81%——Llama-3.1 取 $d_{\mathrm{ff}} = 14336 = 3.5d$ ，比等参数经验规则 $(8/3)d$ 更宽，为什么取这个数见 2.6（SwiGLU 的结构与 SiLU 激活也在 2.6； $\odot$ 为逐元素乘）。四行里只有 attention 行随 $T$ 变： $T$ 从 4096 拉到 131072 时，其他三行不动，attention 行从 33.6 M 涨到 $1.07 \times 10^{9}$ ，从层内第三大户变成超过其余三行之和。
+GQA 的痕迹在第一行： $H_q + 2H_{kv} = 32 + 16 = 48$ 个 head 维而非 MHA（multi-head attention， $H_{kv} = H_q$ 的标准形，2.3 展开）的 $3H_q = 96$ ，QKV 投影比 MHA 减半。FFN 占层内 81%——Llama-3.1 取 $d_{\mathrm{ff}} = 14336 = 3.5d$ ，比等参数经验规则 $(8/3)d$ 更宽，为什么取这个数见 2.6。SwiGLU 的结构与 SiLU 激活也在 2.6； $\odot$ 为逐元素乘。四行里只有 attention 行随 $T$ 变： $T$ 从 4096 拉到 131072 时，其他三行不动，attention 行从 33.6 M 涨到 $1.07 \times 10^{9}$ ，从层内第三大户变成超过其余三行之和。
 
 > **说明**：读这张表的方式——矩阵形状列是推导（每个数来自 config 的哪个字段），FLOPs 公式列是机制，数值列是结论；换任何模型的 config 都能照此重算。
 
@@ -204,7 +202,7 @@ $$
 
 **符号**： $b$ = 每元素字节数（bf16 = 2）；系数 2 来自 K、V 两份。代入 Llama-3.1-8B（ $H_{kv}=8$ 、 $d_{\mathrm{head}}=128$ 、满窗 $T=131072$ 、 $B=1$ 、bf16）得 16 GiB——与权重本身同量级（cache 16 GiB 对权重约 15 GiB），长上下文推理的第一大户。压缩它（MQA / GQA / MLA）是 4.1 的主题。
 
-这项预算还连着第 10 节的算术强度：decode 每生成一个 token，都要把整个 cache 读一遍（当前 query 与全部历史 K、V 做 attention），即满窗时每 token 额外搬动 16 GiB，与读权重的 16 GB 同量级——长上下文服务的带宽预算里，cache 读取与权重读取是并列的两大项，这是 2.4 与 inference 1.2 / 2.4 展开的话题。
+这项预算还连着第 10 节的算术强度。decode 每生成一个 token，都要把整个 cache 读一遍：当前 query 与全部历史 K、V 做 attention，满窗时每 token 额外搬动 16 GiB，与读权重的 16 GB 同量级。长上下文服务的带宽预算里，cache 读取与权重读取是并列的两大项，2.4 与 inference 1.2 / 2.4 展开这个话题。
 
 **第四项：优化器态**。AdamW 每个参数带两个矩估计，混合精度训练再存一份 fp32 主权重：
 
@@ -235,9 +233,9 @@ Llama-3.1-8B 的训练态权重相关预算（bf16 工作权重 + bf16 梯度 + 
 - 层计 218103808，乘 $L=32$ 得 6979321856，即 $N \approx 6.98 \times 10^{9}$ ——式 (2)(6) 用的就是它；
 - embedding $Vd$ = 525336576，独立输出头同值；总参数 $6979321856 + 2 \times 525336576 = 8029995008 \approx 8.03 \times 10^{9}$ ，「8B」名实相符。
 
-per-token 计算：前向 $2N$ + 输出头 $2Vd$ ≈ $1.40 \times 10^{10} + 1.05 \times 10^{9} = 1.50 \times 10^{10}$ FLOPs（15.0 G）；训练每 token $6N + 6Vd$ ≈ $4.50 \times 10^{10}$ FLOPs（45.0 G）； $T=4096$ 时 attention 项每 token 另加 $1.07 \times 10^{9}$ ，占前向约 7%（此处分母取参数项前向，不含 attention；第 6 节表的百分数分母含 attention，两处基准不同）。权重字节同时闭环： $8.03 \times 10^{9} \times 2 = 1.61 \times 10^{10}$ bytes，即第 8 节第一项的 16 GB。
+per-token 计算：前向 $2N$ + 输出头 $2Vd$ ≈ $1.40 \times 10^{10} + 1.05 \times 10^{9} = 1.50 \times 10^{10}$ FLOPs（15.0 G）；训练每 token $6N + 6Vd$ ≈ $4.50 \times 10^{10}$ FLOPs（45.0 G）； $T=4096$ 时 attention 项每 token 另加 $1.07 \times 10^{9}$ ，占前向约 7%。此处分母取参数项前向，不含 attention；第 6 节表的百分数分母含 attention，两处基准不同。权重字节同时闭环： $8.03 \times 10^{9} \times 2 = 1.61 \times 10^{10}$ bytes，即第 8 节第一项的 16 GB。
 
-**DeepSeek-V3（MoE，用激活参数）**： $N_{\mathrm{act}} = 37 \times 10^{9}$ 、 $D = 14.8 \times 10^{12}$ （[DeepSeek-AI, 2024](../references.md)，[A]）：
+**DeepSeek-V3（MoE，用激活参数）**：这个模型只在本节作 MoE 激活参数的对照。config 字段 $L=61$ 、 $V=129280$ 、671B 总参数 / 37B 激活（[DeepSeek-V3 config](../references.md)，[A]）。代入 $N_{\mathrm{act}} = 37 \times 10^{9}$ 、 $D = 14.8 \times 10^{12}$ （[DeepSeek-AI, 2024](../references.md)，[A]）：
 
 $$
 C \approx 6 \times 37 \times 10^{9} \times 14.8 \times 10^{12} = 3.29 \times 10^{24} \text{ FLOPs} \qquad (9)
@@ -266,13 +264,13 @@ $$
 | 权重 bf16 | 16 GB | 1.34 TB |
 | KV cache（满窗、 $B=1$ ） | 16 GiB @ 131072 | 结构为 MLA，计算见 4.1 |
 
-最后看 MoE 的本质：DeepSeek-V3 总参数是 Llama-3.1-8B 的 84 倍，权重预算 1.34 TB 对 16 GB；但 per-token 前向 FLOPs 只是 74 G 对 15 G，4.9 倍——MoE 把内存与计算解耦，参数可以随便加，每 token 只为激活的那部分付 FLOPs（路由机制与代价见 4.5）。两点说明：37B 激活假设 expert 均衡路由；MLA、MTP 等结构差异被 6ND 抹平，逐结构的精细分解见 5.2。
+最后看 MoE 的本质。DeepSeek-V3 总参数是 Llama-3.1-8B 的 84 倍，权重预算 1.34 TB 对 16 GB；但 per-token 前向 FLOPs 只是 74 G 对 15 G，4.9 倍。MoE 把内存与计算解耦：参数可以随便加，每 token 只为激活的那部分付 FLOPs（路由机制与代价见 4.5）。两点说明：37B 激活假设 expert 均衡路由；MLA、MTP 等结构差异被 6ND 抹平，逐结构的精细分解见 5.2。
 
 ## 10. 计算与访存的会合：算术强度
 
 算力和带宽谁先卡住推理，把式 (2) 与式 (7) 放在一起相除就有答案——这是推理 decode 阶段的关键比率。每生成一个 token，要算约 $2N$ FLOPs（长上下文时外加随 $t$ 线性增长的 attention 项，见本节末），同时至少把全部权重从显存读一遍，即 $2N$ bytes。两者的比值叫算术强度（arithmetic intensity，FLOPs 与访存字节之比），decode 下约等于 1 FLOP/byte。
 
-任何实际 GPU 的「峰值 FLOPS ÷ 显存带宽」都比 1 高两个数量级以上（逐卡 datasheet 参数表见 inference 1.3，微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2），所以 decode 吞吐的上限由带宽决定、算力大量闲置——这就是「decode 是访存瓶颈」的精确含义。
+任何实际 GPU 的「峰值 FLOPS ÷ 显存带宽」都比 1 高两个数量级以上，所以 decode 吞吐的上限由带宽决定、算力大量闲置——这就是「decode 是访存瓶颈」的精确含义。逐卡 datasheet 参数表见 inference 1.3；微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2。
 
 prefill 相反：一次前向处理 $T$ 个 prompt token，算 $2NT$ FLOPs 而权重只读一遍，算术强度 $\approx T$ ， $T$ 上千时进入计算瓶颈区。decode 侧的补救也写在同一公式里：把 $B$ 条序列的请求合成一个 batch，每步算 $2NB$ FLOPs、权重仍只读一遍，算术强度升到 $\approx B$ 。只要 KV cache 放得下，batch 越大每卡吞吐越高——这就是推理服务拼命凑 batch 的算术根源。
 

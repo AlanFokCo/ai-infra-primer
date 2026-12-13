@@ -1,6 +1,6 @@
 # 8.1 VLM 架构分类学（VLM Architecture Taxonomy）
 
-> 图像如何进 LLM？本章给这件事立一个分类框架。先把 VLM 形式化为 $p(\text{text} \mid \text{image}, \text{prompt})$，再拆组件链 vision encoder → connector → LLM，然后展开三个接入点（input-level 拼接 / cross-attention 注入 / 混合）的公式与代表系统。接着算 token 预算：单图 576 → AnyRes 2880 → 视频 15K 级，这是 context 压力的核心矛盾，也是 8.2 压缩技术的动机。最后讲冻结策略与表征分析（LLM embedding 空间缺什么视觉特征），并给出参数规模组合表 | 前置：2.2（embedding 查表与词表规模）、2.3（attention 公式）、2.4（causal mask 与 KV cache）、6.1（ViT：patchify、 $N = HW/p^{2}$、2D 位置编码）、6.2（CLIP/SigLIP 对比塔） | 锚点：LLaVA [A]（haotian-liu/LLaVA）、Flamingo [B]（论文 + mlfoundations/open_flamingo 复现 [A]）、BLIP-2 [A]、Qwen2.5-VL [A]（QwenLM/Qwen3-VL + config 实测）、InternVL3 [A]
+> 一张图进 LLM 要占 576 个 token，AnyRes 切图后涨到 2880：图像从哪扇门进、占多少位置，直接决定窗口与显存够不够。本章把接入方式归成三类，逐类算清融合深度与 token 代价。| 前置：2.2（embedding 查表与词表规模）、2.3（attention 公式）、2.4（causal mask 与 KV cache）、6.1（ViT：patchify、 $N = HW/p^{2}$、2D 位置编码）、6.2（CLIP/SigLIP 对比塔） | 锚点：LLaVA [A]（haotian-liu/LLaVA）、Flamingo [B]（论文 + mlfoundations/open_flamingo 复现 [A]）、BLIP-2 [A]、Qwen2.5-VL [A]（QwenLM/Qwen3-VL + config 实测）、InternVL3 [A]
 
 ## 1. 形式化：VLM 建模的对象
 
@@ -22,9 +22,7 @@ $$
 
 训练侧有一个贯穿后续各章的事实，先记下来：式 (1) 的 loss 只在回答 token 上计，prompt 与图像部分的损失被 mask 掉——公式与代码对照见 8.3。
 
-本章约定：单图一律按 336 档 ViT 网格（每图 576 个 patch token）起算；KV cache 与参数规模的实例统一用同一款 7B 级开放旗舰的 config 实测值，字段在首次出现处给全。
-
-形态轴在理解方向几乎没有争议：主流全部走连续特征。离散化路线（图像经 VQ tokenizer 变成离散 id、查表进 embedding，6.3 的 VQ-VAE 族）在生成方向是自然选择（8.5），对理解方向却白白多付一次量化损失。VQ 的码本瓶颈为重建保真而设；理解任务要的是语义可分性，不是像素可重建性。连续特征直通高层语义、不经过码本，本章的三个接入点因此都建立在连续 $z_{\text{img}}$ 之上。
+形态轴在理解方向几乎没有争议：主流全部走连续特征。离散化路线让图像经 VQ tokenizer 变成离散 id，再查表进 embedding（6.3 的 VQ-VAE 族）。它在生成方向是自然选择（8.5），对理解方向却白白多付一次量化损失。VQ 的码本瓶颈为重建保真而设；理解任务要的是语义可分性，不是像素可重建性。连续特征直通高层语义、不经过码本，本章的三个接入点因此都建立在连续 $z_{\text{img}}$ 之上。
 
 ## 2. 组件链：vision encoder → connector → LLM
 
@@ -109,7 +107,7 @@ $$
 
 ### 3.3 (c) 混合：Q-Former 压缩后进 input-level
 
-BLIP-2（[Li et al., 2023](../references.md)，arXiv:2301.12597，[A]）把前两件事组合起来：connector 不再逐 token 透传，而是用 $B$ 个可学 query 对冻结 ViT 的输出做 cross-attention，把 $N$ 个 patch 特征压成 $B$ 个向量，再投影到 $d_{\text{llm}}$、按式 (3) 拼进输入：
+BLIP-2（[Li et al., 2023](../references.md)，arXiv:2301.12597，[A]）把前两件事组合起来。connector 不再逐 token 透传，而是用 $B$ 个可学 query 对冻结 ViT 的输出做 cross-attention，把 $N$ 个 patch 特征压成 $B$ 个向量，再投影到 $d_{\text{llm}}$、按式 (3) 拼进输入：
 
 $$
 v = W_{\text{proj}}\thinspace \mathrm{QFormer}\left( q_{1:B},\hspace{5mu} z_{\text{img}} \right) \in \mathbb{R}^{B \times d_{\text{llm}}}, \qquad M = B = 32 \qquad (7)
@@ -132,21 +130,23 @@ $$
 
 ## 4. token 预算：一张图吃掉多少窗口
 
-一张图进 LLM 要花多少 token？复用 6.1 式 (3)：patch 边长 $p$ 时 $N = HW/p^{2}$，input-level 接入下 $M = N$。三个标准数（全书约定，实例可用公式现推复算）：
+一张图进 LLM 要花多少 token？复用 6.1 式 (3)：patch 边长 $p$ 时 $N = HW/p^{2}$，input-level 接入下 $M = N$。本章单图一律按 336 档 ViT 网格起算，即每图 576 个 patch token。三个标准数如下（全书约定，实例可用公式现推复算）：
 
 - **单图基线**：CLIP 系 ViT-L/14 的 224 档 $N = 16^{2} = 256$（初代 LLaVA），336 档 $N = 24^{2} = 576$（LLaVA-1.5 起的主流档）；
-- **AnyRes 切图**：切成 $k$ 块各过一次塔、外加 1 张全局缩略图， $M = (k+1) \cdot N$——4 切实例 $5 \times 576 = 2880$（按 LLaVA-NeXT，CLIP-336 每块 576 token）；LLaVA-OneVision 换 SigLIP-384、每块 729 token，4 切为 $5 \times 729 = 3645$（[Li et al., 2024](../references.md)，arXiv:2408.03326，[A]；网格选择与位置编码处理归 8.2）；
+- **AnyRes 切图**：切成 $k$ 块各过一次塔、外加 1 张全局缩略图， $M = (k+1) \cdot N$。4 切实例 $5 \times 576 = 2880$（按 LLaVA-NeXT，CLIP-336 每块 576 token）。LLaVA-OneVision 换 SigLIP-384、每块 729 token，4 切为 $5 \times 729 = 3645$（[Li et al., 2024](../references.md)，arXiv:2408.03326，[A]；网格选择与位置编码处理归 8.2）；
 - **视频**： $F$ 帧 × 每帧 token——1 分钟 @1fps、每帧 256 即 $60 \times 256 = 15360$（8.4 展开帧采样与时间压缩）。
 
-把这些数字挂到 LLM 侧读。context 压力 = 全部图/帧的 $M$ 之和 + 文本 token：一张 AnyRes 4 切图吃掉 2880，十张图就是 28800。对照 Qwen2.5-VL-7B 的 128000 窗口（[qwen25vl-config](../references.md)，[A]，config 实测），视觉部分可以吃掉大半窗口。KV cache 同样按 token 计：该模型 LLM 侧 28 层、GQA 4 个 KV head、head_dim 128（config 实测），bf16 下每 token 每层 K+V 共 $2 \times 4 \times 128 \times 2 = 2048$ 字节，全层合计 $28 \times 2048 = 57344$ 字节 $\approx 56$ KB/token。一张 2880 token 的图，仅 KV cache 增量就约 165 MB；prefill 的 attention 配对数还按 $T^{2}$ 计。token 预算（token budget）在这个意义上是硬约束：**每个视觉 token 同时消耗窗口长度、显存与 prefill 算力**。
+把这些数字挂到 LLM 侧读。context 压力 = 全部图/帧的 $M$ 之和 + 文本 token：一张 AnyRes 4 切图吃掉 2880，十张图就是 28800。对照 Qwen2.5-VL-7B 的 128000 窗口（[qwen25vl-config](../references.md)，[A]，config 实测），视觉部分可以吃掉大半窗口。
+
+KV cache 同样按 token 计。本章 KV cache 与参数规模的实例统一用这款 7B 级开放旗舰的 config 实测值，字段在首次出现处给全：该模型 LLM 侧 28 层、GQA 4 个 KV head、head_dim 128。bf16 下每 token 每层 K+V 共 $2 \times 4 \times 128 \times 2 = 2048$ 字节，全层合计 $28 \times 2048 = 57344$ 字节 $\approx 56$ KB/token。一张 2880 token 的图，仅 KV cache 增量就约 165 MB；prefill 的 attention 配对数还按 $T^{2}$ 计。token 预算（token budget）在这个意义上是硬约束：**每个视觉 token 同时消耗窗口长度、显存与 prefill 算力**。
 
 视频把这条预算乘上时间轴——图像在这个视角下只是 $F = 1$ 的特例。帧率、分辨率、时长三个旋钮全部线性打进 token 数；8.4 的帧采样（uniform vs dynamic FPS）与时间压缩（相邻帧合并、temporal pooling）都是在这条乘法上做除法。多图长文档同理：一本 30 页扫描 PDF 按 AnyRes 4 切就是 $30 \times 2880 = 86400$ 视觉 token，还没算文本，128K 窗口已经见底。
 
-这条预算约束定义了 8.2 的全部问题意识。connector 家族里凡是 $M < N$ 的设计——pixel shuffle（ $M = N r^{2}$，Qwen 系的 spatial_merge=2 即 $r = 0.5$ 档，config 实测）、Q-Former（ $M = B$）、Perceiver resampler（固定 64）——本质上都是 token 压缩器；分辨率方案（AnyRes / naive dynamic resolution / Pixtral 原生分辨率）则是在「保像素信息」与「付 token 税」之间选汇率。
+这条预算约束定义了 8.2 的全部问题意识。connector 家族里凡是 $M < N$ 的设计，本质上都是 token 压缩器：pixel shuffle 给出 $M = N r^{2}$（Qwen 系的 spatial_merge=2 即 $r = 0.5$ 档，config 实测），Q-Former 给出 $M = B$，Perceiver resampler 固定压到 64。分辨率方案（AnyRes / naive dynamic resolution / Pixtral 原生分辨率）则是在「保像素信息」与「付 token 税」之间选汇率。
 
 ## 5. 冻结策略与表征分析
 
-三段链给出三个独立的冻结开关，各家的选择矩阵（按各家论文 / tech report）：
+三个部件各自冻还是训？三段链给出三个独立的冻结开关，各家的选择矩阵如下（按各家论文 / tech report）：
 
 | 系统 | vision encoder | connector | LLM |
 | --- | --- | --- | --- |
@@ -155,15 +155,23 @@ $$
 | LLaVA [A] | 冻结（CLIP ViT-L/14） | 训练（线性层 / MLP） | 微调 |
 | Qwen2.5-VL [A] | 分阶段：预训练 phase 2 起解冻、post-training 再冻结 | 训练 | 训练 |
 
-冻结的机制理由分两条。**冻 LLM**（Flamingo / BLIP-2 路线）是为了保护预训练语言能力：few-shot、指令遵循这些资产是在纯文本语料上长出来的，多模态数据混进来微调就有冲淡风险。配合 zero-init 门（式 (4)-(6)），训练起点就是原模型本身。代价是新容量全部集中在新插入层或 connector 里，融合深度受限（§3.4 表）。**冻 ViT**（除 Qwen 系外几乎全员）的理由是：CLIP/SigLIP 塔的表征是 4 亿级图文对对比预训练的产物（6.2，[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]），VLM 手里的图文对规模小几个量级，微调容易把现成的好表征拉坏。外加一条工程收益：塔冻结意味着 $z_{\text{img}}$ 可离线预计算、入缓存复用。Qwen2.5-VL 代表相反端点：vision tower 自研（window attention + spatial merge，结构归 8.2），预训练 phase 2 起全解冻参与联合训练，post-training（SFT/DPO）阶段再度冻结（按 tech report）。数据量到位时联合训练上限更高，但冻结仍是训练末段的默认收束。
+冻结的机制理由分两条。**冻 LLM**（Flamingo / BLIP-2 路线）是为了保护预训练语言能力：few-shot、指令遵循这些资产是在纯文本语料上长出来的，多模态数据混进来微调就有冲淡风险。配合 zero-init 门（式 (4)-(6)），训练起点就是原模型本身。代价是新容量全部集中在新插入层或 connector 里，融合深度受限（§3.4 表）。
 
-更深一层的问题是表征内容的错配：**LLM 的 embedding 空间缺什么视觉特征？** 文本 embedding 是 next-token 目标在纯文本上训出来的（2.2），本身没有任何视觉接地；接进来的 $v$ 必须独自充当「像素世界的摘要」。而 CLIP/SigLIP 特征处于**语义抽象层级**：对比目标（6.2）只监督「整图 ↔ 整句」的全局对齐，不监督逐 patch 的细节保持——颜色精确值、小字、物体计数、细粒度空间关系这些像素级信息在塔内逐层衰减，到 $z_{\text{img}}$ 已所剩无几。两个直接后果：(i) 进 LLM 用 dense patch token 而不用 [CLS] pooled 向量（LLaVA 的选择），至少保住空间网格结构；(ii) 小字 OCR / 计数类任务成为 VLM 的传统短板，直接推高分辨率路线（§4 的预算）与视觉塔侧的 dense 监督补强（SigLIP 2 叠加逐 patch 目标正是补这一缺口，6.1 §8）。
+**冻 ViT**（除 Qwen 系外几乎全员）的理由是保护表征资产。CLIP/SigLIP 塔的表征是 4 亿级图文对对比预训练的产物（6.2，[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]），VLM 手里的图文对规模小几个量级，微调容易把现成的好表征拉坏。外加一条工程收益：塔冻结意味着 $z_{\text{img}}$ 可离线预计算、入缓存复用。
 
-一条正向证据来自多阶段配方：stage-1 通常冻结双塔、只训 connector（LLaVA 与 BLIP-2 的共同选择，配方细节归 8.3）。但两家的结构要分开陈述。LLaVA 是 LLM 在环冻结，几十万级图文对就能把 $v$ 对齐进 LLM 的 embedding 空间，并得到可用的图文问答。BLIP-2 的 stage 1 没有 LLM 在环（仅冻结 ViT、训 Q-Former，LLM 于 stage 2 才冻结接入，8.2 §3.4），数据规模是 129M 图文对。这件事本身说明 connector 学的是**空间对齐**——把语义已就位的特征变换进 LLM 可读的坐标系——而不是**内容补全**：视觉内容在塔里已经备好，缺的只是坐标变换。同一个失败模式从反面支持这一读法：connector 对齐不出视觉塔里不存在的信息；小字与计数的短板要补在分辨率与塔侧（§4、6.1 §8），堆 connector 容量没有效果。8.2 的 connector 设计空间里，「压缩 $M$」与「保像素细节」的对冲就建立在这一节的错配之上。
+Qwen2.5-VL 代表相反端点。它的 vision tower 自研（window attention + spatial merge，结构归 8.2），预训练 phase 2 起全解冻参与联合训练，post-training（SFT/DPO）阶段再度冻结（按 tech report）。数据量到位时联合训练上限更高，但冻结仍是训练末段的默认收束。
+
+更深一层的问题是表征内容的错配：**LLM 的 embedding 空间缺什么视觉特征？** 文本 embedding 是 next-token 目标在纯文本上训出来的（2.2），本身没有任何视觉接地；接进来的 $v$ 必须独自充当「像素世界的摘要」。而 CLIP/SigLIP 特征处于**语义抽象层级**：对比目标（6.2）只监督「整图 ↔ 整句」的全局对齐，不监督逐 patch 的细节保持。颜色精确值、小字、物体计数、细粒度空间关系这些像素级信息在塔内逐层衰减，到 $z_{\text{img}}$ 已所剩无几。
+
+错配有两个直接后果。(i) 进 LLM 用 dense patch token 而不用 [CLS] pooled 向量（LLaVA 的选择），至少保住空间网格结构。(ii) 小字 OCR / 计数类任务成为 VLM 的传统短板，直接推高分辨率路线（§4 的预算）与视觉塔侧的 dense 监督补强。SigLIP 2 叠加逐 patch 目标正是补这一缺口（6.1 §8）。
+
+一条正向证据来自多阶段配方：stage-1 通常冻结双塔、只训 connector（LLaVA 与 BLIP-2 的共同选择，配方细节归 8.3）。但两家的结构要分开陈述。LLaVA 是 LLM 在环冻结，几十万级图文对就能把 $v$ 对齐进 LLM 的 embedding 空间，并得到可用的图文问答。BLIP-2 的 stage 1 没有 LLM 在环（仅冻结 ViT、训 Q-Former，LLM 于 stage 2 才冻结接入，8.2 §3.4），数据规模是 129M 图文对。
+
+这件事本身说明 connector 学的是**空间对齐**——把语义已就位的特征变换进 LLM 可读的坐标系——而不是**内容补全**：视觉内容在塔里已经备好，缺的只是坐标变换。同一个失败模式从反面支持这一读法：connector 对齐不出视觉塔里不存在的信息；小字与计数的短板要补在分辨率与塔侧（§4、6.1 §8），堆 connector 容量没有效果。8.2 的 connector 设计空间里，「压缩 $M$」与「保像素细节」的对冲就建立在这一节的错配之上。
 
 ## 6. 参数规模组合表
 
-真实组合（各家论文原表 / config 实测与现推；vision 与 LLM 两列不跨列加总）：
+三段链在真实系统里各是多大？下表列出真实组合（各家论文原表 / config 实测与现推；vision 与 LLM 两列不跨列加总）：
 
 | 系统 | vision encoder | LLM | 可训参数量级 | 接入点 |
 | --- | --- | --- | --- | --- |
@@ -176,7 +184,9 @@ $$
 
 **其一，vision 塔恒为 LLM 的零头**（0.3–1B 对 7–70B）：这是分工而非巧合。视觉侧所需容量远低于语言侧，把参数预算花在 LLM 上是各家的共同结论；§5 的「冻 ViT」之所以便宜（省的是训练算力与特征离线预计算，不是参数本身的开销），部分原因正是它本来就小。
 
-**其二，接入点决定可训参数的位置与量级**。(a) 的 connector 是百万级（线性 $W$ 的参数量就是 $d_v \times d_{\text{llm}}$ 这一个乘积），可训主体是 LLM 自身。(b) 把可训参数堆进插入层，堆到 10B 也不动原模型一行。(c) 折中在亿级。开放生态里 (a) 成主流、(b) 式微，工程解释很直接：(a) 对任何现成 LLM 都是「不改结构、只加数据」，前面讲过的推理与训练栈原样复用；(b) 要求框架支持层间插层，而且面对开源 LLM 权重时，「冻结保能力」的收益需要用自家算力重新兑现。
+**其二，接入点决定可训参数的位置与量级**。(a) 的 connector 是百万级（线性 $W$ 的参数量就是 $d_v \times d_{\text{llm}}$ 这一个乘积），可训主体是 LLM 自身。(b) 把可训参数堆进插入层，堆到 10B 也不动原模型一行。(c) 折中在亿级。
+
+开放生态里 (a) 成主流、(b) 式微，工程解释很直接。(a) 对任何现成 LLM 都是「不改结构、只加数据」，前面讲过的推理与训练栈原样复用。(b) 要求框架支持层间插层，而且面对开源 LLM 权重时，「冻结保能力」的收益需要用自家算力重新兑现。
 
 **其三，这张表同时是边际收益表的底稿**：vision 侧从 0.3B 升到 1B（BLIP-2 档）吃掉的参数预算，只相当于 LLM 从 7B 迈到 8B 的一步；而视觉表征的升级（分辨率、dense 监督）直接作用于 §5 指出的短板。LLM 已到 70B 级的组合里继续堆语言参数，边际收益通常不如把 vision 侧的分辨率与表征补齐。8.2 里 connector 与分辨率两族技术的演进，正是按这个不等式展开。
 

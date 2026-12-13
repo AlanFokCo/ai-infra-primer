@@ -1,6 +1,6 @@
 # 8.5 统一理解与生成（Unified Understanding and Generation）
 
-> 本章给多模态理解篇收尾：同一个模型同时做理解（image → text）与生成（text → image）。三条技术路线按「图像以什么形态进主干」分开。路线 1 离散 token 全 AR：Emu3 的「图像 = 语言」公式、Chameleon 的 early-fusion 与混合模态稳定性全套（QK-norm / norm 重排 / z-loss / dropout）、Janus 的解耦双 encoder 与表征冲突的公式化、Show-o 的 AR + 离散扩散混合目标。路线 2 连续 latent：Transfusion 完整公式—— $L = L_{LM} + \lambda L_{DDPM}$、同样本内 text causal + image 块内双向的 mask 矩阵、BOI/EOI、不使用独立 U-Net 骨干（patch 接口为线性层或 U-Net 式 up/down 块可选）、Llama 式 1D RoPE（原文无 2D RoPE）。路线 3 diffusion head：LLM hidden state 驱动小型扩散头。外加 GPT-4o 生图 [C] 的已披露信息分析；最后落在三路线对照总表（保真 / 编辑 / 训练稳定 / 推理成本 / 与 LLM scaling 兼容）| 前置：1.1（AR 分解与 NLL）、2.4（KV cache 成本）、2.7（Pre-LN 梯度成本、QK-Norm 式 (15a)(16)、reordered 摆放）、4.8（吸收态离散扩散式 (1)-(3)、无 KV cache 成本）、6.3（VQ-VAE 式 (11)(14)、LFQ、离散 vs 连续选择表）、7.2（ $L_{simple}$ 与 $\varepsilon$-参数化）、7.5（FM 目标）、7.7（Emu3 三项成本、MaskGIT 轮数成本）、8.1（组件链、形态轴、token 预算）、8.3（loss masking）| 锚点：Emu3 [A]（baaivision/Emu3）、Chameleon [B]（权重撤回；结构逐行讲解 transformers modeling_chameleon.py）、Janus / Janus-Pro [A]（deepseek-ai/Janus）、Show-o / Show-o2 [A]（showlab/Show-o，show-o2/ 子目录）、Bagel [A]（ByteDance-Seed/Bagel）、Transfusion [B]（Meta 未开源，facebookresearch/Transfusion 404 实测）
+> 理解要把光照扰动扔掉，生成却要把扰动留住：同一个编码器上，两个方向的梯度彼此相反。本章沿离散 token、连续 latent、diffusion head 三条路线，看这场冲突各自的解法与代价。| 前置：1.1（AR 分解与 NLL）、2.4（KV cache 成本）、2.7（Pre-LN 梯度成本、QK-Norm 式 (15a)(16)、reordered 摆放）、4.8（吸收态离散扩散式 (1)-(3)、无 KV cache 成本）、6.3（VQ-VAE 式 (11)(14)、LFQ、离散 vs 连续选择表）、7.2（ $L_{simple}$ 与 $\varepsilon$-参数化）、7.5（FM 目标）、7.7（Emu3 三项成本、MaskGIT 轮数成本）、8.1（组件链、形态轴、token 预算）、8.3（loss masking）| 锚点：Emu3 [A]（baaivision/Emu3）、Chameleon [B]（权重撤回；结构逐行讲解 transformers modeling_chameleon.py）、Janus / Janus-Pro [A]（deepseek-ai/Janus）、Show-o / Show-o2 [A]（showlab/Show-o，show-o2/ 子目录）、Bagel [A]（ByteDance-Seed/Bagel）、Transfusion [B]（Meta 未开源，facebookresearch/Transfusion 404 实测）
 
 ## 1. 问题定义：一个参数集，两个方向的条件分布
 
@@ -12,7 +12,7 @@ $$
 
 **符号**： $x_{\text{img}}$：图像； $c$：文本条件（prompt / 对话上下文）； $y$：回答文本； $\theta$：全部共享参数。训练样本两侧结构相同：图文对 $(x, y)$ 既可以是理解的监督（图在前、文在后），也可以是生成的监督（文在前、图在后）——统一模型在数据层面只是把两个方向的样本装进同一批序列。
 
-真正的问题不在目标形式而在**形态冲突**，8.1 §1 已经指出这个矛盾：理解方向的主流是连续特征（VQ 码本为重建保真而训，语义可分性不是它的目标，离散化白白多付量化损失）；生成方向若走 AR 路线则几乎必然离散（softmax 输出头要有限词表，6.3 §7.4）。统一模型必须替图像选一个形态，三个答案引出三条路线：
+真正的问题不在目标形式而在**形态冲突**，8.1 §1 已经指出这个矛盾。理解方向的主流是连续特征：VQ 码本为重建保真而训，语义可分性不是它的目标，离散化白白多付量化损失。生成方向若走 AR 路线则几乎必然离散，因为 softmax 输出头要有限词表（6.3 §7.4）。统一模型必须替图像选一个形态，三个答案引出三条路线：
 
 | 路线 | 图像进主干的形态 | 生成目标 | 代表 |
 | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ $$
 | 2 连续 latent | VAE latent 切 patch | 主干内扩散（ $L_{DDPM}$，7.2） | Transfusion、Bagel（生成专家） |
 | 3 diffusion head | 不进主干；主干只产条件向量 | 主干外的小型扩散头 | SEED-X / Emu2 式（暂无开放论文锚点，只讲机制） |
 
-三条路线对同一组问题给出不同答案：图像表征的瓶颈在哪（码本 / VAE / head 容量）；两个方向的梯度在同一参数集上如何相处（Chameleon 的发散与 Janus 的冲突论证是同一场冲突的两个证词）；推理时生成循环在哪里跑（逐 token / 主干内逐步 / 主干外）。本章按路线展开，§9 收对照总表。
+三条路线对同一组问题给出不同答案。图像表征的瓶颈在哪（码本 / VAE / head 容量）？两个方向的梯度在同一参数集上如何相处（Chameleon 的发散与 Janus 的冲突论证是同一场冲突的两个证词）？推理时生成循环在哪里跑（逐 token / 主干内逐步 / 主干外）？本章按路线展开，§9 收对照总表。
 
 先对照 8.1 的三段链：三段链里 vision encoder 与 connector 是理解方向的专用件，生成方向要么没有（纯理解模型），要么外接一台独立的扩散塔（7.6 的完整生态）。统一路线的激进之处，是把「生成」从外挂模块收进主干内部——接口件消失，代价以另外的形态回来，这就是全章的计算主线。
 
@@ -56,15 +56,19 @@ $$
 
 **符号**： $I_{\text{img}}$：tokenizer 通道能携带的每图信息上限（bit）。Emu3 档代入： $4096 \times \log_{2} 32768 = 4096 \times 15 = 61440$ bit/图。对照连续 latent 的 f8 16ch 档（6.3 §7.2）： $64 \times 64$ 位点 × 16 通道，没有这种硬上界——连续通道的容量受重建训练精度与数值精度限制，而不是被码本与网格的组合数限定。离散路线把上限写成整数，这就是「瓶颈」的准确含义。
 
-瓶颈在两个方向分别兑现。**生成侧**：7.7 §8 (c) 已记——tokenizer 的重建质量（rFID）是全系统的保真上限，主干学得再好也只能在码本张成的子空间里选图；Emu3 把视频也压进同一 tokenizer，瓶颈税由三个模态分摊，tokenizer 训练被推到系统最高优先级。**理解侧**：8.1 §1 的形态冲突在这里回头收成本——理解本可以用连续特征（语义层级直通、无码本），Emu3 式统一让理解也走同一组离散 id：理解为统一支付了它本不必付的量化税。Emu3 选择接受这笔税，换回的是 7.7 §8 (a) 的接口成本归零——无 vision tower、无 connector、无 cross-attention 接口，7.6 §3 的那整套跨模态搭桥结构整体消失。
+瓶颈在两个方向分别兑现。**生成侧**：按 7.7 §8 (c)，tokenizer 的重建质量（rFID）是全系统的保真上限，主干学得再好也只能在码本张成的子空间里选图。Emu3 把视频也压进同一 tokenizer，瓶颈税由三个模态分摊，tokenizer 训练被推到系统最高优先级。
 
-这笔税交得值不值，取决于税率：codebook $K$ 与压缩率 $f$ 把式 (4) 的预算定在哪一档，以及训练数据能否把码本用满（6.3 §3.4 的 collapse 死锁在大词表下更凶，LFQ 的熵正则正是为此存在，6.3 式 (23)）。§4 的 Janus 给出的是另一种回答：税不交了——理解与生成各用各的 encoder，统一的范围收缩到主干。
+**理解侧**：8.1 §1 的形态冲突在这里回头收成本。理解本可以用连续特征（语义层级直通、无码本），Emu3 式统一让理解也走同一组离散 id：理解为统一支付了它本不必付的量化税。Emu3 选择接受这笔税，换回的是 7.7 §8 (a) 的接口成本归零：无 vision tower、无 connector、无 cross-attention 接口，7.6 §3 的那整套跨模态搭桥结构整体消失。
+
+这笔税交得值不值，取决于税率：codebook $K$ 与压缩率 $f$ 把式 (4) 的预算定在哪一档，以及训练数据能否把码本用满。6.3 §3.4 的 collapse 死锁在大词表下更凶，LFQ 的熵正则正是为此存在（6.3 式 (23)）。§4 的 Janus 给出的是另一种回答：税不交了，理解与生成各用各的 encoder，统一的范围收缩到主干。
 
 ## 3. Chameleon：早期融合（early-fusion）的代价——混合模态稳定性全套
 
 ### 3.1 早期融合与它的失效面
 
-Chameleon（[Chameleon Team, 2024](../references.md)，arXiv:2405.09818，[B]——官方 repo 在、权重撤回；结构代码对照 transformers 的 modeling_chameleon.py，[chameleon-modeling](../references.md)，看结构、不对权重）与 Emu3 同属式 (3) 的全 AR 离散路线，且同为从头训的早期融合。它是早期融合（early-fusion）路线的代表：图文同词表、同序列、**从头训**，没有任何预训练单模态塔作为初始化资产（对照 §5 的 Show-o 从预训练 LLM 起步）。这使它成为「混合模态从头训练会发生什么」的最干净实验场。论文给出的答案是：**会发散，且发散有结构**。论文对发散机制的表述（[B]）：共享参数下各模态通过增大自身范数互相竞争，激活一旦超出 bf16 的有效表示范围即发散；去掉图像生成支路的纯文本对照训练不发散——发散是混合模态特有的现象（单模态语境下同类问题称 logit drift）。另一个可操作的观测：发散可晚至训练进度的 20–30% 才出现，而最后一层输出范数的失控增长与其强相关——监控输出范数可提前预警。
+Chameleon（[Chameleon Team, 2024](../references.md)，arXiv:2405.09818，[B]）与 Emu3 同属式 (3) 的全 AR 离散路线，且同为从头训的早期融合。它的官方 repo 在、权重已撤回，结构代码对照 transformers 的 modeling_chameleon.py（[chameleon-modeling](../references.md)），看结构、不对权重。早期融合（early-fusion）的含义是图文同词表、同序列、**从头训**，没有任何预训练单模态塔作为初始化资产（对照 §5 的 Show-o 从预训练 LLM 起步）。这使它成为「混合模态从头训练会发生什么」的最干净实验场。
+
+论文给出的答案是：**会发散，且发散有结构**。按论文对发散机制的表述（[B]），共享参数下各模态通过增大自身范数互相竞争，激活一旦超出 bf16 的有效表示范围即发散。去掉图像生成支路的纯文本对照训练不发散，可见发散是混合模态特有的现象（单模态语境下同类问题称 logit drift）。另一个可操作的观测：发散可晚至训练进度的 20–30% 才出现，而最后一层输出范数的失控增长与其强相关。监控输出范数可提前预警。
 
 失效面集中在四个尺度自由度上，每一处都对应一味药：
 
@@ -89,7 +93,7 @@ $$
 
 ### 3.3 norm 重排：给残差主干的加性增长上闸
 
-标准 Pre-LN（2.7 主线）的 block 是 $x_{l+1} = x_l + f_l(\mathrm{Norm}(x_l))$：主干是恒等映射，梯度高速路由此而来（2.7 的残差梯度恒等式）；代价是主干方差随深度加性累加， $\mathrm{Var}(x_L) \approx \mathrm{Var}(x_0) + \sum_l \mathrm{Var}(f_l)$。Chameleon 报告把归一化移到对子层输出起效的重排布局，原文称 "revised placement of layer norms"（[B]；策略引自 Swin 系 block 内归一化工作，收益表述为约束 FFN block 的范数增长；结构与 2.7 §9 的 OLMo-2 reordered 摆放 $x + \mathrm{Norm}(f(x))$ 同族）：
+标准 Pre-LN（2.7 主线）的 block 是 $x_{l+1} = x_l + f_l(\mathrm{Norm}(x_l))$：主干是恒等映射，梯度高速路由此而来（2.7 的残差梯度恒等式）；代价是主干方差随深度加性累加， $\mathrm{Var}(x_L) \approx \mathrm{Var}(x_0) + \sum_l \mathrm{Var}(f_l)$。Chameleon 报告把归一化移到对子层输出起效的重排布局，原文称 "revised placement of layer norms"（[B]）。这一策略引自 Swin 系 block 内归一化工作，收益表述为约束 FFN block 的范数增长。结构与 2.7 §9 的 OLMo-2 reordered 摆放 $x + \mathrm{Norm}(f(x))$ 同族：
 
 $$
 x_{l+1} = x_l + \mathrm{Norm}\left( f_l\left( x_l \right) \right) \qquad (6)
@@ -99,7 +103,7 @@ $$
 
 ### 3.4 z-loss：锁住 softmax 的自由平移度
 
-softmax $p_v = e^{s_v} / Z$、 $Z = \sum_{v'} e^{s_{v'}}$ 对 logit 的整体平移不变（ $s_v \to s_v + c$ 不改变 $p$）——网络因此没有任何力学约束阻止 $\log Z$ 漂移；而 $\log Z$ 近似度量 logit 的整体水平，它的漂移等价于输出分布有效温度的漂移。z-loss 逐位置惩罚 log-partition：
+softmax $p_v = e^{s_v} / Z$、 $Z = \sum_{v'} e^{s_{v'}}$ 对 logit 的整体平移不变（ $s_v \to s_v + c$ 不改变 $p$），网络因此没有任何力学约束阻止 $\log Z$ 漂移。而 $\log Z$ 近似度量 logit 的整体水平，它的漂移等价于输出分布有效温度的漂移。z-loss 逐位置惩罚 log-partition：
 
 $$
 L_z = \mu \sum_{i \in \text{positions}} \left( \log Z_i \right)^{2}, \qquad Z_i = \sum_{v \in V} \exp\left( s_{i,v} \right) \qquad (7)
@@ -109,15 +113,15 @@ $$
 
 ### 3.5 dropout 与 ablation 证据：配方随规模重组
 
-Chameleon 的 dropout 是标准的 Srivastava 式 dropout（[B]）：**比率 0.1，施加在 attention 与 FFN 子层的输出之后，仅用于 Chameleon-7B 预训练**；SFT 阶段降为 0.05 并沿用预训练的 z-loss；Chameleon-34B 预训练不使用 dropout。它是针对子层激活的一般性正则，与模态无关——论文没有「随机置弃视觉 token」的 token 级设计，7B 的 ablation（去掉 dropout 训练即不稳，论文 Figure 消融）只证明它是 7B 稳定配方的必要成分。
+Chameleon 的 dropout 是标准的 Srivastava 式 dropout（[B]）：**比率 0.1，施加在 attention 与 FFN 子层的输出之后，仅用于 Chameleon-7B 预训练**。SFT 阶段降为 0.05 并沿用预训练的 z-loss；Chameleon-34B 预训练不使用 dropout。它是针对子层激活的一般性正则，与模态无关。论文没有「随机置弃视觉 token」的 token 级设计，7B 的 ablation（去掉 dropout 训练即不稳，论文 Figure 消融）只证明它是 7B 稳定配方的必要成分。
 
 ablation 证据的结构（按论文，[B]）比单项数字更重要——**配方随规模加重且重组，而不是简单叠加**：
 
 - **7B = QK-Norm + dropout + z-loss，三者缺一不可**。去掉 QK-Norm 或去掉 dropout 的对照实验训练即发散（论文 Figure 消融）；论文原文表述："For Chameleon-7B it was important to use both dropout and z-loss to achieve stability"。
-- **34B = QK-Norm + z-loss + norm 重排**。QK-Norm + dropout 的组合不足以稳定 34B，需要追加 §3.3 的归一化重排；而该重排与 dropout 同用效果不好，34B 因此不用 dropout——**norm 重排与 dropout 部分互替**：论文回溯发现 7B 在使用 norm 重排后也可以不用 dropout 稳定训练。两档共同点是 QK-Norm 不可省（原文："QK-norm is essential in both cases"）。
+- **34B = QK-Norm + z-loss + norm 重排**。QK-Norm + dropout 的组合不足以稳定 34B，需要追加 §3.3 的归一化重排；而该重排与 dropout 同用效果不好，34B 因此不用 dropout。**norm 重排与 dropout 部分互替**：论文回溯发现 7B 在使用 norm 重排后也可以不用 dropout 稳定训练。两档共同点是 QK-Norm 不可省（原文："QK-norm is essential in both cases"）。
 - **混合模态特有**：去掉图像生成支路的纯文本对照不发散（§3.1 的发散机制即模态间范数竞争）。
 
-这条架构教训的寿命比模型长：把单模态 LLM 的稳定配方（2.7 §9 表）直接搬进统一模型不成立；每个尺度自由度都要单独管住；且**管住它们的配方本身随规模改组**——7B 的三件套到 34B 换掉一味。Chameleon 论文公开的价值正在于这份失败模式清单。
+这条架构教训的寿命比模型长。把单模态 LLM 的稳定配方（2.7 §9 表）直接搬进统一模型不成立，每个尺度自由度都要单独管住。且**管住它们的配方本身随规模改组**：7B 的三件套到 34B 换掉一味。Chameleon 论文公开的价值正在于这份失败模式清单。
 
 ## 4. Janus / Janus-Pro：解耦编码器——表征冲突的公式化
 
@@ -154,13 +158,13 @@ $$
 
 **符号**：式 (9) 是充分性（sufficiency）约束： $E$ 必须**保持** $\delta$ 方向的可分辨性。用互信息表述的同一对冲突：理解要 $I(z; y)$ 高而 $I(z; \delta)$ 可弃，生成要 $I(z; x)$ 逼近重建下界——同一个 $z$ 上，两个互信息目标方向相反。共享 $E$ 的总梯度 $\nabla_E \left( L_{\text{und}} + \mu L_{\text{gen}} \right)$ 在 $\delta$ 子空间上符号相冲——这就是「抽象层级冲突」的公式级含义。6.3 §7.4 的选择表（连续族为扩散而设、离散族为 AR 而设）是同一冲突在 tokenizer 层面的投影。
 
-实验证据（按论文，[A]）：共享单一编码器的统一基线上理解与生成互相拖累，解耦后两端指标各自改善。注意论证边界：冲突证据只针对「单 encoder + 双任务」，不否定统一主干——Janus 的 LLM 仍由两个方向共享训练。代价也清楚：8.1 §2 的接口成本部分回归（两个 encoder + 各自的 connector/tokenizer），系统从「一个 transformer」退回「一个主干 + 两副感官」；Janus-Pro 的 scaling 结果（按论文）说明这个折中在数据与规模扩展下成立。
+实验证据（按论文，[A]）：共享单一编码器的统一基线上理解与生成互相拖累，解耦后两端指标各自改善。注意论证边界：冲突证据只针对「单 encoder + 双任务」，不否定统一主干，Janus 的 LLM 仍由两个方向共享训练。代价也清楚：8.1 §2 的接口成本部分回归（两个 encoder + 各自的 connector/tokenizer），系统从「一个 transformer」退回「一个主干 + 两副感官」。Janus-Pro 的 scaling 结果（按论文）说明这个折中在数据与规模扩展下成立。
 
 ## 5. Show-o / Show-o2：AR + 离散扩散混合目标
 
 ### 5.1 混合目标：文本 CE + 图像去掩码
 
-Show-o（[Xie et al., 2024](../references.md)，arXiv:2408.12528，[A]；逐行讲解锚点 [showlab/Show-o](../references.md)）保留离散 token 形态，但给图像段换生成目标：文本照旧 AR（论文称 NTP，next-token prediction），图像 token 走离散扩散（论文称 MTP，mask token prediction）。图像段的腐蚀过程是吸收-均匀混合（Absorbing-Uniform）离散扩散（论文 Eq 4-5）：每步转移矩阵 $Q_t = Q_t^{a} Q_t^{u}$，吸收分量以概率 $\alpha_t$ 把 token 换成 [MASK]，均匀分量以概率 $\beta_t$ 把非 [MASK] token 均匀扩散到词表的其余 code（逐 code 概率 $\nu_t = \beta_t / (K+1)$， $K$ 为视觉码本大小）——4.8 式 (1)-(3) 的纯吸收态就是 $\beta_t = 0$ 的特例。
+Show-o（[Xie et al., 2024](../references.md)，arXiv:2408.12528，[A]；逐行讲解锚点 [showlab/Show-o](../references.md)）保留离散 token 形态，但给图像段换生成目标。文本照旧 AR（论文称 NTP，next-token prediction），图像 token 走离散扩散（论文称 MTP，mask token prediction）。图像段的腐蚀过程是吸收-均匀混合（Absorbing-Uniform）离散扩散（论文 Eq 4-5），每步转移矩阵 $Q_t = Q_t^{a} Q_t^{u}$。吸收分量以概率 $\alpha_t$ 把 token 换成 [MASK]；均匀分量以概率 $\beta_t$ 把非 [MASK] token 均匀扩散到词表的其余 code，逐 code 概率 $\nu_t = \beta_t / (K+1)$（ $K$ 为视觉码本大小）。4.8 式 (1)-(3) 的纯吸收态就是 $\beta_t = 0$ 的特例。
 
 > **坑**：跨论文对照时 $\alpha_t$ 的含义相反——本章记号是**掩码概率**，4.8 式 (1) 的 $\alpha_t$ 是保留率（ $\alpha_0 = 1$ 为干净端）。先对齐记号再比较公式，各按所在论文的原文定义。
 
@@ -178,13 +182,15 @@ $$
 
 支撑这个混合目标的是 omni-attention（按论文）：文本段 causal mask、图像段块内双向。这是「图像无天然顺序」的第二次出现——§6 的 Transfusion 在连续 latent 侧给出同一个 mask 设计，式 (15) 统一写出。
 
-与 Emu3 的对照因此精确：Emu3 让图像也服从严格 raster 序 AR（精确似然、 $N$ 步串行）；Show-o 放弃图像段的精确似然，换迭代去掩码的并行解码—— $T_r$ 轮全序列前向，每轮可提交任意多位置（4.8 的 decode 成本与 7.7 的 MaskGIT 轮数成本原样适用：甜点 8–12 轮，对照 raster AR 的 $N$ 步）。另一个结构性差别在初始化：Show-o 从预训练 LLM 权重出发（按论文），文本能力起步即高位，与 Emu3 / Chameleon 的从头训形成三对照——「借 LLM 资产」与「从头统一」是路线 1 内部的又一个分岔。
+与 Emu3 的对照因此精确。Emu3 让图像也服从严格 raster 序 AR（精确似然、 $N$ 步串行）；Show-o 放弃图像段的精确似然，换迭代去掩码的并行解码： $T_r$ 轮全序列前向，每轮可提交任意多位置。4.8 的 decode 成本与 7.7 的 MaskGIT 轮数成本原样适用：甜点 8–12 轮，对照 raster AR 的 $N$ 步。
 
-Show-o2（[Xie et al., 2025](../references.md)，arXiv:2506.15564，[A]）在同一骨架上做改进扩展（论文标题 *Improved Native Unified Multimodal Models*；数据与模态覆盖扩展至视频，按论文与 repo README，README 载 NeurIPS 2025 收录）；代码无独立 repo，在 showlab/Show-o 的 show-o2/ 子目录（[showo-repo](../references.md)，[A]）。
+另一个结构性差别在初始化：Show-o 从预训练 LLM 权重出发（按论文），文本能力起步即高位，与 Emu3 / Chameleon 的从头训形成三对照。「借 LLM 资产」与「从头统一」是路线 1 内部的又一个分岔。
+
+Show-o2（[Xie et al., 2025](../references.md)，arXiv:2506.15564，[A]）在同一骨架上做改进扩展，论文标题 *Improved Native Unified Multimodal Models*。数据与模态覆盖扩展至视频（按论文与 repo README，README 载 NeurIPS 2025 收录）。代码无独立 repo，在 showlab/Show-o 的 show-o2/ 子目录（[showo-repo](../references.md)，[A]）。
 
 ## 6. 路线 2（连续 latent）：Transfusion 完整公式
 
-Transfusion（[Zhou et al., 2024](../references.md)，arXiv:2408.11039，[B]——Meta 未开源，facebookresearch/Transfusion 404 实测；以下公式与结构均按论文）回答的是：能不能不经过 VQ 量化、让扩散直接发生在 LLM 主干里？可以——把图像表示从离散 code 换成连续 patch latent，把图像段的目标从 CE 换成扩散回归，其余不动。本节是它的完整组装。本节起换连续 latent 档的实例设定，具体数值统一在成本计算与练习 1 给出。
+Transfusion（[Zhou et al., 2024](../references.md)，arXiv:2408.11039，[B]）回答的是：能不能不经过 VQ 量化、让扩散直接发生在 LLM 主干里？Meta 未开源，facebookresearch/Transfusion 404 实测，以下公式与结构均按论文。答案是可以：把图像表示从离散 code 换成连续 patch latent，把图像段的目标从 CE 换成扩散回归，其余不动。本节是它的完整组装；从本节起换连续 latent 档的实例设定，具体数值统一在成本计算与练习 1 给出。
 
 ### 6.1 序列构造：BOI/EOI 与混合类型序列
 
@@ -289,7 +295,7 @@ $$
 
 ## 7. 路线 3：diffusion head——把去噪循环移出主干
 
-路线 2 把扩散搬进了主干；路线 3 反向操作：主干只做理解式的条件化，扩散循环整个外包给一个小型 head。机制骨架：LLM 终层 hidden state（生图指令位、或一组可学 query 位置的代表） $h \in \mathbb{R}^{d}$ 作为条件向量 $c$，一台小型扩散 / FM 解码器（参数比主干小一到两个量级）以 $c$ 为条件跑完整去噪循环，逐块输出图像 latent。SEED-X / Emu2 式系统属此族（暂无开放论文锚点，只讲机制、不引具体文献）。
+路线 2 把扩散搬进了主干；路线 3 反向操作：主干只做理解式的条件化，扩散循环整个外包给一个小型 head。机制骨架分两步。LLM 终层 hidden state（生图指令位、或一组可学 query 位置的代表） $h \in \mathbb{R}^{d}$ 作为条件向量 $c$。一台小型扩散 / FM 解码器（参数比主干小一到两个量级）以 $c$ 为条件跑完整去噪循环，逐块输出图像 latent。SEED-X / Emu2 式系统属此族（暂无开放论文锚点，只讲机制、不引具体文献）。
 
 与路线 2 的分界只有一句话：**去噪循环在哪个网络上跑**。Transfusion 是主干自己跑 $T$ 步；head 式是主干前向一次（或逐条件 token AR 若干步）交出 $c$， $T$ 步循环全部在小 head 内。成本与弱点同源于此：
 
@@ -297,7 +303,9 @@ $$
 - **条件化带宽**：每步去噪能读到的条件只有 $c$（或逐 patch 的对应行），不是主干全序列的逐层 attention——§6.2 的 in-context 条件注入（patch 全程 attend 前缀）被换成一次性的向量交接，细节条件化的通道收窄。
 - **主干免疫**：主干可以完全不参与扩散训练（甚至冻结），文本能力零风险——这是 8.1 §5「冻结保资产」哲学在生成方向的延伸；代价是生成质量的全部容量压力落在 head 上。
 
-Bagel（[Deng et al., 2025](../references.md)，arXiv:2505.14683，[A]——论文标题为 *Emerging Properties in Unified Multimodal Pretraining*，而非系统名 Bagel；代码对照 [ByteDance-Seed/Bagel](../references.md)）给出一个难以归入单一格子的组合：双视觉编码器（SigLIP 理解 + VAE 生成——Janus 式解耦），加 MoT（mixture-of-transformers）双专家结构（理解与生成 token 各走各的专家参数、joint attention 保持跨模态交互，按论文），加生成侧在连续 VAE latent 上的扩散目标（Transfusion 式主干内扩散，但只在生成专家的参数里跑）；规模 7B active / 14B total（按 repo README，[A]）。读法：§4 的「解耦编码器」+ §6 的「主干内扩散」+ 4.5 的「参数按路由分工」。这是表征冲突问题（式 (8)(9)）的第三种答案：不解耦任务、不解耦编码器，而解耦参数。
+Bagel（[Deng et al., 2025](../references.md)，arXiv:2505.14683，[A]）给出一个难以归入单一格子的组合。论文标题为 *Emerging Properties in Unified Multimodal Pretraining*，而非系统名 Bagel；代码对照 [ByteDance-Seed/Bagel](../references.md)。它用双视觉编码器（SigLIP 理解 + VAE 生成，Janus 式解耦），加 MoT（mixture-of-transformers）双专家结构：理解与生成 token 各走各的专家参数，joint attention 保持跨模态交互（按论文）。生成侧是在连续 VAE latent 上的扩散目标，即 Transfusion 式主干内扩散，但只在生成专家的参数里跑。规模 7B active / 14B total（按 repo README，[A]）。
+
+读法：§4 的「解耦编码器」+ §6 的「主干内扩散」+ 4.5 的「参数按路由分工」。这是表征冲突问题（式 (8)(9)）的第三种答案：不解耦任务、不解耦编码器，而解耦参数。
 
 ## 8. GPT-4o 生图：[C] 已披露信息分析
 
@@ -306,7 +314,7 @@ GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构
 - 官方说法把其生图描述为模型以自回归方式逐段生成，与 DALL·E 系的外挂扩散路线明确区分；
 - 可观测行为：流式渲染中图像按水平带自上而下渐次清晰，文字渲染与多轮编辑一致性强于同期扩散产品。
 
-兼容性分析（明示：行为推断，非架构证据）：逐带渲染的暴露顺序与 raster 序 token 生成兼容（路线 1 的行为特征）；强指令跟随与长程构图一致性与「LLM 级深度的条件化」兼容（路线 1/2 共有）；但流式 preview 在扩散产品里同样可实现，行为证据不构成决定论。[C] 纪律下只记录「行为与哪些路线兼容」，不断言实现。
+兼容性分析（明示：行为推断，非架构证据）有三条读数。逐带渲染的暴露顺序与 raster 序 token 生成兼容（路线 1 的行为特征）。强指令跟随与长程构图一致性与「LLM 级深度的条件化」兼容（路线 1/2 共有）。但流式 preview 在扩散产品里同样可实现，行为证据不构成决定论。[C] 纪律下只记录「行为与哪些路线兼容」，不断言实现。
 
 ## 9. 对照总表：三条路线的成本与收益
 
@@ -320,7 +328,7 @@ GPT-4o 的原生生图能力证据等级 [C]：无正式论文、无公开架构
 | 与 LLM scaling / 基建兼容 | 完全兼容（纯 next-token；从头训则放弃 LLM 资产） | 高（AR 目标保留；LLM 初始化可借） | 高（主干即 Llama 式；loss 异质） | 最高（主干不动；文本推理栈原样复用） |
 | 证据与锚点 | Emu3 [A]、Chameleon [B] | Show-o / Show-o2 [A] | Transfusion [B]、Bagel（MoT 变体）[A] | 暂无开放论文锚点（只讲机制） |
 
-选型读法与 7.7 §9 的三路线表互补：那张表按生成范式分（diffusion vs AR vs mask-predict），这张表按**统一模型内部的分工**分。格局判断：离散全 AR 的系统最简、瓶颈最硬；连续 latent 把瓶颈换软、把异质共训的配平问题引进门；diffusion head 把工程风险降到零、把容量压力集中到 head。冲突问题的三个答案——Janus 解耦编码器、Bagel 解耦参数、Chameleon 硬扛并以稳定性技术全套支付成本——各有已验证的生存区，统一模型的架构尚未收敛。
+选型读法与 7.7 §9 的三路线表互补：那张表按生成范式分（diffusion vs AR vs mask-predict），这张表按**统一模型内部的分工**分。格局判断分三条。离散全 AR 的系统最简、瓶颈最硬。连续 latent 把瓶颈换软、把异质共训的配平问题引进门。diffusion head 把工程风险降到零、把容量压力集中到 head。冲突问题的三个答案——Janus 解耦编码器、Bagel 解耦参数、Chameleon 硬扛并以稳定性技术全套支付成本——各有已验证的生存区，统一模型的架构尚未收敛。
 
 统一模型的三条路线到这里就拆完了，想继续深入的读者按下表跳转：
 

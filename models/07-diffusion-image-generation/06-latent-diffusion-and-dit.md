@@ -1,6 +1,6 @@
 # 7.6 Latent Diffusion、DiT 与 MMDiT（Latent Diffusion and Diffusion Transformers）
 
-> 本章回答一个问题：扩散模型的主干网络长在什么空间、长什么样。先算 latent 空间的成本：f8 把位点数削减 64 倍，由此看清两阶段分工——VAE 管感知压缩、diffusion 管语义生成；再推 scaling factor 0.18215 的单位方差化数学：错误的 latent 尺度等于把 log-SNR 轴整体平移。然后是条件与主干两条线。条件线：cross-attention / concat / in-context 三机制对比，text encoder 从 CLIP 到 T5 的选择依据（Imagen/SD3/PixArt 消融）。主干线：先逐行讲解 LDM 世代的 U-Net block（ResBlock 的 time embedding 注入、spatial transformer），再换成 transformer——DiT 的 patchify 成本（p=2/4/8）、adaLN-Zero 推导（gate 零初始化让每个 block 以 identity 起步）、Gflops 与 FID 对数线性的 scaling 分析；MMDiT（SD3）双流各自 QKV 加联合 attention 矩阵的公式逐行讲解、QK-norm 的 logit 上界推导、FLUX double→single 变体 [C]、multi-aspect bucketing。效率线收尾：PixArt-α 三阶段训练与 adaLN-single，以及 SANA = Linear DiT + DC-AE f32——linear attention 进扩散，呼应 4.3 | 前置：6.3（VAE/DC-AE、scaling factor 式 (24)）、7.2（DDPM 前向闭式与 $L_{simple}$）、7.5（rectified flow 目标式 (22)、logit-normal 式 (27)）、4.3（linear attention 结合律分析式 (4)）、6.2（CLIP 训练机制）| 锚点：LDM [A]、DiT [A]、SD3 [A]、PixArt-α [A]、PixArt-Σ [A]、SANA [A]；CompVis/latent-diffusion [A]、facebookresearch/DiT [A]、Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、black-forest-labs/flux [C]、NVlabs/Sana [A]、PixArt-alpha/PixArt-alpha [A]
+> f8 把 512×512 图压到 4096 个位点，全分辨率堆 attention 变得可行；但 latent 尺度错了，log-SNR 轴整体平移，全部 schedule 标定作废。本章算清 latent 的成本与 0.18215 的数学，再走 U-Net 到 DiT 再到 MMDiT 的主干线。| 前置：6.3（VAE/DC-AE、scaling factor 式 (24)）、7.2（DDPM 前向闭式与 $L_{simple}$）、7.5（rectified flow 目标式 (22)、logit-normal 式 (27)）、4.3（linear attention 结合律分析式 (4)）、6.2（CLIP 训练机制）| 锚点：LDM [A]、DiT [A]、SD3 [A]、PixArt-α [A]、PixArt-Σ [A]、SANA [A]；CompVis/latent-diffusion [A]、facebookresearch/DiT [A]、Stability-AI/sd3.5 [A]、Stability-AI/generative-models [A]、black-forest-labs/flux [C]、NVlabs/Sana [A]、PixArt-alpha/PixArt-alpha [A]
 
 ## 1. 为什么不在像素空间扩散：latent 的成本与两阶段分工
 
@@ -24,11 +24,15 @@ $$
 | f16 latent | $32^2 = 1024$ | — | $256$ | $1/16\times$ |
 | f32 latent | $16^2 = 256$ | $8192$（ $c=32$，DC-AE） | $64$ | $1/256\times$ |
 
-两个方向的收益同时成立：(i) **训练与采样的每步成本**按 $f^2$（conv 部分）到 $f^4$（attention 部分）下降；(ii) latent 已经够小，**全分辨率堆 attention 变得可行**——像素空间做不到的全程全局感受野，在 $64^2$ 的网格上是默认配置。autoencoder 的训练是一次性开销（训练算力成本，不含解码推理），训好后被任意多轮扩散实验复用（摊销），解码只在采样结束时跑一次。
+两个方向的收益同时成立：(i) **训练与采样的每步成本**按 $f^2$（conv 部分）到 $f^4$（attention 部分）下降；(ii) latent 已经够小，**全分辨率堆 attention 变得可行**——像素空间做不到的全程全局感受野，在 $64^2$ 的网格上是默认配置。autoencoder 的训练是一次性开销，只计训练算力、不含解码推理。训好后它被任意多轮扩散实验复用（摊销），解码只在采样结束时跑一次。
 
-把这项成本挂到 7.2 立的成本结构上读更清楚。扩散的采样是串行的（7.2 §1：训练并行、采样串行），总成本 = 步数 × 每步前向。步数由 solver 决定（7.4），每步前向由工作空间决定——latent 压缩砍的是后者，与前者正交，两个杠杆可以叠乘。训练目标本身一行不改：7.2 的 $L_{simple}$ 与 7.5 的 $L_{RF}$ 把 $x_0$ 换成 $z_0$ 原样成立，CFG（7.4）同样原样适用——**latent 化对扩散数学是透明的**，全部代价集中在 autoencoder 的重建质量这一处（下一段的 $f$ 消融）。LDM 论文里像素空间的 LDM-1（ $f = 1$）对照组证实了这一点：同预算下它的 FID 差于 f4/f8 档。省下来的位点不是凭空省的——扩散在像素空间要为感知冗余付容量税。
+把这项成本挂到 7.2 立的成本结构上读更清楚。扩散的采样是串行的（7.2 §1：训练并行、采样串行），总成本 = 步数 × 每步前向。步数由 solver 决定（7.4），每步前向由工作空间决定——latent 压缩砍的是后者，与前者正交，两个杠杆可以叠乘。按全书约定，扩散语境下建模对象统一记 $x_0$；本章它具体化为 latent，故记 $z_0$（缩放后的干净 latent）， $z_t$ 为其加噪版。
 
-但 $f$ 不是越大越好，也不是越小越坏。LDM 论文对 $f \in \lbrace1, 4, 8, 16, 32\rbrace$ 做了同预算消融（ImageNet、2M 步、单卡 A100，Figure 6/7 设定，2026-11-12 经 ar5iv 原文核实），给出的边界很清楚。像素基线 LDM-1 的训练时间长于一切 latent 档，且同预算下 FID 更差；LDM-{4–16} 在质量—吞吐上基本拉平；只有 LDM-32 因感知压缩过度而封顶整体样本质量。论文结论：LDM-4 与 LDM-8 给出最佳合成条件，复杂数据集（ImageNet）需要更保守的压缩率。机制读法： $f$ 过大时 autoencoder 的重建误差成为生成质量的天花板——decoder 画不回去的细节，扩散模型生成得再好也无从落地。这个「压缩率—质量」权衡在 6.3 §7 的 DC-AE 处再次出现：把 $f$ 推到 32/64 同时保住重建，需要专门的优化技术（residual autoencoding + 三阶段适配），不是凭空来的。
+训练目标本身一行不改：7.2 的 $L_{simple}$ 与 7.5 的 $L_{RF}$ 把 $x_0$ 换成 $z_0$ 原样成立，CFG（7.4）同样原样适用——**latent 化对扩散数学是透明的**，全部代价集中在 autoencoder 的重建质量这一处（下一段的 $f$ 消融）。LDM 论文里像素空间的 LDM-1（ $f = 1$）对照组证实了这一点：同预算下它的 FID 差于 f4/f8 档。省下来的位点不是凭空省的——扩散在像素空间要为感知冗余付容量税。
+
+但 $f$ 不是越大越好，也不是越小越坏。LDM 论文对 $f \in \lbrace1, 4, 8, 16, 32\rbrace$ 做了同预算消融（ImageNet、2M 步、单卡 A100，Figure 6/7 设定，2026-11-12 经 ar5iv 原文核实），给出的边界很清楚。像素基线 LDM-1 的训练时间长于一切 latent 档，且同预算下 FID 更差；LDM-{4–16} 在质量—吞吐上基本拉平；只有 LDM-32 因感知压缩过度而封顶整体样本质量。论文结论：LDM-4 与 LDM-8 给出最佳合成条件，复杂数据集（ImageNet）需要更保守的压缩率。
+
+机制读法： $f$ 过大时 autoencoder 的重建误差成为生成质量的天花板——decoder 画不回去的细节，扩散模型生成得再好也无从落地。这个「压缩率—质量」权衡在 6.3 §7 的 DC-AE 处再次出现：把 $f$ 推到 32/64 同时保住重建，需要专门的优化技术（residual autoencoding + 三阶段适配），不是凭空来的。
 
 这套结构的分工，LDM 论文给了两个名字。**感知压缩**（perceptual compression）归 autoencoder：把人眼不敏感的高频冗余从表示里剥掉，监督信号是重建 + LPIPS + 对抗项（6.3 §4）。**语义压缩**（semantic compression）归 latent 上的扩散模型：构图、物体、文本语义在这个低维空间里被生成。为什么分开比端到端（一个网络同时学压缩与生成）好？机制上有两条。其一，去噪目标（score matching，7.2/7.3）的容量不该浪费在「学一个感知无损的编解码」上——那是重建损失的强项。其二，两个阶段的数据与损失解耦后，autoencoder 可以在不含文本标注的纯图像上训，扩散模型只面对规整的低维分布。
 
@@ -46,9 +50,7 @@ $$
      （s = 0.18215：scaling factor，§2）
 ```
 
-一句约定桥接：按全书约定，扩散语境下建模对象统一记 $x_0$；本章它具体化为 latent，故记 $z_0$（缩放后的干净 latent）， $z_t$ 为其加噪版。7.2/7.5 的全部公式把 $x_0$ 换成 $z_0$ 原样成立。
-
-本章约定一句话：分辨率举例统一取两档——256 档（ImageNet 类条件，DiT 原文）与 1024 档（SD3、SANA、FLUX 的系统设定）；latent 通道数、patch 与模型档随文标注，全章共用此两档。
+图中 $z_0$ 与 $z_t$ 的记号即上文的约定：7.2/7.5 的全部公式把 $x_0$ 换成 $z_0$ 原样成立。
 
 ## 2. Scaling factor：0.18215 的单位方差化数学
 
@@ -103,13 +105,15 @@ $$
 | in-context 拼接 | 整条序列 | $\approx 0$（条件 embedding） | $N^2 \to (N+M)^2$ | 逐层更新（双向） | DiT 消融对照路 |
 | adaLN(-Zero) 调制 | 不进序列，调 LN | 每 block 一个调制 MLP | $\approx 0$ | 静态全局向量 | DiT / MMDiT 的时间与 pooled 条件 |
 
-DiT 论文对 (a)(c)(d) 与朴素 adaLN 做了同主干四路消融（按论文原表）：adaLN-Zero（(d) 的零初始化版）FID 最好且几乎免费（不多付逐层算力，参数增量也可忽略）——cross-attention 每层多付一组投影与 $O(NM)$ 的 attention，in-context 把序列拉长，两者都没换来质量。这个结论直接决定了 DiT 系主干把「时间/全局条件全走调制、文本条件另议」的格局。
+DiT 论文对 (a)(c)(d) 与朴素 adaLN 做了同主干四路消融（按论文原表）。adaLN-Zero（(d) 的零初始化版）FID 最好且几乎免费：不多付逐层算力，参数增量也可忽略。cross-attention 每层多付一组投影与 $O(NM)$ 的 attention，in-context 把序列拉长，两者都没换来质量。这个结论直接决定了 DiT 系主干把「时间/全局条件全走调制、文本条件另议」的格局。
 
 ## 4. Text encoder：从 CLIP 到 T5 的选择依据
 
 条件 $C$ 的质量上限由 text encoder 决定。现役系统的选择分两族，差异可以用训练目标直接解释（6.2）。
 
-**CLIP 系（CLIP-L、OpenCLIP-G）。** 6.2 的 InfoNCE 只监督「整图 ↔ 整句」的全局对齐：pooled 向量（EOS 位置读出）承载全局语义，sequence 输出（77 个 token）的逐 token 表示没有被细粒度监督过——它够用，是因为对齐目标只需要它够用。工程上两个读出口都用：pooled 向量进调制（时间 embedding 相加后做 adaLN 的全局条件），sequence 输出进 cross-attention 或 token 序列。SD3 的具体接法（sd3.5 实现）：CLIP-L 与 OpenCLIP-G 的 sequence 沿特征维拼接（每位置 $768 + 1280 = 2048$ 维）、pooled 两向量拼接后与 $t$ embedding 相加；再与 T5 的 sequence 沿序列维拼接成条件 token 序列（各段截断长度由 config 定）。三个 encoder 的参数量：CLIP-L 123M、OpenCLIP-G 695M（SDXL 公开 config）、T5-XXL encoder 4.7B（SD3 论文）。
+**CLIP 系（CLIP-L、OpenCLIP-G）。** 6.2 的 InfoNCE 只监督「整图 ↔ 整句」的全局对齐：pooled 向量（EOS 位置读出）承载全局语义，sequence 输出（77 个 token）的逐 token 表示没有被细粒度监督过——它够用，是因为对齐目标只需要它够用。工程上两个读出口都用：pooled 向量进调制（时间 embedding 相加后做 adaLN 的全局条件），sequence 输出进 cross-attention 或 token 序列。
+
+SD3 的具体接法（sd3.5 实现）：CLIP-L 与 OpenCLIP-G 的 sequence 沿特征维拼接，每位置 $768 + 1280 = 2048$ 维；pooled 两向量拼接后与 $t$ embedding 相加。再与 T5 的 sequence 沿序列维拼接成条件 token 序列，各段截断长度由 config 定。三个 encoder 的参数量：CLIP-L 123M、OpenCLIP-G 695M（SDXL 公开 config）、T5-XXL encoder 4.7B（SD3 论文）。
 
 **T5-XXL 为什么有帮助。** 三条机制：
 
@@ -149,7 +153,7 @@ U-Net 的代价是设计空间手工化：哪一级插 attention、通道倍率�
 
 ### 6.1 patchify 的成本
 
-DiT（[Peebles & Xie, 2023](../references.md)，arXiv:2212.09748，[A]）的回答是 6.1 式 (2)(3) 的直接复用：latent 按 $p \times p$ 切块、线性投影成 token 序列，进标准 ViT 式主干，末端线性层逐 token 回归 $\hat\varepsilon$（或 $v$）再 unpatchify 回网格。ImageNet $256^2$ 经 f8 VAE 得 $32 \times 32$ latent， $p$ 的三个档（论文 Table 1 设定）：
+DiT（[Peebles & Xie, 2023](../references.md)，arXiv:2212.09748，[A]）的回答是 6.1 式 (2)(3) 的直接复用：latent 按 $p \times p$ 切块、线性投影成 token 序列，进标准 ViT 式主干，末端线性层逐 token 回归 $\hat\varepsilon$（或 $v$）再 unpatchify 回网格。本章的分辨率举例统一取两档：256 档（ImageNet 类条件，DiT 原文）与 1024 档（SD3、SANA、FLUX 的系统设定），latent 通道数、patch 与模型档随文标注。ImageNet $256^2$ 经 f8 VAE 得 $32 \times 32$ latent， $p$ 的三个档（论文 Table 1 设定）：
 
 | patch $p$ | token 数 $N = (32/p)^2$ | 单 token 输入维 $p^2 c$ | DiT-XL 单次前向 Gflops（按论文，乘加计 1） |
 | --- | --- | --- | --- |
@@ -186,7 +190,9 @@ $$
 x' = x + 0 \odot \mathrm{MSA}(\mathrm{LN}(x)) = x, \qquad x'' = x' \qquad (9)
 $$
 
-残差支路被零 gate 关掉，只剩恒等，命题成立；变体与梯度侧分析即练习 3。端到端看：patchify 后过 $L$ 个恒等 block，末端层同样零初始化，整网输出恒为零。初始预测 $\hat\varepsilon \equiv 0$，初始 $L_{simple} = \mathbb{E}\Vert\varepsilon\Vert^2 =$ 元素个数（每元素恰为 1）——损失从一个良定义的标定点出发，没有随机初始化调制系数造成的尺度冲击。梯度侧的对价同样明确：残差通路全程恒等，反向梯度从末端层无衰减直达每个 block 的调制参数（2.7 Pre-LN 残差通路的同款论证）。 $\alpha_i$ 从零开始的每一次更新都在「开通」一条子通路——网络深度是被逐 block 学出来的，而不是初始化时就全额承担。DiT 论文的同主干消融（按论文原表）：adaLN-Zero 优于非零初始化 adaLN、优于 cross-attention 与 in-context（§3 表），且调制参数的代价是每 block 一个 $d \to 6d$ 的 MLP——这项参数开销到 §8 的 PixArt-α 还要再算一次。
+残差支路被零 gate 关掉，只剩恒等，命题成立；变体与梯度侧分析即练习 3。端到端看：patchify 后过 $L$ 个恒等 block，末端层同样零初始化，整网输出恒为零。初始预测 $\hat\varepsilon \equiv 0$，初始 $L_{simple} = \mathbb{E}\Vert\varepsilon\Vert^2 =$ 元素个数（每元素恰为 1）——损失从一个良定义的标定点出发，没有随机初始化调制系数造成的尺度冲击。
+
+梯度侧的对价同样明确：残差通路全程恒等，反向梯度从末端层无衰减直达每个 block 的调制参数（2.7 Pre-LN 残差通路的同款论证）。 $\alpha_i$ 从零开始的每一次更新都在「开通」一条子通路——网络深度是被逐 block 学出来的，而不是初始化时就全额承担。DiT 论文的同主干消融（按论文原表）：adaLN-Zero 优于非零初始化 adaLN、优于 cross-attention 与 in-context（§3 表），且调制参数的代价是每 block 一个 $d \to 6d$ 的 MLP——这项参数开销到 §8 的 PixArt-α 还要再算一次。
 
 ### 6.3 DiT scaling：Gflops ↔ FID 的对数线性
 
@@ -237,7 +243,7 @@ $$
    Y ← Y + αy·Oy·Wy_out ；Y ← Y + αy'·MLP_y(adaLN_y(Y))
 ```
 
-**开销与性质。** 交叉项开销 $2NM$ 与 cross-attention 路线的 $NM$ 同量级；真正多付的是文本流每 block 的 QKV/MLP（ $O(Md^2)$）与 $M^2$ 自注意力——买的是 $Y$ 的逐层更新。代入 1024 档数字定位量级：图像流 token 数为 4096（f8 latent 128×128、patch 取 2），图像自块约 1680 万对；文本流每多一个 token，交叉两块合计多付约 8192 对——文本侧的增量相对图像自块是小头。另一个不显然的性质：softmax 的分母在图文共 $N+M$ 个 key 上联合归一，图像 token 分给文本的注意力权重与文本 token 自身的存在感直接竞争——「条件强度」本身变成一个被注意力几何化的可学量，而不只是投影矩阵里的静态权重。
+**开销与性质。** 交叉项开销 $2NM$ 与 cross-attention 路线的 $NM$ 同量级；真正多付的是文本流每 block 的 QKV/MLP（ $O(Md^2)$）与 $M^2$ 自注意力，买的是 $Y$ 的逐层更新。代入 1024 档数字定位量级：图像流 token 数为 4096（f8 latent 128×128、patch 取 2），图像自块约 1680 万对；文本流每多一个 token，交叉两块合计多付约 8192 对——文本侧的增量相对图像自块是小头。另一个不显然的性质：softmax 的分母在图文共 $N+M$ 个 key 上联合归一，图像 token 分给文本的注意力权重与文本 token 自身的存在感直接竞争——「条件强度」本身变成一个被注意力几何化的可学量，而不只是投影矩阵里的静态权重。
 
 SD3 系统的完整配方至此闭环：MMDiT 主干 + rectified flow 目标（7.5 式 (22)，回归 $\varepsilon - z_0$）+ logit-normal $t$ 采样（7.5 式 (27)）+ 分辨率相关 shift（7.5 式 (30)）+ §4 的三 text encoder。训练侧代码对照另有 Stability-AI/generative-models 的 `sgm/modules/diffusionmodules/` [A]。
 
@@ -273,7 +279,9 @@ PixArt-α（[Chen et al., 2023](../references.md)，arXiv:2310.00426，[A]）的
 2. **文图对齐**：换上 Flan-T5-XXL text encoder（约 4.3B 参数，按论文原文）并把标签条件头换成文本条件；关键变量是 caption 质量——用 LLaVA 重写的高密度 caption 替代原生 alt-text，消融显示对齐质量的上限由 caption 信息量决定（§4 的 T5 论据在此落地）。
 3. **高分辨率美学微调**：在高质量美学数据上把分辨率顶上去；消融显示美学质量主要来自这一段的数据筛选，而非架构改动。
 
-配套两个结构/工程件。第一是 **adaLN-single**：全部 block 共享一个调制 MLP，block 间差异由一个可学的逐 block embedding 提供。动机是一项参数开销：逐 block 的 adaLN 调制线性层（ $d \to 6d$）在 DiT 上的累计开销约占主干参数量的 27%（PixArt-α 按论文原文）；adaLN-single 把 $L$ 份调制 MLP 换成一份共享 MLP 加 $L$ 个 $6d$ 的可学 embedding，把这项开销压到常数级，省下的参数改投主干。第二是文本 embedding 预计算缓存（§4 已述）。净效果（按论文：正文 12%，v3 摘要作 10.8%）：PixArt-α 的训练成本约为 Stable Diffusion v1.5 的 12%，质量对标同期大一个量级的系统。后续 PixArt-Σ（[Chen et al., 2024](../references.md)，arXiv:2403.04692，[A]）走 weak-to-strong：继承 α 的权重，用更高质量数据与 KV 压缩把生成推到 4K——三阶段的哲学（用旧模型的产出喂养新模型的高效训练）延伸到分辨率维度。
+配套两个结构/工程件。第一是 **adaLN-single**：全部 block 共享一个调制 MLP，block 间差异由一个可学的逐 block embedding 提供。动机是一项参数开销：逐 block 的 adaLN 调制线性层（ $d \to 6d$）在 DiT 上的累计开销约占主干参数量的 27%（PixArt-α 按论文原文）；adaLN-single 把 $L$ 份调制 MLP 换成一份共享 MLP 加 $L$ 个 $6d$ 的可学 embedding，把这项开销压到常数级，省下的参数改投主干。第二是文本 embedding 预计算缓存（§4 已述）。
+
+净效果（按论文：正文 12%，v3 摘要作 10.8%）：PixArt-α 的训练成本约为 Stable Diffusion v1.5 的 12%，质量对标同期大一个量级的系统。后续 PixArt-Σ（[Chen et al., 2024](../references.md)，arXiv:2403.04692，[A]）走 weak-to-strong：继承 α 的权重，用更高质量数据与 KV 压缩把生成推到 4K——三阶段的哲学（用旧模型的产出喂养新模型的高效训练）延伸到分辨率维度。
 
 ### 8.2 SANA：Linear DiT + DC-AE f32
 
@@ -289,7 +297,9 @@ $$
 
 **符号**：式 (15) 即 SANA 论文 Eq. (1)（2026-11-12 经 ar5iv 原文核实）：分子的共享项 $\sum_j \phi(K_j)^{\top} V_j \in \mathbb{R}^{d_h \times d_h}$ 与分母的共享项 $\sum_j \phi(K_j)^{\top} \in \mathbb{R}^{d_h}$ 全序列各算一次、被全部 query 复用——省力的来源是共享与重排，分母并不省。非因果双向场景下左序为 $4N^2 d_h$、右序为 $4N d_h^2$（本书 $2mnk$ 计法，分母与逐 query 读出为低阶项），交叉点 $N = d_h$； $N = 1024$、 $d_h = 64$ 时 attention 项省约 16 倍——4.3 式 (4) 的计算从 LLM 原样搬到 DiT。占 block 总 FLOPs 的比例用式 (7) 估（ $d = 1152$ 档）：f8 下 $1024^2$ 图（ $N = 4096$）attention 项约占 37%，f32 下（ $N = 1024$）约 13%——两个杠杆是乘性的：先靠 DC-AE 把 $N$ 压下来，再靠 linear attention 把剩下的二次项抹掉。
 
-删掉 softmax 丢掉的是局部归纳偏置（softmax 的锐化天然倾向近邻）。SANA 的补偿是 **Mix-FFN**：FFN 换成 inverted residual block + $3\times3$ depthwise conv + GLU 的组合，把局部混合职责从 attention 挪给卷积——conv 的 $3\times3$ 邻域混合是逐 token 常数成本，不进式 (7) 的二次项。论文消融（Table 8/12 设定）把这条因果链坐实：self-attention 直接换 linear attention 会掉 FID 与 CLIP Score，Mix-FFN 把损失补回。同一份消融还证实了 NoPE：零填充 $3\times3$ 卷积隐式携带位置信息，SANA 是首个完全去掉位置编码的 DiT，论文报告无质量损失。text encoder 用 Gemma-2-2B（decoder-only LM 的表示直接作条件，即前文「纯文本监督密度」论据的又一实例）；训练目标为 FM 线性路径（7.5 式 (22)），采样配论文提出的 Flow-DPM-Solver（7.4 指数积分族在速度场坐标下的对应物：直轨迹 → 大步长）。DC-AE 的深压缩还带来一条隐性收益： $1024^2$ 的训练可以在原生分辨率端到端进行（latent 只有 $32^2$），免掉「低分辨率预训练 + 高分辨率微调」课程的一个档。系统成本（按论文）：SANA-0.6B 在 $1024^2$ 上对标大其约 20 倍的 FLUX 级系统，笔记本 GPU 单图 0.88s（FP16，论文 Table 5），吞吐高约两个数量级。
+删掉 softmax 丢掉的是局部归纳偏置（softmax 的锐化天然倾向近邻）。SANA 的补偿是 **Mix-FFN**：FFN 换成 inverted residual block + $3\times3$ depthwise conv + GLU 的组合，把局部混合职责从 attention 挪给卷积——conv 的 $3\times3$ 邻域混合是逐 token 常数成本，不进式 (7) 的二次项。论文消融（Table 8/12 设定）把这条因果链坐实：self-attention 直接换 linear attention 会掉 FID 与 CLIP Score，Mix-FFN 把损失补回。同一份消融还证实了 NoPE：零填充 $3\times3$ 卷积隐式携带位置信息，SANA 是首个完全去掉位置编码的 DiT，论文报告无质量损失。
+
+text encoder 用 Gemma-2-2B（decoder-only LM 的表示直接作条件，即前文「纯文本监督密度」论据的又一实例）；训练目标为 FM 线性路径（7.5 式 (22)），采样配论文提出的 Flow-DPM-Solver（7.4 指数积分族在速度场坐标下的对应物：直轨迹 → 大步长）。DC-AE 的深压缩还带来一条隐性收益： $1024^2$ 的训练可以在原生分辨率端到端进行（latent 只有 $32^2$），免掉「低分辨率预训练 + 高分辨率微调」课程的一个档。系统成本（按论文）：SANA-0.6B 在 $1024^2$ 上对标大其约 20 倍的 FLUX 级系统，笔记本 GPU 单图 0.88s（FP16，论文 Table 5），吞吐高约两个数量级。
 
 > **提点**：把 §6-§8 合起来看，效率线的全部动作只有三个，且都不改动扩散数学骨架：更深的 latent 压缩（f8 → f32）、更便宜的序列混合（softmax → linear）、更聪明的训练课程（三阶段 + weak-to-strong）。
 

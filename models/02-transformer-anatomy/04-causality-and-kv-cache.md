@@ -1,6 +1,6 @@
 # 2.4 Causality 与 KV Cache（Causality and the KV Cache）
 
-> 本章把 1.1 留下的 $(x', M, \ell)$ 接口做实。先讲 mask 的加性形式与 $-\infty$ 的极限语义，并对照三种 mask 与三种 objective；再写自回归生成的 prefill / decode 两阶段伪码。然后做两个从零推导：KV 可缓存性（ $k_s, v_s$ 与未来步无关的归纳论证、 $q$ 不值得缓存的依赖结构分析），以及 cache size 公式 $\mathrm{bytes} = 2 L H_{kv} d_{\mathrm{head}} T B b$ 的逐项推导。最后落到 prefill 与 decode 的算术强度分野（roofline 入口）与 teacher forcing 的无泄漏证明 | 前置：1.1（ $(x', M, \ell)$ 三元组、teacher forcing、祖先采样）、1.2（ $2mnk$ 公式、前向 $2N$、式 (6) 的 attention 二次项、第三项的出处）、2.3（attention 公式、max 减法、 $[B, H, T, T]$ shape） | 锚点：Llama-3.1-8B / 70B config [A]、OLMo-2-7B config [A]、OLMo 2 与 Llama 的 modeling 代码 [A]；Vaswani et al. [A]、Shazeer（MQA）[B]
+> 没有 cache，生成一条满窗序列单卡要跑约 7 天；有了 cache，attention 计算量降四万余倍。本章从零推出 K/V 为什么可缓存、Q 为什么不缓存，算清 cache size 公式，并解释 decode 为什么整个窗口内受带宽限制。| 前置：1.1（ $(x', M, \ell)$ 三元组、teacher forcing、祖先采样）、1.2（ $2mnk$ 公式、前向 $2N$、式 (6) 的 attention 二次项、第三项的出处）、2.3（attention 公式、max 减法、 $[B, H, T, T]$ shape） | 锚点：Llama-3.1-8B / 70B config [A]、OLMo-2-7B config [A]、OLMo 2 与 Llama 的 modeling 代码 [A]；Vaswani et al. [A]、Shazeer（MQA）[B]
 
 ## 1. mask 的数学：加性形式与 $-\infty$ 的极限语义
 
@@ -18,7 +18,7 @@ $$
 \alpha_{ij} = \begin{cases} \dfrac{\exp(s_{ij})}{\sum_{l \in V(i)} \exp(s_{il})}, & j \in V(i) \\ 0, & j \notin V(i) \end{cases} \qquad (2)
 $$
 
-mask 的语义因此是「重新划定 softmax 的归一化域」，不是「给 score 打折」：被屏蔽位置退出竞争；可见位置之间的相对结构与无 mask 时逐对相同——任意 $j, k \in V(i)$ 有 $\alpha_{ij} / \alpha_{ik} = \exp(s_{ij} - s_{ik})$ ，与 $M$ 无关。
+mask 的语义因此是「重新划定 softmax 的归一化域」，不是「给 score 打折」。被屏蔽位置退出竞争；可见位置之间的相对结构与无 mask 时逐对相同——任意 $j, k \in V(i)$ 有 $\alpha_{ij} / \alpha_{ik} = \exp(s_{ij} - s_{ik})$ ，与 $M$ 无关。
 
 本章主角是因果掩码（causal mask）：
 
@@ -28,15 +28,13 @@ $$
 
 即 $V(i) = \lbrace1, \ldots, i\rbrace$ ：位置 $i$ 恰好看见自己与自己的过去。这就是 1.1 式 (3) 的自回归分解在 attention 层的落实方式。2.1 §1 的二分法说过，attention 是唯一跨位置混合信息的算子，所以「不许看未来」只需要、也只能在这里落实；RMSNorm、FFN、残差加逐位置，天然不跨时间。这个 mask 形态出自 Transformer 原文的 decoder self-attention（[Vaswani et al., 2017](../references.md)，arXiv:1706.03762，[A]，§3.2.3：把 softmax 输入中非法连接对应的位置置为 $-\infty$ ）。
 
-**极限语义与实现**。 $-\infty$ 是数学写法，实现里有两种等价物。一是真正的 `float("-inf")`：IEEE 语义下 $-\infty$ 减有限数仍是 $-\infty$ ， $\exp(-\infty) = 0$ 精确成立。二是一个足够大的负哨兵（ $-10^{9}$ 量级，或 dtype 最小值）。哨兵方案下 $s_{ij} + M_{ij}$ 仍是约 $-10^{9}$ 的有限数，经 2.3 式 (10) 的 max 减法后 $\exp$ 下溢到精确的 0——bf16 下 $\exp(-100)$ 已是机器 0，哨兵与真 $-\infty$ 在浮点输出上不可区分。哨兵取 dtype 最小值（bf16 / fp32 约 $-3.4 \times 10^{38}$ 、fp16 为 $-65504$ ）结论相同：有限 score 加上它仍压在 dtype 下界附近（bf16 / fp32 为 $-10^{38}$ 量级、fp16 为 $-6.6 \times 10^{4}$ 量级），max 减法后照旧下溢为 0。
+**极限语义与实现**。 $-\infty$ 是数学写法，实现里有两种等价物。一是真正的 `float("-inf")`：IEEE 语义下 $-\infty$ 减有限数仍是 $-\infty$ ， $\exp(-\infty) = 0$ 精确成立。二是一个足够大的负哨兵（ $-10^{9}$ 量级，或 dtype 最小值）。哨兵方案下 $s_{ij} + M_{ij}$ 仍是约 $-10^{9}$ 的有限数，经 2.3 式 (10) 的 max 减法后 $\exp$ 下溢到精确的 0——bf16 下 $\exp(-100)$ 已是机器 0，哨兵与真 $-\infty$ 在浮点输出上不可区分。哨兵取 dtype 最小值（bf16 / fp32 约 $-3.4 \times 10^{38}$ 、fp16 为 $-65504$ ）结论相同。有限 score 加上它仍压在 dtype 下界附近（bf16 / fp32 为 $-10^{38}$ 量级、fp16 为 $-6.6 \times 10^{4}$ 量级），max 减法后照旧下溢为 0。
 
 与真 $-\infty$ 唯一的行为差异在全掩行：哨兵方案不产 NaN，而是静默退化为均匀分布，因此更依赖对角线恒可见来防呆。max 减法本身与 mask 兼容：行最大值只可能出现在可见列（可见列有限、被掩列为 $-\infty$ ），减去它不改变任何被掩列的零值。真正的边界条件只有一个：若某行可见集为空，分母为 0、max 为 $-\infty$ ，整行产出 NaN。causal mask 的对角线恒可见（ $M_{ii} = 0$ ），每行至少看见自己，空集不会出现。
 
 2.3 §8 教学代码里 `torch.triu(..., diagonal=1)` 的偏移量 1 就是「保留下三角含对角线」的含义；偏移写错一格——对角线也被屏蔽，或向右多放一格——分别对应 NaN 与泄漏（第 7 节）。
 
 > **坑**：哨兵掩码的失效模式是静默的。触发条件：用有限大负数当哨兵，且某一行被全掩（可见集为空）；现象：不产 NaN 报错，而是悄悄退化为均匀分布——该行 attend 到全部位置，数值上完全看不出来。规避：causal mask 的对角线恒可见正是结构层的防呆；手写 mask 时，构造完检查每行可见集非空。
-
-本章设定：cache 与 FLOPs 计算的实例取 8B 锚点（32 层、KV 头 8 个、head 维 128、窗口 131072）与 70B 对照，OLMo-2-7B 作 MHA 对照锚点，精度一律 bf16。练习第 1 题换 Qwen3-8B 数值，题面自带字段值。
 
 ## 2. 三种 mask ↔ 三种 objective
 
@@ -58,7 +56,7 @@ $$
 
 **符号**：式 (4) 要求每个位置的可见集不含未来。第 7 节将证明它同时是三件事的条件：训练无泄漏、推理可生成、KV 可缓存。逐行对照上表：CLM 取等号；prefix-LM 在续写区满足（前缀属于输入、生成时刻已知）；MLM 的全 0 矩阵处处违反。原因很直接：位置 $t$ 的 logits 依赖 $x_{>t}$ ，而串行采样走到第 $t$ 步时未来尚不存在，该条件分布在生成时刻不可用。这是 encoder 形态不能直接做自回归生成的门槛，完整论证（包括「为什么不能用多轮迭代采样绕过」）在 3.2。
 
-方向再强调一次：mask 限制的是「哪些列参与第 $i$ 行的归一化」。2.3 §6 的注记在这里接回——causal mask 把「前面有几个 token」这一计数级位置信号锚进了计算图，它是 NoPE 证据（2.5 §5；NoPE = no positional encoding，不注入显式位置编码）所讨论的位置信息下限；prefix-LM 的前缀块则连这个计数信号都弱化（块内任意置换等变），这是块状可见性的隐性代价。
+方向再强调一次：mask 限制的是「哪些列参与第 $i$ 行的归一化」。2.3 §6 的注记在这里接回——causal mask 把「前面有几个 token」这一计数级位置信号锚进了计算图，它是 NoPE 证据（2.5 §5；NoPE = no positional encoding，不注入显式位置编码）所讨论的位置信息下限。prefix-LM 的前缀块则连这个计数信号都弱化（块内任意置换等变），这是块状可见性的隐性代价。
 
 ## 3. 自回归生成：prefill 一次 + decode 循环
 
@@ -90,11 +88,11 @@ $$
 
 **符号**： $N$ ：参与 matmul 的参数量（1.2 式 (2) 的定义）； $L$ ：层数； $d$ ：stream 宽度。第二步用了 $\sum_t t = T(T+1)/2$ 与 $\sum_t t^{2} = T(T+1)(2T+1)/6$ 。
 
-attention 项随 $T^{3}$ 涨。代入 Llama-3.1-8B（ $N \approx 6.98 \times 10^{9}$ 层参数值、 $L$ = 32、 $d$ = 4096，[Llama-3.1-8B config](../references.md)，[A]）生成满窗 $T$ = 131072：attention 项约 $2.0 \times 10^{20}$ FLOPs。按 1.2 §9 推出的 $3.3 \times 10^{14}$ FLOPS 有效吞吐（指可持续实测吞吐而非峰值，逐卡测量方法归 gpu 2.4 / 11.2），这相当于单卡跑约 7 天。而第 4 节的 cache 把同一生成压到 $4.5 \times 10^{15}$ FLOPs（式 (8) 的 attention 项）。式 (5) 就是 cache 要消灭的对象。
+attention 项随 $T^{3}$ 涨。本章 cache 与 FLOPs 计算的实例统一取 8B 锚点（32 层、KV 头 8 个、head 维 128、窗口 131072）与 70B 对照，OLMo-2-7B 作 MHA 对照锚点，精度一律 bf16。代入 Llama-3.1-8B（ $N \approx 6.98 \times 10^{9}$ 层参数值、 $L$ = 32、 $d$ = 4096，[Llama-3.1-8B config](../references.md)，[A]）生成满窗 $T$ = 131072：attention 项约 $2.0 \times 10^{20}$ FLOPs。按 1.2 §9 推出的 $3.3 \times 10^{14}$ FLOPS 有效吞吐（指可持续实测吞吐而非峰值，逐卡测量方法归 gpu 2.4 / 11.2），这相当于单卡跑约 7 天。而第 4 节的 cache 把同一生成压到 $4.5 \times 10^{15}$ FLOPs（式 (8) 的 attention 项）。式 (5) 就是 cache 要消灭的对象。
 
 ## 4. KV cache 从零推导
 
-decode 每步只需要算当前这一个 token，因为历史位置的 K/V 可以存下来反复用。本节把这句话从零推出来：先展开 decode 步的 attention，再证历史量不可变，然后回答为什么只存 K/V 不存 Q，最后给读写模式与总 FLOPs。
+decode 每步只需要算当前这一个 token，因为历史位置的 K/V 可以存下来反复用。本节把这句话从零推出来：展开 decode 步的 attention 之后，证明历史量不可变，并回答为什么只存 K/V 不存 Q。读写模式与总 FLOPs 在本节末尾给出。
 
 ### 4.1 decode 步 $t$ 的 attention 展开
 
@@ -124,11 +122,13 @@ $$
 
 ### 4.3 为什么 $q$ 不缓存：依赖结构论证
 
-对称地， $q_s$ 值不值得存，看 $q_s$ 的消费方。 $q_s$ 只出现在 score 矩阵的第 $s$ 行： $s_{s,j} = \langle q_s, k_j \rangle$ ， $j \le s$ 。第 $s$ 行只在第 $s$ 步被需要（计算 $p_{s,\cdot}$ 与 $o_s$ ）；之后的第 $\tau > s$ 步用的是第 $\tau$ 行，query 是 $q_\tau$ 。causal mask 下 score 矩阵只有下三角被使用，而 $q_s$ 恰好只服务第 $s$ 行的下三角段——一次性消费品。反过来， $k_s, v_s$ 服务第 $s$ 列，被所有未来行 $\tau \ge s$ 反复读取。**列被未来读、行只被自己读**：这就是「存 K/V、弃 Q」的依赖结构根源，不是工程习惯。代价也可以算出来：若误存 Q，其体量是 $L H_q d_{\mathrm{head}} T B b$ 。式 (9) 的因子 2 已含 K、V 两份，故在 GQA 4:1（ $H_q = 4 H_{kv}$ ）下，光 Q 一份就是式 (9) 的 2 倍字节，连 K/V 总量变 3 倍，且零次复用。
+对称地， $q_s$ 值不值得存，看 $q_s$ 的消费方。 $q_s$ 只出现在 score 矩阵的第 $s$ 行： $s_{s,j} = \langle q_s, k_j \rangle$ ， $j \le s$ 。第 $s$ 行只在第 $s$ 步被需要（计算 $p_{s,\cdot}$ 与 $o_s$ ）；之后的第 $\tau > s$ 步用的是第 $\tau$ 行，query 是 $q_\tau$ 。causal mask 下 score 矩阵只有下三角被使用，而 $q_s$ 恰好只服务第 $s$ 行的下三角段——一次性消费品。
+
+反过来， $k_s, v_s$ 服务第 $s$ 列，被所有未来行 $\tau \ge s$ 反复读取。**列被未来读、行只被自己读**：这就是「存 K/V、弃 Q」的依赖结构根源，不是工程习惯。代价也可以算出来：若误存 Q，其体量是 $L H_q d_{\mathrm{head}} T B b$ 。式 (9) 的因子 2 已含 K、V 两份，故在 GQA 4:1（ $H_q = 4 H_{kv}$ ）下，光 Q 一份就是式 (9) 的 2 倍字节，连 K/V 总量变 3 倍，且零次复用。
 
 ### 4.4 有 cache 的 decode：读写模式与 FLOPs
 
-cache 形态：每层两份张量 $K, V \in [B, H_{kv}, t, D]$ ，第 $t$ 步按 $t$ 维追加一行、读出全量参与式 (7)。shape 逐行讲解（Llama-3.1-8B： $H_q$ = 32、 $H_{kv}$ = 8、 $D$ = 128）：
+cache 长什么样？每层两份张量 $K, V \in [B, H_{kv}, t, D]$ ，第 $t$ 步按 $t$ 维追加一行、读出全量参与式 (7)。shape 逐行讲解（Llama-3.1-8B： $H_q$ = 32、 $H_{kv}$ = 8、 $D$ = 128）：
 
 ```
 decode 步 t，单层
@@ -183,11 +183,11 @@ def forward(self, x, cache=None):          # x: [B, T_new, d]；decode 时 T_new
 
 mask 的偏移量值得看一眼：带 cache 的 prefill 块（chunked prefill， $T_{new} > 1$ 且已有 $t - T_{new}$ 列历史）里，局部坐标 $(i, j)$ 对应绝对位置 $(t - T_{new} + i,\ j)$ ，可见条件是 $j \le i + (t - T_{new})$ ——正是 `diagonal = 1 + t_all - T_new` 那一行。纯 prefill（cache 为空、 $t = T_{new}$ ）退化为 2.3 §8 的 `diagonal=1` 。
 
-官方实现把同一结构写成 cache 对象接口：attention 层每次 forward 收到 past key/value 容器，把当前步的 $k_t, v_t$ 更新进去再打分——OLMo 2 的 `Olmo2Attention` 与 `eager_attention_forward`（[HuggingFace, modeling_olmo2.py](../references.md)，[A]）、Llama 的 `LlamaAttention`（[HuggingFace, modeling_llama.py](../references.md)，[A]）都是这个形态，生成循环由 modeling 层之外的 generate 基建驱动。GQA 的组内广播在打分前发生，与 2.3 §8 的 MHA 教学版只差 K/V 的 head 数与复用方式（机制归 4.1）。
+官方实现把同一结构写成 cache 对象接口：attention 层每次 forward 收到 past key/value 容器，把当前步的 $k_t, v_t$ 更新进去再打分。OLMo 2 的 `Olmo2Attention` 与 `eager_attention_forward`（[HuggingFace, modeling_olmo2.py](../references.md)，[A]）、Llama 的 `LlamaAttention`（[HuggingFace, modeling_llama.py](../references.md)，[A]）都是这个形态，生成循环由 modeling 层之外的 generate 基建驱动。GQA 的组内广播在打分前发生，与 2.3 §8 的 MHA 教学版只差 K/V 的 head 数与复用方式（机制归 4.1）。
 
 ## 5. cache size 公式：逐项推导与实例
 
-KV cache 占多少显存，由几个因子决定；把 §4.4 的 cache 形态数成字节。每层的 K、V 各是 $[B, H_{kv}, T, D]$ 个元素，共 $L$ 层，每元素 $b$ 字节：
+KV cache 占多少显存？把 §4.4 的 cache 形态数成字节。每层的 K、V 各是 $[B, H_{kv}, T, D]$ 个元素，共 $L$ 层，每元素 $b$ 字节：
 
 $$
 \mathrm{Mem}_{\mathrm{KV}} = 2 \cdot L \cdot H_{kv} \cdot d_{\mathrm{head}} \cdot T \cdot B \cdot b \text{ bytes} \qquad (9)
@@ -214,7 +214,7 @@ $$
 
 （[Llama-3.1-8B config](../references.md)、[Llama-3.1-70B config](../references.md)、[OLMo-2-7B config](../references.md)，均 [A]。）全是 2 的幂次：8B 一行为 $2 \times 2^{5} \times 2^{3} \times 2^{7} \times 2^{17} \times 2 = 2^{34}$ bytes = 16 GiB。反事实行直接读出 GQA 的收益：同一台 8B 机器若用 MHA，cache 从 16 GiB 涨到 64 GiB——4:1 的 head 分组在 cache 上是精确的 4 倍削减（对照：QKV 投影参数只减 2 倍，不对称性的计算见 1.2 练习 1；GQA 机制本身在 4.1）。MQA 再推到底： $H_{kv}$ = 1 时 8B 形态只剩 2 GiB。
 
-读这张表的方式：**cache 与权重是并列的两大显存项**。8B 权重 bf16 约 16 GB（1.2 式 (7)），满窗单序列 cache 16 GiB——一条长上下文请求的 cache 与整个模型的权重同量级。 $B$ 条并发序列把 cache 乘 $B$ 而权重不变： $B$ = 32 时 8B 满窗 cache 达 512 GiB，权重仍是 16 GB——长上下文服务的显存大头是 cache 而不是参数。这就是一批后续工作全部围绕式 (9) 做文章的原因：4.1 的 KV 压缩（GQA / MLA 把 $H_{kv} d_{\mathrm{head}}$ 压成低秩；MLA = multi-head latent attention）、4.2 的稀疏 attention（DSA 只读选中的 cache 块；DSA = DeepSeek sparse attention）、inference 2.1 / 2.4 / 2.3 的系统手段（paging、offload、量化）。MLA 与 DSA 的特例计算分别在 4.1 / 4.2 展开，DeepSeek 全系案例在 5.2。
+读这张表的方式：**cache 与权重是并列的两大显存项**。8B 权重 bf16 约 16 GB（1.2 式 (7)），满窗单序列 cache 16 GiB——一条长上下文请求的 cache 与整个模型的权重同量级。 $B$ 条并发序列把 cache 乘 $B$ 而权重不变： $B$ = 32 时 8B 满窗 cache 达 512 GiB，权重仍是 16 GB——长上下文服务的显存大头是 cache 而不是参数。这就是一批后续工作全部围绕式 (9) 做文章的原因：4.1 用 GQA / MLA 把 $H_{kv} d_{\mathrm{head}}$ 压成低秩（MLA = multi-head latent attention），4.2 的稀疏 attention 让 DSA 只读选中的 cache 块（DSA = DeepSeek sparse attention），inference 2.1 / 2.4 / 2.3 提供 paging、offload、量化这些系统手段。MLA 与 DSA 的特例计算分别在 4.1 / 4.2 展开，DeepSeek 全系案例在 5.2。
 
 ## 6. prefill vs decode：算术强度分野与 roofline 入口
 
@@ -236,7 +236,9 @@ $$
 
 **符号**：分子分母都按「每生成一个 token」计； $t$ 为当前已缓存长度。
 
-两个极限。短上下文端 $t \to 0$ ： $I \to 1$ FLOP/byte（分子分母同为 $2N$ ）——1.2 §10 的「decode 强度约等于 1」就是它。长上下文端代入 Llama-3.1-8B、 $t$ = 131072。分子： $1.50 \times 10^{10} + 6.87 \times 10^{10} = 8.4 \times 10^{10}$ FLOPs（参数项按 1.2 §9 的全量取法取 $2N_{\mathrm{full}}$；attention 项在 $t = N_{\mathrm{layer}} / (2Ld) \approx 2.7 \times 10^{4}$ 处反超层参数项—— $N_{\mathrm{layer}} = 6.98 \times 10^{9}$ 为层参数值，与 1.2 §6 的交叉点 $`T^{*}`$ 同一设定、恰为其一半）。分母： $1.61 \times 10^{10} + 1.72 \times 10^{10} = 3.3 \times 10^{10}$ bytes（权重 16 GB 与 cache 16 GiB 各半）。**计算约定注**：分子参数项数 matmul 参数（ $2N_{\mathrm{full}} = 1.50 \times 10^{10}$ ，含输出头），分母权重项数存储字节（含输入 embedding， $8.03 \times 10^{9} \times 2 = 1.61 \times 10^{10}$ ）——两处 N 范围差约 7%，与 inference 1.2 §3 计算约定一致（两维度 $N_{\mathrm{full}}$ 符号互斥：models 义为 matmul 7.50e9、inference 义为存储 8.03e9，翻译见 inference 1.2 §1）。于是 $I \approx 2.5$ 。cache 把强度从 1 抬到 2.5，离 $10^{2}$ 量级的 ridge 仍差近两个数量级：**memory-bound 的结论在整个窗口内成立**，只是「读什么」从纯权重变成权重与 cache 各半。
+两个极限。短上下文端 $t \to 0$ ： $I \to 1$ FLOP/byte（分子分母同为 $2N$ ）——1.2 §10 的「decode 强度约等于 1」就是它。长上下文端代入 Llama-3.1-8B、 $t$ = 131072。分子： $1.50 \times 10^{10} + 6.87 \times 10^{10} = 8.4 \times 10^{10}$ FLOPs（参数项按 1.2 §9 的全量取法取 $2N_{\mathrm{full}}$）。attention 项在 $t = N_{\mathrm{layer}} / (2Ld) \approx 2.7 \times 10^{4}$ 处反超层参数项， $N_{\mathrm{layer}} = 6.98 \times 10^{9}$ 为层参数值，与 1.2 §6 的交叉点 $`T^{*}`$ 同一设定、恰为其一半。分母： $1.61 \times 10^{10} + 1.72 \times 10^{10} = 3.3 \times 10^{10}$ bytes（权重 16 GB 与 cache 16 GiB 各半）。
+
+**计算约定注**：分子参数项数 matmul 参数（ $2N_{\mathrm{full}} = 1.50 \times 10^{10}$ ，含输出头），分母权重项数存储字节（含输入 embedding， $8.03 \times 10^{9} \times 2 = 1.61 \times 10^{10}$ ）。两处 N 范围差约 7%，与 inference 1.2 §3 计算约定一致（两维度 $N_{\mathrm{full}}$ 符号互斥：models 义为 matmul 7.50e9、inference 义为存储 8.03e9，翻译见 inference 1.2 §1）。于是 $I \approx 2.5$ 。cache 把强度从 1 抬到 2.5，离 $10^{2}$ 量级的 ridge 仍差近两个数量级：**memory-bound 的结论在整个窗口内成立**，只是「读什么」从纯权重变成权重与 cache 各半。
 
 **batch 的作用与边界**。 $B$ 条序列合成一个 batch：FLOPs 变 $B(2N + 4Ltd)$ ；权重仍只读一遍，cache 逐序列独立故读 $B$ 份：
 
@@ -246,7 +248,7 @@ $$
 
 $B$ 小时权重项主导分母， $I \approx B$ ——这是 1.2 §10「拼命凑 batch」结论的适用区。 $B$ 大到 cache 项主导后，强度饱和于 $(2N + 4Ltd) / (2 L H_{kv} d_{\mathrm{head}} t b)$ ；8B 满窗时这个上界约 $8.4 \times 10^{10} / 1.72 \times 10^{10} \approx 4.9$ 。长上下文 regime 里，batch 对强度的提升被 cache 读取封顶，「只要 cache 放得下就凑 batch」的有效区间在短中端。inference 4.1 / 2.3 把 continuous batching 与 cache 压缩放在一起优化，原因就在式 (12) 的分母结构。
 
-两阶段瓶颈不同，调度与定价因此分离（prefill 按算力计价、decode 按带宽与显存驻留计价），系统展开属 inference 1.2 / 1.3 / 8.2；roofline 的逐卡 datasheet 参数表归 inference 1.3，微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2。本章给出的是式 (10)–(12) 加上「decode 每步必须读全量 cache」这一机制事实——那两个维度全部讨论的入口。
+两阶段瓶颈不同，调度与定价因此分离（prefill 按算力计价、decode 按带宽与显存驻留计价），系统展开属 inference 1.2 / 1.3 / 8.2。roofline 的逐卡 datasheet 参数表归 inference 1.3，微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2。本章给出的是式 (10)–(12) 加上「decode 每步必须读全量 cache」这一机制事实——那两个维度全部讨论的入口。
 
 ## 7. teacher forcing 与 causality：无泄漏论证
 

@@ -1,10 +1,10 @@
 # 5.5 Kimi / Moonshot 谱系（The Kimi / Moonshot Lineage）
 
-> Kimi-K2 的 config.json 第一行写着 `architectures: ["DeepseekV3ForCausalLM"]`。这不是笔误，而是这个谱系最诚实的一个字段：Moonshot 的旗舰站在 DeepSeek-V3 的架构类上。它自己的增量集中在三处。第一，Muon 系的训练稳定性技术（Moonlight 的规模化证据、K2 的 MuonClip/QK-clip）。第二，KDA/linear attention 支线（Kimi Linear → K3 的 hybrid 主干）。第三，LatentMoE 一档更激进的稀疏度。本章展开顺序：配置谱系表 → MuonClip 的 qk-clip 公式详拆与 K2/V3 逐字段 diff → 1T 参数复算与 576 元素 cache 计算 → K2 config 精读 → 开放问题 | 前置：2.3（softmax 饱和 §3.4）、2.5（RoPE 波长计算）、2.6（SwiGLU）、2.7（QK-Norm、soft-capping、weight decay）、4.1（MLA 的 576 元素 cache）、4.3 §7（KDA 式 (16)）、4.4（hybrid 内存计算、Kimi Linear 与 K3 实例）、4.5（sigmoid 路由、shared expert、aux-loss-free）、4.6（YaRN）、5.2（DeepSeek-V3 config 精读）、5.3 §2.3（upcycling 归属） | 锚点：MoonshotAI/Kimi-K2 [A]、moonshotai/Kimi-K2-Instruct config [A]、MoonshotAI/Moonlight [A]、MoonshotAI/Kimi-Linear [A]；论文：Moonlight（Muon is Scalable）2502.16982 [A]、K1.5 2501.12599 [A]、K2 2507.20534 [A]、Kimi Linear 2510.26692 [A]、K3 2607.24653 [A]；Muon 原始出处 Keller Jordan 博客 [W]
+> Kimi-K2 config 第一行是 DeepseekV3ForCausalLM：Moonshot 旗舰站在 DeepSeek-V3 的架构类上。本章拆它自己的增量：MuonClip、KDA hybrid 支线与 1T 复算。| 前置：2.3（softmax 饱和 §3.4）、2.5（RoPE 波长计算）、2.6（SwiGLU）、2.7（QK-Norm、soft-capping、weight decay）、4.1（MLA 的 576 元素 cache）、4.3 §7（KDA 式 (16)）、4.4（hybrid 内存计算、Kimi Linear 与 K3 实例）、4.5（sigmoid 路由、shared expert、aux-loss-free）、4.6（YaRN）、5.2（DeepSeek-V3 config 精读）、5.3 §2.3（upcycling 归属） | 锚点：MoonshotAI/Kimi-K2 [A]、moonshotai/Kimi-K2-Instruct config [A]、MoonshotAI/Moonlight [A]、MoonshotAI/Kimi-Linear [A]；论文：Moonlight（Muon is Scalable）2502.16982 [A]、K1.5 2501.12599 [A]、K2 2507.20534 [A]、Kimi Linear 2510.26692 [A]、K3 2607.24653 [A]；Muon 原始出处 Keller Jordan 博客 [W]
 
 ## 1. 配置谱系表
 
-谱系的公开技术面从 Moonlight 开始。更早的 Kimi 服务期（长上下文产品形态）无论文、无公开 config，证据等级低于 [C]，本章不记录其架构字段——谱系表只填有出处的格子。字段来源按统一约定：config 实测优先；total/active 照抄官方摘要数字，各家是否含 embedding 等分母差异未对齐，不自行换算。
+谱系的公开技术面从 Moonlight 开始。更早的 Kimi 服务期（长上下文产品形态）无论文、无公开 config，证据等级低于 [C]，本章不记录其架构字段——谱系表只填有出处的格子。下表字段来源：config 实测优先；total/active 照抄官方摘要数字，各家是否含 embedding 等分母差异未对齐，不自行换算。
 
 | 模型 | total/active | layers | hidden | heads Q/KV | head_dim | attention 方案 | MoE | norm | vocab | ctx | rope_theta | 证据 key |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -16,15 +16,15 @@
 
 表注四条。
 
-其一，「—」= 未实测字段（2026-11-12）；Moonlight 行的架构事实只有三条经 ar5iv 全文取证（sigmoid routing、shared expert、SwiGLU 各出现 ≥2 次），逐字段 config 未纳入实测序列；论文 §3.3 另明写 from-scratch 预训练、架构采用 deepseek-v3-small（§2.1）。其二，K2 行的 heads 写「名义」：MLA 不逐头存 KV，cache 是一份共享 latent（4.1 §4），`num_key_value_heads` 的同值是占位——5.2 §1 的脚注一在此原样适用。
+其一，「—」= 未实测字段（2026-11-12）。Moonlight 行的架构事实只有三条经 ar5iv 全文取证（sigmoid routing、shared expert、SwiGLU 各出现 ≥2 次），逐字段 config 未纳入实测序列。论文 §3.3 另明写 from-scratch 预训练、架构采用 deepseek-v3-small（§2.1）。其二，K2 行的 heads 写「名义」：MLA 不逐头存 KV，cache 是一份共享 latent（4.1 §4），`num_key_value_heads` 的同值是占位——5.2 §1 的脚注一在此原样适用。
 
 其三，head_dim 列的 128 + 64 = qk_nope + qk_rope（score 内维 192，v 侧 128 另计）——与 DeepSeek-V3 逐字段完全相同，2.8 §8「head_dim $\neq$ hidden/heads」的反例在 K2 上再演一次：7168 / 64 = 112，与 192 无关。其四，Kimi Linear 的「3:1」是名义周期：27 层里前 24 层严格 3:1，第 27 层额外加一个 full attention（config `linear_attn_config` 两列表实测，4.4 §1 表注）。
 
-> **坑**：把 MLA 的 `num_key_value_heads` 当 KV 头数读——cache 会按头数虚估一个量级；MLA 每 token 每层只存一份共享 latent（本章实例 576 元素），与头数无关。同理，head_dim 不按 hidden ÷ heads 推算（7168 ÷ 64 = 112，与实际的 score 内维 192 对不上），一律以 config 字段为准。
+> **坑**：不要把 MLA 的 `num_key_value_heads` 当 KV 头数读，否则 cache 会按头数虚估一个量级。MLA 每 token 每层只存一份共享 latent（本章实例 576 元素），与头数无关。同理，head_dim 不按 hidden ÷ heads 推算（7168 ÷ 64 = 112，与实际的 score 内维 192 对不上），一律以 config 字段为准。
 
 竖着读两列。vocab 列：K2 与 Kimi Linear 共享 163840，谱系内 tokenizer 统一。这与 Qwen 四代共用 151936（5.3 §3）是同一做法：词表是谱系里最黏的字段。ctx 列：131072（K2，YaRN 扩展）→ 1048576（Kimi Linear，hybrid 结构撑 1M）→ 1M（K3）。长窗主战场由 full-attention 谱系移交 hybrid 谱系，机制原因正是 4.4 §7 的斜率计算（full 层 cache 随 $T$ 线性，KDA 层定长）。
 
-证据等级横着读也值得一句：全表五个模型全部 [A]——论文、官方 repo、开放权重三齐，这是案例研究六章里证据等级最整齐的一张谱系表（对照 5.1 的 Llama-4 [W]、5.3 的 Qwen3-Max [C]、5.4 的 GLM-4.6/4.7 [W]）。含义是本章每个架构断言都能回指论文原文或 config 实测。唯一的 [W] 条目是 Muon 的原始出处（Keller Jordan 博客，无 arXiv）；它影响的是训练侧细节，不影响任何架构字段的定级。本章的计算固定在 K2 的那组字段上（61 层、hidden 7168、MLA 五字段、384+1 top-8）；Moonlight、Kimi Linear、K3 三段只给出坐标，不取它们的字段复算。
+证据等级横着读也值得一句：全表五个模型全部 [A]——论文、官方 repo、开放权重三齐，这是案例研究六章里证据等级最整齐的一张谱系表（对照 5.1 的 Llama-4 [W]、5.3 的 Qwen3-Max [C]、5.4 的 GLM-4.6/4.7 [W]）。含义是本章每个架构断言都能回指论文原文或 config 实测。唯一的 [W] 条目是 Muon 的原始出处（Keller Jordan 博客，无 arXiv）；它影响的是训练侧细节，不影响任何架构字段的定级。
 
 ## 2. 标志性架构决策的公式级分析
 
@@ -119,17 +119,19 @@ K1.5 一句定位（[Kimi Team, 2025](../references.md)，arXiv:2501.12599，[A]
 
 推导一律回指，此处只给出谱系坐标。KDA（Kimi Delta Attention）把 GDN 的标量遗忘门换成 key 侧逐通道对角门（4.3 §7 式 (16)： $S_t = S_{t-1}\thinspace \mathrm{diag}(\alpha_t) \left( I - \beta_t k_t k_t^{\top} \right) + \beta_t v_t k_t^{\top}$， $\alpha_t \in (0,1)^{d_k}$）。一层之内可同时容纳长记忆槽位与即抛工作区；chunkwise kernel 走 DPLR 特化（fla 库锚点）。Kimi Linear 把它装进 27 层 hybrid：20 KDA + 7 full。full 层为 MLA + NoPE，NoPE 的双重论证在 4.4 §4：KDA 递推已破位置对称性，且拆掉 RoPE×低秩冲突后 MLA 吸收全量成立。cache −75% 就是层数比 7/27 ≈ 25.9% 的直接读数；1M ctx decode 吞吐 6.3×（论文 Fig 1(b)）。
 
-详细计算与核对在 4.4 §7，这里不重算，只照 4.4 §7 抄一份摘要：20 个 KDA 层合计 20 MiB 定长状态（与 $T$ 无关），7 个 full 层每 token 共 7.9 KiB；1M 上下文整窗 7.9 GiB，全 MLA 反事实 30.4 GiB，读取比值约 3.9× 且随 $T$ 继续拉大。这条支线回答的正是谱系表 ctx 列的问题：1M 窗口的成本结构不允许全量 full attention，hybrid 是把窗口推进一位数量级的结构条件。训练两档数字勿混：公平对照 1.4T tokens / 发布档 5.7T tokens（对齐 Moonlight，§2.1）。
+详细计算与核对在 4.4 §7，这里不重算，只照 4.4 §7 抄一份摘要：20 个 KDA 层合计 20 MiB 定长状态（与 $T$ 无关），7 个 full 层每 token 共 7.9 KiB。1M 上下文整窗 7.9 GiB，全 MLA 反事实 30.4 GiB，读取比值约 3.9× 且随 $T$ 继续拉大。这条支线回答的正是谱系表 ctx 列的问题：1M 窗口的成本结构不允许全量 full attention，hybrid 是把窗口推进一位数量级的结构条件。训练两档数字勿混：公平对照 1.4T tokens / 发布档 5.7T tokens（对齐 Moonlight，§2.1）。
 
 ### 2.5 K3：坐标
 
-K3（[Kimi Team, 2026](../references.md)，arXiv:2607.24653，[A]；权重全量发布）把 KDA 主线推到 frontier 规模：2.8T 总参 / 104B 激活（激活率约 3.7%）、1M 上下文、原生多模态（native vision）。架构三件套（按 report）。第一，KDA 沿用——§2.4 的 KDA : full 交错是其直接前身。第二，LatentMoE：896 routed experts、每 token 激活 16（routed 侧激活率约 1.8%，对照 4.5 的 $\rho = (k + K_s)/N_e$ 与 K2 的 9/385 ≈ 2.3%）。第三，Attention Residuals：KDA / full 主干之上的残差新件。后两件与 4.4 §5 同样处理：机制细节以 report 正文为准，本书不展开。训练与 RL 细节归 training 维度。
+K3（[Kimi Team, 2026](../references.md)，arXiv:2607.24653，[A]；权重全量发布）把 KDA 主线推到 frontier 规模：2.8T 总参 / 104B 激活（激活率约 3.7%）、1M 上下文、原生多模态（native vision）。架构三件套（按 report）。KDA 沿用，§2.4 的 KDA : full 交错是其直接前身。LatentMoE 取 896 routed experts、每 token 激活 16（routed 侧激活率约 1.8%，对照 4.5 的 $\rho = (k + K_s)/N_e$ 与 K2 的 9/385 ≈ 2.3%）。Attention Residuals 是 KDA / full 主干之上的残差新件。
+
+后两件与 4.4 §5 同样处理：机制细节以 report 正文为准，本书不展开。训练与 RL 细节归 training 维度。
 
 ## 3. K2 的数字：1T 复算与 576 元素 cache
 
 ### 3.1 从 config 字段复算 1T
 
-「1T total / 32B activated」是摘要数字（[A]），config 字段足以复算到百分位。单 expert 参数与 V3 完全相同（SwiGLU 三矩阵， $3 \times 7168 \times 2048 \approx 44.0$ M）。MLA attention 单层逐项算： $q$ 低秩 $7168 \times 1536 + 1536 \times 12288$； $kv$ 下投影 $7168 \times 576$（含共享 rope key 投影 $W^{KR}$）； $k$ 上投影 $512 \times 8192$（只产 nope——rope 维由共享 $W^{KR}$ 承担、已并入下投影项，4.1 §4.2 约定）； $v$ 上投影 $512 \times 8192$； $o$ 投影 $8192 \times 7168$。合计 ≈ 101.1 M（4.1 §4.2 的逐项计算同法，head 数 64 代入）：
+「1T total / 32B activated」是摘要数字（[A]），config 字段足以复算到百分位。本章的参数与 cache 计算就固定在 K2 的这组字段上：61 层、hidden 7168、MLA 五字段、384+1 top-8（config 2026-11-12 实测，[A]）。单 expert 参数与 V3 完全相同（SwiGLU 三矩阵， $3 \times 7168 \times 2048 \approx 44.0$ M）。MLA attention 单层逐项算： $q$ 低秩 $7168 \times 1536 + 1536 \times 12288$； $kv$ 下投影 $7168 \times 576$（含共享 rope key 投影 $W^{KR}$）； $k$ 上投影 $512 \times 8192$（只产 nope——rope 维由共享 $W^{KR}$ 承担、已并入下投影项，4.1 §4.2 约定）； $v$ 上投影 $512 \times 8192$； $o$ 投影 $8192 \times 7168$。合计 ≈ 101.1 M（4.1 §4.2 的逐项计算同法，head 数 64 代入）：
 
 ```
 Kimi-K2 层栈（61 层，d = 7168；architectures = DeepseekV3ForCausalLM）
@@ -202,7 +204,9 @@ decode 侧再补一项（2.4 §5 的算术强度框架）。每生成一个 toke
 
 **MLA 块**。五字段与 V3 逐值相同（q 1536 / kv 512 / nope 128 / rope 64 / v 128）——4.1 式 (5)–(9) 的计算原样成立： $c^{KV} \in \mathbb{R}^{512}$，score 内维 $128 + 64 = 192$，cache 576 元素 / token / 层。差异只有 `num_attention_heads = 64`（V3 为 128）：score 侧计算与 q/o 投影减半，cache 不动（§3.2）。质量侧代价（检索头数减半）无公开消融，列入 §5。
 
-**MoE 块**。384 routed + 1 shared、top-8、中间维 2048：单 expert 44.0 M，每 token 激活 9 个 expert。路由三件套逐字段继承 V3：scoring_func = sigmoid（4.5 式 (16)）；topk_method = noaux_tc（aux-loss-free 偏置控制器，4.5 式 (17)(18)）——与 §2.2 的 QK-clip 是同一份 config 里的第二个控制回路；norm_topk_prob = true。改动两处：routed_scaling_factor 2.5 → 2.827（归一化后的幅度标定）；n_group = 1（V3 的 8 组选 4 组限定取消——4.5 §7 的通信拓扑成本换了一个取点，列入 §5）。`first_k_dense_replace = 1`：只有第 1 层 dense，与 V3 / GLM-4.5 的 3 形成取点对照。5.2 §6 的两条机制读法在此适用：浅层表示未分化、router 早期均衡振荡。Moonshot 的判断是把这层保险压到最低限度 1 层；Kimi Linear 同取 1。
+**MoE 块**。384 routed + 1 shared、top-8、中间维 2048：单 expert 44.0 M，每 token 激活 9 个 expert。路由三件套逐字段继承 V3：scoring_func = sigmoid（4.5 式 (16)）、topk_method = noaux_tc（aux-loss-free 偏置控制器，4.5 式 (17)(18)）、norm_topk_prob = true。noaux_tc 与 §2.2 的 QK-clip 是同一份 config 里的两个控制回路。
+
+改动两处：routed_scaling_factor 2.5 → 2.827（归一化后的幅度标定）；n_group = 1，V3 的 8 组选 4 组限定取消（4.5 §7 的通信拓扑成本换了一个取点，列入 §5）。`first_k_dense_replace = 1`：只有第 1 层 dense，与 V3 / GLM-4.5 的 3 形成取点对照。5.2 §6 的两条机制读法在此适用：浅层表示未分化、router 早期均衡振荡。Moonshot 的判断是把这层保险压到最低限度 1 层；Kimi Linear 同取 1。
 
 **位置块**。`rope_theta = 5e4` + YaRN factor 32 on 4096 → 131072：与 V3 的「 $10^{4}$ + f40 → 163840」同配方不同刻度（4.6 §2.3 的逐通道 ramp 与 mscale 温度修正同族适用）。注意 K2 的原生窗只有 4096，131072 整窗靠 YaRN 外推。工作窗数字与 Kimi Linear 的 1M（hybrid 结构计算，4.4 §7）是两条不同的长窗路线，同谱系并存。
 

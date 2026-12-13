@@ -1,10 +1,10 @@
 # 6.1 Vision Transformer：把图像变成序列（The Vision Transformer）
 
-> 本章回答一个问题：图像怎么变成 Transformer 能处理的序列。先证 patchify 与 conv(k=p, s=p) 是同一个线性层的两种写法，并算清 token 数与算力成本（224/16 → 196、336/14 → 576）；再讲读出口（[CLS] 与 pooling）和 2D 位置编码三族——learned 1D、sin-cos 2D、RoPE-2D 轴向旋转，第三族是 8.2 M-RoPE 的二维原型；随后给出与文本 decoder 的结构对照表。两个变体各解决一个扩展问题：Swin 用 window attention 加 shifted window mask 压住高分辨率成本，NaViT 用变分辨率 packing 的 attention mask 吃下任意宽高比。最后推导 SigLIP 的 sigmoid pairwise loss（对照 InfoNCE：免跨样本归一化），并讲 SigLIP 2 的多目标融合 | 前置：2.3（attention 公式、式 (12) 的可见性系数 c、 $O(T^{2})$ 成本）、2.4（causal mask 惯例、KV cache）、2.5（sinusoidal 式 (1)、RoPE 主命题式 (12)(13)）、2.6（FFN）、2.7（Pre-LN） | 锚点：ViT [A]、Swin [A]、NaViT [A]、SigLIP [A]、SigLIP 2 [A]、CLIP [A]（InfoNCE 对照）、google-research/vision_transformer [A]、google-research/big_vision [A]
+> patch 边长减半，嵌入算力不变，attention 成本却乘 16——patch 大小是视觉塔的分辨率-算力汇率。本章证明 patchify 只是一个线性层，把这条汇率算到实数，再给出结构与目标两侧的扩展。| 前置：2.3（attention 公式、式 (12) 的可见性系数 c、 $O(T^{2})$ 成本）、2.4（causal mask 惯例、KV cache）、2.5（sinusoidal 式 (1)、RoPE 主命题式 (12)(13)）、2.6（FFN）、2.7（Pre-LN） | 锚点：ViT [A]、Swin [A]、NaViT [A]、SigLIP [A]、SigLIP 2 [A]、CLIP [A]（InfoNCE 对照）、google-research/vision_transformer [A]、google-research/big_vision [A]
 
 ## 1. Patchify：conv(k=p, s=p) ≡ 单线性层
 
-2.3 的 attention 只认一种输入：序列矩阵 $[B, T, d]$。图像却是格点张量 $x \in \mathbb{R}^{H \times W \times C}$（惯例 $C = 3$），格式对不上。图像没有天然顺序，也不是离散符号，没有 embedding 表可查——查表这条路从第一步就不存在。ViT 的适配层只做两个动作：把空间维切成不重叠的方格，每格做一次线性投影（[Dosovitskiy et al., 2020](../references.md)，arXiv:2010.11929，[A]）。本节要证明：这个适配层和一个特定卷积其实是同一个对象。本章的数值实例集中在两档输入（224 px 配 patch 16、336 px 配 patch 14），规模数字集中在 ViT-B/16 与 ViT-L/16 两档；Swin 与练习用到的更高分辨率在各处单独声明。
+2.3 的 attention 只认一种输入：序列矩阵 $[B, T, d]$。图像却是格点张量 $x \in \mathbb{R}^{H \times W \times C}$（惯例 $C = 3$），格式对不上。图像没有天然顺序，也不是离散符号，没有 embedding 表可查——查表这条路从第一步就不存在。ViT 的适配层只做两个动作：把空间维切成不重叠的方格，每格做一次线性投影（[Dosovitskiy et al., 2020](../references.md)，arXiv:2010.11929，[A]）。本节要证明：这个适配层和一个特定卷积其实是同一个对象。
 
 给定 patch 边长 $p$（设 $p$ 整除 $H, W$），把空间维切成 $(H/p) \times (W/p)$ 的网格；格子 $(i, j)$ 取出的子块为
 
@@ -24,7 +24,7 @@ $$
 N = \frac{HW}{p^{2}} \qquad (3)
 $$
 
-两个标准实例： $224$ px、 $p$ = 16 时 $N = 14^{2} = 196$； $336$ px、 $p$ = 14 时 $N = 24^{2} = 576$（CLIP 系 ViT-L/14 的高分辨率档即此网格，[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]）。prepend 一个 [CLS] 后，序列长 $N + 1$。
+全章的数值实例取两档输入。 $224$ px、 $p$ = 16 时 $N = 14^{2} = 196$； $336$ px、 $p$ = 14 时 $N = 24^{2} = 576$（CLIP 系 ViT-L/14 的高分辨率档即此网格，[Radford et al., 2021](../references.md)，arXiv:2103.00020，[A]）。prepend 一个 [CLS] 后，序列长 $N + 1$。
 
 **等价性命题**。式 (1)(2) 的「切格 + reshape + 线性层」与卷积 $\mathrm{conv}(k = p,\ s = p)$（输出通道 $d$）逐点相同。
 
@@ -36,11 +36,11 @@ $$
 
 **符号**： $K \in \mathbb{R}^{p \times p \times C \times d}$：卷积核。kernel 尺寸等于 stride 时滑动窗互不重叠：每个输入像素恰好进入一个输出位置、恰好被采样一次。把三重指标 $(u, v, c)$ 按与 $\mathrm{vec}$ 相同的顺序排成 $p^{2}C$ 的长指标，定义 $W_{o,\thinspace (u,v,c)} = K_{u,v,c,o}$，式 (4) 右端即式 (2) 第 $o$ 行——逐分量相等。反方向：任给 $W$，按同一索引映射回填即得对应的 $K$。∎
 
-所以 patch 嵌入不是两种实现任选，而是同一个对象的两种写法。vit_jax 用 conv 写法（google-research/vision_transformer，`vit_jax/models_vit.py` 的 `nn.Conv`，[vision_transformer repo](../references.md)，[A]），多数 PyTorch 实现同法；reshape + `nn.Linear` 是逐元素等价的展开形。这个等价有一个好用的推论：**patch 嵌入的 FLOPs 与 $p$ 无关**。输出共 $HW/p^{2}$ 个，每个代价 $2p^{2}Cd$ FLOPs，合计 $2HWCd$， $p$ 不进这项计算，它影响的是下游： $p$ 减半， $N$ 乘 4，attention 本体的 $O(N^{2})$ 项乘 16，逐 token 的投影与 FFN 项乘 4。
+所以 patch 嵌入不是两种实现任选，而是同一个对象的两种写法。vit_jax 用 conv 写法（google-research/vision_transformer，`vit_jax/models_vit.py` 的 `nn.Conv`，[vision_transformer repo](../references.md)，[A]），多数 PyTorch 实现同法；reshape + `nn.Linear` 是逐元素等价的展开形。这个等价有一个好用的推论：**patch 嵌入的 FLOPs 与 $p$ 无关**。输出共 $HW/p^{2}$ 个，每个代价 $2p^{2}Cd$ FLOPs，合计 $2HWCd$； $p$ 不进这项计算。它影响的是下游： $p$ 减半， $N$ 乘 4，attention 本体的 $O(N^{2})$ 项乘 16，逐 token 的投影与 FFN 项乘 4。
 
 > **提点**：patch 大小就是视觉塔的「分辨率-算力」汇率，型号后缀的 /16、/14 标的就是这个汇率。
 
-参数量也顺手算清： $W$ 有 $p^{2}Cd$ 个参数， $p$ = 16、 $d$ = 768 时为 $16^{2} \cdot 3 \cdot 768 \approx 0.59$ M，相对 ViT-B 的 86 M 总量（原文 Table 1）是零头（零头指占比不到一个百分点的量级）。
+参数量也顺手算清： $W$ 有 $p^{2}Cd$ 个参数， $p$ = 16、 $d$ = 768 时为 $16^{2} \cdot 3 \cdot 768 \approx 0.59$ M，相对 ViT-B 的 86 M 总量（原文 Table 1）是零头。「零头」在这里指占比不到一个百分点的量级。
 
 教学实现与等价性断言（教学用，非优化实现）：
 
@@ -166,7 +166,13 @@ score 只含两轴相对位移，「向右 2 格、向下 1 格」这类关系�
 | 读出 | [CLS] / GAP / attention pooling（§2） | last-token → LM head（2.2） |
 | 推理模式 | 单次前向一次结清，无 KV cache | 增量 decode + KV cache（2.4） |
 
-其中三行值得展开。**可见性**：同长序列下，视觉塔的 attention 本体 FLOPs 是 causal 的 2 倍。但视觉塔没有增量 decode，一次前向结清，KV cache 这套为自回归 decode 存在的结构（2.4）整体缺席。ViT 的 $T^{2}$ 成本因此只以「分辨率成本」的形式出现（§5、§6 要处理的对象），没有 cache 形态。**配方冻结**：ViT 的 LN + GELU + dense FFN + 有 bias 是 2020 年 encoder 的直接搬运，此后视觉塔配方改动远小于文本侧。SigLIP/SigLIP 2 的塔仍是这一族（LayerNorm + dense MLP），工程差异集中在数据与目标函数（§7、§8）而非 block 内部。**规模数字**：ViT-B/16 为 $L$ = 12、 $d$ = 768、12 头、MLP 3072、共 86 M；ViT-L/16 为 $L$ = 24、 $d$ = 1024、16 头、共 307 M（原文 Table 1，[A]）。B/L 两档 head 维均为 64，与文本侧 $d_k$ = 128 的主流（2.3）不同，是另一处历史分层。
+其中三行值得展开。
+
+**可见性**：同长序列下，视觉塔的 attention 本体 FLOPs 是 causal 的 2 倍。但视觉塔没有增量 decode，一次前向结清，KV cache 这套为自回归 decode 存在的结构（2.4）整体缺席。ViT 的 $T^{2}$ 成本因此只以「分辨率成本」的形式出现（§5、§6 要处理的对象），没有 cache 形态。
+
+**配方冻结**：ViT 的 LN + GELU + dense FFN + 有 bias 是 2020 年 encoder 的直接搬运，此后视觉塔配方改动远小于文本侧。SigLIP/SigLIP 2 的塔仍是这一族（LayerNorm + dense MLP），工程差异集中在数据与目标函数（§7、§8）而非 block 内部。
+
+**规模数字**：全章的规模实例取 ViT-B/16 与 ViT-L/16 两档。ViT-B/16 为 $L$ = 12、 $d$ = 768、12 头、MLP 3072、共 86 M；ViT-L/16 为 $L$ = 24、 $d$ = 1024、16 头、共 307 M（原文 Table 1，[A]）。B/L 两档 head 维均为 64，与文本侧 $d_k$ = 128 的主流（2.3）不同，是另一处历史分层。
 
 ## 5. 变体一：Swin——window attention 与 shifted window mask
 
@@ -180,7 +186,9 @@ $$
 
 **符号**： $N$：token 总数； $M$：窗口边长（patch 数）。论文原式以 MACs 计（ $\Omega(\mathrm{MSA}) = 4hwC^{2} + 2(hw)^{2}C$），式 (9) 是同一计算乘 2 的 FLOPs 写法。二次项从 $N^{2}$ 压到 $M^{2}N$：Swin 用 $p$ = 4 起步， $224$ px 下首 stage $N = 56^{2} = 3136$、 $M$ = 7，二次项缩到 $M^{2}/N = 49/3136 = 1/64$；分辨率越高省得越多（练习 2）。
 
-**shifted window mask**。纯窗内 attention 的跨窗交互为零，感受野被限制在一个窗内。Swin 交替两种划分：第 $l$ 层常规分窗，第 $l + 1$ 层把窗口原点平移 $(M/2, M/2)$（ $M$ 为奇数时取整数部分， $M$ = 7 即 $(3, 3)$）。新窗横跨旧窗边界，信息于是跨窗流动。就像先按座位分组讨论，再把座位整体挪半格重新分组，让原本隔壁组的人坐到一桌。高效实现并不真的重排，而是做 cyclic shift：把 token 网格整体滚动 $(3, 3)$，窗口重新对齐成规则批次。代价是滚动后同处一窗的 token 可能来自不同的旧窗（或越界补位区）；这些「假装的邻接」用 mask 拆穿：
+**shifted window mask**。纯窗内 attention 的跨窗交互为零，感受野被限制在一个窗内。Swin 交替两种划分：第 $l$ 层常规分窗，第 $l + 1$ 层把窗口原点平移 $(M/2, M/2)$（ $M$ 为奇数时取整数部分， $M$ = 7 即 $(3, 3)$）。新窗横跨旧窗边界，信息于是跨窗流动。就像先按座位分组讨论，再把座位整体挪半格重新分组，让原本隔壁组的人坐到一桌。
+
+高效实现并不真的重排，而是做 cyclic shift：把 token 网格整体滚动 $(3, 3)$，窗口重新对齐成规则批次。代价是滚动后同处一窗的 token 可能来自不同的旧窗（或越界补位区）；这些「假装的邻接」用 mask 拆穿：
 
 $$
 A_{ij} = \begin{cases} 0, & \mathrm{win}(i) = \mathrm{win}(j) \\ -\infty, & \mathrm{win}(i) \neq \mathrm{win}(j) \end{cases} \qquad (10)
@@ -212,7 +220,7 @@ packing 还带来三个性质（按论文摘要，[A]）：
 
 ## 7. SigLIP：sigmoid pairwise loss 的推导
 
-视觉塔的应用大头不是分类头，而是与文本塔配对做对比预训练，把图文关系统一成单位球面上的相似度。先约定记号（6.2 沿用同一套）：视觉塔输出 $v_i$、文本塔输出 $t_j$，均做 $\ell_2$ 归一化；batch 内 $B$ 对样本，logit 取
+视觉塔的应用大头不是分类头，而是与文本塔配对做对比预训练，把图文关系统一成单位球面上的相似度。记视觉塔输出为 $v_i$、文本塔输出为 $t_j$，均做 $\ell_2$ 归一化；batch 内 $B$ 对样本，logit 取如下形式（6.2 沿用同一套记号）：
 
 $$
 \ell_{ij} = \gamma \left\langle v_i, t_j \right\rangle + b \qquad (12)
@@ -226,7 +234,7 @@ $$
 L_{\mathrm{InfoNCE}} = -\frac{1}{B} \sum_{i=1}^{B} \log \frac{\exp(\ell_{ii})}{\sum_{j=1}^{B} \exp(\ell_{ij})} \qquad (13)
 $$
 
-SigLIP（[Zhai et al., 2023](../references.md)，arXiv:2303.15343，[A]）换了一种读法：把 $B^{2}$ 个配对各自当作独立的二分类—— $z_{ij} = +1$ 表示 $(i, j)$ 是匹配对、 $-1$ 表示不匹配——逐对算 sigmoid 交叉熵：
+SigLIP（[Zhai et al., 2023](../references.md)，arXiv:2303.15343，[A]）换了一种读法：把 $B^{2}$ 个配对各自当作独立的二分类。 $z_{ij} = +1$ 表示 $(i, j)$ 是匹配对、 $-1$ 表示不匹配；逐对算 sigmoid 交叉熵：
 
 $$
 L_{\mathrm{sig}} = -\frac{1}{B} \sum_{i=1}^{B} \sum_{j=1}^{B} \log \sigma\left( z_{ij}\thinspace \ell_{ij} \right) \qquad (14)
