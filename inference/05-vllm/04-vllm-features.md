@@ -1,6 +1,6 @@
 # 5.4 vLLM 高级特性（vLLM Advanced Features）
 
-> 投机解码、结构化输出、KV offload、多 LoRA、多模态、sleep mode、metrics、sampling——八个特性各挂在一步 decode 的哪一段，各自的代价怎么算？本章逐行讲解 vLLM 的特性层实现：spec_decode 的薄壳继承链（18 / 63 行的 speculator.py 背后是什么）、grammar bitmask 的异步填充、kv_offload 两模块分工、Punica SGMV 的多 adapter batch 计算、sleep / wake_up 的权重更新接口与 KV 失效边界，末尾给特性 × 配置决策表 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、5.3（分布式执行与编译）、1.1（SLO 指标定义）、1.4（采样链与结构化输出原理）、2.2（prefix caching）、2.4（KV offload 与分层计算）、4.4（投机解码计算）、4.5（投机系统机制）；training 8.5（RL rollout 训练侧）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、Punica（[Chen et al., 2023](../references.md)，arXiv:2310.18547，[A]，master 分支）、S-LoRA（[Sheng et al., 2023](../references.md)，arXiv:2311.03285，[A]）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、guidance / llguidance（[guidance repo](../references.md)，教学参照）、Outlines（[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）、SGLang repo（[SGLang repo](../references.md)，[A]，sleep 对照）
+> 100 个 LoRA，每步 launch 涨 100 倍：224 ms 对 SGMV 2.24 ms。特性挂在 step 链不同位点，挂错就把 CPU 活塞进 GPU 关键路径 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、5.3（分布式执行与编译）、1.1（SLO 指标定义）、1.4（采样链与结构化输出原理）、2.2（prefix caching）、2.4（KV offload 与分层计算）、4.4（投机解码计算）、4.5（投机系统机制）；training 8.5（RL rollout 训练侧）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、Punica（[Chen et al., 2023](../references.md)，arXiv:2310.18547，[A]，master 分支）、S-LoRA（[Sheng et al., 2023](../references.md)，arXiv:2311.03285，[A]）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、guidance / llguidance（[guidance repo](../references.md)，教学参照）、Outlines（[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）、SGLang repo（[SGLang repo](../references.md)，[A]，sleep 对照）
 
 ## 1. 特性层挂在执行链的哪一段
 
@@ -16,10 +16,6 @@
 | sampling | sample_tokens（L2279）内 | Sampler L42（gpu/sample/sampler.py） | §7 |
 | metrics | 每步 stats 收集 + 周期导出 | PrometheusStatLogger L487 | §7 |
 | 多模态 | schedule 侧 encoder 调度 + execute_model 内 encoder 前向 | EncoderCacheManager（5.2）+ EncoderRunner（5.3 §8） | §8 |
-
-**本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $d_{\mathrm{ff}}$ = 14336、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、80 GB——1.3 datasheet 参数表；PCIe Gen5 单向 ~64 GB/s——2.4 §1 值；[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、权重 16.1 GB——复用 1.2 / 3.4 算例，不重推。
-
-符号区分： $V$ = 词表大小（数值例取 $V$ = 131072 = $2^{17}$ ，教学圆整数便于整除，实际值依模型 tokenizer config）； $r$ = LoRA rank（数值例取 16，教学值）； $n_{\mathrm{adp}}$ = batch 内不同 adapter 数、 $n_{\mathrm{hot}}$ = GPU 驻留 adapter 数（记号避开 $A$ ：5.1 / 5.3 的 $A$ = API server 数；LoRA 因子记号译名见 §5 符号翻译注）； $n_{\mathrm{site}}$ = 挂 LoRA 的 linear 位点数； $\alpha$ = 接受率、 $\gamma$ = draft 长度（本书符号约定 §4.3）； $b$ = block size；字节数写「字节」。投机例沿用 4.4 / 4.5 设定（ $\alpha$ = 0.8、 $\gamma$ = 4、 $c = 1/32$ ）；§6 的 KV 池 40 GB 是教学部署值（实际由 5.2 的容量规划定）。
 
 ## 2. 投机解码：薄壳与继承链
 
@@ -54,7 +50,7 @@
 
 接受侧与自适应件（同目录，2026-11-23）：rejection_sampler.py RejectionSampler L152（483 行）+ rejection_sampler_utils.py——4.4 命题 1 的拒绝采样 + 残差修正的实现位置（分布保持证明见 4.4，不重推）；acceptance_estimator.py OnlineAcceptanceEstimator L345（在线估计接受率）；adaptive_verification.py AdaptiveVerificationManager L227 / AdmittedDraftCounts L214（动态调 verify 长度）；另有 speculator_config.py / draft_logits.py / extract_hidden_states{,_config}.py。4.5 §6 已立「接受率测量与自适应 $\gamma$ 」的机制与 oracle 上界，本节只给实现件。
 
-旧目录 `v1/spec_decode/` 现在是 metrics / dynamic 辅助（2026-11-23 再确认）：metrics.py SpecDecodingStats L19 / SpecDecodingLogging L64 / SpecDecodingProm L195；dynamic/utils.py 的 validate_and_normalize_dynamic_sd_schedule——DynamicSDSchedule 是 list[tuple[int,int,int]]，**按 batch size 动态调 $\gamma$ **。这条配置的动机见 4.4 §6 / 4.5 §6：大 batch 下 verify 的 $B(\gamma+1)$ 个 token 吃满预算（ $B$ = 32、 $\gamma$ = 4 → 160 token）， $\gamma$ 的边际收益下降，故按 batch 分档给不同 $\gamma$ （逐档数值依 profile，本章不虚构）。
+旧目录 `v1/spec_decode/` 现在是 metrics / dynamic 辅助（2026-11-23 再确认）：metrics.py SpecDecodingStats L19 / SpecDecodingLogging L64 / SpecDecodingProm L195；dynamic/utils.py 的 validate_and_normalize_dynamic_sd_schedule——DynamicSDSchedule 是 list[tuple[int,int,int]]，**按 batch size 动态调 $\gamma$ **。这条配置的动机见 4.4 §6 / 4.5 §6：大 batch 下 verify 的 $B(\gamma+1)$ 个 token 吃满预算（ $B$ = 32、 $\gamma$ = 4，沿用 4.4 / 4.5 设定 → 160 token）， $\gamma$ 的边际收益下降，故按 batch 分档给不同 $\gamma$ （逐档数值依 profile，本章不虚构）。
 
 配置面（`config/speculative.py`，2026-11-23）：SpeculativeMethod L113（ngram / draft_model / dfly / suffix / eagle / eagle3 / extract_hidden_states / mtp 系 / dflash / ngram_gpu / dspark）、RejectionSampleMethod L122（standard / synthetic / block / fly）、DraftSampleMethod L123（greedy / probabilistic）；字段 method L475 / rejection_sample_method L620。三个枚举正交：method 定 draft 来源、draft_sample_method 定 draft 侧采样、rejection_sample_method 定接受规则——4.5 §2 的「分布保持 vs typical acceptance」分水岭在配置面就是第三个枚举的选择。
 
@@ -84,7 +80,7 @@ SpecDecodingStats L19 / SpecDecodingProm L195（→ §7 metrics）
 
 ## 3. 结构化输出：bitmask 与异步填充
 
-一个 $V$ = 131072 的词表、64 条并发请求，每步要往 GPU 送 1 MiB 的合法性 mask——而且这份 mask 必须在采样前就绪。本节逐行讲解它的生产与填充时机。
+一个 $V$ = 131072 的词表（= $2^{17}$ ，教学圆整数便于整除，实际值依模型 tokenizer config）、64 条并发请求，每步要往 GPU 送 1 MiB 的合法性 mask——而且这份 mask 必须在采样前就绪。本节逐行讲解它的生产与填充时机。
 
 grammar → 自动机 → token mask 的原理、三系统（Outlines FSM / XGrammar PDA / guidance 程序）对照与命题 5（约束保持）1.4 §5 已经讲过；这里不再重复，本节只讲 bitmask 的工程实现与异步填充。
 
@@ -107,7 +103,7 @@ $$
 M_{\mathrm{mask}} = \frac{B \thinspace V}{8} \qquad (1)
 $$
 
-**符号**： $M_{\mathrm{mask}}$ = 每步 bitmask 字节数； $B$ = 批内请求数； $V$ = 词表大小；除以 8 = 每字节 8 位。代入 $V$ = 131072、 $B$ = 64：每请求 16384 字节 = 16 KiB，全批 1 MiB。这 1 MiB 是每步的 CPU 填充工作量 + CPU→GPU 传输量（PCIe 单向 64 GB/s 下传输项 16.4 μs）；对照 15.1 ms 步时，传输项本身不大，**真正贵的是 CPU 侧逐请求逐 token 的自动机检查与填充**——所以有 _async_submit_fill_bitmask（L245）。
+**符号**： $M_{\mathrm{mask}}$ = 每步 bitmask 字节数； $B$ = 批内请求数； $V$ = 词表大小；除以 8 = 每字节 8 位。代入 $V$ = 131072、 $B$ = 64：每请求 16384 字节 = 16 KiB，全批 1 MiB。这 1 MiB 是每步的 CPU 填充工作量 + CPU→GPU 传输量（PCIe Gen5 单向 ~64 GB/s，2.4 §1 值，传输项 16.4 μs）。对照 15.1 ms 步时（decode $B$ = 64、 $T$ = 4096，复用 1.2 / 3.4 算例），传输项本身不大，**真正贵的是 CPU 侧逐请求逐 token 的自动机检查与填充**——所以有 _async_submit_fill_bitmask（L245）。
 
 填充时机是代码与机制的关键接缝。EngineCore.step()（`v1/engine/core.py` L714）的序列是：schedule（L724）→ execute_model(non_block=True)（L727）→ get_grammar_bitmask → _wait_for_output → sample_tokens → update_from_output（L738，调用起始行）。bitmask 的取用排在**非阻塞 execute_model 之后**：GPU 在跑前向时，CPU 并行填充 mask；到 sample_tokens 前必须就绪。这就是 1.4 §5 末句「grammar 编译可异步化」的引擎兑现，也是 9.4 结构化输出专用机（SO 专用机异步编译 grammar automaton）的同一条思路在单引擎内的形态。scheduler 侧接口是 get_grammar_bitmask（L2310）与 GrammarOutput（`sched/output.py` L353）。
 
@@ -153,7 +149,7 @@ $$
 P_{\mathrm{site}} = r (d_{\mathrm{in}} + d_{\mathrm{out}}), \qquad \frac{C_{\mathrm{LoRA}}}{C_{\mathrm{base}}} = \frac{r (d_{\mathrm{in}} + d_{\mathrm{out}})}{d_{\mathrm{in}} d_{\mathrm{out}}} = r \left( \frac{1}{d_{\mathrm{in}}} + \frac{1}{d_{\mathrm{out}}} \right) \qquad (2)
 $$
 
-**符号**： $P_{\mathrm{site}}$ = 单个 linear 位点的 adapter 参数量（ $W_{\mathrm{down}}$ 与 $W_{\mathrm{up}}$ 之和）； $C_{\mathrm{LoRA}} / C_{\mathrm{base}}$ = 该位点 LoRA 增量 FLOPs 与 base GEMM FLOPs 之比（每 token 计，系数 2 在分子分母约去）； $r$ = rank。代入 $r$ = 16： $d_{\mathrm{in}} = d_{\mathrm{out}}$ = 4096 的位点相对开销 $= 16 \times 2/4096$ = 0.78%； $4096 \times 14336$ 的位点 $= 16 \times (1/4096 + 1/14336)$ = 0.50%。全模型计算（8B 设定，7 个 linear 位点 / 层：q / k / v / o + gate / up / down）：每层 $P$ = 1,409,024，32 层合计 **45.09 M 参数**，bf16 合 90.2 MB——占 base 权重 16.1 GB 的 0.56%；每 token LoRA FLOPs 90.2 M，对 base $2N$ = 15 GFLOPs 是 0.60%。**算力与权重流量上 LoRA 都是小量，贵的是 kernel 数**。
+**符号**： $P_{\mathrm{site}}$ = 单个 linear 位点的 adapter 参数量（ $W_{\mathrm{down}}$ 与 $W_{\mathrm{up}}$ 之和）； $C_{\mathrm{LoRA}} / C_{\mathrm{base}}$ = 该位点 LoRA 增量 FLOPs 与 base GEMM FLOPs 之比（每 token 计，系数 2 在分子分母约去）； $r$ = rank。代入 $r$ = 16（教学值）： $d_{\mathrm{in}} = d_{\mathrm{out}}$ = 4096 的位点相对开销 $= 16 \times 2/4096$ = 0.78%； $4096 \times 14336$ 的位点 $= 16 \times (1/4096 + 1/14336)$ = 0.50%。全模型计算取 Llama-3.1-8B 设定（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $d_{\mathrm{ff}}$ = 14336、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16；7 个 linear 位点 / 层：q / k / v / o + gate / up / down）：每层 $P$ = 1,409,024，32 层合计 **45.09 M 参数**，bf16 合 90.2 MB——占 base 权重 16.1 GB 的 0.56%（硬件 H100 SXM：HBM 3.35 TB/s、80 GB，1.3 datasheet 参数表，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）。每 token LoRA FLOPs 90.2 M，对 base $2N$ = 15 GFLOPs 是 0.60%。**算力与权重流量上 LoRA 都是小量，贵的是 kernel 数**。
 
 Punica（[Chen et al., 2023](../references.md)，arXiv:2310.18547，[A]）的答案是 SGMV（Segmented Gather Matrix-Vector multiplication）kernel：把批内不同 adapter 的 LoRA addon 计算合进一个 kernel 分段处理，GPU 只留一份 base model；摘要说法 **12× 吞吐 vs SOTA、每 token 仅加 2 ms 延迟**，scheduler 整合多租户 workload。对照 BGMV（逐 adapter 的 batch=1 GEMV）：后者每个 adapter 各发一次 kernel。launch 计算复用 3.4 式 (2)（ $n_{\mathrm{ker}} \cdot t_{\mathrm{launch}}$ ，教学值 5 μs）：
 
@@ -187,7 +183,7 @@ $$
 
 > **坑**：把 Punica repo 当生产可用实现引用。触发条件：按论文锚点直接取 repo 代码；现象：默认分支是 **master**（main 404），且 master 快照的 `sgmv_expand` 是 NotImplementedError（只有 `sgmv_shrink` 已实现）——repo 长期未维护；规避：机制按论文 SGMV 讲，生产实现锚 vLLM 自有 Triton kernel（下方 lineage 注）。路径：csrc/sgmv/{sgmv.h,sgmv_cutlass.cu,sgmv_cutlass.cuh} + csrc/bgmv/ + csrc/sgmv_flashinfer/ + src/punica/ops/__init__.py（bgmv L166 / sgmv_cutlass L231 / sgmv L319），2026-11-23 tarball 核实。S-LoRA repo（main）：slora/common/mem_manager.py（unified paging）+ gqa_mem_manager.py / int8kv_mem_manager.py + slora/csrc/{bgmv/,lora_ops.cc（dispatch_bgmv L76/L135）} + slora/server/ + slora/mprophet/。
 
-vLLM 的生产实现是 Punica lineage 的 Triton 化（2026-11-23）：`lora/punica_wrapper/punica_gpu.py` PunicaWrapperGPU L33——add_lora_linear L210 / add_lora_logits L275 / add_lora_fused_moe L464 / add_lora_w13 L528 / add_lora_w2 L664（MoE 与 SwiGLU 双支都有专用入口）；基类 punica_base.py PunicaWrapperABC L21 / PunicaWrapperBase L120，另有 punica_selector.py / punica_cpu.py / punica_xpu.py（平台分支）。kernel 在 `lora/ops/triton_ops/`：lora_shrink_op.py（_lora_shrink_kernel L102）、lora_expand_op.py（_lora_expand_kernel L24）、fused_moe_lora_op.py 与 fp8 变体——**shrink 与 expand 两侧都实现**（与 Punica master 快照的 shrink-only 对照）。
+vLLM 的生产实现是 Punica lineage 的 Triton 化（2026-11-23）：`lora/punica_wrapper/punica_gpu.py` PunicaWrapperGPU L33——add_lora_linear L210 / add_lora_logits L275 / add_lora_fused_moe L464 / add_lora_w13 L528 / add_lora_w2 L664（MoE 与 SwiGLU 双支都有专用入口）。基类 punica_base.py PunicaWrapperABC L21 / PunicaWrapperBase L120，另有 punica_selector.py / punica_cpu.py / punica_xpu.py（平台分支）。kernel 在 `lora/ops/triton_ops/`：lora_shrink_op.py（_lora_shrink_kernel L102）、lora_expand_op.py（_lora_expand_kernel L24）、fused_moe_lora_op.py 与 fp8 变体——**shrink 与 expand 两侧都实现**（与 Punica master 快照的 shrink-only 对照）。
 
 adapter 生命周期：worker_manager.py WorkerLoRAManager L27 / LRUCacheWorkerLoRAManager L276（worker 侧热加载 + LRU）；model_manager.py LoRAModelManager L76 / AdapterLRUCache L65 / LRUCacheLoRAModelManager L1447；lora_model.py / lora_weights.py / resolver.py / peft_helper.py / request.py。runner 侧经 LoRAModelRunnerMixin（`v1/worker/lora_model_runner_mixin.py`，GPUModelRunner 继承它，5.3 §1）。引擎级 API 在 EngineCore：add_lora L1233 / remove_lora L1236 / list_loras L1239 / **pin_lora L1242**（钉住不被 LRU 驱逐——热加载的优先级旋钮）。
 
@@ -245,7 +241,7 @@ RL rollout 的训练侧编排（四模型显存、rollout / train 引擎拆分�
 | worker | gpu_worker.py Worker.sleep L351（level 1/2）/ wake_up L389（tags）/ sleep_mode_backend L305 | 单卡侧执行 sleep / wake |
 | 引擎 / API | EngineCore.sleep L1103 / wake_up L1156 / release_kv_cache_memory L1187；LLM.sleep L853 / wake_up L897 / collective_rpc L587 | 引擎级状态切换与对外 API |
 
-机制要点：CuMemAllocator 用 CUDA 虚拟内存管理把显存按 tag 分池（weights 与 kv_cache 各一池），sleep / wake_up 以 tag 为粒度操作——释放物理页而保留虚拟地址，wake_up 时重新映射。这解释了为什么 wake_up 能按 tags 选择性恢复（只恢复 weights 池、KV 池另行重建）。权重更新侧另有 EngineCore.set_weight_version L1264 / compute_weight_checksums L1230（版本与校验和），以及 `distributed/weight_transfer/` 的五类 engine（nccl / m2n / modelexpress / ipc / sharded_rdt，训练器 → 推理引擎的权重传输后端族，5.3 §4 已列出）——逐 engine 的带宽计算与 rollout 编排归 9.3。
+机制要点：CuMemAllocator 用 CUDA 虚拟内存管理把显存按 tag 分池（weights 与 kv_cache 各一池），sleep / wake_up 以 tag 为粒度操作——释放物理页而保留虚拟地址，wake_up 时重新映射。这解释了为什么 wake_up 能按 tags 选择性恢复（只恢复 weights 池、KV 池另行重建）。权重更新侧另有 EngineCore.set_weight_version L1264 / compute_weight_checksums L1230（版本与校验和），以及 `distributed/weight_transfer/` 的五类 engine（nccl / m2n / modelexpress / ipc / sharded_rdt，训练器 → 推理引擎的权重传输后端族，5.3 §4 已列出）。逐 engine 的带宽计算与 rollout 编排归 9.3。
 
 **命题 4**（wake_up 后的 KV 失效边界）。若 sleep 释放了 kv_cache tag 池的物理页，则 wake_up 后该池的旧 KV 内容不可信：任何依赖旧 KV 的请求必须重算或经 KV connector 取回，不能沿用旧 block table 直接 decode。
 
@@ -316,7 +312,7 @@ metrics 侧（`v1/metrics/`，2026-11-23）：loggers.py（1467 行）StatLogger
 
 ## 8. 多模态与特性 × 配置决策表
 
-多模态请求的 image 经 vLLM 侧三处执行件变成 embedding（2026-11-23）：`multimodal/` 的 processing/（processor.py 等）+ cache/{base,lru,shm}.py + hasher.py + registry.py + encoder_budget.py + image.py / audio.py / video.py；encoder 前向在 gpu/mm/（EncoderRunner L36，5.3 §8 已锚）；encoder cache 在 EncoderCacheManager（5.2：check_and_update_cache L111 / compute_mm_encoder_budget L329）。V1 blog 第 7 点的三件（预处理独立非阻塞进程 + 预处理 cache、image hash 进 prefix caching、encoder cache 使 MLLM 可 chunked prefill）分别落在 processing/cache、generate_block_hash_extra_keys（L627，命题 3）、EncoderCacheManager。image patch 计算、VE 分离与负载均衡、encoder cache 命中节省归 9.4 / 7.4——本章只列出位置。
+多模态请求的 image 经 vLLM 侧三处执行件变成 embedding（2026-11-23）。预处理与缓存在 `multimodal/`：processing/（processor.py 等）+ cache/{base,lru,shm}.py + hasher.py + registry.py + encoder_budget.py + image.py / audio.py / video.py。encoder 前向在 gpu/mm/（EncoderRunner L36，5.3 §8 已锚）；encoder cache 在 EncoderCacheManager（5.2：check_and_update_cache L111 / compute_mm_encoder_budget L329）。V1 blog 第 7 点的三件（预处理独立非阻塞进程 + 预处理 cache、image hash 进 prefix caching、encoder cache 使 MLLM 可 chunked prefill）分别落在 processing/cache、generate_block_hash_extra_keys（L627，命题 3）、EncoderCacheManager。image patch 计算、VE 分离与负载均衡、encoder cache 命中节省归 9.4 / 7.4——本章只列出位置。
 
 特性 × 配置决策表（配置字段与锚点均 2026-11-23 核实；「边界」列给已核实的依赖或代价，不虚构互斥）：
 

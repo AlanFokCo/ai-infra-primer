@@ -1,12 +1,12 @@
 # 9.2 其他推理引擎对照与选型（Other Inference Engines: Comparison and Selection）
 
-> vLLM / SGLang / DeepInfer 之外，TensorRT-LLM 与 LMDeploy 各自押注什么？给定模型、硬件、特性需求与团队栈，选型依据是什么？本章是短篇对照章：三主引擎只给一句定位与逐行讲解指针，PD 分离指向 8.4，正文核实两个引擎的当前形态并给出五引擎选型决策表 | 前置：5.1–5.4（vLLM 逐行讲解）、6.1–6.3（SGLang 逐行讲解）、7.1–7.4（DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自讲解章锚点
+> TRT-LLM 与 LMDeploy 各自押注什么？选型不是哪个最强，而是哪条约束先卡住。本章核实两引擎当前形态，给五引擎决策表 | 前置：5.1–5.4（vLLM 逐行讲解）、6.1–6.3（SGLang 逐行讲解）、7.1–7.4（DeepInfer 与 DeepSeek 栈）、8.4（PD 分离系统对照）、4.1（continuous batching）、3.2（权重量化）、3.4（融合、图捕获与编译） | 锚点：TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现，main a41224a3，2026-11-24 contents API 核实）、LMDeploy（[Zhang et al., 2025](../references.md)，arXiv:2508.15601，[A]，EuroSys 2027 + InternLM/lmdeploy main 517cb6d7，2026-11-24 核实）；vLLM / SGLang / DeepInfer 定位挂各自讲解章锚点
 
 ## 1. 对照框架：定位一层，选型一层
 
 五个引擎都能跑 LLM serving，为什么不能拿一张功能清单打勾就选型？因为功能清单抹掉了三类真实差异：硬件锁定（NVIDIA 专属还是双平台）、生态绑定（模型族 / 编排栈 / 社区插件）、开源完整度（引擎在不在 release、编排要不要自建）。本章把这三类差异对到具体证据上，再给决策表。
 
-**两层对照的安排**（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量逐行讲解在 5.1–5.4 / 6.1–6.3 / 7.1–7.4，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
+两层对照的安排（本书约定 §4.2）：vLLM / SGLang / DeepInfer 的模块全量逐行讲解在 5.1–5.4 / 6.1–6.3 / 7.1–7.4，本章只给定位与指针；PD 分离的六系统对照在 8.4，本章只给一句选型定位，不重复展开。正文做两件事：TRT-LLM 与 LMDeploy 的当前形态核实（§2 / §3），以及五引擎选型决策表（§4）。
 
 三主引擎定位（各一句，逐行讲解指针随后）：
 
@@ -18,9 +18,7 @@
 
 PD 分离选型一句：直传路线（vLLM connector / SGLang 内置 / TRT-LLM Python transceiver V2 + NIXL）与存储中转路线（DeepInfer 3FS）的成本形态差异、编排三型与六轴对照，全部归 8.4 §8 选型论断表，本章不重复。
 
-**覆盖边界**：llama.cpp / MLC-LLM 类端侧与 CPU 推理不覆盖；非 LLM serving（扩散生图 / 视频 / 语音的部署）不覆盖；文本扩散 LLM 只作 9.4 展望一句。
-
-**本章约定**：对照章不引入新机制推导；所有性能数字为官方披露或论文设定（逐处标注来源与核实日期，2026-11-24），不作跨引擎实测排名；「× vLLM」类倍率是特定 workload 下的披露值，不是普适结论。
+覆盖边界：llama.cpp / MLC-LLM 类端侧与 CPU 推理不覆盖；非 LLM serving（扩散生图 / 视频 / 语音的部署）不覆盖；文本扩散 LLM 只作 9.4 展望一句。本章不引入新机制推导；所有性能数字为官方披露或论文设定（逐处标注来源与核实日期，2026-11-24），不作跨引擎实测排名；「× vLLM」类倍率是特定 workload 下的披露值，不是普适结论。
 
 ## 2. TensorRT-LLM：当前是 PyTorch-native，编译路线已历史化
 
@@ -74,7 +72,7 @@ disagg 一句选型定位：当前 = Python transceiver KvCacheTransceiverV2 + b
 
 ## 3. LMDeploy：TurboMind 与混合精度部署
 
-LMDeploy 的论文级贡献是什么？[Zhang et al., 2025](../references.md)（arXiv:2508.15601，[A]，EuroSys 2027；发表状态一手出处 = repo README L25 [2026/08] news，arXiv metadata 无 journal_ref——发表状态注）给出 TurboMind 的双 hardware-aware 混合精度管线：GEMM 侧 offline weight packing + online acceleration，attention 侧不同 Q/K/V 精度组合；配四技术（hardware-aware weight packing / adaptive head alignment / instruction-level parallelism / KV memory loading pipeline）。
+LMDeploy 的论文级贡献是什么？[Zhang et al., 2025](../references.md)（arXiv:2508.15601，[A]，EuroSys 2027；发表状态一手出处 = repo README L25 [2026/08] news，arXiv metadata 无 journal_ref——发表状态注）给出 TurboMind 的双 hardware-aware 混合精度管线：GEMM 侧 offline weight packing + online acceleration，attention 侧不同 Q/K/V 精度组合。配四技术（hardware-aware weight packing / adaptive head alignment / instruction-level parallelism / KV memory loading pipeline）。
 
 评测覆盖 16 LLM × 4 GPU 架构，混合精度负载至多 61% 更低延迟（均值 30%）/ 156% 更高吞吐（均值 58%）——**对照基线是现有混合精度框架，不是 vLLM 通用部署**（论文设定，别混读）。代入教学值看量级：基线延迟 200 ms 时，至多降 61% → 78 ms、均值降 30% → 140 ms；吞吐 +156% = 基线的 2.56 倍。
 
@@ -109,7 +107,7 @@ $$
 | InternLM 生态 + W4A16 混合精度 + V100 级老卡或 Ascend（PyTorchEngine） | LMDeploy | TurboMind FasterTransformer lineage + AWQ INT4 + 论文级混合精度管线 | §3、式 (1) |
 | PD 分离生产选型（直传 vs 存储中转、编排三型） | 按 8.4 六轴表 | 此处不重复展开 | 8.4 §8 |
 
-两条边界论断。其一，**硬件轴上 TRT-LLM 与 DeepInfer 是两种不同的锁定**：前者锁 NVIDIA 全代际（Ampere 到 Blackwell），后者锁 DeepSeek 模型族 × 双平台（SM100 + Ascend 950）——「NVIDIA 卡上跑 DeepSeek」两个候选都合法，分界在模型族专用优化与编排自建成本（7.1 / 8.4 §6）。其二，**「× vLLM」倍率全部是 workload 条件披露**（internlm2-20b 1.8×、gpt-oss 1.5×、论文 61%/156% 对混合精度基线），跨 workload 外推无效；生产选型以自有 workload 实测为准（benchmark 方法学与陷阱归 1.1）。
+两条边界论断。其一，**硬件轴上 TRT-LLM 与 DeepInfer 是两种不同的锁定**：前者锁 NVIDIA 全代际（Ampere 到 Blackwell），后者锁 DeepSeek 模型族 × 双平台（SM100 + Ascend 950）——「NVIDIA 卡上跑 DeepSeek」两个候选都合法，分界在模型族专用优化与编排自建成本（7.1 / 8.4 §6）。其二，**「× vLLM」倍率全部是 workload 条件披露**（internlm2-20b 1.8×、gpt-oss 1.5×、论文 61%/156% 对混合精度基线），跨 workload 外推无效。生产选型以自有 workload 实测为准（benchmark 方法学与陷阱归 1.1）。
 
 各主题的展开去处如下：
 

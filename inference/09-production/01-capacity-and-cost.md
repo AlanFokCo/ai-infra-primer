@@ -1,12 +1,10 @@
 # 9.1 容量规划与成本计算（Capacity Planning and Cost Accounting）
 
-> 给定到达率与长度分布，SLO 要多少张 GPU、多少台存储服务器、每百万 token 多少美元？本章把排队余量、prefill 算力、decode 带宽与容量、存储 EC、命中节省串成一条可复算的完整计算，并说清「收入不是成本」 | 前置：1.1（goodput 定义式 (3)）、1.2（prefill / decode 算力带宽计算与 $\kappa$ 几何）、1.3（M/M/1 与 Kingman、余量规则式 (8)-(11)）、2.2（命中率 → prefill 节省命题 2）、8.2（xPyD 配比式 (5)-(8)）、8.5（伸缩触发计算与冗余 quota）；7.4（Wide-EP 最小 decode 域）、2.4（3FS 分层）为指针 | 锚点：DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，doc L17 / L91 / L101 / L105 / L111 / L187 / L211 / L251，核实 2026-11-24）、DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、NVIDIA datasheet（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）、3FS（[DeepSeek-AI, 3FS](../references.md)，教学参照）
+> 给定到达率与长度分布，SLO 要多少张 GPU、每百万 token 多少美元？本章把排队余量、算力、带宽与存储串成一条可复算的链，并说清收入不是成本 | 前置：1.1（goodput 定义式 (3)）、1.2（prefill / decode 算力带宽计算与 $\kappa$ 几何）、1.3（M/M/1 与 Kingman、余量规则式 (8)-(11)）、2.2（命中率 → prefill 节省命题 2）、8.2（xPyD 配比式 (5)-(8)）、8.5（伸缩触发计算与冗余 quota）；7.4（Wide-EP 最小 decode 域）、2.4（3FS 分层）为指针 | 锚点：DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，doc L17 / L91 / L101 / L105 / L111 / L187 / L211 / L251，核实 2026-11-24）、DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、NVIDIA datasheet（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）、3FS（[DeepSeek-AI, 3FS](../references.md)，教学参照）
 
 ## 1. 一条负载要多少硬件
 
-λ=100 req/s 的两段混合负载，TTFT 要压在 0.5 s、TPOT 压在 30 ms——需要几张 prefill GPU、几张 decode GPU、几台 KV 存储服务器，每百万 token 成本多少美元？这四个数不是拍脑袋的余量叠加，而是从到达率与长度分布出发、经排队论与 roofline 逐步算出的约束解。本章把这条链算到底，并在每一步说清统计方式：哪些是官方披露、哪些是教学假设、哪些计法不可互相代入。
-
-**本章设定**（全章例题复用）：模型与硬件沿用 1.2 / 1.3 / 8.2 / 8.5 的 8B dense bf16 @ H100 SXM—— $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、只计 matmul 参数 $N = 7.50 \times 10^{9}$ 、 $\kappa = 4096$ B/token/层（GQA-8，1.2 式 (3)）、 $\kappa L = 131072$ B/token（128 KiB）、权重字节 $W = 1.606 \times 10^{10}$ B、BF16 dense 峰值 989.5 TFLOPS、HBM 带宽 $\beta = 3.35$ TB/s、每 GPU 可供 KV 的 HBM 预算 $M_{\mathrm{KV}} = 60$ GiB（8.5 教学值）（[NVIDIA datasheet](../references.md)，[C]）。prefill MFU 取 0.5，故每 GPU 有效 prefill 算力 $F_P = 494.75$ TFLOPS（沿用 8.2）。
+λ=100 req/s（到达率，非 training GAE 的 λ 参数）的两段混合负载，TTFT 要压在 0.5 s、TPOT 压在 30 ms——需要几张 prefill GPU、几张 decode GPU、几台 KV 存储服务器，每百万 token 成本多少美元？这四个数不是拍脑袋的余量叠加，而是从到达率与长度分布出发、经排队论与 roofline 逐步算出的约束解。本章把这条链算到底，并在每一步说清统计方式：哪些是官方披露、哪些是教学假设、哪些计法不可互相代入。
 
 **workload 用两段混合，不用单一平均值**（原因：8.2 / 8.5 用单段负载，本章要演示长度分布与命中形态如何分别主导各项成本，故取 chatbot + agent 两组）：
 
@@ -17,7 +15,7 @@
 
 SLO：TTFT 0.5 s、TPOT 30 ms（沿用 1.1 / 8.2 教学值）、attainment 目标 $\theta = 0.9$ （即 90%，按 DistServe 定义，1.1 式 (3)）。排队延迟预算 $q = 0.2$ s（计法：TTFT 0.5 s 扣除 prefill 计算与 KV 取回 / 传输暴露份额 0.3 s 的教学分配，保守覆盖最长 agent prefill 76.7 ms，§3）。decode 利用率余量 $\rho_D = 0.8$ （教学假设，沿用 8.2）。GPU 时价 $u_P = u_D = 2$ USD/GPU-hour（**教学假设，非市场报价、非官方披露**，只为把成本算到底；真实时价随云厂商 / 代际 / 租约变动）。
 
-**符号区分**：本章 $\lambda$ = 到达率（req/s），不是 training GAE 的 $\lambda$ 参数； $n_P / n_D$ = P / D 两池 GPU 数（实例数 = GPU 数 ÷ 每实例 GPU 数，本章教学实例取单 GPU）；并发记 $C$ 、带宽记 $\beta$ ，避免与字节记号混淆；字节数直接写文字「字节」或 $\mathrm{bytes}$ ；货币一律 USD。DeepInfer 生产数字（155T tokens/day、38 USD/GPU-hour、14.4 TB/GPU、64P+64D 等）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**，改用其他设定处一句话声明。
+DeepInfer 生产数字（155T tokens/day、38 USD/GPU-hour、14.4 TB/GPU、64P+64D 等）按「官方披露」+ doc 行号单独标注，不与 8B 教学算例混算；改用其他设定处一句话声明。实例计数写 $n_P / n_D$ （本章教学实例取单 GPU），货币一律 USD。
 
 ```text
 容量规划全链（本章统一锚点设定 λ=100 req/s，chatbot 80 / agent 20）
@@ -45,7 +43,7 @@ SLO：TTFT 0.5 s、TPOT 30 ms（沿用 1.1 / 8.2 教学值）、attainment 目�
 
 所谓容量规划（capacity planning），是指在 SLO 约束下把负载需求映射为硬件数量的过程；所谓成本计算，是把硬件数量折成单位 token 货币成本的过程。两者的交点是 goodput：1.1 式 (3) 定义的 per-GPU goodput 是「attainment 目标下每 GPU 可服务的最大请求率」，它直接把「每 GPU 能服务多少请求」与「每请求成本」接成反比——goodput 越高，单位成本越低。本章的 sizing 就是求满足 goodput 约束的最小硬件数。
 
-**workload mix 为什么是两段而不是平均值。** agent 与 chatbot 的长度分布与命中形态截然不同（1.1 已介绍）：chatbot 输入短（千 token 量级）、输出短、多轮历史复用带来中等命中率，命中长尾重——少量 KV 被读极多次（doc L187 官方披露）；agent 输入长（万 token 量级，工具输出与文件内容逐步累积）、输出长（推理链）、前缀逐步追加带来高命中率，TTL 72 小时恰跨周末（doc L211）。
+**workload mix 为什么是两段而不是平均值。** agent 与 chatbot 的长度分布与命中形态截然不同（1.1 已介绍）：chatbot 输入短（千 token 量级）、输出短、多轮历史复用带来中等命中率，命中长尾重——少量 KV 被读极多次（doc L187 官方披露）。agent 输入长（万 token 量级，工具输出与文件内容逐步累积）、输出长（推理链）、前缀逐步追加带来高命中率，TTL 72 小时恰跨周末（doc L211）。
 
 公开 trace 的归属也分开：Azure LLM inference trace 归 Splitwise（两个 Azure 服务 code/conv，2023-11-11），ShareGPT 是 vLLM 系 benchmark 常用数据集，两者形态不同（1.1 已标注，本章不重述）。用单一平均长度做 sizing 会抹掉「谁主导哪项成本」的结构——§3 / §4 将看到 prefill 算力、decode KV、存储写带宽分别由不同段主导，平均值会同时算错这三项。
 
@@ -111,7 +109,7 @@ $$
 
 ## 3. Prefill sizing：长度分布 → 算力需求 → n_P
 
-prefill 要几张 GPU？路线分 3 步：先把到达率与长度分布折成「需真正计算的 token 率」（扣命中），再算每请求 FLOPs（线性项 + attention 二次项，命中折减），最后除以有效算力与余量之积、向上取整。关键一步是 attention 项：命中只省前缀内部的 causal 对，剩余 token 仍 attend 复用前缀，省长尾比线性项慢（2.2 命题 2）。
+prefill 要几张 GPU？路线分 3 步：先把到达率与长度分布折成「需真正计算的 token 率」（扣命中），再算每请求 FLOPs（线性项 + attention 二次项，命中折减），最后除以有效算力与余量之积、向上取整。关键一步是 attention 项：命中只省前缀内部的 causal 对，剩余 token 仍 attend 复用前缀，省长尾比线性项慢（2.2 命题 2）。模型与硬件沿用 1.2 / 1.3 / 8.2 / 8.5 的 8B dense bf16 @ H100 SXM： $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、只计 matmul 参数 $N = 7.50 \times 10^{9}$ 、 $\kappa$ = 4096 B/token/层（GQA-8，1.2 式 (3)）、 $\kappa L$ = 131072 B/token（128 KiB）、权重字节 $W = 1.606 \times 10^{10}$ B、BF16 dense 峰值 989.5 TFLOPS、HBM 带宽 $\beta$ = 3.35 TB/s、每 GPU 可供 KV 的 HBM 预算 $M_{\mathrm{KV}}$ = 60 GiB（8.5 教学值）（[NVIDIA datasheet](../references.md)，[C]）。prefill MFU 取 0.5，故每 GPU 有效 prefill 算力 $F_P$ = 494.75 TFLOPS（沿用 8.2）。
 
 **non-cached token 率（8.5 式 (1) 的混合推广）**：8.5 单段式 $R_{\mathrm{nc}} = \lambda(1-h)T_{\mathrm{in}}$ 对每段求和：
 
@@ -184,7 +182,7 @@ $$
 
 代入： $2.897 \times 10^{12} / 6.442 \times 10^{10} = 44.96$ ，取整 45。两道闸取最大： $\max(37, 45) = 45$ ， **$n_D = 45$** （容量闸主导，与 8.5 教学负载同结构）。
 
-**步时交叉核对**：45 张 GPU 每 GPU 摊 KV $2.897 \times 10^{12}/45 = 6.437 \times 10^{10}$ B = 59.95 GiB $\le 60$ ✓；每步 KV 读时 $6.437 \times 10^{10}/3.35 \times 10^{12} = 19.2$ ms，权重读时 $W/\beta = 1.606 \times 10^{10}/3.35 \times 10^{12} = 4.8$ ms（计法：权重每步读一遍、与并发无关，由并行度与 batch 决策承担，8.1 / 7.4），合 24.0 ms $\le 30$ ms TPOT ✓。每 GPU 并发 $1843.2/45 = 40.96$ 请求。计算自洽：容量闸恰好把步时压在预算内，带宽闸留的 20% 余量被容量闸的更紧约束覆盖。
+**步时交叉核对**：45 张 GPU 每 GPU 摊 KV $2.897 \times 10^{12}/45 = 6.437 \times 10^{10}$ B = 59.95 GiB $\le 60$ ✓。每步 KV 读时 $6.437 \times 10^{10}/3.35 \times 10^{12} = 19.2$ ms，权重读时 $W/\beta = 1.606 \times 10^{10}/3.35 \times 10^{12} = 4.8$ ms（计法：权重每步读一遍、与并发无关，由并行度与 batch 决策承担，8.1 / 7.4），合 24.0 ms $\le 30$ ms TPOT ✓。每 GPU 并发 $1843.2/45 = 40.96$ 请求。计算自洽：容量闸恰好把步时压在预算内，带宽闸留的 20% 余量被容量闸的更紧约束覆盖。
 
 **与弹性伸缩的接口（8.5，指引不重推）**：本章算出的两个量恰是 DeepInfer autoscaling 的触发信号——doc L251 逐字（官方披露，核实 2026-11-24）：「Prefill determines the number of machines it needs from the number of non-cached tokens; decode adjusts based on the number of running requests.」prefill 看 non-cached token 率（式 (4)），decode 看 running request 数（并发 $C$ ，式 (7)）。本章给的是静态 sizing 基线；rate-limit、上下界、grace 迁移与冗余 quota 的动态计算归 8.5，此处不重推。
 

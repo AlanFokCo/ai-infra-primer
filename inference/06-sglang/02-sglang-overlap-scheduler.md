@@ -1,10 +1,10 @@
 # 6.2 Overlap Scheduler 与零开销调度（Overlap Scheduler and Zero-Overhead Scheduling）
 
-> GPU 前向只要几毫秒，CPU 调度凭什么能吃掉一半的步时，又凭什么能被完全藏进 GPU 时间里？本章读 SGLang 的 event_loop_overlap 与 FutureMap stash/publish/resolve 机制，完整推导 bubble 消除条件与 future-token resolve 正确性命题，并把 cache-aware 调度、chunked prefill 准入、DP attention controller 对回 4.x 的公式；batch_overlap/ 目录的 TBO/SBO 是另一机制，专节区分 | 前置：4.1（迭代级调度循环与步时计算）、4.2（调度策略与抢占）、4.3（chunked prefill 与 stall 计算）、2.2（基数树与命中节省）、3.4（CUDA Graph 与 NanoFlow）、6.1（srt 架构与两级池） | 锚点：SGLang [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）；sglang-repo [A]（`srt/managers/{scheduler,overlap_utils,schedule_policy,schedule_batch,prefill_delayer,shortest_prefill_load,data_parallel_controller}.py` + `srt/batch_overlap/`，2026-11-23 main fresh tarball file:line 核实）；SGLang v0.4 blog [C]（开放技术博客、非闭源）；NanoFlow [Zhu et al., 2024] [A]（arXiv:2408.12757）；DeepInfer doc（教学参照 + 官方实现，官方披露）
+> GPU 前向只要 5 ms，CPU 调度能吃掉一半的步时——也能被完全藏进 GPU 时间里。本章推导 bubble 消除条件与 token 中继的正确性，再逐行读重叠循环代码 | 前置：4.1（迭代级调度循环与步时计算）、4.2（调度策略与抢占）、4.3（chunked prefill 与 stall 计算）、2.2（基数树与命中节省）、3.4（CUDA Graph 与 NanoFlow）、6.1（srt 架构与两级池） | 锚点：SGLang [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）；sglang-repo [A]（`srt/managers/{scheduler,overlap_utils,schedule_policy,schedule_batch,prefill_delayer,shortest_prefill_load,data_parallel_controller}.py` + `srt/batch_overlap/`，2026-11-23 main fresh tarball file:line 核实）；SGLang v0.4 blog [C]（开放技术博客、非闭源）；NanoFlow [Zhu et al., 2024] [A]（arXiv:2408.12757）；DeepInfer doc（教学参照 + 官方实现，官方披露）
 
 ## 1. CPU 调度开销：GPU 的空闲从何而来
 
-一个 decode 步的 GPU 时间可以短到 5 ms 量级（4.1 的设定：8B @ H100、 $B$ = 8、 $\bar{T}$ = 1024，带宽下界步时 ≈ 5.13 ms）。CPU 侧每步要做的事却一件不少：收请求（ZMQ recv + msgspec 反序列化）、前缀匹配（基数树行走，2.2 命题 1 的 $O(T)$）、准入与 KV 分配（PrefillAdder）、metadata tensor 构建、采样参数准备，外加上一批的后处理（追加 token、判完成、释放 KV、发输出）。SGLang v0.4 blog 的判断逐字：「An unoptimized inference engine can spend as much as half of its time on CPU overhead」（[SGLang v0.4 blog](../references.md)，[C] 开放技术博客、非闭源，2024-12-04，2026-11-23 全文核实）——batch scheduling / memory allocation / prefix matching 三项是开销主体。
+一个 decode 步的 GPU 时间可以短到 5 ms 量级（4.1 的设定：8B @ H100 SXM、 $B$ = 8、 $\bar{T}$ = 1024，带宽下界步时 ≈ 5.13 ms；sample 是 $[B, \mathrm{vocab}]$ 上的小 kernel， $t_s \ll t_f$，教学近似 $t_{\mathrm{gpu}} := t_f + t_s \approx t_f$，下同）。CPU 侧每步要做的事却一件不少：收请求（ZMQ recv + msgspec 反序列化）、前缀匹配（基数树行走，2.2 命题 1 的 $O(T)$）、准入与 KV 分配（PrefillAdder）、metadata tensor 构建、采样参数准备，外加上一批的后处理（追加 token、判完成、释放 KV、发输出）。SGLang v0.4 blog 的判断逐字：「An unoptimized inference engine can spend as much as half of its time on CPU overhead」（[SGLang v0.4 blog](../references.md)，[C] 开放技术博客、非闭源，2024-12-04，2026-11-23 全文核实）——batch scheduling / memory allocation / prefix matching 三项是开销主体。
 
 把一步的 CPU 工作拆细（锚点均 scheduler.py，2026-11-23 核实）：
 
@@ -23,9 +23,9 @@ $$
 
 **符号**： $c_s$ = schedule 的 CPU 时间（ingest + 匹配 + 准入 + 分配 + metadata）； $c_p$ = post-process 的 CPU 时间（结果处理 + 输出发送）； $t_f$ = GPU forward 时间； $t_s$ = GPU sample 时间。
 
-**符号区分**（本书符号约定 §4.3）： $c_s, c_p$ 是本章局部成本记号（与 4.4 $c_d / c_v$ 同一套写法，与 CP 度 $c$ 区分）；迭代序号本章用 $j$，blog 引文的 forward(N) 保留原记号（ $N$ 在全书专指参数量）。GPU 每步空闲 $c_s + c_p$——schedule 与 post-process 期间 GPU 无 kernel 可跑，这就是 bubble。
+$c_s, c_p$ 是本章局部成本记号（与 4.4 $c_d / c_v$ 同一套写法，与 CP 度 $c$ 区分）；迭代序号本章用 $j$，blog 引文的 forward(N) 保留原记号（ $N$ 在全书专指参数量）。GPU 每步空闲 $c_s + c_p$——schedule 与 post-process 期间 GPU 无 kernel 可跑，这就是 bubble。
 
-**本章数字**（与 4.1 同一组，全章例题复用）：8B @ H100 SXM， $B$ = 8、 $\bar{T}$ = 1024， $t_{\mathrm{gpu}} := t_f + t_s$ ≈ 5.13 ms（4.1 式 (3) 带宽下界；sample 是 $[B, \mathrm{vocab}]$ 上的小 kernel， $t_s \ll t_f$，教学近似 $t_{\mathrm{gpu}} \approx t_f$，下同）。CPU 开销取教学假设 $c_{\mathrm{cpu}} := c_s + c_p$ = 1 ms（声明：非实测，量级参照 blog「至多一半」说法的下界），则 $T_{\mathrm{normal}}$ = 6.13 ms，GPU 利用率 5.13 / 6.13 ≈ 83.7%；blog 的极端情形 $c_{\mathrm{cpu}} = t_{\mathrm{gpu}}$ 时利用率跌到 50%。小模型 + 大 TP 下 $t_{\mathrm{gpu}}$ 更短、CPU 占比更高——blog 逐字：「The speedup is most significant on small models and large tensor parallelism sizes.」
+CPU 开销取教学假设 $c_{\mathrm{cpu}} := c_s + c_p$ = 1 ms（非实测，量级参照 blog「至多一半」说法的下界），则 $T_{\mathrm{normal}}$ = 6.13 ms，GPU 利用率 5.13 / 6.13 ≈ 83.7%；blog 的极端情形 $c_{\mathrm{cpu}} = t_{\mathrm{gpu}}$ 时利用率跌到 50%。小模型 + 大 TP 下 $t_{\mathrm{gpu}}$ 更短、CPU 占比更高——blog 逐字：「The speedup is most significant on small models and large tensor parallelism sizes.」
 
 ## 2. event_loop_overlap：循环怎么改
 
@@ -62,7 +62,7 @@ while True:
 
 队列深度稳态为 1：第 $j$ 拍入队第 $j$ 批、弹出第 $j-1$ 批；提前处理路径（其三）在调度前弹出，本拍末的 not early 条件（L2322）保证不重复弹出——两条路径互斥，深度不变。
 
-后处理需要的 D2H 结果拷贝早在上一拍就已发出（_copy_result_to_cpu，L5900：copy_stream 等 forward_stream 后异步拷贝，copy_done event 收尾）；pop_and_process 先 copy_done.synchronize()（batch_result_processor.py L1157）再读 host 结果，等待至多是批 $j-1$ 的 GPU 残余。GPU-bound 稳态（ $c_{\mathrm{cpu}} \le t_{\mathrm{gpu}}$）下该等待 ≈ $t_{\mathrm{gpu}} - c_{\mathrm{cpu}}$（本章算例 ≈ 4.13 ms）——CPU 被上一拍的 sync 卡住，launch 间隔被拉长到 $t_{\mathrm{gpu}}$，**这正是把 CPU pacing 到 GPU 节奏的机制**；只有 CPU-bound（ $c_{\mathrm{cpu}} > t_{\mathrm{gpu}}$）时等待才趋近零（GPU 早已跑完）。零开销指 **GPU 零 idle，不是 CPU 零等待**：等待方向是 CPU 等 GPU，只要条件成立，GPU 从不等 CPU。
+后处理需要的 D2H 结果拷贝早在上一拍就已发出（_copy_result_to_cpu，L5900：copy_stream 等 forward_stream 后异步拷贝，copy_done event 收尾）。pop_and_process 先 copy_done.synchronize()（batch_result_processor.py L1157）再读 host 结果，等待至多是批 $j-1$ 的 GPU 残余。GPU-bound 稳态（ $c_{\mathrm{cpu}} \le t_{\mathrm{gpu}}$）下该等待 ≈ $t_{\mathrm{gpu}} - c_{\mathrm{cpu}}$（本章算例 ≈ 4.13 ms）——CPU 被上一拍的 sync 卡住，launch 间隔被拉长到 $t_{\mathrm{gpu}}$，**这正是把 CPU pacing 到 GPU 节奏的机制**。只有 CPU-bound（ $c_{\mathrm{cpu}} > t_{\mathrm{gpu}}$）时等待才趋近零（GPU 早已跑完）。零开销指 **GPU 零 idle，不是 CPU 零等待**：等待方向是 CPU 等 GPU，只要条件成立，GPU 从不等 CPU。
 
 **其二，sample 的延迟 launch**。run_batch 内 forward 与 sample 默认一起 launch，但 grammar（结构化输出）请求例外：sample 的 mask 依赖上一批已确认 token 推进后的 FSM 状态。tp_worker.py L747-767 的条件（overlap + 非投机 + 有 grammar，或开 SGLANG_ENABLE_DELAY_SAMPLE 且非 prefill-only 批）把 sample 包成 delay_sample_func 延迟 closure；launch_batch_sample_if_needed（L5928）在 pop_and_process **之后**才 launch 它——源码注释逐字（L2329）：「It depends on the result of the last batch (e.g., grammar), so we run it after the last batch is processed.」CPU 顺序保证 mask 正确，GPU 顺序保证 sample 排在 forward 之后（同流）。
 
@@ -113,7 +113,7 @@ elif batch.input_ids is None and future_map.spec_algo.is_none():
 
 MIXED 分支多一次拼接：prefill 部分从 pinned CPU staging 做 H2D（prefill_input_ids_cpu），decode 部分从 buf[mix_running_indices] gather，cat 成 input_ids（L141-160）；prefill 的 token 是 CPU 已知的 prompt，走 staging 而非 relay，两条来源在 forward 入口汇合。
 
-接线全链（scheduler.py，2026-11-23 核实）：init_overlap（L1837）创建 future_map = spec_algorithm.create_future_map（L1854），注释逐字（L1840）：「FutureMap is always-on: input_ids relay used in both modes」——**normal 循环也走 input_ids relay**，不是 overlap 专属。run_batch（L5455）内：resolve_seq_lens_cpu（L5511，stream_ordered 变体 L5520）→ forward_stream.wait_stream(schedule_stream)（L5516）→ resolve_forward_inputs（L5525）→ forward_batch_generation（L5553，非阻塞）→ 非投机路径 publish(future_indices, batch.seq_lens + 1)（L5558）→ batch.input_ids = None（L5594，注释「Next-iter input_ids relayed via future_map」）。投机 v2 的 publish 经 on_publish callback 在 worker 内 verify 与 draft_extend 之间触发（L5537），让调度准备与 draft_extend 重叠。MIXED 批的 running 部分同样 input_ids = None（schedule_batch.py L2855 注释逐字：「Decode tokens of the running portion live in future_map.output_tokens_buf」），mix_running_indices 记录其 req_pool_idx。
+接线全链（scheduler.py，2026-11-23 核实）：init_overlap（L1837）创建 future_map = spec_algorithm.create_future_map（L1854），注释逐字（L1840）：「FutureMap is always-on: input_ids relay used in both modes」——**normal 循环也走 input_ids relay**，不是 overlap 专属。run_batch（L5455）内的顺序是：先 resolve_seq_lens_cpu（L5511，stream_ordered 变体 L5520），再 forward_stream.wait_stream(schedule_stream)（L5516），再 resolve_forward_inputs（L5525），再 forward_batch_generation（L5553，非阻塞）。非投机路径随后 publish(future_indices, batch.seq_lens + 1)（L5558），并把 batch.input_ids = None（L5594，注释「Next-iter input_ids relayed via future_map」）。投机 v2 的 publish 经 on_publish callback 在 worker 内 verify 与 draft_extend 之间触发（L5537），让调度准备与 draft_extend 重叠。MIXED 批的 running 部分同样 input_ids = None（schedule_batch.py L2855 注释逐字：「Decode tokens of the running portion live in future_map.output_tokens_buf」），mix_running_indices 记录其 req_pool_idx。
 
 机制的核心洞察是**数据依赖分类**：
 
@@ -162,7 +162,7 @@ $$
 | 5.13 | 10.26 | 5.13 | 2.000 | 50.0% | 是（临界） |
 | 8 | 13.13 | 8.00 | 1.641 | 39.1% | 否 |
 
-实测校准（blog 数字，[C]）：v0.4 的 zero-overhead scheduler 相对 v0.3 取得 **1.1× 吞吐**、相对其他 SOTA baseline 1.3×（headline 数，随 workload 变化）——落在表内 $c_{\mathrm{cpu}}$ ≈ 0.5 ms 一行附近，说明该 benchmark 上 CPU 开销本就不大，重叠吃掉的是剩余部分。Nsight 验证逐字：5 个连续 decode batch「no single idle time on the GPU」（Triton attention backend 的测量；FlashInfer backend 当时有小 gap，blog 注明待下个 release 解决）——命题 1 的「GPU 无 idle」是 profile 可证伪的论断，不是修辞。消融开关 `--disable-overlap`（blog 复现命令：Llama-3.2-3B-Instruct + --disable-overlap）退回 normal 循环。
+实测校准（blog 数字，[C]）：v0.4 的 zero-overhead scheduler 相对 v0.3 取得 **1.1× 吞吐**、相对其他 SOTA baseline 1.3×（headline 数，随 workload 变化）。这落在表内 $c_{\mathrm{cpu}}$ ≈ 0.5 ms 一行附近，说明该 benchmark 上 CPU 开销本就不大，重叠吃掉的是剩余部分。Nsight 验证逐字：5 个连续 decode batch「no single idle time on the GPU」（Triton attention backend 的测量；FlashInfer backend 当时有小 gap，blog 注明待下个 release 解决）——命题 1 的「GPU 无 idle」是 profile 可证伪的论断，不是修辞。消融开关 `--disable-overlap`（blog 复现命令：Llama-3.2-3B-Instruct + --disable-overlap）退回 normal 循环。
 
 式中的量也有实测入口，不止教学假设：scheduler 内置 stage 级计时（scheduler_stage_method 装饰器标记 get_next_batch_to_run / process_batch_result 两 stage，metrics_reporter.start_scheduler_time_accounting 在循环入口启动计时，L2204）， $c_s$ 与 $c_p$ 可从 metrics 读出；GPU 侧 $t_f + t_s$ 用 Nsight kernel 时间线对照——blog 的 Nsight 图正是命题 1 的测量方法：GPU 时间线无缝即条件成立。
 
@@ -232,7 +232,7 @@ waiting 队列的准入顺序如何既保命中率又不重复 prefill？4.2 §5
 
 add_one_req（L2103）逐请求定价：_select_prefill_admission 给出 (prefix_len, extend_len, is_chunked)——extend_len 超 rem_chunk_tokens 即截断成 chunk（4.3 的混合批由此而来）；AddReqResult 四值（CONTINUE / NO_TOKEN / OTHER / UNSCHEDULABLE，L1012）区分「预算尽」「装不下」「永不可调度」（后者直接 abort 不排队）。
 
-new_token_ratio 是动态估计器（scheduler_components/new_token_ratio_tracker.py NewTokenRatioTracker，2026-11-23 核实）：init = SGLANG_INIT_NEW_TOKEN_RATIO（默认 0.7）× schedule_conservativeness，每步 decay 向 min = init × 0.14 衰减（600 步 decay 窗），retract 发生后按实测重估 (已解码 + 20 × 请求数) / (max_new_tokens 总和 + 1)。语义：预留 = max_new_tokens × ratio 个未来 token 的 KV headroom——悲观起步防准入过满触发 retract，随观测放松。代入本章数字：max_new_tokens = 512，init 0.7 预留 ≈ 358 token ≈ 44.8 MiB/请求；衰减到 0.098 后预留 ≈ 50 token ≈ 6.3 MiB——同一请求的预留差 7×，这是「准入保守度」的运行时旋钮（retract 成本见 4.2 §2）。
+new_token_ratio 是动态估计器（scheduler_components/new_token_ratio_tracker.py NewTokenRatioTracker，2026-11-23 核实）：init = SGLANG_INIT_NEW_TOKEN_RATIO（默认 0.7）× schedule_conservativeness，每步 decay 向 min = init × 0.14 衰减（600 步 decay 窗）。retract 发生后按实测重估 (已解码 + 20 × 请求数) / (max_new_tokens 总和 + 1)。语义：预留 = max_new_tokens × ratio 个未来 token 的 KV headroom——悲观起步防准入过满触发 retract，随观测放松。代入本章数字：max_new_tokens = 512，init 0.7 预留 ≈ 358 token ≈ 44.8 MiB/请求；衰减到 0.098 后预留 ≈ 50 token ≈ 6.3 MiB——同一请求的预留差 7×，这是「准入保守度」的运行时旋钮（retract 成本见 4.2 §2）。
 
 continuous batching 的数据结构在 4.1 §6 讲过：Req（schedule_batch.py L442）持单请求状态，ScheduleBatch（L2009）持批状态与 forward_mode，prefill / decode 两批对象步边界合并。Req 的字段分三组：prompt 状态（origin_input_ids）、输出状态（output_ids）、KV 状态（kv.req_pool_idx / prefix_len / last_node）——第三组正是接 6.1 §4-§5 基数树与两级池的把手，overlap 的 relay 索引（req_pool_idx）也取自这里。本节新增的是 NextBatchPlan（L3699）——get_next_batch_to_run 返回 (batch_to_run, running_batch) 对，overlap 循环据此更新 running_batch（§2 摘录）；update_running_batch（L5262）内 check_decode_mem 失败触发 retract_decode（SGLang 的抢占形态，4.2），new_token_ratio 随之重估（上段）。
 
@@ -251,7 +251,7 @@ RecentPrefillBatchSizeTracker（L26）跟踪最近 16 次非空 prefill 尝试�
 
 **shortest_prefill_load.py**（模块 docstring 逐字，2026-11-23 核实）：「Load-scaled shortest-prefill-first」——类边界与 prefill token 预算随 backlog 缩放。backlog $B$ = waiting 请求未缓存 prompt token + 续 chunk 剩余（per DP attention rank）。
 
-**符号区分**：此 $B$ 用代码 docstring 原记号 = backlog（waiting 队列工作量），不是批内请求数 $B$； $C$ 即 4.3 $c_{\mathrm{chunk}}$ 的 per-rank 值。设 chunk size $C$、halving 参数 $K$（chunks 单位），默认派生 decay_start = $2K$ chunks、budget min_ratio = 1/8、doubling = $K$ chunks（ShortestPrefillLoadScaling.resolve，msgspec Struct）：
+此处的 $B$ 用代码 docstring 原记号 = backlog（waiting 队列工作量），不是批内请求数 $B$； $C$ 即 4.3 $c_{\mathrm{chunk}}$ 的 per-rank 值。设 chunk size $C$、halving 参数 $K$（chunks 单位），默认派生 decay_start = $2K$ chunks、budget min_ratio = 1/8、doubling = $K$ chunks（ShortestPrefillLoadScaling.resolve，msgspec Struct）：
 
 $$
 \mathrm{boundary}(B) = C \cdot 2^{-\max(0,\ B - D_{\mathrm{start}}) / H} \qquad (4)
@@ -289,7 +289,7 @@ DataParallelController（managers/data_parallel_controller.py L159，1003 行文
 | TOTAL_REQUESTS | 选 running + waiting 请求数最小的 rank | 请求数均衡 |
 | TOTAL_TOKENS | 选 total_tokens 最小（同值比请求数） | token 工作量均衡 |
 
-DPBudget（L123）维护各 rank 负载快照：update_budget 从 shm 快照更新、按 timestamp 跳过 stale 读；dispatch 对 TOTAL_REQUESTS 取 argmin、TOTAL_TOKENS 取 (tokens, requests) 字典序 argmin，分发后把目标 rank 负载 +1（启发式，防同一快照内连续 dispatch 全压一个 rank）。注意这是**请求级** LB（controller 分发），与 vLLM 的 DPCoordinator 同层（5.1 读）；worker 内部的 cache-aware 排序（§6）是第二层。blog 的 cache-aware load balancer（router 维护 worker 真实 radix tree 的近似树、lazy 更新、Rust 实现 sglang-router，up to 1.9× 吞吐 / 3.8× 命中率）是第三层（实例间路由），在 8.4 / 9.2 对照，本章不展开。
+DPBudget（L123）维护各 rank 负载快照：update_budget 从 shm 快照更新、按 timestamp 跳过 stale 读。dispatch 对 TOTAL_REQUESTS 取 argmin、TOTAL_TOKENS 取 (tokens, requests) 字典序 argmin，分发后把目标 rank 负载 +1（启发式，防同一快照内连续 dispatch 全压一个 rank）。注意这是**请求级** LB（controller 分发），与 vLLM 的 DPCoordinator 同层（5.1 读）；worker 内部的 cache-aware 排序（§6）是第二层。blog 的 cache-aware load balancer（router 维护 worker 真实 radix tree 的近似树、lazy 更新、Rust 实现 sglang-router，up to 1.9× 吞吐 / 3.8× 命中率）是第三层（实例间路由），在 8.4 / 9.2 对照，本章不展开。
 
 每个 DP rank 独立处理 prefill / decode / idle 批（blog 说法）：无序列可跑的 rank 发 ForwardMode.IDLE 批（6.1 §3）陪跑 MoE 前后的 collective，保证各 rank 同步进入 all-gather / redistribute——idle 不是空转浪费，是 DP 组同步的占位。layers/dp_attention.py（DpPaddingMode L153 / set_dp_buffer_len L354）管 buffer 几何，scheduler_components/dp_attn.py 管调度侧协商，只提一句。
 

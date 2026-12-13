@@ -1,6 +1,6 @@
 # 4.3 Chunked Prefill 与混合批（Chunked Prefill and Mixed Batching）
 
-> 一条 32768 token 的 prefill 要算约 0.78 s，同批 64 条 decode 序列的下一个 token 就得等 0.78 s——TBT 尖刺 52 倍。怎样把长 prefill 切成 chunk、与 decode 混批，让 TBT 有界而 prefill 吞吐不塌？切多小才够、切多小又太碎？本章给出 stall 代价、chunk size 权衡区间与 DeepInfer compute-quota 的二次求解 | 前置：1.1（TTFT / TPOT / TBT 定义、命题 1 步时与 TBT）、1.2（式 (1)(2)(3) 算力与带宽计算、数值设定）、1.3（roofline 与 ridge）、2.1（KV 分页）、4.1（迭代级调度与 selective batching）；models 2.4 §6（算术强度，已讲不重推） | 锚点：Sarathi（[Agrawal et al., 2023](../references.md)，arXiv:2308.16369，[A]）、Sarathi-Serve（[Agrawal et al., 2024](../references.md)，arXiv:2403.02310，[A]，OSDI'24）、Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）、vLLM repo（[vLLM](../references.md)，[A]）、SGLang repo（[SGLang](../references.md)，[A]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
+> 32768 token 的 prefill 独占一步，同批 decode 的 TBT 尖刺 52 倍。切 chunk 混批，切多小才不塌吞吐？本章算 chunk 的可行区间 | 前置：1.1（TTFT / TPOT / TBT 定义、命题 1 步时与 TBT）、1.2（式 (1)(2)(3) 算力与带宽计算、数值设定）、1.3（roofline 与 ridge）、2.1（KV 分页）、4.1（迭代级调度与 selective batching）；models 2.4 §6（算术强度，已讲不重推） | 锚点：Sarathi（[Agrawal et al., 2023](../references.md)，arXiv:2308.16369，[A]）、Sarathi-Serve（[Agrawal et al., 2024](../references.md)，arXiv:2403.02310，[A]，OSDI'24）、Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）、vLLM repo（[vLLM](../references.md)，[A]）、SGLang repo（[SGLang](../references.md)，[A]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
 
 ## 1. stall：长 prefill 独占一个 iteration 的代价
 
@@ -8,7 +8,7 @@
 
 stall 指 decode 序列因其所在 iteration 混入非 decode 工作（整条 prefill、抢占重算）而等待、TBT 远超正常 decode 步时的现象。度量按逐间隔 TBT 样本，不是请求级 TPOT 均值——均值会被几百个正常间隔稀释，尖刺看不见（1.1 §2 坑注）。
 
-机制是迭代级调度的直接推论：因为 batch 是执行的原子单位，iteration 时长由批内总工作量决定，所以批内所有序列共享这个时长（1.1 命题 1：每条序列的 TBT 恰为 $\tau_{\mathrm{step}}$ ）。整条 prefill 不可分——它的 FLOPs 是 $2N_{\mathrm{act}} T + 2LT^{2} d_{\mathrm{model}}$ （1.2 式 (1)）， $T$ = 32768 时两项分别为 $4.92 \times 10^{14}$ 与 $2.81 \times 10^{14}$ ，合计 $7.73 \times 10^{14}$ FLOPs，按 H100 BF16 dense 峰值 989.5 TFLOPS 折算 781 ms。这是峰值下界：忽略访存与 launch 开销，与 1.2 一致；实际时间按 MFU 放大，MFU = 0.5 时约 1.56 s、尖刺约 104 倍。
+机制是迭代级调度的直接推论：因为 batch 是执行的原子单位，iteration 时长由批内总工作量决定，所以批内所有序列共享这个时长（1.1 命题 1：每条序列的 TBT 恰为 $\tau_{\mathrm{step}}$ ）。整条 prefill 不可分——它的 FLOPs 是 $2N_{\mathrm{act}} T + 2LT^{2} d_{\mathrm{model}}$ （1.2 式 (1)）。代入 8B 几何（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $N = 7.50 \times 10^{9}$ 只计 matmul 参数，沿用 1.2 §1）， $T$ = 32768 时两项分别为 $4.92 \times 10^{14}$ 与 $2.81 \times 10^{14}$ ，合计 $7.73 \times 10^{14}$ FLOPs，按 H100 BF16 dense 峰值 $F$ = 989.5 TFLOPS（NVIDIA 官方 datasheet，[C]，出处与完整参数见 1.2 §1 及其参考）折算 781 ms。这是峰值下界：忽略访存与 launch 开销，与 1.2 一致。实际时间按 MFU 放大，MFU = 0.5 时约 1.56 s、尖刺约 104 倍。
 
 中等长度也逃不掉： $T$ = 4096 的 prefill 66.5 ms，已是 decode 步时的 4.4 倍——stall 不是极端长度的专利。
 
@@ -27,25 +27,17 @@ TBT:         20 ms           20 ms                21 ms            15 ms
 
 另一条路是抢占（4.2）：把长 prefill 中断、让 decode 先跑，但抢占要付重算或 swap 的成本，且被抢的 prefill 自身 TTFT 恶化；chunking 是非抢占的替代——不中断任何工作，只改变工作的分批粒度。两条路的成本对照归 4.2，本章只展开 chunking。
 
-本章围绕三问展开：混合批怎么组成、piggyback 为什么近乎免费（§2）；chunk size 在 stall 与效率之间的权衡怎么算（§3）；生产系统如何把权衡变成运行时求解器（§4–§6）。
-
-**本章设定**（全章例题复用）：8B dense @H100 SXM bf16，沿用 1.2 §1—— $N = 7.50 \times 10^{9}$ （只计 matmul 参数）、权重 $W = 1.61 \times 10^{10}$ 字节、 $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $\kappa$ = 4096 字节/token/层；硬件 BF16 dense 峰值 $F$ = 989.5 TFLOPS、HBM 带宽 $\mathrm{BW}$ = 3.35 TB/s、ridge $R \approx 295$ （NVIDIA 官方 datasheet，[C]，出处与完整参数见 1.2 §1 及其参考）。场景参数：长 prompt $T$ = 32768、decode 上下文 $\bar{T}$ = 4096、decode 序列数 $B_D$ = 64（沿用 1.2 §3 decode 算例），换长度随文声明。
-
-两个教学假设先声明：每 iteration 固定开销 $\tau_{\mathrm{oh}}$ = 1 ms（组批、kernel launch、采样等与 token 数无关的成本；CPU 部分可被 overlap scheduler 隐藏，归 6.2）；§4 的时间预算算例取 MFU = 0.5 的有效算力——预算必须反映真实时间，峰值下界会超装。
-
-记号（本书符号约定 §4.3，章首局部声明）： $c_{\mathrm{chunk}}$ = chunk size（token 数）； $c$ = 已算前缀长（token 数）——**本章 $c$ 是前缀长，不是 CP 度**（CP 度不在本章出现）；§4 的 DeepInfer $\mathrm{cost}(q, c)$ 按 doc 原记号， $q$ = chunk token 数（即 $c_{\mathrm{chunk}}$ ）， $c$ 语义不变。 $B_D$ = 混合批内 decode 序列数； $\bar{T}$ = decode 序列平均上下文长； $\tau_{\mathrm{step}}$ = iteration 步时（1.1 命题 1 记号）。
-
 ## 2. Sarathi：chunked prefill 与 decode piggyback
 
-切 chunk 为什么能让 decode 免费搭车？先回答一个更基本的问题：一个纯 decode iteration 到底在付什么钱。权重读一遍 $W/\mathrm{BW}$ = 4.8 ms，加 $B_D$ 份 KV 读 $B_D \kappa L \bar{T}/\mathrm{BW}$ = 10.3 ms——GEMM 是 memory-bound 的 GEMV，算力几乎闲着。若某个 iteration 本来就要做 compute-bound 的 prefill GEMM，权重反正要读，把 64 行 decode token 并进同一个 GEMM 只增加 $2N_{\mathrm{act}} \times 64/F \approx 1.0$ ms 计算，却省掉了一次独立的 4.8 ms 权重读。这就是 piggyback（捎带）的算术核心。
+切 chunk 为什么能让 decode 免费搭车？先回答一个更基本的问题：一个纯 decode iteration 到底在付什么钱。例题沿用 1.2 的 8B dense @H100 SXM bf16 设定：权重 $W = 1.61 \times 10^{10}$ 字节、 $\kappa$ = 4096 字节/token/层（ $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128）、HBM 带宽 $\mathrm{BW}$ = 3.35 TB/s；场景取长 prompt $T$ = 32768、decode 上下文 $\bar{T}$ = 4096（decode 序列平均上下文长）、decode 序列数 $B_D$ = 64（沿用 1.2 §3 decode 算例），换长度随文声明。权重读一遍 $W/\mathrm{BW}$ = 4.8 ms，加 $B_D$ 份 KV 读 $B_D \kappa L \bar{T}/\mathrm{BW}$ = 10.3 ms——GEMM 是 memory-bound 的 GEMV，算力几乎闲着。若某个 iteration 本来就要做 compute-bound 的 prefill GEMM，权重反正要读，把 64 行 decode token 并进同一个 GEMM 只增加 $2N_{\mathrm{act}} \times 64/F \approx 1.0$ ms 计算，却省掉了一次独立的 4.8 ms 权重读。这就是 piggyback（捎带）的算术核心。
 
-chunked prefill 指把 $T$ token 的 prompt 切成 $m = T/c_{\mathrm{chunk}}$ 个 chunk、逐 iteration 执行，第 $i$ 个 chunk 对已算前缀的 KV 做 attention（读 cache，不重算前缀）。正例： $T$ = 32768、 $c_{\mathrm{chunk}}$ = 512 切成 64 个 chunk。边界： $c_{\mathrm{chunk}} = T$ 退化为不切（stall 回归）； $c_{\mathrm{chunk}}$ = 1 退化为逐 token prefill，attention 强度只有 4 FLOP/byte（§3 式 (5)），彻底 memory-bound——两个极端都不可取，权衡在中间。
+chunked prefill 指把 $T$ token 的 prompt 切成 $m = T/c_{\mathrm{chunk}}$ 个 chunk（ $c_{\mathrm{chunk}}$ = chunk size，token 数）、逐 iteration 执行，第 $i$ 个 chunk 对已算前缀的 KV 做 attention（读 cache，不重算前缀）。正例： $T$ = 32768、 $c_{\mathrm{chunk}}$ = 512 切成 64 个 chunk。边界： $c_{\mathrm{chunk}} = T$ 退化为不切（stall 回归）； $c_{\mathrm{chunk}}$ = 1 退化为逐 token prefill，attention 强度只有 4 FLOP/byte（§3 式 (5)），彻底 memory-bound——两个极端都不可取，权衡在中间。
 
 混合批（mixed batch）指一个 iteration 的 batch 同时含一个 prefill chunk 的 $c_{\mathrm{chunk}}$ 个 token 与 $B_D$ 条 decode 序列的各 1 个 token。Sarathi 把这两手与 decode-maximal batching 组合：每个 prefill chunk piggyback 尽可能多的 decode、把 decode batch 填到内存上限，从而将 memory-bound 的 decode 转成 compute-bound 的批 GEMM（[Agrawal et al., 2023](../references.md)，[A]；官方实现是 microsoft/sarathi-serve 内的 sarathi scheduler provider，原文无自链 repo，等级依据见 references）。
 
 chunking 还有第二个用途：统一的 chunk 工作单元让流水各段负载均匀、减 PP bubble（serving 侧 PP 分析归 8.1，此处不展开）。
 
-混合批的组成沿用 Orca selective batching（4.1 已讲：attention 逐序列算、其余算子按 token 合批，[Yu et al., 2022](../references.md)，[B]）。为什么 attention 必须拆开？因为批内各序列的 attention 形状异构：chunk 是 $c_{\mathrm{chunk}}$ 行 query 对 $c + c_{\mathrm{chunk}}$ 长 KV 的 causal 块，decode 是 1 行 query 对各自 $\bar{T}$ 长 KV 的满读——若 padding 到统一形状再合批，短序列要为长序列的空位白算，浪费随长度方差涨。
+混合批的组成沿用 Orca selective batching（4.1 已讲：attention 逐序列算、其余算子按 token 合批，[Yu et al., 2022](../references.md)，[B]）。为什么 attention 必须拆开？因为批内各序列的 attention 形状异构：chunk 是 $c_{\mathrm{chunk}}$ 行 query 对 $c + c_{\mathrm{chunk}}$ 长 KV 的 causal 块（ $c$ = 已算前缀长；本章 $c$ 是前缀长，不是 CP 度），decode 是 1 行 query 对各自 $\bar{T}$ 长 KV 的满读——若 padding 到统一形状再合批，短序列要为长序列的空位白算，浪费随长度方差涨。
 
 拆开后各序列走 varlen / paged attention kernel（接口与 kernel 算法归 3.1），GEMM 侧则结构完全相同（每行都是 $d_{\mathrm{model}}$ 维 token），合批无浪费。shape 逐步讲解（8B 设定， $c_{\mathrm{chunk}}$ = 512、 $B_D$ = 64）：
 
@@ -70,7 +62,7 @@ attention 相: decode KV 读 64×0.537 GB = 34.4 GB → 10.3 ms（memory-bound�
 iteration ≈ 8.7 + 10.3 + 1(τ_oh) = 20.0 ms
 ```
 
-代入本章设定：GEMM 相 $\max(2N \times 576/F,\ W/\mathrm{BW})$ = max(8.7, 4.8) = 8.7 ms，compute-bound；attention 相里 decode KV 读 34.4 GB 折 10.3 ms，远超 chunk 自身的 attention 计算（0.07 ms）与 decode attention 计算（0.14 ms），memory-bound。iteration 时长 ≈ 8.7 + 10.3 + 1 = 20.0 ms——64 条 decode 每条产出 1 token，TBT = 20.0 ms，对比不开 chunk 的 781 ms 尖刺。
+代入本章设定：GEMM 相 $\max(2N \times 576/F,\ W/\mathrm{BW})$ = max(8.7, 4.8) = 8.7 ms，compute-bound；attention 相里 decode KV 读 34.4 GB 折 10.3 ms，远超 chunk 自身的 attention 计算（0.07 ms）与 decode attention 计算（0.14 ms），memory-bound。iteration 时长 ≈ 8.7 + 10.3 + 1 = 20.0 ms——64 条 decode 每条产出 1 token，TBT = 20.0 ms，对比不开 chunk 的 781 ms 尖刺。其中固定开销 $\tau_{\mathrm{oh}}$ = 1 ms 是教学假设（组批、kernel launch、采样等与 token 数无关的成本；CPU 部分可被 overlap scheduler 隐藏，归 6.2）。
 
 piggyback 的边际成本这样算（路线：混合 iteration 减纯 prefill iteration 得 decode 的边际成本，再与独立 decode iteration 对比得节省，关键一步是权重读只付一次）。 $c_{\mathrm{chunk}}$ = 512、 $c$ = 0 时纯 prefill iteration ≈ 8.8 ms，混合 iteration 20.0 ms，decode 边际成本 11.2 ms；独立 decode iteration 15.1 ms。
 
@@ -138,7 +130,7 @@ $$
 I_{\mathrm{attn}} = \frac{4 c_{\mathrm{chunk}} d_{\mathrm{model}}}{\kappa} = \frac{2 c_{\mathrm{chunk}}}{\mathrm{bytes}} \cdot \frac{H_q}{H_{kv}} \qquad (5)
 $$
 
-**符号**： $H_q$ ：query head 数（8B 为 32）； $\mathrm{bytes}$ ：每元素字节数（bf16 = 2）；第二等号代入 GQA 的 $\kappa = 2H_{kv}d_{\mathrm{head}} \cdot \mathrm{bytes}$ 。强度与 $c$ 无关、随 $c_{\mathrm{chunk}}$ 线性涨——每读一份前缀 KV，只摊到 $c_{\mathrm{chunk}}$ 个 query 的计算。8B bf16 GQA-8 代入得 $I_{\mathrm{attn}} = 4 c_{\mathrm{chunk}}$ ： $c_{\mathrm{chunk}}$ = 512 时 2048 ≫ $R$ = 295（compute-bound）； $c_{\mathrm{chunk}}$ = 64 时 256 < 295（memory-bound）。compute-bound 的硬下界： $c_{\mathrm{chunk}} \ge R\kappa/(4d_{\mathrm{model}})$ = 295/4 ≈ 74 token。这就是「chunk 太小 attention 二次项效率低」的机制：二次项的活没少（命题 1），但每字节 KV 读摊到的计算变少，相 regime 从算力封顶滑到带宽封顶。
+**符号**： $H_q$ ：query head 数（8B 为 32）； $\mathrm{bytes}$ ：每元素字节数（bf16 = 2）；第二等号代入 GQA 的 $\kappa = 2H_{kv}d_{\mathrm{head}} \cdot \mathrm{bytes}$ 。强度与 $c$ 无关、随 $c_{\mathrm{chunk}}$ 线性涨——每读一份前缀 KV，只摊到 $c_{\mathrm{chunk}}$ 个 query 的计算。8B bf16 GQA-8 代入得 $I_{\mathrm{attn}} = 4 c_{\mathrm{chunk}}$ ： $c_{\mathrm{chunk}}$ = 512 时 2048 ≫ ridge $R \approx 295$（compute-bound； $R$ = 峰值算力 ÷ 带宽，1.3）； $c_{\mathrm{chunk}}$ = 64 时 256 < 295（memory-bound）。compute-bound 的硬下界： $c_{\mathrm{chunk}} \ge R\kappa/(4d_{\mathrm{model}})$ = 295/4 ≈ 74 token。这就是「chunk 太小 attention 二次项效率低」的机制：二次项的活没少（命题 1），但每字节 KV 读摊到的计算变少，相 regime 从算力封顶滑到带宽封顶。
 
 **stall-free 与 TBT 上界**。所谓 stall-free batching，是指每个 iteration 都带上全部在跑的 decode 序列、没有任何 decode 需要等待整条 prefill 的调度（Sarathi-Serve，[Agrawal et al., 2024](../references.md)，[A]，OSDI'24）。
 
@@ -174,7 +166,7 @@ $$
 
 TTFT 侧也要算一项：chunking 把 prefill 完成时间从 781 ms 拉到 845 ms（ $c_{\mathrm{chunk}}$ = 512、按纯 prefill 计），TTFT 的计算成分涨 8%——这是给 TBT 上界付的保费。若 TTFT SLO 同样紧，chunk size 就不能只按 TBT 选，要在两个 SLO 之间联立（排队成分在高负载下主导 TTFT，归 1.3）；Sarathi-Serve 的 throughput-latency 权衡正是这组联立约束下的操作点搜索（[Agrawal et al., 2024](../references.md)，[A]）。
 
-下界侧：attention 硬下界 74 token；固定开销摊销与 GEMM 的 M 维效率把实用下界推到数百 token 量级（开销占比要求 $\tau_{\mathrm{step}} \ge 10 \tau_{\mathrm{oh}}$ ，仅解 GEMM 项得 $c_{\mathrm{chunk}} \ge 594$ ——这是略去 chunk 自 attention 的近似，含自 attention 的完整式 (2) 解 ≈ 588，差约 1%，量级结论不变；GEMM tile 效率的量化归 3.3 / gpu 4.3 / 5.2）。本章取 512 为教学工作点（综合下界的教学取值，非推导硬界——此时首 chunk 纯 prefill iteration 开销占比 11%、混合首 iteration 5%， $I_{\mathrm{attn}}$ = 2048）。于是本章场景的可行区间约 [512, 2485]。
+下界侧：attention 硬下界 74 token。固定开销摊销与 GEMM 的 M 维效率把实用下界推到数百 token 量级：开销占比要求 $\tau_{\mathrm{step}} \ge 10 \tau_{\mathrm{oh}}$ ，仅解 GEMM 项得 $c_{\mathrm{chunk}} \ge 594$ 。这是略去 chunk 自 attention 的近似，含自 attention 的完整式 (2) 解 ≈ 588，差约 1%，量级结论不变；GEMM tile 效率的量化归 3.3 / gpu 4.3 / 5.2。本章取 512 为教学工作点（综合下界的教学取值，非推导硬界——此时首 chunk 纯 prefill iteration 开销占比 11%、混合首 iteration 5%， $I_{\mathrm{attn}}$ = 2048）。于是本章场景的可行区间约 [512, 2485]。
 
 **区间可以为空**： $\tau_{\mathrm{SLO}}$ 收紧到 20 ms 时式 (6) 给 $c_{\mathrm{hi}} \approx 510 \lt 512$ ——没有 chunk size 同时满足效率与 SLO，chunked prefill 独力无解，需要 PD 分离（8.2）或抢占 / 优先级（4.2）。
 
@@ -186,7 +178,7 @@ Sarathi-Serve 的 throughput-latency 权衡就是这个区间内的操作点选�
 
 > Each prefill step is given a time budget (`compute_quota_limit`, in nanoseconds), and a fitted quadratic cost model `cost(q, c)` predicts how long the step will take (`q` = number of sequence tokens, `c` = the prefix length already computed for that sequence). The scheduler solves that quadratic for `q`, taking the largest `q` that stays within the 32,768-token budget while exactly consuming the remaining time budget. The budget itself is further reduced by an all-reduce MIN within the DP group.
 
-机制三件：预算以纳秒计（`compute_quota_limit`）； $\mathrm{cost}(q, c)$ 是拟合的二次成本模型；解二次方程取最大 $q$ ，受时间预算与 32768 token 上限双约束，预算再经 DP 组 all-reduce MIN 缩减。doc 未披露拟合系数——下面的二次形由本章计算反推（教学推导），算例系数是教学回算值，不是生产数值。
+机制三件：预算以纳秒计（`compute_quota_limit`）； $\mathrm{cost}(q, c)$ 是拟合的二次成本模型（doc 原记号： $q$ = chunk token 数，即 $c_{\mathrm{chunk}}$ ； $c$ = 已算前缀长，语义不变）；解二次方程取最大 $q$ ，受时间预算与 32768 token 上限双约束，预算再经 DP 组 all-reduce MIN 缩减。doc 未披露拟合系数——下面的二次形由本章计算反推（教学推导），算例系数是教学回算值，不是生产数值。
 
 **二次形**。路线：chunk 的时间成本三来源——参数 GEMM（ $q$ 线性）、前缀 attention（ $q \times c$ 双线性）、chunk 自 attention（ $q$ 二次）——合并同类项即标准二次式。取有效算力 $F_{\mathrm{eff}}$ = MFU × $F$ （时间预算须反映真实时间；MFU = 0.5 教学假设），式 (1) 的 FLOPs 除以 $F_{\mathrm{eff}}$ ：
 

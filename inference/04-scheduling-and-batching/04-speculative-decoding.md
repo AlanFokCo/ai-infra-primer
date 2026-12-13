@@ -1,14 +1,12 @@
 # 4.4 投机解码原理与计算（Speculative Decoding: Principles and Accounting）
 
-> 8B 模型在 H100 上每生成一个 token 要约 5 ms，其中真正的浮点计算只占 0.017 ms——其余时间都在搬权重。能不能让这 5 ms 产出多个 token，且输出分布一个字不改？本章从 draft-verify 范式推出接受概率 $\min(1, p/q)$ 的分布保持证明、每轮期望产出 $(1-\alpha^{\gamma+1})/(1-\alpha)$ 与无量纲加速比定理，再给 tree verification 的正确性命题，最后算 batch 下固定长度 verify 的浪费 | 前置：models 2.4（KV cache 与前缀不可变命题）、inference 1.2（decode FLOPs 式 (2)、强度式 (4)、ridge）、1.4（采样与 logits processor）、2.1（块管理与 COW）、4.1（continuous batching） | 锚点：Leviathan 投机解码 [Leviathan et al., 2022] [B]（arXiv:2211.17192，Google 无官方开源）、Chen 投机采样 [Chen et al., 2023] [B]（arXiv:2302.01318）、SpecInfer [Miao et al., 2023] [A]（arXiv:2305.09781，官方代码在 flexflow/flexflow-train 的 inference 分支）
+> 8B 在 H100 上每 token 约 5 ms，浮点计算只占 0.017 ms——其余都在搬权重。投机解码用这份闲置算力换产出：本章证明它不改输出分布，再算加速比定理 | 前置：models 2.4（KV cache 与前缀不可变命题）、inference 1.2（decode FLOPs 式 (2)、强度式 (4)、ridge）、1.4（采样与 logits processor）、2.1（块管理与 COW）、4.1（continuous batching） | 锚点：Leviathan 投机解码 [Leviathan et al., 2022] [B]（arXiv:2211.17192，Google 无官方开源）、Chen 投机采样 [Chen et al., 2023] [B]（arXiv:2302.01318）、SpecInfer [Miao et al., 2023] [A]（arXiv:2305.09781，官方代码在 flexflow/flexflow-train 的 inference 分支）
 
 ## 1. draft-verify 范式：用闲置算力换串行步数
 
 decode 为什么慢？不是因为算得多，而是因为算得少、搬得多。1.2 已算过：单序列第 $T$ 步 decode 的 FLOPs 为 $f(T) = 2N_{\mathrm{act}} + 4LTd_{\mathrm{model}}$（1.2 式 (2)），而每步必须把全量权重 $W$ 字节与该序列的全量 KV cache $\kappa L T$ 字节从 HBM 读一遍。
 
-代入本章设定（8B dense bf16， $W = 1.61 \times 10^{10}$ 字节， $\kappa L$ = 128 KiB/token，H100 SXM 带宽 3.35 TB/s、BF16 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）： $T$ = 4096、 $B$ = 1 时步时带宽下界 $(W + \kappa L T)/\mathrm{BW} \approx 4.97$ ms，而这一步的浮点计算 $f(4096) \approx 1.71 \times 10^{10}$ FLOPs 折合峰值时间仅 0.017 ms——计算只占步时下界的 0.35%，GPU 的算力几乎整步闲置（与 1.2 §3 同一结论）。
-
-**本章数值设定**（全章例题复用）：target 模型 $M_p$ = 8B dense bf16（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128，几何同 1.2 / 2.1），硬件 H100 SXM；draft 模型 $M_q$ = 0.8B dense bf16（教学设定，与 target 同架构同 tokenizer）；上下文 $T$ = 4096、单请求 $B$ = 1 为延迟计算基准；接受率 $\alpha$ = 0.8、draft 长度 $\gamma$ = 4 为全章默认设定。§6 换短上下文大 batch 设定（ $T$ = 256、 $B$ = 128），原因在该节声明：长上下文下 KV 读主导分母，verify 的算力开销被带宽下界掩盖，须换设定才能暴露 compute-bound 的浪费。
+代入本章设定（target 模型 $M_p$ = 8B dense bf16， $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128，几何同 1.2 / 2.1； $W = 1.61 \times 10^{10}$ 字节， $\kappa L$ = 128 KiB/token；H100 SXM 带宽 3.35 TB/s、BF16 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）： $T$ = 4096、 $B$ = 1（延迟计算基准）时步时带宽下界 $(W + \kappa L T)/\mathrm{BW} \approx 4.97$ ms。这一步的浮点计算 $f(4096) \approx 1.71 \times 10^{10}$ FLOPs 折合峰值时间仅 0.017 ms——计算只占步时下界的 0.35%，GPU 的算力几乎整步闲置（与 1.2 §3 同一结论）。
 
 投机解码（speculative decoding）的出发点正是这份闲置算力。draft-verify 范式指：先用一个便宜的 draft 模型 $M_q$ 串行猜出 $\gamma$ 个 token，再用 target 模型 $M_p$ 一次前向并行验证这 $\gamma$ 个猜测（外加一个 bonus 位），接受其中正确的前缀、在第一个错误处重采样。一轮的串行步数从「 $\gamma+1$ 次 $M_p$ 」压成「 $\gamma$ 次 $M_q$ + 1 次 $M_p$ 」。
 
@@ -116,7 +114,7 @@ $$
 E[N_{\mathrm{tok}}] = \sum_{k=1}^{\gamma+1} P(N_{\mathrm{tok}} \ge k) = \sum_{k=1}^{\gamma+1} \alpha^{k-1} = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha} \qquad (5)
 $$
 
-最后一步是首项 1、公比 $\alpha$、共 $\gamma+1$ 项的等比数列求和。代入本章设定 $\alpha$ = 0.8、 $\gamma$ = 4： $E[N_{\mathrm{tok}}] = (1 - 0.8^{5})/0.2 = (1-0.32768)/0.2 = 3.3616 \approx 3.36$ token/轮。两个极限： $\alpha \to 1$ 时 $E[N_{\mathrm{tok}}] \to \gamma+1 = 5$（全接受，产出上限）； $\alpha \to 0$ 时 $E[N_{\mathrm{tok}}] \to 1$（全拒绝，退化为普通 decode）。
+最后一步是首项 1、公比 $\alpha$、共 $\gamma+1$ 项的等比数列求和。代入全章默认设定（教学值） $\alpha$ = 0.8、 $\gamma$ = 4： $E[N_{\mathrm{tok}}] = (1 - 0.8^{5})/0.2 = (1-0.32768)/0.2 = 3.3616 \approx 3.36$ token/轮。两个极限： $\alpha \to 1$ 时 $E[N_{\mathrm{tok}}] \to \gamma+1 = 5$（全接受，产出上限）； $\alpha \to 0$ 时 $E[N_{\mathrm{tok}}] \to 1$（全拒绝，退化为普通 decode）。
 
 **计数注**（与 DSpark 对齐）：式 (5) 的「期望产出长度」 $E[N_{\mathrm{tok}}]$ 含拒绝位重采样 / 全接受 bonus 的第 $\gamma+1$ 个 token，**不是**「被接受的 draft token 数」。后者记 $K = N_{\mathrm{tok}} - 1$，期望为
 
@@ -136,7 +134,7 @@ $$
 c = \frac{c_d}{c_v} \qquad (7)
 $$
 
-**符号**： $c_d$ = draft 模型 $M_q$ 单步绝对成本（时间）； $c_v$ = target 模型 $M_p$ 单步绝对成本（时间）； $c$ = 成本比，**无量纲**。 $c$ 不是参数量比，是时间比——它依赖硬件与软件实现（Leviathan 原文： unlike $\alpha$ which is an intrinsic property of the models and the task, $c$ depends on the hardware configuration and software implementation details）。在 memory-bound 区，单步时间约等于权重字节 ÷ 带宽，故 $c \approx N_q / N_p$（参数量比）是一个可用的估算：本章设定 draft 0.8B / target 8B 给出 $c \approx 0.1$。Leviathan 实验中 $M_q$ 小两个数量级， $c$ 总小于 0.05（§3.3）。
+**符号**： $c_d$ = draft 模型 $M_q$ 单步绝对成本（时间）； $c_v$ = target 模型 $M_p$ 单步绝对成本（时间）； $c$ = 成本比，**无量纲**。 $c$ 不是参数量比，是时间比——它依赖硬件与软件实现（Leviathan 原文： unlike $\alpha$ which is an intrinsic property of the models and the task, $c$ depends on the hardware configuration and software implementation details）。在 memory-bound 区，单步时间约等于权重字节 ÷ 带宽，故 $c \approx N_q / N_p$（参数量比）是一个可用的估算。本章 draft 模型 $M_q$ 取 0.8B dense bf16（教学设定，与 target 同架构同 tokenizer），0.8B / 8B 给出 $c \approx 0.1$。Leviathan 实验中 $M_q$ 小两个数量级， $c$ 总小于 0.05（§3.3）。
 
 **命题 3**（加速比定理，Leviathan Thm 3.8 + Cor 3.9）。在「 $\gamma+1$ 个 token 的并行 verify 不增加墙钟」的前提下（足够算力，§1 已数值验证），一轮 draft-verify 的期望墙钟改善因子为
 
@@ -228,13 +226,13 @@ $\alpha$ 是常量吗？单请求分析里假设 i.i.d.，真实 batch 里不是
 
 单请求下这笔浪费看不见——§1 已算 verify 计算只占步时 1.7%，浪费的是闲置算力，不花钱。大 batch 下不一样。
 
-设定切换声明：本节取 $T$ = 256、 $B$ = 128（短上下文大 batch），原因是长上下文下 KV 读主导分母、verify 计算被带宽下界掩盖，须短上下文才能暴露 compute-bound。此时每步 verify 打 $B(\gamma+1)$ 个 token，计算量随 batch 线性涨，而权重只读一遍、KV 读 $B \kappa L T$。
+本节换短上下文大 batch： $T$ = 256、 $B$ = 128。换设定的原因是长上下文下 KV 读主导分母、verify 计算被带宽下界掩盖，须短上下文才能暴露 compute-bound。此时每步 verify 打 $B(\gamma+1)$ 个 token，计算量随 batch 线性涨，而权重只读一遍、KV 读 $B \kappa L T$。
 
 代入本章几何（ $\gamma$ = 4）：verify token 数 $128 \times 5 = 640$，计算 $640 \times f(256) \approx 640 \times 1.50 \times 10^{10} = 9.6 \times 10^{12}$ FLOPs，折合峰值时间 9.71 ms；带宽下界 $(W + B\kappa L T)/\mathrm{BW} = (1.61 \times 10^{10} + 128 \times 3.36 \times 10^{7})/(3.35 \times 10^{12}) \approx 6.09$ ms。计算 9.71 ms > 带宽 6.09 ms——verify 进入 compute-bound，步时由计算决定，每个被浪费的 verify token 都真实拉长墙钟。
 
-浪费有多大？设该 batch 平均 $\alpha$ = 0.3（低接受率 workload），式 (5) 给 $E[N_{\mathrm{tok}}] = (1-0.3^{5})/0.7 = 1.4251$，有效产出 $128 \times 1.4251 \approx 182$ token，而 verify 打了 640 个——浪费比例 $1 - 182/640 = 0.715$（71.5%）。有效 token 自身的计算只需 $182 \times 1.50 \times 10^{10}/(989.5 \times 10^{12}) \approx 2.77$ ms，却被 640 token 的 verify 拖到 9.71 ms。用 Leviathan Thm 3.11 的运算量因子核对： $(1-\alpha)(\gamma\hat{c}+\gamma+1)/(1-\alpha^{\gamma+1})$，取 $\hat{c} = 0.1$ 得 $0.7 \times (0.4+5)/0.99757 \approx 3.79$——总运算量是基线的 3.79 倍，与「640 verify / 182 有效 ≈ 3.5」同量级（差异来自 draft 运算与 bonus 计数）。
+浪费有多大？设该 batch 平均 $\alpha$ = 0.3（低接受率 workload），式 (5) 给 $E[N_{\mathrm{tok}}] = (1-0.3^{5})/0.7 = 1.4251$，有效产出 $128 \times 1.4251 \approx 182$ token，而 verify 打了 640 个——浪费比例 $1 - 182/640 = 0.715$（71.5%）。有效 token 自身的计算只需 $182 \times 1.50 \times 10^{10}/(989.5 \times 10^{12}) \approx 2.77$ ms，却被 640 token 的 verify 拖到 9.71 ms。用 Leviathan Thm 3.11 的运算量因子核对： $(1-\alpha)(\gamma\hat{c}+\gamma+1)/(1-\alpha^{\gamma+1})$，取 $\hat{c} = 0.1$ 得 $0.7 \times (0.4+5)/0.99757 \approx 3.79$。总运算量是基线的 3.79 倍，与「640 verify / 182 有效 ≈ 3.5」同量级（差异来自 draft 运算与 bonus 计数）。
 
-变长 verify 正是冲这笔浪费来的。DSpark 的做法（官方 doc L303，详展归 7.2）：用 Confidence Head 预测每个 draft token 的接受率，按期望接受率排序，选最大化有效吞吐的前缀子集送去 verify，而非固定 $\gamma$。生产 draft 一次出 5 个 token，变长 verify 把每步实际 verified 数从 5.00 降到 3.2–4.4（约 −30%），平均 accepted 几乎不变（3.29 vs 3.20， $E[K]$ 计数）；EP64/DP64、约 60 并发/rank 的生产操作点上折合 +4–7% 吞吐（官方披露增益表：60 并发 +5.4%、72 并发 +6.7%）。
+变长 verify 正是冲这笔浪费来的。DSpark 的做法（官方 doc L303，详展归 7.2）：用 Confidence Head 预测每个 draft token 的接受率，按期望接受率排序，选最大化有效吞吐的前缀子集送去 verify，而非固定 $\gamma$。生产 draft 一次出 5 个 token，变长 verify 把每步实际 verified 数从 5.00 降到 3.2–4.4（约 −30%），平均 accepted 几乎不变（3.29 vs 3.20， $E[K]$ 计数）。EP64/DP64、约 60 并发/rank 的生产操作点上折合 +4–7% 吞吐（官方披露增益表：60 并发 +5.4%、72 并发 +6.7%）。
 
 机制对应本节的计算：砍掉低接受率尾部的 verify token，compute-bound 区直接省墙钟，而 accepted 几乎不损（被砍的本就大概率被拒）。本节只立动机与计算，DSpark 的 Confidence Head 结构、排序与吞吐最优子集选择归 7.2 正式逐行讲解。
 

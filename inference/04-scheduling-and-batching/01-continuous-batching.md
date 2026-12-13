@@ -1,10 +1,10 @@
 # 4.1 Continuous Batching 与迭代级调度（Continuous Batching and Iteration-Level Scheduling）
 
-> batch 里明明还有请求没做完，GPU 为什么在给已完成的请求空转，新请求却只能排在 batch 外面？本章推导 static batching 的三种浪费与利用率上界，给出 Orca 迭代级调度与 selective batching 的机制和正确性命题，把吞吐提升算成结构结论，并将每步调度循环对到 vLLM V1 与 SGLang 的 scheduler 代码 | 前置：inference 1.1（TTFT / TPOT 指标）、1.2（prefill / decode 计算、算术强度与带宽下界步时）、2.1（paged 块管理、slot、watermark）、models 2.4（KV cache 容量与前缀不可变命题） | 锚点：Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）；vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）；SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）；机制片段 `vllm/v1/engine/core.py` + `v1/core/sched/` 与 SGLang `managers/scheduler.py` + `schedule_batch.py`（2026-11-23 main 核实；模块全量逐行讲解见 5.2 / 6.2）
+> 8 条请求同批，7 条早完成后 GPU 仍按满批空转——近八成算力花在已完成的请求上。本章算清三种浪费，证明迭代级调度的增益恰为利用率倒数 | 前置：inference 1.1（TTFT / TPOT 指标）、1.2（prefill / decode 计算、算术强度与带宽下界步时）、2.1（paged 块管理、slot、watermark）、models 2.4（KV cache 容量与前缀不可变命题） | 锚点：Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）；vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）；SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）；机制片段 `vllm/v1/engine/core.py` + `v1/core/sched/` 与 SGLang `managers/scheduler.py` + `schedule_batch.py`（2026-11-23 main 核实；模块全量逐行讲解见 5.2 / 6.2）
 
 ## 1. static batching 的三种浪费：近八成算力在空转
 
-8 条请求同时进 batch，输出长度是 7 条 64 token 加 1 条 512 token。第 64 步之后，7 个 slot 的请求已经完成，但 batch 不能散——GPU 继续按 8 条的满批跑剩下的 448 步，其中 7/8 的算力花在已完成的请求上。这不是病态构造，而是 static batching 的常态。
+8 条请求同时进 batch，输出长度是 7 条 64 token 加 1 条 512 token（教学 workload，全章例题复用）。第 64 步之后，7 个 slot 的请求已经完成，但 batch 不能散——GPU 继续按 8 条的满批跑剩下的 448 步，其中 7/8 的算力花在已完成的请求上。这不是病态构造，而是 static batching 的常态。
 
 所谓 static batching（静态批处理），是指以请求为粒度的 run-to-completion 调度：batch 一旦组成就连续执行，直到批内**所有**请求完成；期间既不允许新请求加入，也不允许已完成请求离开。三种浪费都由这条「同进同出」约束产生：
 
@@ -32,7 +32,7 @@ $$
 
 **符号**： $T_{p,i}$ = 第 $i$ 条请求的 prompt 长度；浪费按 token 数计，FLOPs 浪费 ≈ $`2N \cdot \mathrm{waste}_{\mathrm{pad}}`$（按 1.2 式 (1) 的 prefill 线性项计，attention 二次项另计）。
 
-代入教学 workload：7 条 prompt 512 token 加 1 条 2048 token，补齐后算 8 × 2048 = 16384 token，有用仅 5632，浪费 10752 token（65.6%）。按 8B 的 $N = 7.50 \times 10^{9}$ 折 FLOPs ≈ $1.61 \times 10^{14}$，以 50% 峰值算力（494.75 TFLOPS，2.4 的教学假设）折合约 0.33 s——一次 prefill 的大半算力花在 pad 上。
+代入教学 workload：7 条 prompt 512 token 加 1 条 2048 token，补齐后算 8 × 2048 = 16384 token，有用仅 5632，浪费 10752 token（65.6%）。按 8B 的 matmul 参数量 $N = 7.50 \times 10^{9}$（只计层参数 + 输出头，1.2）折 FLOPs ≈ $1.61 \times 10^{14}$，以 50% 峰值算力（494.75 TFLOPS，2.4 的教学假设；H100 bf16 dense 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）折合约 0.33 s——一次 prefill 的大半算力花在 pad 上。
 
 队头阻塞的代价最直白：新请求最坏要等当前 batch 跑完全部剩余步数。开场 workload 里，batch 刚起步时到达的请求要等 512 步；按 §4 式 (3) 的步时（5.13 ms/步）折合约 2.6 s 的纯排队，且这段等待与它自身的 prompt 长短无关。
 
@@ -56,10 +56,6 @@ R4(8tok) ■    ■    ■    ■    ■    ■    ■    ■
 R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补位
 ```
 
-**本章数值设定**（全章例题复用，与 1.2 / 2.1 一致）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa L$ = 128 KiB/token； $N = 7.50 \times 10^{9}$（只计 matmul 参数），权重字节 $W = 1.61 \times 10^{10}$ B；硬件 H100 SXM（bf16 dense 峰值 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）。workload 用本节教学构造（8 条、输出 7 × 64 + 512）；改用其他设定的地方逐节声明。
-
-本章的路线：先把三种浪费算清（§1），再给 Orca 的迭代级调度（§2）与 selective batching（§3），然后把吞吐提升算成结构结论（§4），对到 vLLM 与 SGLang 的调度代码（§5 / §6）；迭代级调度不解决的问题在 §7 交代。
-
 ## 2. Orca：每个 iteration 重选一次 batch
 
 能不能把调度粒度从「一条请求的一生」缩小到「一次前向」？Orca 的答案是 iteration-level scheduling（迭代级调度），摘要原文：「schedules execution at the granularity of iteration (instead of request) where the scheduler invokes the execution engine to run only a single iteration of the model on the batch」（[Yu et al., 2022](../references.md)，[B]，USENIX OSDI'22，无 arXiv）。
@@ -70,7 +66,7 @@ R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补�
 2. 委托引擎对该集合执行一个 iteration。
 3. 接收结果——完成的请求立即返回客户端并释放资源，新到达的请求在下一个 iteration 边界就有机会进批。
 
-§1 的三种浪费由此逐个消解：完成即离开，空转消失；到达即可进批，队头阻塞消失；batch 组成逐步重选，padding 不再被「同进同出」绑住——但变长 prompt 的合批仍需 §3 的 selective batching 才可行。
+§1 的三种浪费由此逐个消解。完成即离开，空转消失；到达即可进批，队头阻塞消失。batch 组成逐步重选，padding 不再被「同进同出」绑住——但变长 prompt 的合批仍需 §3 的 selective batching 才可行。
 
 调度自由度变大后，公平性需要重新定义。Orca 给出 iteration-level FCFS（first-come-first-served，先到先服务）性质（论文 §4.2 原文定义）：对任意两条请求，若 $x_i$ 比 $x_j$ 早到，则 $x_i$ 已执行的 iteration 数不少于 $x_j$。
 
@@ -151,7 +147,7 @@ $$
 
 **符号**： $W$ = 权重字节（全批共享、每步读一遍）； $\kappa L$ = 每 token 全层 KV 字节； $\bar{T}$ = 批内平均序列长（prompt + 已生成）； $\beta_{\mathrm{HBM}}$ = 显存带宽。这是带宽下界，忽略 attention 计算与 kernel 开销；「等步时近似」指 $t_{\mathrm{step}}$ 不随 batch 组成变化—— $\bar{T}$ 漂移时该近似失效（下方坑注）。
 
-代入本章设定： $B$ = 8、 $\bar{T}$ = 1024（教学设定：平均在批序列长）， $t_{\mathrm{step}}$ = (1.61 × 10^10 + 8 × 131072 × 1024) B ÷ (3.35 × 10^12 B/s) ≈ 5.13 ms。
+代入 Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16，与 1.2 / 2.1 一致）：权重字节 $W = 1.61 \times 10^{10}$ B， $\kappa L$ = 128 KiB/token = 131072 B，H100 HBM 3.35 TB/s。 $B$ = 8、 $\bar{T}$ = 1024（教学设定：平均在批序列长）， $t_{\mathrm{step}}$ = (1.61 × 10^10 + 8 × 131072 × 1024) B ÷ (3.35 × 10^12 B/s) ≈ 5.13 ms。
 
 **命题 3**（continuous vs static 吞吐增益）：在饱和到达（waiting 队列不空）、等步时近似与**纯 decode 前提**（批内 $B$ 条请求全在 decode，忽略新准入请求的 prefill 步；prefill 混入时增益低于 $1/\eta$）下，产出同样 $\sum_i T_{o,i}$ 个有用 token，static batching 每批需 $\max_i T_{o,i}$ 步，continuous batching 需 $\sum_i T_{o,i} / B$ 步，吞吐增益为 $1/\eta$。
 

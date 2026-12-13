@@ -1,24 +1,18 @@
 # 1.3 Roofline 与延迟-吞吐权衡（Roofline and the Latency-Throughput Tradeoff）
 
-> 同一张卡，为什么凑 batch 能提吞吐却必然抬高每 token 延迟，而排队延迟又在利用率逼近 1 时爆炸？本章把 models 2.4 §6 的 roofline 入口接上官方 datasheet 参数，推出 batch 的三方权衡曲线与 SLO 约束下的操作点，再补排队论这块容量规划的数学地基 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（prefill / decode 算力带宽计算、临界 batch）、models 2.4 §6（算术强度式 (10)-(12)）、models 1.2 §10（强度 $\propto B$）；排队论直觉章内建立 | 锚点：NVIDIA H100 / H200 / B200 官方 datasheet [C]（官方规格披露）、Ascend 950 官方 keynote / 产品页 [C]（官方披露）、DistServe [A]（arXiv:2401.09670）
+> 凑 batch 提吞吐，却必然抬高每 token 延迟；利用率从 0.8 到 0.95，排队逗留时间翻四倍。本章用 datasheet 实数算 SLO 下的操作点，补排队论地基 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（prefill / decode 算力带宽计算、临界 batch）、models 2.4 §6（算术强度式 (10)-(12)）、models 1.2 §10（强度 $\propto B$）；排队论直觉章内建立 | 锚点：NVIDIA H100 / H200 / B200 官方 datasheet [C]（官方规格披露）、Ascend 950 官方 keynote / 产品页 [C]（官方披露）、DistServe [A]（arXiv:2401.09670）
 
-## 1. roofline 入口：已有结论与本章设定
+## 1. roofline 入口：decode 凑 batch 的天花板在哪
 
-decode 凑 batch 提吞吐，天花板在哪里？models 2.4 §6 给出了答案的骨架：算术强度 $I$ = FLOPs ÷ 访存字节数，roofline 给出的可达吞吐上限是 $\min(F_{\mathrm{peak}},\ I \cdot \beta)$ ，分界 ridge point $R = F_{\mathrm{peak}} / \beta$ ；prefill 强度 $I \approx T_p$ 远在 ridge 右侧（compute-bound），decode 强度 $I \approx B$ 且被长上下文 KV 读封顶于 $(2N + 4LTd_{\mathrm{model}})/(\kappa LT)$ ，全窗口落在 ridge 左侧（memory-bound）。这三条（models 2.4 式 (10)-(12)）本章只引用、不重推；符号按本维度约定翻译——models 的 $d$（hidden 宽）译作 $d_{\mathrm{model}}$ 、models 的 $b$（每元素字节数）译作文字「字节」、models 的 $t$（已缓存长度）译作 $T$ 。强度 $\propto B$ 与饱和上界的完整推导见 models 1.2 §10 与 1.2，本章不复述。
+decode 凑 batch 提吞吐，天花板在哪里？models 2.4 §6 给出了答案的骨架：算术强度 $I$ = FLOPs ÷ 访存字节数，roofline 给出的可达吞吐上限是 $\min(F_{\mathrm{peak}},\ I \cdot \beta)$ ，分界 ridge point $R = F_{\mathrm{peak}} / \beta$ 。prefill 强度 $I \approx T_p$ 远在 ridge 右侧（compute-bound）；decode 强度 $I \approx B$ 且被长上下文 KV 读封顶于 $(2N + 4LTd_{\mathrm{model}})/(\kappa LT)$ ，全窗口落在 ridge 左侧（memory-bound）。这三条（models 2.4 式 (10)-(12)）本章只引用、不重推；符号按本维度约定翻译——models 的 $d$（hidden 宽）译作 $d_{\mathrm{model}}$ 、models 的 $b$（每元素字节数）译作文字「字节」、models 的 $t$（已缓存长度）译作 $T$ 。强度 $\propto B$ 与饱和上界的完整推导见 models 1.2 §10 与 1.2，本章不复述。
 
-本章展开四件事，全部是 models 入口之外的 serving 侧事实与推导：其一，**datasheet 参数表**——ridge 与吞吐上限里的 $F_{\mathrm{peak}}$ 和 $\beta$ 取官方规格值（微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2，本章只引规格事实）；其二，**batch 三方权衡**——把「decode memory-bound」翻译成吞吐、TPOT、TTFT 排队三条随 $B$ 变化的曲线；其三，**排队论**——利用率 $\rho$ 与延迟爆炸的定量关系；其四，**SLO 操作点**——goodput 最大化与吞吐最大化为什么不是同一个选择。
+先算出本章反复用到的两个字节量。例题以 8B dense 为主锚（Llama-3.1-8B 几何： $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、 $N = N_{\mathrm{full}} \approx 8.03 \times 10^{9}$ ），权重 bf16（每参数字节数 2），上下文 $T = 4096$ ；主硬件 H100 SXM，H200 / B200 作 datasheet 对照（换卡是参数表的目的，模型设定不变）。权重字节 $W = 2N = 1.606 \times 10^{10}$ 字节（约 16.06 GB）。每序列每步 KV 读字节 $K = \kappa L T$ （ $K$ 即单序列 KV cache 字节量，即 models 2.4 式 (9) 取 $B = 1$ ，本章用作 decode 每步读字节；容量公式不重推）。GQA 每 token 每层 KV 字节 $\kappa = 2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes} = 2 \times 8 \times 128 \times 2 = 4096$ 字节（K、V 两份，bf16），故 $K = 4096 \times 32 \times 4096 = 5.37 \times 10^{8}$ 字节 = 0.5 GiB。这两个数（ $W \approx 16.06$ GB、 $K = 0.5$ GiB）是后续全部操作点算例的输入。
 
-**本章设定**：模型主锚为 8B dense（Llama-3.1-8B 几何： $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、 $N = N_{\mathrm{full}} \approx 8.03 \times 10^{9}$ ），权重 bf16（每参数字节数 2），上下文 $T = 4096$ 、输入 $T_{\mathrm{in}} = 4096$ 、输出 $T_{\mathrm{out}} = 512$ ；主硬件 H100 SXM，H200 / B200 作 datasheet 对照（换卡是本章参数表的目的，模型设定不变）。
-
-**$N$ 的取法**：本章 $N = N_{\mathrm{full}} = 8.03 \times 10^{9}$ 为总参数量 / 存储计数（含输入 embedding，权重字节用），与 1.2 FLOPs 用的 matmul 计数 $N = 7.50 \times 10^{9}$（层参数 + 输出头）区分——两者差约 7%；为什么跨章 prefill 近似仍然一致，见 §4 式 (5) 下的注。 $B$ = decode batch 内并发序列数（每序列每步产 1 token，故 batch token 数亦为 $B$）。
-
-**本章 $\lambda$ = 请求到达率（req/s），不是 training GAE 的 $\lambda$ 参数**； $\mu$ = 服务率， $\rho = \lambda/\mu$ = 利用率。TTFT / TPOT 用文字记法 $\mathrm{TTFT}$ / $\mathrm{TPOT}$ ，goodput 记 $\mathcal{G}$ 。TPOT SLO 上限记 $\tau$（§4；**与 1.4 采样温度 $\tau$ 不同章不同义**）。bytes 不占数学字母，一律文字「字节」或 $\mathrm{bytes}$ 。
-
-先算出本章反复用到的两个字节量。权重字节 $W = 2N = 1.606 \times 10^{10}$ 字节（约 16.06 GB）。每序列每步 KV 读字节 $K = \kappa L T$ （ $K$ 即单序列 KV cache 字节量，即 models 2.4 式 (9) 取 $B = 1$ ，本章用作 decode 每步读字节；容量公式不重推），其中 GQA 每 token 每层 KV 字节 $\kappa = 2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes} = 2 \times 8 \times 128 \times 2 = 4096$ 字节（K、V 两份，bf16），故 $K = 4096 \times 32 \times 4096 = 5.37 \times 10^{8}$ 字节 = 0.5 GiB。这两个数（ $W \approx 16.06$ GB、 $K = 0.5$ GiB）是后续全部操作点算例的输入。
+**$N$ 的取法**：本章 $N = N_{\mathrm{full}} = 8.03 \times 10^{9}$ 为总参数量 / 存储计数（含输入 embedding，权重字节用），与 1.2 FLOPs 用的 matmul 计数 $N = 7.50 \times 10^{9}$（层参数 + 输出头）区分，两者差约 7%；为什么跨章 prefill 近似仍然一致，见 §4 式 (5) 下的注。
 
 ## 2. 硬件参数表：datasheet 事实与 ridge point
 
-ridge point 到底是多少？答案不在论文里，在官方 datasheet 里。下表全部取 NVIDIA 官方 datasheet 的 **dense** 值（[NVIDIA H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露，2026-11-23 PDF 一手核实）。官方规格表按 sparse 印刷，脚注原文 "Specifications in sparse. Dense is one-half of the sparse spec shown."——dense 恰为表值之半，本章一律用 dense（serving 的 GEMM 不依赖结构化稀疏，dense 才是可达算力）。
+ridge point 到底是多少？答案不在论文里，在官方 datasheet 里。下表全部取 NVIDIA 官方 datasheet 的 **dense** 值（[NVIDIA H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露，2026-11-23 PDF 一手核实）。官方规格表按 sparse 印刷，脚注原文 "Specifications in sparse. Dense is one-half of the sparse spec shown."——dense 恰为表值之半，本章一律用 dense（serving 的 GEMM 不依赖结构化稀疏，dense 才是可达算力）。微架构来源与测量方法归 gpu 2.1 / 2.4 / 11.2，本章只引规格事实。
 
 | 参数（dense） | H100 SXM | H200 SXM | B200（HGX，SM100） |
 | --- | --- | --- | --- |
@@ -32,7 +26,7 @@ ridge point 到底是多少？答案不在论文里，在官方 datasheet 里。
 | NVLink | 900 GB/s（NVLink4，双向总和；单向 450） | 900 GB/s | 1.8 TB/s（NVLink5，双向总和；单向 900） |
 | TDP | ≤700 W | ≤700 W | ≤1000 W 可配 |
 
-**SKU 与代际区分**（弄混即张冠李戴）：B200 指 HGX B200（180 GB / 7.7 TB/s），与 GB200（Grace 配对、186 GB / 8 TB/s、频率更高、FP4 dense 10 PFLOPS）是**不同 SKU**，本章参数表只用 B200 列，GB200 仅作对照注、不入表混算；B300（Blackwell Ultra，288 GB）与 Rubin（SM107）是**后续代际**，勿与 B200 混；H200 NVL 变体（BF16 1671 / FP8 3341 TFLOPS sparse、141 GB、4.8 TB/s、TDP up to 600 W configurable，H200 官方 datasheet NVL 列）勿与 H200 SXM（700 W）混。Hopper（H100 / H200）无 FP4 硬件支持，FP4 行只对 Blackwell 起成立。带宽单位 TB/s 按 $10^{12}$ 字节/s、显存 GB 按 $10^{9}$ 字节（datasheet 十进制定义）；GiB 按 $2^{30}$ ，混用处逐一注明。
+**SKU 与代际区分**（弄混即张冠李戴）：B200 指 HGX B200（180 GB / 7.7 TB/s），与 GB200（Grace 配对、186 GB / 8 TB/s、频率更高、FP4 dense 10 PFLOPS）是**不同 SKU**，本章参数表只用 B200 列，GB200 仅作对照注、不入表混算。B300（Blackwell Ultra，288 GB）与 Rubin（SM107）是**后续代际**，勿与 B200 混。H200 NVL 变体（BF16 1671 / FP8 3341 TFLOPS sparse、141 GB、4.8 TB/s、TDP up to 600 W configurable，H200 官方 datasheet NVL 列）勿与 H200 SXM（700 W）混。Hopper（H100 / H200）无 FP4 硬件支持，FP4 行只对 Blackwell 起成立。带宽单位 TB/s 按 $10^{12}$ 字节/s、显存 GB 按 $10^{9}$ 字节（datasheet 十进制定义）；GiB 按 $2^{30}$ ，混用处逐一注明。
 
 ridge point 由表直接算。单位核对：TFLOPS ÷ (TB/s) = $(10^{12}\ \mathrm{FLOP/s}) / (10^{12}\ \mathrm{字节/s})$ = FLOP/字节，量纲恰好消去：
 
@@ -137,7 +131,7 @@ $$
 
 **符号**： $T_{\mathrm{in}}$ / $T_{\mathrm{out}}$ = 输入 / 输出 token 数； $F_{\mathrm{peak}}$ = dense 峰值算力； $a = T_{\mathrm{out}} W/\beta$ 为 $B$ 无关项， $b = 2NT_{\mathrm{in}}/F_{\mathrm{peak}} + T_{\mathrm{out}} K/\beta$ 为每请求边际周期。
 
-**两章数字为什么一致（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项——较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）；权重字节 $W$ 本章取 $1.606 \times 10^{10}$ 字节（16.06 GB），1.2 舍入 1.61e10（见 1.2 §1 舍入注）。
+**两章数字为什么一致（prefill 项，跨章 $N$）**：式 (5) prefill 取参数项近似 $2N T_{\mathrm{in}}/F_{\mathrm{peak}}$ ， $N$ 用总参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$（存储计数）且略去 attention 二次项。较 1.2 的 matmul 计数（ $N = 7.50 \times 10^{9}$，层参数 + 输出头）高估约 7%（embedding 查表本不计 FLOPs），略二次项在 $T_{\mathrm{in}} = 4096$ 时低估约 6.7%，两误差相消，故 66.5 ms 与 1.2 含二次项的 matmul 计算跨章一致（1.2 §1 有同注）。权重字节 $W$ 本章取 $1.606 \times 10^{10}$ 字节（16.06 GB），1.2 舍入 1.61e10（见 1.2 §1 舍入注）。
 
 均匀到达假设下，新请求平均等待当前批结束约 $C(B)/2$ ，此即 TTFT 的排队分量。代入 8B / H100（ $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、 $F_{\mathrm{peak}} = 989.5$ TFLOPS）：每请求 prefill $2NT_{\mathrm{in}}/F_{\mathrm{peak}} \approx 66.5$ ms， $a \approx 2.455$ s， $b \approx 0.1486$ s。
 
@@ -151,7 +145,7 @@ $$
 B_{\max}(\tau) = \frac{\beta \tau - W}{K} \qquad (6)
 $$
 
-**符号**： $\tau$ = TPOT SLO 上限（s）。式 (6) 为正要求 $\beta \tau > W$ ——SLO 太紧（ $\tau < W/\beta$ ，单权重读就超时）则无可行 batch。代入 H100、 $\tau = 10$ ms： $B_{\max} = (3.35 \times 10^{12} \times 0.01 - 1.606 \times 10^{10})/5.37 \times 10^{8} \approx 32.5$ ，取 $B = 32$ ，对应吞吐 $\approx 3225$ token/s。
+**符号**： $\tau$ = TPOT SLO 上限（s），与 1.4 采样温度 $\tau$ 不同章不同义。式 (6) 为正要求 $\beta \tau > W$ ——SLO 太紧（ $\tau < W/\beta$ ，单权重读就超时）则无可行 batch。代入 H100、 $\tau = 10$ ms： $B_{\max} = (3.35 \times 10^{12} \times 0.01 - 1.606 \times 10^{10})/5.37 \times 10^{8} \approx 32.5$ ，取 $B = 32$ ，对应吞吐 $\approx 3225$ token/s。
 
 另一条独立约束是 KV 显存容量： $B \cdot K + W \le$ 显存，H100 给 $B \le (80 - 16.06)\times 10^{9}/5.37 \times 10^{8} \approx 119$ （理想设定，未计激活与碎片，精确计算归 2.1 / 9.1）。 $\tau = 10$ ms 时 TPOT 约束（32）先于容量约束（119）绑定——**操作点是 SLO 与容量两条上限的较小者**，再叠加 goodput 考量（§6）。三卡对照（ $\tau = 10$ ms，理想 roofline 设定）：
 
@@ -167,7 +161,7 @@ $$
 
 利用率 0.8 和 0.95，排队延迟差多少？不是差 15%，是差数倍。本节建立 SLO 容量规划的数学地基。先回答一个更基本的问题：为什么需要排队论？因为 §4 的操作点只算了「系统能服务多快」（ $\mu$），没算「请求来得多快」（ $\lambda$）时队列会怎样——而 TTFT 的排队分量、goodput 的 attainment 约束，全是 $\lambda$ 与 $\mu$ 之比的函数。
 
-**M/M/1 队列**（设定：到达为 Poisson 过程率 $\lambda$ ，服务时间独立同分布指数率 $\mu$ ，单服务台，无限队列，FCFS）。所谓 M/M/1，是指到达间隔与服务时间皆指数分布（Markov 性，第一个 M）、单服务台（1）的最简排队模型。它是可精确求解的基线，真实 serving 的偏离在本节末讨论。
+**M/M/1 队列**的设定是：到达为 Poisson 过程、率 $\lambda$ （请求到达率，req/s；不是 training GAE 的 $\lambda$ 参数），服务时间独立同分布指数、率 $\mu$ （服务率），单服务台，无限队列，FCFS。所谓 M/M/1，是指到达间隔与服务时间皆指数分布（Markov 性，第一个 M）、单服务台（1）的最简排队模型。它是可精确求解的基线，真实 serving 的偏离在本节末讨论。
 
 **推导路线**（4 步）：由 birth-death 平衡求稳态队长分布 → 求期望队长 $L$ → 用 Little 定律 $L = \lambda W_{\mathrm{soj}}$ 反解逗留时间 $W_{\mathrm{soj}}$ → 减去服务时间得纯排队等待 $W_q$ 。关键一步是 Little 定律把「队长」与「时间」两个量接通。
 

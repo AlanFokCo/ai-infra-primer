@@ -1,6 +1,6 @@
 # 1.1 请求生命周期与 SLO 指标（Request Lifecycle and SLO Metrics）
 
-> 一条请求从 HTTP 到达到最后一个 token 流出，墙钟时间花在哪几段、每段该用什么指标度量、为什么「吞吐最高的配置」往往不是「能服务最多用户的配置」？本章把请求全链路形式化，定义 TTFT / TPOT / TBT / ITL 与 goodput 的精确含义，并给出 benchmark 的方法学与陷阱 | 前置：models 2.4 §3（prefill / decode 两阶段伪码）、models 1.2 §10（算术强度入口，本章只用结论）；排队论直觉在 1.3 建立，本章只用到 Little 定律 | 锚点：vLLM bench（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]；vllm-project/vllm repo）、DistServe goodput 定义（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）、Splitwise Azure trace（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
+> 吞吐最高的配置往往不是能服务最多用户的配置：均值掩盖长尾，离线跑分高估在线产能约两成。本章逐段拆请求的墙钟时间，定义各延迟指标，再给出不骗自己的 benchmark 测法 | 前置：models 2.4 §3（prefill / decode 两阶段伪码）、models 1.2 §10（算术强度入口，本章只用结论）；排队论直觉在 1.3 建立，本章只用到 Little 定律 | 锚点：vLLM bench（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]；vllm-project/vllm repo）、DistServe goodput 定义（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、Orca（[Yu et al., 2022](../references.md)，USENIX OSDI'22，无 arXiv，[B]）、Splitwise Azure trace（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
 
 ## 1. 请求全链路：一条请求的墙钟时间花在哪
 
@@ -33,7 +33,7 @@ detokenize（token ids → 文本片段；增量式，UTF-8 跨 chunk 处理归 
 
 链路的核心是两种截然不同的计算形态。prefill 对 prompt 的全部 $T_p$ 个 token 做一次并行前向、同时初始化 KV cache；decode 此后每步只输入 1 个新 token、读取全量 cache 产出下一个 token，是串行循环（两阶段的数学与伪码在 models 2.4 §3，此处只取链路位置）。
 
-成本结构因此完全不对称：prefill 是大 matmul、compute-bound，decode 每步读全量权重与 cache、memory-bound（models 2.4 §6 的结论，定量计算在 1.2）。这个不对称是后续全部调度设计的根源——prefill 独占 GPU 时会把 decode 的步间隔拖出尖刺（chunked prefill 的动机，4.3），两类负载混跑时互相干扰的形态不同（PD 分离的动机，8.2）。
+成本结构因此完全不对称：prefill 做的是大 matmul，属于 compute-bound；decode 每步要读全量权重与 cache，属于 memory-bound（models 2.4 §6 的结论，定量计算在 1.2）。这个不对称是后续全部调度设计的根源——prefill 独占 GPU 时会把 decode 的步间隔拖出尖刺（chunked prefill 的动机，4.3），两类负载混跑时互相干扰的形态不同（PD 分离的动机，8.2）。
 
 链路上还有三段常被忽略的成本：
 
@@ -44,15 +44,6 @@ detokenize（token ids → 文本片段；增量式，UTF-8 跨 chunk 处理归 
 decode 循环的调度粒度是 iteration 而非 request：调度器每个 iteration 重新组 batch，请求随时加入、完成即离开——这是 Orca 的 iteration-level scheduling（原文：「schedules execution at the granularity of iteration (instead of request)」，[Yu et al., 2022](../references.md)，[B]，摘要）。
 
 机制展开与吞吐计算归 4.1，本章只需要这个事实：batch 的组成每步都在变，所以「batch size」不是一个请求级常量，而是一个逐 iteration 的运行时量——§5 的 concurrency ≠ batch 陷阱由此而来。
-
-本章讲四件事：
-
-1. 延迟指标家族与端到端分解（§2）。
-2. 吞吐守恒式与 goodput：为什么最大吞吐不是目标（§3）。
-3. 到达过程与 workload 形态如何决定负载比（§4）。
-4. benchmark 怎么测、五个常见陷阱（§5）。
-
-本章设定：数值实例统一取「prompt 1024 token、输出 512 token、TTFT 0.5 s、TPOT 30 ms」这组教学数值（非实测，只为把定义算到底）；goodput 实例取 DistServe 论文的 13B 模型 A100 设定（§3 随文声明）；硬件与模型的性能计算不在本章，归 1.2 / 1.3。符号区分：本章 $\lambda$ = 到达率（requests/s），不是 GAE 参数； $B$ = 一个 iteration 内 decode 的序列数； $T_{\mathrm{out}}$ = 输出 token 数。
 
 ## 2. 延迟指标：TTFT、TPOT / TBT、ITL 与端到端
 
@@ -68,7 +59,7 @@ $$
 
 **符号**： $t_i$：第 $i$ 个输出 token 的可见时刻； $t_{\mathrm{last}}$：末 token 时刻； $T_{\mathrm{out}}$：输出 token 数（首 token 由 prefill 产出，故分母是 $T_{\mathrm{out}} - 1$）。最小实例： $t_{\mathrm{last}} - t_1 = 15.33$ s、 $T_{\mathrm{out}}$ = 512，TPOT = 15.33/511 = 30 ms。
 
-两个词的用法分野是文献事实：DistServe 用 TPOT（原文「TTFT and TPOT requirements」，[Zhong et al., 2024](../references.md)，[A]），DeepInfer 用 TBT（原文「so TTFT and TBT can be controlled and optimized independently」，[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，官方披露，doc L31，2026-11-23 核实）。本书两者并存时以 TPOT 指请求级均值、TBT 指逐间隔样本。ITL（inter-token latency）与 TBT 同义，vLLM / SGLang 的 benchmark 输出用 ITL 字段名（§5）。
+两个词的用法分野是文献事实。DistServe 用 TPOT（原文「TTFT and TPOT requirements」，[Zhong et al., 2024](../references.md)，[A]）。DeepInfer 用 TBT（原文「so TTFT and TBT can be controlled and optimized independently」，[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，官方披露，doc L31，2026-11-23 核实）。本书两者并存时以 TPOT 指请求级均值、TBT 指逐间隔样本。ITL（inter-token latency）与 TBT 同义，vLLM / SGLang 的 benchmark 输出用 ITL 字段名（§5）。
 
 统计方式还有一层分野：对「全部请求的全部间隔」取百分位，与「先逐请求取均值、再对请求取百分位」是两个不同的分布——前者抓单步尖刺，后者抓请求级体验。报告必须写明是哪一种（本书 SLO 实例默认前者）。
 
@@ -78,7 +69,7 @@ $$
 \mathrm{E2E} = \mathrm{TTFT} + \sum_{i=2}^{T_{\mathrm{out}}} \mathrm{TBT}_i \approx \mathrm{TTFT} + (T_{\mathrm{out}} - 1) \cdot \mathrm{TPOT} \qquad (2)
 $$
 
-代入本章设定：TTFT = 0.5 s、TPOT = 30 ms、 $T_{\mathrm{out}}$ = 512，得 E2E = 0.5 + 511 × 0.03 = 15.83 s。其中 TTFT 只贡献 3%，decode 循环贡献 97%——长输出请求的延迟优化主战场在 decode 步时，而不在 prefill。
+代入教学数值（非实测，只为把定义算到底）：TTFT = 0.5 s、TPOT = 30 ms、 $T_{\mathrm{out}}$ = 512，得 E2E = 0.5 + 511 × 0.03 = 15.83 s。其中 TTFT 只贡献 3%，decode 循环贡献 97%——长输出请求的延迟优化主战场在 decode 步时，而不在 prefill。
 
 反过来，短输出请求（ $T_{\mathrm{out}}$ = 8）的 E2E = 0.5 + 7 × 0.03 = 0.71 s，TTFT 占 70%——agent 类负载里「长 prompt、短输出」的调用正是这个形态，TTFT 是它们的 SLO 主项（workload 形态见 §4）。
 
@@ -98,7 +89,7 @@ $$
 
 **证明**（计数）：一个 iteration 产出的 token 数 = batch 内序列数 $B$（每序列每步恰 1 个，这是 decode 的定义）；iteration 的墙钟时长 = $\tau_{\mathrm{step}}$。吞吐 = 产出 ÷ 时间 = $B / \tau_{\mathrm{step}}$。对单条序列，相邻两个 token 之间恰好隔一个 iteration，故 TBT = $\tau_{\mathrm{step}}$。∎
 
-代入： $B$ = 32、 $\tau_{\mathrm{step}}$ = 30 ms，得 $\Theta$ = 32 / 0.03 ≈ 1067 tokens/s。这个式子的系统含义：提高吞吐只有两条路——增大 $B$ 或压短 $\tau_{\mathrm{step}}$。而 1.2 会算出 $\tau_{\mathrm{step}}$ 本身随 $B$ 增长（每步要读 $B$ 份 KV cache），所以「增大 batch」的收益被带宽封顶；同时 $B$ 增大使 $\tau_{\mathrm{step}}$ 变长，由命题 1 的第二句，每条请求的 TBT 同步变长——吞吐与延迟在同一个变量 $B$ 上反向。这就是吞吐-延迟权衡的算术根源（三方权衡曲线的推导归 1.3）。
+代入： $B$ = 32、 $\tau_{\mathrm{step}}$ = 30 ms，得 $\Theta$ = 32 / 0.03 ≈ 1067 tokens/s。这个式子的系统含义：提高吞吐只有两条路——增大 $B$ 或压短 $\tau_{\mathrm{step}}$。而 1.2 会算出 $\tau_{\mathrm{step}}$ 本身随 $B$ 增长（每步要读 $B$ 份 KV cache），所以「增大 batch」的收益被带宽封顶。同时 $B$ 增大使 $\tau_{\mathrm{step}}$ 变长，由命题 1 的第二句，每条请求的 TBT 同步变长：吞吐与延迟在同一个变量 $B$ 上反向。这就是吞吐-延迟权衡的算术根源（三方权衡曲线的推导归 1.3）。
 
 goodput 把 SLO 约束写进吞吐的定义。DistServe 的原文定义（[Zhong et al., 2024](../references.md)，[A]，§1，逐字）：
 
@@ -114,7 +105,7 @@ $$
 
 换句话说，goodput 是在给定 SLO 达标率约束下每 GPU 可服务的最大请求率。「达标请求的裸吞吐」不是 goodput：它丢掉了「最大可达率」的优化语义，也丢掉了 per-GPU 归一。8.2 的 PD 配比推导与 9.1 的容量规划都直接用式 (3)。
 
-全数字实例（DistServe 论文 §1 设定：13B 模型、A100、 $\theta$ = 90%，[Zhong et al., 2024](../references.md)，[A]）：colocate 单卡 goodput ≈ 1.6 rps；PD 分离后 prefill 实例 5.6 rps、decode 实例 10 rps，2P+1D 配置的整体受限于 decode 侧 $\min(2 \times 5.6,\ 10) = 10$ rps，摊到 3 张 GPU 得 $\mathcal{G}$ = 10/3 ≈ 3.3 rps/GPU，是 colocate 的 2.1 倍。
+全数字实例取 DistServe 论文 §1 设定：13B 模型、A100、 $\theta$ = 90%（[Zhong et al., 2024](../references.md)，[A]）。colocate 单卡 goodput ≈ 1.6 rps；PD 分离后 prefill 实例 5.6 rps、decode 实例 10 rps。2P+1D 配置的整体受限于 decode 侧 $\min(2 \times 5.6,\ 10) = 10$ rps，摊到 3 张 GPU 得 $\mathcal{G}$ = 10/3 ≈ 3.3 rps/GPU，是 colocate 的 2.1 倍。
 
 注意这个 2.1× 不是「吞吐提高了 2.1 倍」——它是「同样 90% 达标率约束下，每 GPU 能多服务 2.1 倍请求」，换算成每请求成本即下降为 1/2.1（定义引文的最后一句）。瓶颈取 min 的配比逻辑是 8.2 xPyD 推导的入口。
 
@@ -132,7 +123,7 @@ DeepInfer 对两者差距的生产披露：「we reach roughly 80% of a perfectl
 
 长度分布有两个公开事实源，归属必须分开标注。
 
-**Azure LLM inference trace**。Splitwise（ISCA 2024）释放了两个 Azure LLM inference 服务（coding 与 conversation）2023-11-11 的生产 trace（论文原文：「We use production traces taken from two Azure LLM inference services on November 11th 2023」，[Patel et al., 2024](../references.md)，[B]，§3）。数据集在 Azure/AzurePublicDataset repo，描述文件是 AzureLLMInferenceDataset2023.md（是 .md 文件不是目录），CSV 为 data/AzureLLMInferenceTrace_code.csv 与 data/AzureLLMInferenceTrace_conv.csv，schema 三字段：TIMESTAMP / ContextTokens / GeneratedTokens（[Microsoft Azure, AzureLLMInferenceDataset2023](../references.md)，教学参照，2026-11-23 核实）。CC-BY 许可；因 GDPR 只给尺寸、无 prompt 内容。论文的 characterization 用 20 分钟子集。
+**Azure LLM inference trace**。Splitwise（ISCA 2024）释放了两个 Azure LLM inference 服务（coding 与 conversation）2023-11-11 的生产 trace（论文原文：「We use production traces taken from two Azure LLM inference services on November 11th 2023」，[Patel et al., 2024](../references.md)，[B]，§3）。数据集在 Azure/AzurePublicDataset repo，描述文件是 AzureLLMInferenceDataset2023.md（是 .md 文件不是目录）。CSV 为 data/AzureLLMInferenceTrace_code.csv 与 data/AzureLLMInferenceTrace_conv.csv，schema 三字段：TIMESTAMP / ContextTokens / GeneratedTokens（[Microsoft Azure, AzureLLMInferenceDataset2023](../references.md)，教学参照，2026-11-23 核实）。CC-BY 许可；因 GDPR 只给尺寸、无 prompt 内容。论文的 characterization 用 20 分钟子集。
 
 这份 trace 的价值：到达时间 + 输入输出长度三元组足以重建到达过程与长度分布、驱动排队仿真，是 1.3 排队论与 8.2 PD 配比的标准负载输入。
 
@@ -166,7 +157,7 @@ workload 形态对系统设计的传导路径有两条。其一，prompt/输出�
 
 **离线 benchmark ≠ 在线 goodput**。离线测法（固定 batch、无到达过程、无 SLO 约束）测的是产能上界；在线 goodput 受排队、负载不均与 attainment 约束（§3 的 DeepInfer 80% 披露）。用离线数字做容量规划必须打折，折扣系数取决于 workload 形态与 SLO 紧度（9.1 的容量计算）。
 
-本章只立指标与测法，各主题的展开去处如下：
+本章只立指标与测法，硬件与模型的性能计算归 1.2 / 1.3。各主题的展开去处如下：
 
 | 想深入的方向 | 章节 |
 | --- | --- |

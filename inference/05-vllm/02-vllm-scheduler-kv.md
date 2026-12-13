@@ -1,10 +1,10 @@
 # 5.2 vLLM 调度器与 KV 管理器逐行讲解（vLLM Scheduler and KV Manager Walkthrough）
 
-> 4.1 的 token 预算、4.2 的抢占成本、4.3 的 chunk 钳位、2.1 的块语义，在 vLLM V1 里各是哪几行代码？一个 full + SWA 混合模型的 prefix 命中为什么要跑「不动点」循环？本章对 `v1/core/sched/` 与 `v1/core/` 的 KV 四文件做模块全量逐行讲解，把第 1–4 章的公式逐行对到代码，并证明 hybrid 命中协调的收敛性 | 前置：inference 2.1（块表 / 碎片上界 / COW / watermark，机制级）、2.2（hash 链与命中节省）、4.1（迭代级调度）、4.2（抢占成本）、4.3（chunked prefill）、5.1（V1 架构与数据流） | 锚点：vLLM [Kwon et al., 2023] [A]（arXiv:2309.06180）；代码 `vllm/v1/core/sched/` + `v1/core/{block_pool,kv_cache_manager,kv_cache_coordinator,single_type_kv_cache_manager,kv_cache_utils,kv_cache_planning,kv_cache_config_builder,encoder_cache_manager}.py` + `v1/{kv_cache_interface,kv_cache_layout}.py`（2026-11-23 main tarball file:line 核实；commit pin 1fd30e4f6e8f）；官方 `docs/design/{arch_overview,hybrid_kv_cache_manager,prefix_caching}.md`
+> 前四章的公式，在 vLLM V1 里各是哪几行代码？full + SWA 混合模型的 prefix 命中为什么要跑「不动点」循环？本章逐行讲调度与 KV 代码，并证命中协调收敛 | 前置：inference 2.1（块表 / 碎片上界 / COW / watermark，机制级）、2.2（hash 链与命中节省）、4.1（迭代级调度）、4.2（抢占成本）、4.3（chunked prefill）、5.1（V1 架构与数据流） | 锚点：vLLM [Kwon et al., 2023] [A]（arXiv:2309.06180）；代码 `vllm/v1/core/sched/` + `v1/core/{block_pool,kv_cache_manager,kv_cache_coordinator,single_type_kv_cache_manager,kv_cache_utils,kv_cache_planning,kv_cache_config_builder,encoder_cache_manager}.py` + `v1/{kv_cache_interface,kv_cache_layout}.py`（2026-11-23 main tarball file:line 核实；commit pin 1fd30e4f6e8f）；官方 `docs/design/{arch_overview,hybrid_kv_cache_manager,prefix_caching}.md`
 
 ## 1. 本章定位与模块地图
 
-机制章讲过的块语义，这里不再重推。2.1 已经讲透块管理的**机制**：块表地址翻译、每请求浪费 ≤1 块的碎片上界（2.1 命题 1）、COW 正确性（2.1 命题 2）、`ref_cnt` 与驱逐候选、watermark 准入预留，并给了 `block_pool.py` 的 `touch` / `free_blocks` / `get_new_blocks` 机制摘录与协调器 LCM 摘录。一句话复述：**分页把 KV 切成定长块、按块表 gather、按引用计数共享与驱逐**（机制与证明见 2.1，hash 链见 2.2）。
+机制章讲过的块语义，这里不再重推。2.1 已经讲透块管理的**机制**：块表地址翻译、每请求浪费 ≤1 块的碎片上界（2.1 命题 1）、COW 正确性（2.1 命题 2）、`ref_cnt` 与驱逐候选、watermark 准入预留。该章还给了 `block_pool.py` 的 `touch` / `free_blocks` / `get_new_blocks` 机制摘录与协调器 LCM 摘录。一句话复述：**分页把 KV 切成定长块、按块表 gather、按引用计数共享与驱逐**（机制与证明见 2.1，hash 链见 2.2）。
 
 本章做的是同一批文件的**模块全量逐行讲解**：完整调度循环、队列实现、抢占完整流程、KV 三层架构、spec 数据类族、hybrid 协调算法、容量规划链。机制与代码分两层讲是本书的讲解约定（spec §4.2）：2.1 讲机制、5.2 讲代码，前面讲过的片段这里只复述一句并给出指引。
 
@@ -29,12 +29,6 @@
 
 > **坑**：三个高频锚点错误。其一，`kv_cache_interface.py` / `kv_cache_layout.py` 在 `vllm/v1/` **根目录**，不在 `core/`（2026-11-23 核实）；`kv_cache_layout.py` 的 `KVCacheLayout` 是张量 stride 排列枚举（LBHNC / LBNHC / …，逻辑形状恒为 [L, B, H, N, C]），**不是块管理器**，别与 manager 类族混。其二，**`FullAttentionSpec` / `SlidingWindowSpec` 类不存在**——spec 数据类是 `KVCacheSpec` / `AttentionSpec` / `MLAAttentionSpec` / `MambaSpec` + `KVCacheSpecKind` 枚举，full / SWA 的块几何差异由 **manager 类**（FullAttentionManager / SlidingWindowManager）承载（§6）；照旧类名写锚点会落空。其三，`v1/watermarking/` 是生成文本水印（detector / watermarker），**不是** KV watermark——后者是 `scheduler_config.watermark`（config/scheduler.py L232），两个词名字相同、含义不同。
 
-**本章数值设定**（全章例题复用，与 2.1 / 4.2 / 4.3 一致）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa$ = 4096 字节/token/层、 $\kappa L$ = 128 KiB/token； $N = 7.50 \times 10^{9}$（matmul 计法）； $F_{\mathrm{eff}}$ = 494.75 TFLOPS（50% × H100 bf16 dense 989.5，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，2.4 教学假设）；block size $b$ = 64（当前默认，config/cache.py L185）；KV 池 48 GiB（2.1 教学设定）。
-
-token 预算 max_num_batched_tokens = 2048（**教学预算**，取 SchedulerConfig dataclass fallback，config/scheduler.py L40，docstring 逐字「mainly for convenience when testing」）。hybrid 例换 Gemma-3 / 教学 full+SWA 层分布，随文声明。
-
-> **说明**：2048 不是引擎运行默认。实际默认由 `EngineArgs.create_engine_config` 按硬件 × usage context 分档（engine/arg_utils.py L3002-3023，2026-11-23 核实）：H100/H200（≥70 GiB 非 A100）在线 OPENAI_API_SERVER = **8192**、离线 LLM_CLASS = **16384**；≥160 GiB（B200/B300）双 16384；其余档 8192/2048。本章算例统一用教学预算 2048（已声明），换实际默认只改预算数值、钳位链与公式不变。
-
 ## 2. schedule()：统一 token 视图与预算钳位
 
 一步调度要把「prompt 还没算完」和「decode 只差一个 token」装进同一个循环，靠的是统一 token 视图。`schedule()`（scheduler.py L702）开头的注释逐字：「There's no "decoding phase" nor "prefill phase" in the scheduler. Each request just has the num_computed_tokens and num_tokens_with_spec.」——调度器不贴 phase 标签，只盯差值（4.1 §5 已引此注释）。本节逐行讲解完整钳位链。每请求本步要算的 token 数（L824-828）：
@@ -56,7 +50,9 @@ num_new_tokens = min(num_new_tokens, token_budget,
 
 **代码 ↔ 4.3 公式对照**：4.3 式 (2) 的 iteration 时间模型里，chunk token 数 $c_{\mathrm{chunk}}$ 是 GEMM 相与 attention 相的自变量；官方代码里 $c_{\mathrm{chunk}}$ 就是钳位后的 `num_new_tokens`，上界由 token_budget 给（4.3 §3 的 $c_{\mathrm{hi}}$ 是 SLO 反推的理论上界，引擎用固定 token 预算近似它）。
 
-代入本章设定：预算 2048、批内 64 条 decode（各差 1 token）、一条 8192 prompt 的新请求——running 段先扣 64，waiting 段给新请求 `min(8192, 2048−64)` = **1984** token（与 4.3 §5 伪码运行结果一致），余下 8192−1984 = 6208 在后续步继续；共 $\lceil 8192/1984 \rceil$ = **5** 步（1984×4 + 256）。token 预算固定工作量、步时随前缀浮动——这是 4.3 §5 「token 预算 vs 时间预算」对照的 vLLM 侧。
+本章算例的预算取 max_num_batched_tokens = 2048（**教学预算**，取 SchedulerConfig dataclass fallback，config/scheduler.py L40，docstring 逐字「mainly for convenience when testing」）。注意 2048 不是引擎运行默认：实际默认由 `EngineArgs.create_engine_config` 按硬件 × usage context 分档（engine/arg_utils.py L3002-3023，2026-11-23 核实）——H100/H200（≥70 GiB 非 A100）在线 OPENAI_API_SERVER = **8192**、离线 LLM_CLASS = **16384**；≥160 GiB（B200/B300）双 16384；其余档 8192/2048。换实际默认只改预算数值，钳位链与公式不变。
+
+代入这个预算：批内 64 条 decode（各差 1 token）、一条 8192 prompt 的新请求——running 段先扣 64，waiting 段给新请求 `min(8192, 2048−64)` = **1984** token（与 4.3 §5 伪码运行结果一致），余下 8192−1984 = 6208 在后续步继续；共 $\lceil 8192/1984 \rceil$ = **5** 步（1984×4 + 256）。token 预算固定工作量、步时随前缀浮动——这是 4.3 §5 「token 预算 vs 时间预算」对照的 vLLM 侧。
 
 running 段之后是 waiting 段（L1041），准入条件第一条就是 `if not preempted_reqs`——**本步发生过抢占就不准入新请求**（4.1 §5 / 4.2 §2 已讲，防「刚腾出的块立刻被新请求吃掉」振荡）。
 
@@ -91,15 +87,15 @@ self.waiting.prepend_request(request)       # 回 waiting（FCFS 队头 / PRIORI
 
 **代码 ↔ 4.2 / 2.2 公式对照**：4.2 式 (1) 给 recompute 成本 $t_{\mathrm{recompute}} = (2NT + 2LT^{2}d_{\mathrm{model}})/F_{\mathrm{eff}}$（一次 prefill，非 $T$ 次 decode）；2.2 式 (2) 给命中 $\delta$ 前缀的节省 $\Delta\mathrm{FLOPs} = 2N\delta + 2L d_{\mathrm{model}}\delta^{2}$。两者相减就是被抢请求恢复的实际成本。
 
-代入本章设定 $T$ = 4096、命中 $\delta$ = 3072（75%）：全量 recompute FLOPs = $6.58 \times 10^{13}$（4.2 §2 表，按 $F_{\mathrm{eff}}$ 折 133 ms），命中节省 FLOPs = $4.86 \times 10^{13}$（2.2 §4），实际 ≈ $1.73 \times 10^{13}$ FLOPs ≈ **34.9 ms**（本章按 $F_{\mathrm{eff}}$ 计，133 − 98.1）——prefix cache 把抢占恢复成本压到约 1/4。这就是官方文档「restore part of its progress immediately」的定量含义（公式本体见 4.2 / 2.2，此处只做代码场景代入，不再重推）。
+代入本章设定 $T$ = 4096、命中 $\delta$ = 3072（75%； $N = 7.50 \times 10^{9}$ matmul 计法， $F_{\mathrm{eff}}$ = 494.75 TFLOPS = 50% × H100 bf16 dense 989.5，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，2.4 教学假设）：全量 recompute FLOPs = $6.58 \times 10^{13}$（4.2 §2 表，按 $F_{\mathrm{eff}}$ 折 133 ms），命中节省 FLOPs = $4.86 \times 10^{13}$（2.2 §4），实际 ≈ $1.73 \times 10^{13}$ FLOPs ≈ **34.9 ms**（本章按 $F_{\mathrm{eff}}$ 计，133 − 98.1）——prefix cache 把抢占恢复成本压到约 1/4。这就是官方文档「restore part of its progress immediately」的定量含义（公式本体见 4.2 / 2.2，此处只做代码场景代入，不再重推）。
 
 > **注意**：两个基准的差异要说清——2.2 原文按峰值 989.5 TFLOPS 理想折算省约 49 ms，本章按 $F_{\mathrm{eff}}$ = 494.75 TFLOPS 折算 98.1 ms，两者差 2×。
 
-async scheduling 下抢占还有一个微妙处：被抢请求可能还有在途步的输出没回来。`_preempt_request` 把这些输出标 `num_stale_output_tokens`（L1867），注释逐字：「Its tokens are still delivered on return (dropping them would perturb spec-decode acceptance) but must not mutate the reset counters」——stale 输出照常返回（丢掉会扰动投机接受率），但不再改动已清零的计数器，`update_from_output`（L2406-2410）逐步 drain 这份 stale 份额。只有 `drop_stale_output` 模式（如 `reset_prefix_cache` 同步抢占恢复、或 KV connector 待交接）才真丢（L1864）。这是「抢占不丢 token」与「计数器一致」两个目标的折中，正确性依赖 in-flight 计数的精确 drain。
+async scheduling 下抢占还有一个微妙处：被抢请求可能还有在途步的输出没回来。`_preempt_request` 把这些输出标 `num_stale_output_tokens`（L1867），注释逐字：「Its tokens are still delivered on return (dropping them would perturb spec-decode acceptance) but must not mutate the reset counters」。stale 输出照常返回（丢掉会扰动投机接受率），但不再改动已清零的计数器，`update_from_output`（L2406-2410）逐步 drain 这份 stale 份额。只有 `drop_stale_output` 模式（如 `reset_prefix_cache` 同步抢占恢复、或 KV connector 待交接）才真丢（L1864）。这是「抢占不丢 token」与「计数器一致」两个目标的折中，正确性依赖 in-flight 计数的精确 drain。
 
 **watermark 与准入门**（2.1 §4 / 4.2 §2 讲过机制，这里补代码细节）：watermark 是准入预留，不是抢占触发器。`KVCacheManager` 构造时 `watermark_blocks = int(watermark × num_blocks)`（kv_cache_manager.py L200），`allocate_slots` 只对 WAITING / PREEMPTED 请求加 watermark（L529-536），且多一个条件 `has_scheduled_reqs`——本步已有请求被调度时才加（避免空步过度保守）。
 
-分配判据（L595-599）：`required = num_blocks_to_allocate + watermark_blocks`，`available = free_blocks - reserved_blocks`，`required > available` 返回 None。当前默认 watermark = 0.0（config/scheduler.py L232）。代入本章设定：池 6144 块、watermark = 0.01 → 61 块 = 488 MiB 准入预留（2.1 §4 同值）。
+分配判据（L595-599）：`required = num_blocks_to_allocate + watermark_blocks`，`available = free_blocks - reserved_blocks`，`required > available` 返回 None。当前默认 watermark = 0.0（config/scheduler.py L232）。代入本章设定（KV 池 48 GiB，2.1 教学设定；block size $b$ = 64 为当前默认，config/cache.py L185，池含 6144 块）：watermark = 0.01 → 61 块 = 488 MiB 准入预留（2.1 §4 同值）。
 
 另有一道独立的准入门 `full_sequence_must_fit`（L542-559，由 `scheduler_reserve_full_isl` 默认 True 触发，config/scheduler.py L226-230）：准入前检查**全输入序列**装得下，而非只查首 chunk——防 chunked prefill 过度准入导致 KV 抖动（thrashing）。检查长度 = `min(request.num_tokens, max_model_len)`（L544），`num_tokens` = prompt + **已生成** token（request.py L338-339，`len(_all_token_ids)`）：新请求即全 prompt 长、恢复请求含已生成部分，**不含未来生成**（docstring 逐字「full input sequence length」）。真正的抢占触发链仍是 running 请求 `allocate_slots` 返回 None（4.2 §2），watermark 只调节其频率。
 
@@ -127,7 +123,7 @@ Scheduler ──► KVCacheManager (L130, 接口)
 - `touch`（L774）：命中复活，`ref_cnt == 0` 先从自由队列 `remove` 再 +1（2.1 §4 摘录）。
 - `free_blocks`（L798）：`ref_cnt` −1，归零按有无 hash 分流——无 hash 块 `prepend_n` 队头（LIFO 立即复用），有 hash 块 `append_n` 队尾（FIFO / LRU 驱逐）。源码注释逐字：「LIFO reuse of non-cached blocks for better GPU locality」与「FIFO reuse of cached blocks for LRU eviction behavior」（2.1 练习 4 已引）。
 
-自由队列 `FreeKVCacheBlockQueue`（kv_cache_utils.py L248）是 blog 「zero-overhead prefix caching」的数据结构核心。它不用 Python `deque`，而是**双向链表**，docstring 逐字：「support removing a block in the middle of the queue in O(1) time... this class does not allocate any Python objects when manipulating the linked list. Instead, this class manipulates the prev_free_block and next_free_block attributes of the given blocks.」——`touch` 复活要把块从队列中部摘除，deque 做这是 $O(n)$，链表靠块自带的 `prev_free_block` / `next_free_block` 指针（KVCacheBlock L180-181）做 $O(1)$，且全程不新建 Python 对象（减 GC 压力）。
+自由队列 `FreeKVCacheBlockQueue`（kv_cache_utils.py L248）是 blog 「zero-overhead prefix caching」的数据结构核心。它不用 Python `deque`，而是**双向链表**，docstring 逐字：「support removing a block in the middle of the queue in O(1) time... this class does not allocate any Python objects when manipulating the linked list. Instead, this class manipulates the prev_free_block and next_free_block attributes of the given blocks.」。`touch` 复活要把块从队列中部摘除，deque 做这是 $O(n)$，链表靠块自带的 `prev_free_block` / `next_free_block` 指针（KVCacheBlock L180-181）做 $O(1)$，且全程不新建 Python 对象（减 GC 压力）。
 
 `popleft`（L301）/ `remove`（L381）/ `append`（L404）都是指针改写；fake head / tail 哨兵（L287-288）省边界分支。队列序：LRU 在前，同请求释放的块按「hash 链尾在前」排（docstring：more hash tokens 的块先驱逐，保前缀命中链尽量长）。这正是 blog 「常数时间驱逐 + 最小化 Python 对象创建 → 0% 命中吞吐损失 <1%」的代码实现（[vLLM V1 blog](../references.md)，[C]）。
 
@@ -151,13 +147,13 @@ $$
 
 **符号**：page = 一层一个块的字节数（代码 `page_size_bytes`）； $H_{kv}$ = KV head 数（代码 num_kv_heads，或 packing 后的 head slot 数；本书符号约定 §4.3）； $n_s$ = 块内 state 数（代码 num_states = block_size / tokens_per_state，dense attention tokens_per_state = 1 故 $n_s = b$）； $d_K$ / $d_V$ = K / V 每 head 维（代码 head_size / head_size_v）；bytes = 每元素字节。代码里 state_content_size_bytes = $(d_K + d_V) \times \mathrm{bytes}$（L499-503），page = num_heads × num_states × state_content（L506-514）。式 (1) 就是 2.1 式 (1) 的 $\kappa$ 乘块大小：每 token 每层 $\kappa = H_{kv} (d_K + d_V) \mathrm{bytes}$，page = $b\kappa$。
 
-代入本章设定 GQA（ $H_{kv}$ = 8、 $d_K = d_V$ = 128、bf16）：state_content = (128+128)×2 = 512 B，page = 8 × 64 × 512 = 262144 B = **256 KiB**/层/块； $\kappa$ = 8×512 = 4096 B（与 2.1 一致）。
+代入本章设定 GQA（Llama-3.1-8B： $H_{kv}$ = 8、 $d_K = d_V$ = 128、bf16， $L$ = 32、 $d_{\mathrm{model}}$ = 4096，与 2.1 / 4.2 / 4.3 一致； $\kappa L$ = 128 KiB/token）：state_content = (128+128)×2 = 512 B，page = 8 × 64 × 512 = 262144 B = **256 KiB**/层/块； $\kappa$ = 8×512 = 4096 B（与 2.1 一致）。
 
 `MLAAttentionSpec`（L525）令 head_size_v = 0（单 latent、无独立 V，即 $d_V = 0$）。代入 MLA 几何（V4.1-Flash：共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64，1.2 §3 / 2.1 §6 设定，缓存维 $d_K$ = 512）： $H_{kv}$ = 1、state_content = 512×2 = 1024 B = $\kappa_{\mathrm{MLA}}$，page = 64×1024 = **64 KiB**/层/块——MLA 块几何由共享 KV 向量维（latent+rope）定，协调器视其为又一个组，无特殊分支（2.1 §6）。
 
 `MambaSpec`（L550）的 page 来自 state shapes（与 block_size 无关），tokens_per_state = −1（整块一个 state）。
 
-manager 类族（single_type_kv_cache_manager.py）：基类 `SingleTypeKVCacheManager`（L42）定义 `remove_skipped_blocks`（L817，按 `get_num_skipped_tokens` 释放窗外块、换 null_block）与 `max_admission_blocks`（L99，每请求准入块帽）等接口；子类按 attention 类型实现——`FullAttentionManager`（L874）、`SlidingWindowManager`（L1068）、`ChunkedLocalAttentionManager`（L1679）、`MambaManager`（L1850）、`CrossAttentionManager`（L2737）、`SinkFullAttentionManager`（L2809），另有 HiSparse 三 manager（Source L2821 / Hot L3018 / Resident L3135，DSA/QSA local KV offload，语义归 5.3）。`_MANAGER_KINDS`（L3314 映射表，L3335 查表）把 manager 类映到 KVCacheSpecKind。`KVCacheGroup`（kv_cache_interface.py L682）= 共享 manager policy + block_size 的一组层（`from_layers` L706 断言同组同 policy 同块大小），组内层共享一张块表；`KVCacheLayerConfig`（L657）= manager_config + spec，`ManagerConfig`（L169）= manager_cls + frozen Params（可 hash、按值比较，故同 policy 层可合组）。
+manager 类族（single_type_kv_cache_manager.py）：基类 `SingleTypeKVCacheManager`（L42）定义 `remove_skipped_blocks`（L817，按 `get_num_skipped_tokens` 释放窗外块、换 null_block）与 `max_admission_blocks`（L99，每请求准入块帽）等接口。子类按 attention 类型实现——`FullAttentionManager`（L874）、`SlidingWindowManager`（L1068）、`ChunkedLocalAttentionManager`（L1679）、`MambaManager`（L1850）、`CrossAttentionManager`（L2737）、`SinkFullAttentionManager`（L2809），另有 HiSparse 三 manager（Source L2821 / Hot L3018 / Resident L3135，DSA/QSA local KV offload，语义归 5.3）。`_MANAGER_KINDS`（L3314 映射表，L3335 查表）把 manager 类映到 KVCacheSpecKind。`KVCacheGroup`（kv_cache_interface.py L682）= 共享 manager policy + block_size 的一组层（`from_layers` L706 断言同组同 policy 同块大小），组内层共享一张块表；`KVCacheLayerConfig`（L657）= manager_config + spec，`ManagerConfig`（L169）= manager_cls + frozen Params（可 hash、按值比较，故同 policy 层可合组）。
 
 两类 manager 的命中算法方向相反，这是 hybrid 协调的根基：
 
@@ -236,7 +232,7 @@ hybrid 模型的 page size 统一由 `unify_hybrid_kv_cache_specs`（L834）/ `g
 
 这是 blog 第 7 点「encoder cache 使 MLLM 可 chunked prefill」的代码实现——V0 图像与文本必须同步处理（vision embedding 步后即弃），V1 缓存 embedding 让文本可分 chunk 跨步（[vLLM V1 blog](../references.md)，[C]）。多模态 serving 全貌（VE 分离、encoder 算力配比）归 9.4，本章只讲调度接口（容量门机制见 4.2 §6）。
 
-最后回到 §1 的 CPU 开销：调度循环本身是纯 CPU，步时越短占比越高。vLLM 的藏法是 `AsyncScheduler`（async_scheduler.py L10）继承 Scheduler，调度侧 override 是 `_update_after_schedule`（L18；另 override `__init__` 设 PP decode_stagger = pipeline_parallel_size，L11-16，PP decode microbatch 节奏归 8.1）：调度完不等输出，立刻给每个非 prefill 请求加 `num_output_placeholders += num_sampled_tokens_per_step + cur_num_spec_tokens`（L45-47），并把 spec_token_ids 设为 `[-1] × n` 占位（L51）。
+最后回到 §1 的 CPU 开销：调度循环本身是纯 CPU，步时越短占比越高。vLLM 的藏法是 `AsyncScheduler`（async_scheduler.py L10）继承 Scheduler。调度侧 override 是 `_update_after_schedule`（L18；另 override `__init__` 设 PP decode_stagger = pipeline_parallel_size，L11-16，PP decode microbatch 节奏归 8.1）：调度完不等输出，立刻给每个非 prefill 请求加 `num_output_placeholders += num_sampled_tokens_per_step + cur_num_spec_tokens`（L45-47），并把 spec_token_ids 设为 `[-1] × n` 占位（L51）。
 
 官方 arch_overview.md Async Scheduling 节逐字：「while the GPU executes step N, the CPU schedules step N+1, using placeholders for the tokens that step N will produce.」placeholder 是**计数占位**（告诉调度器「这一步将产出几个 token」），真实 token id 由 worker 产出、`update_from_output` 回填——与 SGLang FutureMap 中继真实 token 值的形态不同（6.2 详展）。配合 `step_with_batch_queue`（core.py L759，5.1 §3）的 batch queue，CPU schedule(N+1) 与 GPU forward(N) 重叠。
 

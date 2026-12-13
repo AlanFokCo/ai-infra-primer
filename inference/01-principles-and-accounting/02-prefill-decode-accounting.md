@@ -1,22 +1,20 @@
 # 1.2 Prefill / Decode 的算力与带宽计算（Prefill / Decode Compute and Bandwidth Accounting）
 
-> decode 强度 $I \approx B$ 已在 models 维度推导——那为什么把 batch 凑到几百，decode 还是到不了 compute-bound？本章给出临界 batch $B^{\ast}$ 的存在条件（长上下文 KV 读把强度封顶）、MoE 每 expert batch 与 EP 度无关的论证、以及 Wide-EP 降低每卡权重流量的计算 | 前置：models 1.2 §10 与 2.4 §6（算术强度与 roofline 入口，本章只引用不重推）、models 2.4 §5（KV cache 容量式 (9)）、models 4.1 §4（MLA 低秩）、models 4.5（MoE 路由）、models 5.2（DeepSeek-V3 config 逐项计算）；1.1（命题 1 吞吐守恒、TTFT / TPOT 定义） | 锚点：DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、DeepSeek-V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、NVIDIA 官方 datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
+> batch 凑到几百，decode 也跨不过 ridge——KV 读把强度封顶，8B 满窗上界仅 4.9。本章算出临界 batch 的存在条件与 MoE 每卡流量 | 前置：models 1.2 §10 与 2.4 §6（算术强度与 roofline 入口，本章只引用不重推）、models 2.4 §5（KV cache 容量式 (9)）、models 4.1 §4（MLA 低秩）、models 4.5（MoE 路由）、models 5.2（DeepSeek-V3 config 逐项计算）；1.1（命题 1 吞吐守恒、TTFT / TPOT 定义） | 锚点：DeepSeek-V3（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]）、DeepSeek-V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、NVIDIA 官方 datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
 
 ## 1. 算术强度与两阶段分野：serving 侧的三个问题
 
 decode 每生成一个 token 要算约 $2N$ FLOPs，同时把全部权重从显存读一遍（bf16 合 $2N$ 字节），两者相除得算术强度 $I \approx 1$ FLOP/byte。把 $B$ 条序列合成一个 batch，FLOPs 变 $B$ 倍而权重仍只读一遍，强度升到 $I \approx B$ ——这是 models 1.2 §10 的结论，本章原样引用，不重复推导。
 
-prefill 侧同理： $T_p$ 个 token 一次前向，强度 $\approx T_p$ （models 2.4 §6 式 (10)），上千 token 即进入 compute-bound 区。decode 侧带上 KV cache 与 batch 的完整强度式是 models 2.4 §6 式 (12)，本章 §3 把它翻译成本维度符号后作为式 (4) 使用。
+prefill 侧同理： $T_p$ 个 token 一次前向，强度 $\approx T_p$ （models 2.4 §6 式 (10)），上千 token 即进入 compute-bound 区。decode 侧带上 KV cache 与 batch 的完整强度式是 models 2.4 §6 式 (12)，§3 把它翻译成本维度符号后作为式 (4) 使用。翻译按本书符号约定 §4.3：models 的 $d$ （hidden 宽）写作 $d_{\mathrm{model}}$ ， $b$ （每元素字节数）写作文字「字节」或 $\mathrm{bytes}$ ， $t$ （已缓存长度）写作 $T$ ；本维度的 $b$ 留给 block size（token 数，2.1 定义，本章不用）。
 
-该式还给出一个关键的饱和现象： $B$ 大到 KV 读主导分母后，强度不再随 $B$ 涨，饱和于 $(2N + 4LTd_{\mathrm{model}})/(\kappa L T)$ ——8B 满窗时这个上界约 4.9，离 ridge point（峰值算力 ÷ 带宽，精确定义见 §4）的 $10^{2}$ 量级差近两个数量级（models 2.4 §6 的算例）。读这条式的两个极限是本章的入口：短上下文端 $T \to 0$ 时 $I \to 1$ （纯权重 GEMV），长上下文端 $I$ 趋于饱和上界——batch 只能把强度在两个端点之间移动，不能突破上界。
+该式还给出一个关键的饱和现象： $B$ 大到 KV 读主导分母后，强度不再随 $B$ 涨，饱和于 $(2N + 4LTd_{\mathrm{model}})/(\kappa L T)$ 。8B 满窗时这个上界约 4.9，离 ridge point（峰值算力 ÷ 带宽，精确定义见 §4）的 $10^{2}$ 量级差近两个数量级（models 2.4 §6 的算例）。读这条式的两个极限是本章的入口：短上下文端 $T \to 0$ 时 $I \to 1$ （纯权重 GEMV），长上下文端 $I$ 趋于饱和上界——batch 只能把强度在两个端点之间移动，不能突破上界。
 
 所谓 compute-bound，是指吞吐被峰值算力封顶的状态（强度高于 ridge）；memory-bound 则被带宽封顶（强度低于 ridge）。models 维度给出了公式与「decode memory-bound」的结论；serving 侧还要三个更精确的答案：batch 究竟要多大才能跨过 ridge（或证明临界不存在）、MoE 把权重切到 expert 后流量怎么变、EP 度扩张时每卡流量怎么缩。这三问就是本章的内容。
 
 三项计算的共同用途是把 serving 决策落到可复算的数上：临界存在性决定「凑 batch 还是压 KV」的优化方向，每 expert batch 决定 MoE 的全局 batch 下限，每卡流量决定 Wide-EP 的步时与 GPU 配比——最终都汇入 1.1 式 (3) 的 goodput 与 9.1 的成本计算。
 
-**符号区分**（本书符号约定 §4.3）：引用 models 公式时，models 的 $d$ （hidden 宽）一律译为本维度的 $d_{\mathrm{model}}$ ；models 的 $b$ （每元素字节数）译为文字「字节」或 $\mathrm{bytes}$ ，不占字母——本维度的 $b$ 留给 block size（token 数，2.1 定义，本章不用）；models 的 $t$ （已缓存长度）译为 $T$ 。KV cache 容量公式在这里复述一句： $`\mathrm{Mem}_{\mathrm{KV}} = \kappa L T B`$ （GQA 下 $\kappa = 2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes}$ ），即 models 2.4 式 (9) 的翻译形（原式 $2 L H_{kv} d_{\mathrm{head}} T B b$ ，其 $b$ = 每元素字节数）。
-
-本章设定（全章例题复用；换设定处随文说明）：
+例题用到的三种模型设定与来源如下（换设定处随文说明）：
 
 | 设定 | 模型与几何 | 精度与硬件 | 来源 |
 | --- | --- | --- | --- |
@@ -24,13 +22,9 @@ prefill 侧同理： $T_p$ 个 token 一次前向，强度 $\approx T_p$ （mode
 | V3 MoE | DeepSeek-V3：671B 总 / 37B 激活、61 层（3 dense + 58 MoE）、 $d_{\mathrm{model}}$ = 7168、 $E$ = 256 routed + 1 shared、 $k$ = 8、expert 中间维 2048、MLA 512 + 64、窗口 163840 | 权重 fp8；带宽换算仍按 H100（教学设定，随文注） | [DeepSeek-AI, 2024](../references.md)，[A]；models 5.2 config 明细 |
 | V4.1-Flash | 40 层、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1 / head_dim 512 / qk_rope 64（MLA）、 $E$ = 384 routed + 1 shared、 $k$ = 6、index_topk 512 / index_n_heads 32 / index_head_dim 128、sliding_window 128、nextn 3 | config 声明 fp8 权重 / expert fp4；KV 精度随文注 | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]（hf-mirror 传输核实，2026-11-23） |
 
-8B 设定有两个参数量，数值与 models 1.2 §9 一致、符号范围经翻译：本维度 $N = 7.50 \times 10^{9}$ 数 matmul（层参数 + 输出头，FLOPs 用），即 models 1.2 §9 的 $N_{\mathrm{full}} = N + Vd$；本维度 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 数存储（含输入 embedding，权重字节用），即 models 的「总参数量」。两维度的 $N_{\mathrm{full}}$ 符号互斥，回查时按此翻译；两者差约 7%——embedding 查表不计 FLOPs 但计存储。
+8B 设定有两个参数量，数值与 models 1.2 §9 一致、符号范围经翻译：本维度 $N = 7.50 \times 10^{9}$ 数 matmul（层参数 + 输出头，FLOPs 用），即 models 1.2 §9 的 $N_{\mathrm{full}} = N + Vd$ 。本维度 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 数存储（含输入 embedding，权重字节用），即 models 的「总参数量」。两维度的 $N_{\mathrm{full}}$ 符号互斥，回查时按此翻译；两者差约 7%，因为 embedding 查表不计 FLOPs 但计存储。
 
-两章数字为什么一致：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项——前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）；权重字节 $W$ 两章同取 $8.03 \times 10^{9} \times 2 = 1.606 \times 10^{10}$ B：1.3 保留 1.606e10（16.06 GB），本章舍入 1.61e10（16.1 GB），0.25% 差为舍入路径（仿 gpu 2.4 §3 的 989.4/989.5 先例）。
-
-硬件只取本章需要的两个 H100 数（完整逐卡参数表归 1.3，微架构来源归 gpu 2.1 / 2.4）。符号区分： $B$ = batch 内序列数（MoE 节起 = 全局 batch，DP 组合计，§5 声明）； $T$ = 当前序列长（prompt + 已生成）； $\kappa$ = 每 token 每层 KV 字节数； $R$ = ridge point = 峰值算力 ÷ 带宽。
-
-本章回答三件事，全部是 serving 侧精确化而非重推：其一，临界 batch $B^{\ast}$ 的闭式与**存在条件**（§4）——饱和上界低于 ridge 时根本不存在 compute-bound 临界；其二，MoE 每 expert batch $Bk/E$ 与 EP 度无关的论证及强度稀释（§5）；其三，Wide-EP 每卡权重流量 $\propto 1/e$ 的计算（§6）。V4.1-Flash 的模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构）归 models 维度，本章只引 config 字段做 serving 计算。
+两章数字为什么一致：本章 FLOPs 用 matmul 参数量 $N = 7.50 \times 10^{9}$ ，1.3 的 prefill 近似用存储参数量 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ （总参数量）且略去二次项。前者高估约 7%、后者在 $T$ = 4096 时低估约 6.7%，两误差相消，prefill 66.5 ms 的结果跨章一致（见 1.3 §4）。权重字节 $W$ 两章同取 $8.03 \times 10^{9} \times 2 = 1.606 \times 10^{10}$ B：1.3 保留 1.606e10（16.06 GB），本章舍入 1.61e10（16.1 GB），0.25% 差为舍入路径（仿 gpu 2.4 §3 的 989.4/989.5 先例）。
 
 ## 2. prefill FLOPs：参数项 + 二次项
 
@@ -64,7 +58,7 @@ $$
 
 **符号**： $f(T)$ ：单序列单步 decode FLOPs；其余同式 (1)。这是 models 2.4 式 (8) 被加项的翻译形。代入 8B 设定 $T$ = 4096： $f = 1.50 \times 10^{10} + 4 \times 32 \times 4096 \times 4096 = 1.71 \times 10^{10}$ FLOPs——attention 线性项只占 12%，参数项主导； $T$ = 131072 时线性项涨到 $6.87 \times 10^{10}$、反超参数项 4.6 倍，长上下文 decode 的 FLOPs 主项易主。
 
-访存侧，每步必须把该序列的全量 KV cache 读一遍——每 token 每层 $\kappa$ 字节、 $L$ 层、 $T$ 个 token，合 $\kappa L T$ 字节；权重则全 batch 共享、每步只读一遍 $W$ 字节。 $\kappa$ 按注意力几何分形：
+访存侧，每步必须把该序列的全量 KV cache 读一遍——每 token 每层 $\kappa$ 字节、 $L$ 层、 $T$ 个 token，合 $\kappa L T$ 字节；权重则全 batch 共享、每步只读一遍 $W$ 字节。 $B$ 条序列的总容量即 $`\mathrm{Mem}_{\mathrm{KV}} = \kappa L T B`$ （GQA 下 $\kappa = 2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes}$ ），是 models 2.4 式 (9) 的翻译形（原式 $2 L H_{kv} d_{\mathrm{head}} T B b$ ，其 $b$ = 每元素字节数）。 $\kappa$ 按注意力几何分形：
 
 $$
 \kappa = \begin{cases} 2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes}, & \mathrm{MHA / GQA / MQA} \\ (d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}, & \mathrm{MLA} \end{cases} \qquad (3)
@@ -87,7 +81,7 @@ $$
 
 读这张表的方式：同一台 8B 机器，MHA 反事实的每 token 增量是 GQA 的 4 倍（head 分组 4:1 在 cache 上是精确 4 倍削减，models 2.4 §5 已算过）；MLA（V3 设定）的 576 元素介于 GQA-4 的 2048 与 MQA 的 256 之间（models 4.1 §4.2 表）——它不是把 KV 压到比单头还小，而是把 $H_q$ 份高相关副本换回一份共享 latent，检索结构一个没少（低秩论证归 models 4.1 §4）。
 
-表内 8B 三行与 V3 行复述 models 2.4 §5 / 4.1 §4.2 的实例计算（config [A]）；V4.1 行代入 config 字段 [W]：head_dim 512 是共享 KV 向量维、已含 rope 64（config 无 kv_lora_rank 字段，引擎导出 kv_lora_rank = 512 − 64 = 448，读法见 7.2 §9）， $\kappa = (448 + 64) \cdot \mathrm{bytes} = 512 \cdot \mathrm{bytes}$ ，bf16 合 1024 B/token/层，40 层合 40960 B = 40 KiB/token——与 V3 的 576 元素区分，两代几何勿混。
+表内 8B 三行与 V3 行复述 models 2.4 §5 / 4.1 §4.2 的实例计算（config [A]）；V4.1 行代入 config 字段 [W]：head_dim 512 是共享 KV 向量维、已含 rope 64（config 无 kv_lora_rank 字段，引擎导出 kv_lora_rank = 512 − 64 = 448，读法见 7.2 §9）。代入得 $\kappa = (448 + 64) \cdot \mathrm{bytes} = 512 \cdot \mathrm{bytes}$ ，bf16 合 1024 B/token/层，40 层合 40960 B = 40 KiB/token。这与 V3 的 576 元素是两代几何，勿混。
 
 indexer K 的维度取 index_head_dim = 128 [W]，每 token 每层一份（头间共享）；V3.2 论文设定 FP8 合 128 B，DeepInfer 生产 indexer KV 用 per-32 ue8m0 MXFP4（官方披露，[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，2026-11-23 核实），格式计算归 2.3 / 3.2。
 
@@ -136,7 +130,7 @@ $$
 
 **符号**： $`\mathrm{bytes}_{\mathrm{param}}`$ ：每参数字节数（bf16 = 2、fp8 = 1、fp4 = 0.5）。「bf16 GEMV 强度 $\approx 1$ 」是式 (5) 在 $B$ = 1、 $`\mathrm{bytes}_{\mathrm{param}}`$ = 2 的取值；FP8 同 batch 强度翻倍、FP4 翻四倍。
 
-ridge point $R$ = 峰值算力 ÷ 带宽（models 2.4 §6 roofline 入口；逐卡参数表归 1.3），H100 SXM 代入：BF16 $R = 989.5/3.35 \approx 295$ 、FP8 $R = 1979/3.35 \approx 591$ FLOP/byte（[NVIDIA datasheet](../references.md)，[C]，dense 定义）。令 $I_w = R$ 解出只算权重时的临界：
+ridge point $R$ = 峰值算力 ÷ 带宽（models 2.4 §6 roofline 入口；完整逐卡参数表归 1.3，微架构来源归 gpu 2.1 / 2.4），H100 SXM 代入：BF16 $R = 989.5/3.35 \approx 295$ 、FP8 $R = 1979/3.35 \approx 591$ FLOP/byte（[NVIDIA datasheet](../references.md)，[C]，dense 定义）。令 $I_w = R$ 解出只算权重时的临界：
 
 $$
 B_w^{\ast} = \frac{R \cdot \mathrm{bytes}_{\mathrm{param}}}{2} \qquad (6)
@@ -214,7 +208,7 @@ $$
 
 两个区间： $Bk < E$ 时每 expert 平均不到 1 个 token，权重流量随 $B$ 线性涨、强度停在 dense GEMV 量级； $Bk \ge E$ 时全部 expert 激活，权重流量封顶于全量 expert 权重——V3 routed 合计 $256 \times 44.0 \mathrm{M} \times 58 \approx 654$ GB（fp8；models 5.2 §3.3 的 MoE 块计算 656.5B 含 shared expert，差别即此一项）。**FLOPs 按 37B 计、权重按 654 GB 读**，这个不对称就是 MoE decode 需要更大全局 batch 的算术根源。
 
-代入小 batch 看第一区间（V3 fp8， $B$ = 8）： $Bk$ = 64 < $E$ = 256，至多 64 个 expert 激活，routed 权重流量 $\approx 64 \times 44.0\ \mathrm{MB} \times 58 \approx 163$ GB，只有全量 654 GB 的四分之一；每个激活 expert 平均约 1 个 token，GEMM 退化为 GEMV、强度停在 ≈ 2 FLOP/byte（fp8）。 $B$ = 32（ $Bk = E$）起流量封顶全量——「MoE 权重流量随 batch 涨」只在小 batch 区间成立，大 batch 区间涨的是 FLOPs、流量不动。
+代入小 batch 看第一区间（V3 fp8， $B$ = 8）： $Bk$ = 64 < $E$ = 256，至多 64 个 expert 激活，routed 权重流量 $\approx 64 \times 44.0\ \mathrm{MB} \times 58 \approx 163$ GB，只有全量 654 GB 的四分之一。每个激活 expert 平均约 1 个 token，GEMM 退化为 GEMV、强度停在 ≈ 2 FLOP/byte（fp8）。 $B$ = 32（ $Bk = E$）起流量封顶全量——「MoE 权重流量随 batch 涨」只在小 batch 区间成立，大 batch 区间涨的是 FLOPs、流量不动。
 
 每 expert 拿到多少 token？在均衡路由下这是一个与 EP 度无关的量：
 
@@ -294,7 +288,7 @@ $$
 
 代价与边界各一句。通信侧：dispatch/combine 两次 all-to-all 的延迟随 $e$ 与跨节点比例上升，decode 小消息延迟敏感（训练侧计算见 training 5.4，serving 侧展开归 8.1）。
 
-$e$ = 64–128 必然跨出单机 NVLink 域——scale-up domain（NVLink 域 / 超节点）的概念与逐卡互联参数归 1.3，RDMA 硬件层归 gpu 9.1 / 9.2，本章只记「通信代价随域直径上升」这一条； $e$ 继续增大时通信与同步开销逐渐主导、Wide-EP 边际收益递减（DeepInfer 官方 doc L295 说法，正式计算归 3.3 / 7.4）。
+$e$ = 64–128 必然跨出单机 NVLink 域。scale-up domain（NVLink 域 / 超节点）的概念与逐卡互联参数归 1.3，RDMA 硬件层归 gpu 9.1 / 9.2，本章只记「通信代价随域直径上升」这一条。 $e$ 继续增大时通信与同步开销逐渐主导、Wide-EP 边际收益递减（DeepInfer 官方 doc L295 说法，正式计算归 3.3 / 7.4）。
 
 激活条件侧： $B_{\mathrm{exp}} \ge 1$ 要求 $B \ge E/k$ （V3 = 32）；低于此值只有部分 expert 激活，式 (13) 改为按激活数计、流量更低但 GEMM 更窄（grouped GEMM 的 padding 浪费计算归 3.3）。负载均衡的部署与算法（EPLB）归 7.4，本节只给出流量计算本身。
 
@@ -312,7 +306,7 @@ $e$ = 64–128 必然跨出单机 NVLink 域——scale-up domain（NVLink 域 /
 | 临界 batch 读数 | $T \gtrsim 393$ 无 compute-bound 临界 | expert GEMM 进 ridge 需 $B \approx 9452$（fp8） | 结构相同，稀释更深 |
 | Wide-EP 每卡流量 | 不适用（dense） | 654 GB / $e$（routed fp8） | expert fp4 再减半，格式计算归 3.2 |
 
-V4.1 行的 expert fp4 使每卡流量在 V3 fp8 基础上再减半（每参数 0.5 字节，scale 开销归格式计算 3.2）——量化与 Wide-EP 两个杠杆在流量上相乘： $`M_{\mathrm{rank}} \propto \mathrm{bytes}_{\mathrm{param}}/e`$ ，这是 7.4 生产部署同时动两个旋钮的依据。
+V4.1 行的 expert fp4 使每卡流量在 V3 fp8 基础上再减半（每参数 0.5 字节，scale 开销归格式计算 3.2）——量化与 Wide-EP 两个杠杆在流量上相乘： $`M_{\mathrm{rank}} \propto \mathrm{bytes}_{\mathrm{param}}/e`$ ，这是 7.4 生产部署同时动两个旋钮的依据。V4.1-Flash 的模型侧形式化（CED / YOCO 混合注意力、Engram、DSpark draft 结构）归 models 维度，本章只引 config 字段做 serving 计算。
 
 KV 的系统手段——分页与碎片（2.1）、前缀复用（2.2）、量化与驱逐（2.3）、offload 与分层（2.4）——全部以本章的 $\kappa L T B$ 为输入。
 

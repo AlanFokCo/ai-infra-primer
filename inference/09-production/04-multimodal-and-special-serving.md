@@ -1,6 +1,6 @@
 # 9.4 多模态与特殊 Serving（Multimodal and Special Serving）
 
-> 一张 896×896 的图在 VE 里是 4096 个 patch，LLM 却只见到 484 个图像 token——这 8.5× 的缩减从哪来、VE 为它付了多少算力？结构化输出的 grammar 编译为什么能搬去专用机、embedding serving 为什么没有 decode 循环？本章把多模态 serving 算到底：image patch → VE 算力 → encoder cache 复用，SO 专用机异步编译的生产形态，以及 embedding / reranker 的 prefill-only 批形态 | 前置：1.1（请求生命周期与 TTFT 分解）、1.2（prefill FLOPs 式 (1) 与 $\kappa$ 几何）、1.4 §5（grammar → token mask 原理与命题 5）、2.2（命中率 → 节省）、4.3（chunked prefill）、5.2 §8（EncoderCacheManager 调度接口）、5.4 §3（bitmask 异步填充）、6.1 §6（SGLang constrained backend）、7.4 §7（VE LB 计法）、8.4 §6（VE/P/D 架构与 release 边界）；models 4.8 §1（diffusion LLM）只指针不重推 | 锚点：DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露，main@a679bb86）、V4.1-Flash vision_config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]；vllm-repo `encoder_cache_manager.py` / `pooler/`）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]；sglang-repo `mm_schedule.py` / `serving_embedding.py` / `dllm/`）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、vLLM V1 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）
+> 896×896 的图 VE 见 4096 patch，LLM 只见 484 图像 token——8.5× 缩减从哪来、VE 付多少算力？本章算多模态与特殊 serving 形态 | 前置：1.1（请求生命周期与 TTFT 分解）、1.2（prefill FLOPs 式 (1) 与 $\kappa$ 几何）、1.4 §5（grammar → token mask 原理与命题 5）、2.2（命中率 → 节省）、4.3（chunked prefill）、5.2 §8（EncoderCacheManager 调度接口）、5.4 §3（bitmask 异步填充）、6.1 §6（SGLang constrained backend）、7.4 §7（VE LB 计法）、8.4 §6（VE/P/D 架构与 release 边界）；models 4.8 §1（diffusion LLM）只指针不重推 | 锚点：DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露，main@a679bb86）、V4.1-Flash vision_config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]；vllm-repo `encoder_cache_manager.py` / `pooler/`）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]；sglang-repo `mm_schedule.py` / `serving_embedding.py` / `dllm/`）、XGrammar（[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、vLLM V1 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）
 
 ## 1. 多模态请求生命周期：图像从哪一段进入链路
 
@@ -25,9 +25,9 @@ embedding 合并（IMAGE 位置替换为图像 embedding）→ LLM prefill（可
 decode 循环 → detokenize → 流式返回（与 1.1 完全同形，无多模态特例）
 ```
 
-DeepInfer 的预处理是独立 CPU 进程池：`ve/multimodal_processor.py` MultimodalProcessor（L29）fork 预处理 worker 子进程（`_start_workers` L93），pinned host 共享内存池按 rank 常驻（L49-56）；`overwrite_prompt`（L105）把每个图像占位 token 按分辨率展开为 `mm_image_token + N×mm_image_pad_token`，N 由 §2 的 layout 管线算出。调度器不必解码图像就能知道每图占多少 token：`estimate_num_tokens`（image_processor.py L308）只跑尺寸规划、不碰图像本体——这是 VE LB 与 prefill 预算能提前计算的前提。
+DeepInfer 的预处理是独立 CPU 进程池：`ve/multimodal_processor.py` MultimodalProcessor（L29）fork 预处理 worker 子进程（`_start_workers` L93），pinned host 共享内存池按 rank 常驻（L49-56）。`overwrite_prompt`（L105）把每个图像占位 token 按分辨率展开为 `mm_image_token + N×mm_image_pad_token`，N 由 §2 的 layout 管线算出。调度器不必解码图像就能知道每图占多少 token：`estimate_num_tokens`（image_processor.py L308）只跑尺寸规划、不碰图像本体——这是 VE LB 与 prefill 预算能提前计算的前提。
 
-ViT 之后的路径在 `vision_encoder/vl_aligner.py`：VisionLanguageInstructTuner（L10）的 `_encode_images`（L47，docstring L57）逐字「ViT -> downsample -> aligner，输出与 IMAGE token 逐一对应的 embeddings」；downsample（空间降采样）是 3×3 邻域 channel-concat（`mlp_projector.py` L16-17：首层入维 = input_dim × downsample_ratio² = 1024 × 9 = 9216），再经 MLP projector 投到 LLM hidden 宽；NEW_LINE / START / END 等布局 token 不走 ViT，用学习到的 special_embeds（vl_aligner.py L45）。vLLM 侧结构相同的三件（预处理独立进程 + image hash 进 prefix caching + encoder cache）见 5.4 §8（[vLLM Team, 2025](../references.md)，[C]），SGLang 侧的 embedding 调度归 §3 逐行讲解。
+ViT 之后的路径在 `vision_encoder/vl_aligner.py`：VisionLanguageInstructTuner（L10）的 `_encode_images`（L47，docstring L57）逐字「ViT -> downsample -> aligner，输出与 IMAGE token 逐一对应的 embeddings」。downsample（空间降采样）是 3×3 邻域 channel-concat（`mlp_projector.py` L16-17：首层入维 = input_dim × downsample_ratio² = 1024 × 9 = 9216），再经 MLP projector 投到 LLM hidden 宽；NEW_LINE / START / END 等布局 token 不走 ViT，用学习到的 special_embeds（vl_aligner.py L45）。vLLM 侧结构相同的三件（预处理独立进程 + image hash 进 prefix caching + encoder cache）见 5.4 §8（[vLLM Team, 2025](../references.md)，[C]），SGLang 侧的 embedding 调度归 §3 逐行讲解。
 
 串行假设下，多模态请求的 TTFT 分解为：
 
@@ -38,10 +38,6 @@ $$
 **符号**： $t_{\mathrm{queue}}$ ：排队时间（1.3）； $t_{\mathrm{pre}}$ ：CPU 预处理（decode / resize / 占位展开）； $t_{\mathrm{VE}}$ ：VE 前向（§2 式 (5) 折算）； $t_{\mathrm{prefill}}$ ：LLM prefill（含图像 token）。这是串行上界——VE 与排队 / tokenize 可重叠（异步预取），重叠后 $t_{\mathrm{VE}}$ 部分或全部藏进前段，与 6.2 的 bubble 消除结构相同。
 
 全数字实例（教学假设，非实测）：纯文本基线 TTFT = 0.5 s（1.1 教学值）， $t_{\mathrm{pre}}$ = 5 ms、 $t_{\mathrm{VE}}$ = 55.7 ms（§2 按 896×896 图与假设有效算力折算），串行相加 TTFT ≈ 0.56 s——图像段给 TTFT 加约 12%。若 VE 预取与排队完全重叠，增量只剩 $t_{\mathrm{pre}}$ 与合并开销。
-
-**本章设定**：vision 侧一律取 V4.1-Flash vision_config [W]（§2 字段表），主例图 896×896；LLM 侧只引 $d_{\mathrm{model}}$ = 5120 / 40 层 [W] 做容量换算，不做模型侧推导（V4.1 形式化归 models 维度）；延迟、命中率与有效算力数值均为教学假设、随文声明，非生产实测；硬件逐卡参数表归 1.3。
-
-**符号区分**： $B$ = batch 内请求数； $T$ = 序列长（token 数）；字节数写文字「字节」； $\eta$ = encoder cache 命中率（按图像数加权，与 2.2 的 token 加权前缀命中率 $h$ 计法不同、符号不同，别混）。
 
 ## 2. image patch 计算：从像素到 LLM token
 
@@ -108,7 +104,7 @@ fewest-patches 用 patch 数当负载代理——这个代理与真实 FLOPs 负
 
 **证明**（路线：拆两项，线性项求和交换，二次项展开交叉项）。线性项 $\sum_i a n_i = a \sum_i n_i$，只依赖总 patch 数——这部分代理精确。二次项 $b \sum_i n_i^{2}$：展开 $(\sum_i n_i)^{2} = \sum_i n_i^{2} + 2\sum_{i \lt j} n_i n_j \ge \sum_i n_i^{2}$，交叉项非负，等号成立当且仅当至多一个 $n_i$ 非零。故总 patch 数相同的两种分配，图越碎（多图小图）二次项越小、总 FLOPs 越低；单图独占时代理退化为单调函数、精确成立。∎
 
-边界反例（全数字，python 复核）：GPU A 处理 1 张 4096-patch 图，GPU B 处理 4 张 1024-patch 图，总 patch 数同为 4096。线性项相同（a×4096）；attention 项 A = 2.20×10¹² FLOPs、B = 4 × 1.37×10¹¹ = 5.50×10¹¹ FLOPs，**A 是 B 的 4×**；总 FLOPs A = 5.57 TFLOPs、B = 3.92 TFLOPs，比 1.42×。fewest-patches 把两者视为等负载——它系统性低估大图集中的 GPU。doc 仍取 patch 代理的理由是轻量：尺寸直算、无需先跑 encoder、无需知道图数分布（路由前预估）；再加上 §2 的第二层近似（LB 尺寸直算 vs resize 管线实际 patch 数，448×448 例 1024 vs 1521），fewest-patches 是两层近似下的粗均衡，不是 FLOPs 精确均衡。命题 1 给出了这层近似的方向与量级。
+边界反例（全数字，python 复核）：GPU A 处理 1 张 4096-patch 图，GPU B 处理 4 张 1024-patch 图，总 patch 数同为 4096。线性项相同（a×4096）；attention 项 A = 2.20×10¹² FLOPs、B = 4 × 1.37×10¹¹ = 5.50×10¹¹ FLOPs，**A 是 B 的 4×**；总 FLOPs A = 5.57 TFLOPs、B = 3.92 TFLOPs，比 1.42×。fewest-patches 把两者视为等负载——它系统性低估大图集中的 GPU。doc 仍取 patch 代理的理由是轻量：尺寸直算、无需先跑 encoder、无需知道图数分布（路由前预估）。再加上 §2 的第二层近似（LB 尺寸直算 vs resize 管线实际 patch 数，448×448 例 1024 vs 1521），fewest-patches 是两层近似下的粗均衡，不是 FLOPs 精确均衡。命题 1 给出了这层近似的方向与量级。
 
 第二处节省不改负载代理，而是让部分图根本不进 VE。所谓 encoder cache，是指把 VE 输出的图像 embedding 按输入特征 hash 跨请求保留，同图再现时跳过 ViT 前向。三引擎各有实现：
 
@@ -118,7 +114,7 @@ fewest-patches 用 patch 数当负载代理——这个代理与真实 FLOPs 负
 
 **SGLang mm_schedule.py**（`managers/`，函数级语义 2026-11-23 核实、2026-11-24 再核行号全同）。`init_mm_embedding_cache`（L28）建 MultiModalStaticCache；核心是 **embedding 算一次、chunk 只切片**：`get_embedding_chunk`（L33）把当前 chunk 的序列区间 [extend_prefix_len, extend_prefix_len + extend_seq_len) 经 items_offset 映射成 embedding 行区间，从整图 embedding 里切出本 chunk 需要的行——ViT 不因 chunked prefill 重跑。
 
-`_get_chunked_prefill_embedding`（L593）三相位：Phase 0 把请求分成 per-image 路径与 full/EVS 路径（video 等 multi-span item 走后者，L628-634）；Phase 1 `_batch_encode_per_image_misses`（L389）收集**所有** per-image 请求的 cache miss，按 (cache_key, expected_token_count) 双键去重后**一次 ViT call** 批编码、回填 cache（L449-481）——双键含 token count 是防同 hash 不同占位跨度被错误去重（docstring 逐字：「prevents two colliding hashes with different placeholder spans from being deduplicated within the same batch」）；cache 命中但 token count 不符的条目丢弃重算（`_discard_mismatched_cached_embedding` L221）。Phase 2 按原请求序组装各 chunk（L673-681）。预计算接口：item 可携带 precomputed_embeddings（可能在 CPU，用前经 host_offload_event 同步，L90-95）；PrefetchedEmbeddingFunc（L165）让 per-image 路径以持有 embedding 替代 ViT 前向——这是「VE 计算在引擎外 / 提前完成」的接口形态（架构观察：接口能力，非 SGLang 已附带分离 VE 部署的声明）。
+`_get_chunked_prefill_embedding`（L593）三相位。Phase 0 把请求分成 per-image 路径与 full/EVS 路径（video 等 multi-span item 走后者，L628-634）。Phase 1 `_batch_encode_per_image_misses`（L389）收集**所有** per-image 请求的 cache miss，按 (cache_key, expected_token_count) 双键去重后**一次 ViT call** 批编码、回填 cache（L449-481）——双键含 token count 是防同 hash 不同占位跨度被错误去重（docstring 逐字：「prevents two colliding hashes with different placeholder spans from being deduplicated within the same batch」）；cache 命中但 token count 不符的条目丢弃重算（`_discard_mismatched_cached_embedding` L221）。Phase 2 按原请求序组装各 chunk（L673-681）。预计算接口：item 可携带 precomputed_embeddings（可能在 CPU，用前经 host_offload_event 同步，L90-95）；PrefetchedEmbeddingFunc（L165）让 per-image 路径以持有 embedding 替代 ViT 前向——这是「VE 计算在引擎外 / 提前完成」的接口形态（架构观察：接口能力，非 SGLang 已附带分离 VE 部署的声明）。
 
 **DeepInfer** 的命中路径在 `ve/prepare_tensor_input_vl.py`：零占位行（缓存图 / 空图）不产 raw、不进 ViT（L99 注释逐字），全 batch 命中时 seqlens_vit 为空、下游跳过 vl_aligner（L125）。
 
@@ -128,9 +124,9 @@ $$
 E[C] = (1 - \eta) \thinspace C_{\mathrm{ViT}}(n) \qquad (6)
 $$
 
-**符号**： $\eta$ ：encoder cache 命中率（命中图数 / 总图数；命中 = 复用已有 embedding、跳过 ViT 前向）； $C_{\mathrm{ViT}}$ 见式 (5)； $E[\cdot]$ ：对命中 / 未命中取期望。命中不是免费：embedding 须驻留显存或被取回，容量计算见下。代入主例（n = 4096，C = 5.57 TFLOPs）： $\eta$ = 0.5 时期望 2.78 TFLOPs/图； $\eta$ = 0.8 时期望 1.11 TFLOPs/图，按假设 100 TFLOPS 折算 11.1 ms——相对无 cache 的 55.7 ms 省 80%。
+**符号**： $\eta$ ：encoder cache 命中率（命中图数 / 总图数，按图像数加权，与 2.2 的 token 加权前缀命中率 $h$ 计法不同、符号不同，别混；命中 = 复用已有 embedding、跳过 ViT 前向）； $C_{\mathrm{ViT}}$ 见式 (5)； $E[\cdot]$ ：对命中 / 未命中取期望。命中不是免费：embedding 须驻留显存或被取回，容量计算见下。代入主例（n = 4096，C = 5.57 TFLOPs）： $\eta$ = 0.5 时期望 2.78 TFLOPs/图； $\eta$ = 0.8 时期望 1.11 TFLOPs/图，按假设 100 TFLOPS 折算 11.1 ms——相对无 cache 的 55.7 ms 省 80%。
 
-cache 容量计算（bf16 教学设定，projector 后 embedding 进 LLM hidden 宽）：每图 embedding 字节 = $n_{\mathrm{llm}} \times d_{\mathrm{model}} \times 2$ = 484 × 5120 × 2 = 4,956,160 B ≈ 4.73 MiB，1 GiB 容量约驻 216 张这样的图。vLLM 的行数计法与此换算等价（cache_size 行 × 每行字节）。
+cache 容量计算（bf16 教学设定，projector 后 embedding 进 LLM hidden 宽；LLM 侧引 V4.1-Flash $d_{\mathrm{model}}$ = 5120 / 40 层 [W] 做容量换算，模型侧形式化归 models 维度）：每图 embedding 字节 = $n_{\mathrm{llm}} \times d_{\mathrm{model}} \times 2$ = 484 × 5120 × 2 = 4,956,160 B ≈ 4.73 MiB，1 GiB 容量约驻 216 张这样的图。vLLM 的行数计法与此换算等价（cache_size 行 × 每行字节）。
 
 encoder cache 还是 MLLM chunked prefill 的前提（[vLLM Team, 2025](../references.md)，[C]，V1 blog 第 7 点）：V0 图像与文本必须同步处理（vision embedding 步后即弃），V1 缓存 embedding 后文本才能分 chunk 跨步。调度耦合见 5.2 §8：vLLM `_try_schedule_encoder_inputs`（scheduler.py L2111）在 encoder_compute_budget 内安排 encoder 计算，预算或缓存不足时把请求本步 num_new_tokens 缩到该 encoder 输入之前；SGLang 侧即上面的 chunk 切片——两引擎都把「encoder 预算」与「token 预算」分成两个旋钮（4.3 的 chunk 钳位只管后者）。
 
@@ -194,7 +190,7 @@ $$
 e = \frac{1}{T} \sum_{t=1}^{T} z_t \qquad (8)
 $$
 
-**符号**： $z_t$ ：第 $t$ 个 token 的末层 hidden state（ $d_{\mathrm{model}}$ 维）； $T$ ：序列长； $e$ ：序列 embedding。最小实例：3 token 的 hidden [[1,2],[3,4],[5,6]] → e = [3,4]。实现细节两项：累加器强制 fp32（L94-113，bf16 直接累加会丢精度）；`VLLM_BATCH_INVARIANT` 模式下改逐序列独立 sum（L82-86，注释逐字：「index_add_ is nondeterministic on GPUs」）——1.4 §6 的 batch invariance 要求在 pooling 层的实现：归约顺序随 batch 组成变，逐段求和把顺序固定下来。CLS / MEAN 对应双向 encoder 家族（BERT 式）的惯例，LAST 对应 causal decoder embedder（末 token 经 causal attention 已见全序列）；方法选择与模型注意力形态配对，不是自由旋钮。
+**符号**： $z_t$ ：第 $t$ 个 token 的末层 hidden state（ $d_{\mathrm{model}}$ 维）； $T$ ：序列长； $e$ ：序列 embedding。最小实例：3 token 的 hidden [[1,2],[3,4],[5,6]] → e = [3,4]。实现细节两项。累加器强制 fp32（L94-113，bf16 直接累加会丢精度）；`VLLM_BATCH_INVARIANT` 模式下改逐序列独立 sum（L82-86，注释逐字：「index_add_ is nondeterministic on GPUs」）——1.4 §6 的 batch invariance 要求在 pooling 层的实现：归约顺序随 batch 组成变，逐段求和把顺序固定下来。CLS / MEAN 对应双向 encoder 家族（BERT 式）的惯例，LAST 对应 causal decoder embedder（末 token 经 causal attention 已见全序列）；方法选择与模型注意力形态配对，不是自由旋钮。
 
 **命题 3**（pooling 的 hidden state 局部性）。chunked prefill 下，pooler 可消费的 hidden state 仅限当前 chunk 的 token；凡依赖非当前 chunk token hidden state 的 pooling 方法，不能在 partial prefill 上执行。
 

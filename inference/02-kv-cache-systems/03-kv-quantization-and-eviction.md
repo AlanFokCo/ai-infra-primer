@@ -12,7 +12,7 @@ $$
 
 符号表： $\kappa$ = 每 token 每层 KV 字节数（MHA / GQA 取 $2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes}$ ，MLA 取 $(d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}$ ，几何对照表在 1.2，MLA 低秩推导在 models 4.1）； $L$ = 层数； $T$ = 序列长； $B$ = batch 内序列数。式 (1) 与 models 2.4 式 (9) 是同一个计算的两种写法，差别只在 $\kappa$ 的几何分列。
 
-**本章设定**：Llama-3.1-8B GQA（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16），全章例题复用；§4 的低精度格式事实换 V4.1-Flash MLA 数字（40 层、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64；config head_dim 512 已含 rope、kv_lora_rank 448 由引擎导出，[W]，hf-mirror 传输核实），换数字的原因：DeepInfer 的格式披露只存在于 V4.1 生产环境。代入本章数字： $\kappa$ = 2 × 8 × 128 × 2 = 4096 B/token/层， $\kappa L$ = 131072 B = 128 KiB/token； $T$ = 131072、 $B$ = 1 时总量 16 GiB——与 models 2.4 §5 表的 8B 行一致。
+代入 Llama-3.1-8B GQA 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16；全章例题复用这组数字）： $\kappa$ = 2 × 8 × 128 × 2 = 4096 B/token/层， $\kappa L$ = 131072 B = 128 KiB/token； $T$ = 131072、 $B$ = 1 时总量 16 GiB——与 models 2.4 §5 表的 8B 行一致。
 
 式 (1) 的三个可砍因子对应三条路线，本章逐一计算：
 
@@ -46,11 +46,11 @@ $$
 
 **命题 2**（outlier 隔离，条件命题）：设存在 outlier 通道 $c^{\ast}$ ，每个 token $t$ 都有 $x_{t,c^{\ast}} \ge M$ ，其余通道满足 $\vert x_{t,c} \vert \le m$ ，且 $M \ge 3m$ （持久大 outlier，KIVI 实测的分布前提）。则 per-token 量化下正常通道元素的误差界至少为 $(M-m)/(2(2^{q}-1))$ ，而 per-channel 下正常通道的误差界至多为 $m/(2^{q}-1)$ ，前者不小于后者。**证明路线**：用 outlier 给 per-token 极差下界、用 $2m$ 给 per-channel 正常通道极差上界，夹出两条界的不等式链——关键一步是 $M \ge 3m$ 使下界超过上界。**证明**：token $t$ 内最大值 $\ge M$ （outlier 通道）、最小值 $\le m$ （正常通道取值 $\le m$ ），故 $R_t \ge M - m$ ，per-token 对该 token 内任意元素（含正常通道）的误差界 $\Delta_t/2 \ge (M-m)/(2(2^{q}-1))$ ；per-channel 正常通道跨 token 极差 $R_c \le 2m$ ，误差界 $\le 2m/(2(2^{q}-1)) = m/(2^{q}-1)$ ；由 $M \ge 3m$ 得 $(M-m)/2 \ge m$ ，串联两个不等式即得。证毕。注意：这是分布前提下的条件命题，不是普适界——前提不成立时 per-channel 可以输给 per-token（上方反例）。KIVI 原文正是分布性论断：「The persistence of outliers within each channel means that per-channel quantization can confine the quantization error to each individual channel without impacting the other normal channels」（§3）。
 
-代入本章数字感受差距：设 $d_{\mathrm{head}}$ = 128 个通道中 127 个正常通道取值 $[-1, 1]$ （ $m$ = 1），1 个 outlier 通道持久取值 $[8, 10]$ （ $M$ = 8 ≥ 3m，满足命题 2 前提）， $q$ = 2。per-token：每 token 极差 $R_t \ge M - m$ = 7，误差界 ≥ 7/6 ≈ 1.17——正常通道极差才 2，相对界已 58%；最坏 token（outlier = 10、正常通道取到 −1） $R$ = 11， $\Delta$ ≈ 3.67，格点 −1、2.67、6.33、10，正常通道取值塌到 −1 / 2.67 两个格点、以格点中点 0.833 为界粗分两档——幅度信息基本尽失，符号也不严格保留（0.833 以下的正值同样落 −1；相对界 92%）。per-channel：正常通道 $R$ = 2， $\Delta$ ≈ 0.667，误差界 0.333（相对极差 16.7%）；outlier 通道自身跨 token 极差也只有 2（持久 → 集中），同样拿到细 scale——这正是「把误差限制在每个通道内部」。
+代入本章数字感受差距：设 $d_{\mathrm{head}}$ = 128 个通道中 127 个正常通道取值 $[-1, 1]$ （ $m$ = 1），1 个 outlier 通道持久取值 $[8, 10]$ （ $M$ = 8 ≥ 3m，满足命题 2 前提）， $q$ = 2。per-token：每 token 极差 $R_t \ge M - m$ = 7，误差界 ≥ 7/6 ≈ 1.17——正常通道极差才 2，相对界已 58%。最坏 token（outlier = 10、正常通道取到 −1） $R$ = 11， $\Delta$ ≈ 3.67，格点 −1、2.67、6.33、10，正常通道取值塌到 −1 / 2.67 两个格点、以格点中点 0.833 为界粗分两档。幅度信息基本尽失，符号也不严格保留（0.833 以下的正值同样落 −1；相对界 92%）。per-channel：正常通道 $R$ = 2， $\Delta$ ≈ 0.667，误差界 0.333（相对极差 16.7%）；outlier 通道自身跨 token 极差也只有 2（持久 → 集中），同样拿到细 scale——这正是「把误差限制在每个通道内部」。
 
 KIVI 的分布事实（[Liu et al., 2024](../references.md)，arXiv:2402.02750，[A]）：K cache 存在**持续性 outlier 通道**——少数通道跨 token 一致地大，per-channel 把 outlier 隔离进自己的 scale；V cache 无此通道结构，per-token 即够。方案为非对称 2 bit、tuning-free（无需校准微调）。per-channel 需要一组 token 才能估计每通道极差，不足一组的尾部 token 暂留全精度——论文原文「the residual key cache and value cache are kept in full precision」。摘要数字的收益：峰值内存降 2.6×（含权重）、batch 扩 4×、吞吐 2.35–3.47×。
 
-误差界约束的是单个元素，而 attention 消费的是量化后 K/V 与 query 的内积：score 扰动沿内积维累积，再经 softmax 指数放大或抑制——所以端到端影响必须以 perplexity / task benchmark 实测，不能从逐元素界推出「无损」（§6 的说明由此而来）。
+误差界约束的是单个元素，而 attention 消费的是量化后 K/V 与 query 的内积：score 扰动沿内积维累积，再经 softmax 指数放大或抑制。所以端到端影响必须以 perplexity / task benchmark 实测，不能从逐元素界推出「无损」（§6 的说明由此而来）。
 
 > **坑**：对 K cache 用 per-token scale——outlier 通道绑架极差，正常通道塌到两个格点、幅度信息尽失，现象是 perplexity 爆炸而非显存报错。规避：K per-channel / V per-token 的非对称粒度（KIVI），或 outlier 逐向量隔离（§3 KVQuant）。
 
@@ -87,7 +87,7 @@ $$
 
 NVFP4 是 NVIDIA 的块格式（[NVIDIA, cuBLAS / TensorRT-LLM 官方文档](../references.md)，[C] 开放文档、非闭源；blog 正文反爬不可达，格式事实以这两份官方文档为据）：E2M1 元素 + **每 16 元素一个 UE4M3 block scale** + **tensor-wide FP32 global scale**，要求 Blackwell（compute capability 10.0+，Hopper 无 FP4）。cuBLAS 原文：「a dedicated scaling factor stored as an 8-bit CUDA_R_8F_UE4M3 value for each 16-element block in the innermost dimension」（CUBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3）；全局 scale 对应 CUBLASLT_MATMUL_MATRIX_SCALE_SCALAR_32F。两级 scale 的分工：per-16 block scale 管局部极差，FP32 global scale 管 tensor 级动态范围（UE4M3 可表示范围有限，单级 scale 罩不住整个 tensor）。代入式 (4)：(16 × 0.5 + 1)/16 = 0.5625 B/元素（global scale 每 tensor 4 字节，长 tensor 摊薄可忽略），对 bf16 ≈ 3.56×。TensorRT-LLM 的 KV cache 支持 `dtype='nvfp4'`（需 ModelOpt 离线量化）。
 
-DeepInfer 生产数字（官方披露，doc 逐字，核实 2026-11-23）：doc 在「Where is FP4 used?」标题下列出主 KV——「Main KV: per-16, e4m3 — like NVFP4 but without the global scale.」「Indexer KV: per-32, ue8m0, MXFP4.」格式读法：元素是 FP4 E2M1（0.5 字节，与 NVFP4 相同；cuBLAS 类型表 CUDA_R_4F_E2M1 为 4-bit 浮点），doc 的「e4m3」指 **scale 类型**——每 16 元素一个 e4m3 scale；与 NVFP4 的差别正是省掉 tensor 级 FP32 global scale 一项。代入式 (4)：(16 × 0.5 + 1)/16 = 0.5625 B/元素——字节数与 NVFP4 一致（global scale 每 tensor 4 字节摊薄可忽略），差别在动态范围处理，不在字节数。换 V4.1-Flash 数字（原因见 §1）：MLA 每 token 每层 512 元素（ $d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = 448 + 64；config head_dim 512 已含 rope，kv_lora_rank = 512 − 64 = 448 由引擎导出，读法见 7.2 §9——V3 的 576 元素（512 + 64）不适用 V4.1），512/16 = 32 个块、32 字节 scale，数据 512 × 0.5 = 256 字节，故主 KV $\kappa$ = 256 + 32 = 288 B/token/层（推导值；与 2.4 §8 StateBlock 的 MXFP8 528 B = 512 + 16 同一 512 元素几何）；bf16 为 1024 B，压缩 1024/288 ≈ 3.56×。40 层合计 11520 B/token = 11.25 KiB；满窗 $T$ = 1048576（config `max_position_embeddings` [W]）单序列主 KV = 11.25 GiB，bf16 则 40 GiB（上界：按 40 层全量驻留计，SWA 层实际只留窗口内 KV，state 计算见 2.4 §8；indexer K 另计，其 MXFP4 格式同式 (4) 的 0.53125 B/元素）。
+DeepInfer 生产数字（官方披露，doc 逐字，核实 2026-11-23）：doc 在「Where is FP4 used?」标题下列出主 KV——「Main KV: per-16, e4m3 — like NVFP4 but without the global scale.」「Indexer KV: per-32, ue8m0, MXFP4.」格式读法：元素是 FP4 E2M1（0.5 字节，与 NVFP4 相同；cuBLAS 类型表 CUDA_R_4F_E2M1 为 4-bit 浮点），doc 的「e4m3」指 **scale 类型**——每 16 元素一个 e4m3 scale；与 NVFP4 的差别正是省掉 tensor 级 FP32 global scale 一项。代入式 (4)：(16 × 0.5 + 1)/16 = 0.5625 B/元素——字节数与 NVFP4 一致（global scale 每 tensor 4 字节摊薄可忽略），差别在动态范围处理，不在字节数。换 V4.1-Flash 数字（config [W]，hf-mirror 传输核实；DeepInfer 的格式披露只存在于 V4.1 生产环境）：MLA 每 token 每层 512 元素（ $d_{\mathrm{latent}} + d_{\mathrm{rope}}$ = 448 + 64；config head_dim 512 已含 rope，kv_lora_rank = 512 − 64 = 448 由引擎导出，读法见 7.2 §9——V3 的 576 元素（512 + 64）不适用 V4.1）。512/16 = 32 个块、32 字节 scale，数据 512 × 0.5 = 256 字节，故主 KV $\kappa$ = 256 + 32 = 288 B/token/层（推导值；与 2.4 §8 StateBlock 的 MXFP8 528 B = 512 + 16 同一 512 元素几何）。bf16 为 1024 B，压缩 1024/288 ≈ 3.56×。40 层合计 11520 B/token = 11.25 KiB；满窗 $T$ = 1048576（config `max_position_embeddings` [W]）单序列主 KV = 11.25 GiB，bf16 则 40 GiB（上界：按 40 层全量驻留计，SWA 层实际只留窗口内 KV，state 计算见 2.4 §8；indexer K 另计，其 MXFP4 格式同式 (4) 的 0.53125 B/元素）。
 
 > **坑**：把「Main KV: per-16, e4m3」读成元素 = e4m3（1 字节）——该行在「Where is FP4 used?」标题下，元素是 FP4 E2M1（0.5 字节），e4m3 是 scale 类型；误读使 $\kappa$ 虚高 1.89×（544 vs 288 B）。规避：格式读法对标题上下文 + 官方类型表（cuBLAS CUDA_R_4F_E2M1）双重核对。
 
@@ -111,11 +111,11 @@ $$
 
 符号表： $w$ = recent window 宽度； $n_{\mathrm{sink}}$ = sink token 数；前提为 $T > w + n_{\mathrm{sink}}$ 、needle 单位置、均匀分布。**命题 3**（静态窗口召回）：式 (5) 成立。**证明留作练习 4**（路线：needle 被召回当且仅当其位置落在保留集内，均匀分布下概率 = 保留集大小 / $T$ ）。代入 $T$ = 32768、 $w$ = 4096、 $n_{\mathrm{sink}}$ = 4：recall = 4100/32768 ≈ 12.5%——窗口外 87.5% 的位置上的 needle 永久不可达。
 
-动态打分方案（H2O / SnapKV）的召回上限 = 打分器的召回率：needle 若尚未被任何 query 关注过，累积 score 低、被驱逐，未来需要它的 query 永久失败——与 models 4.2 §8 的失败模式 2（打分器漏选）结构相同，风险直接平移。两点系统含义：其一，驱逐不可逆，被删 KV 只能重算 prefill 找回（recompute vs swap 的成本计算在 4.2）；其二，驱逐截断前缀的 hash chain / radix 路径，后续请求的 prefix 命中止于驱逐点（2.2 已讲）——驱逐策略与 prefix caching 的命中率耦合，不是孤立的显存操作。
+动态打分方案（H2O / SnapKV）的召回上限 = 打分器的召回率：needle 若尚未被任何 query 关注过，累积 score 低、被驱逐，未来需要它的 query 永久失败——与 models 4.2 §8 的失败模式 2（打分器漏选）结构相同，风险直接平移。两点系统含义。其一，驱逐不可逆，被删 KV 只能重算 prefill 找回（recompute vs swap 的成本计算在 4.2）。其二，驱逐截断前缀的 hash chain / radix 路径，后续请求的 prefix 命中止于驱逐点（2.2 已讲）：驱逐策略与 prefix caching 的命中率耦合，不是孤立的显存操作。
 
 ## 6. 质量风险与三路线对照
 
-三条路线的节省能直接相加吗？字节可以相乘，精度损失形态却不可互换：量化是有界扰动，驱逐是无界丢失，模型侧压缩是训练期决策。models 4.2 §8 的结论——召回是稀疏的软肋——在这里逐字适用：驱逐就是「改可见集」，三类失败模式（可见集外驱逐 / 打分器漏选 / 保底结构缺失）原样搬来；量化不改可见集，token 全在、误差有式 (2) 的界，但误差经 attention 加权求和与层间传播累积，端到端影响以 perplexity / task benchmark 实测为准（不写普适「无损」，KIVI / KVQuant 的收益数字均为论文自报）。
+三条路线的节省能直接相加吗？字节可以相乘，精度损失形态却不可互换：量化是有界扰动，驱逐是无界丢失，模型侧压缩是训练期决策。models 4.2 §8 的结论——召回是稀疏的软肋——在这里逐字适用：驱逐就是「改可见集」，三类失败模式（可见集外驱逐 / 打分器漏选 / 保底结构缺失）原样搬来。量化不改可见集，token 全在、误差有式 (2) 的界，但误差经 attention 加权求和与层间传播累积，端到端影响以 perplexity / task benchmark 实测为准（不写普适「无损」，KIVI / KVQuant 的收益数字均为论文自报）。
 
 | 路线 | 砍的因子 | 精度损失形态 | 节省（本章数字） | 适用场景 |
 | --- | --- | --- | --- | --- |

@@ -1,6 +1,6 @@
 # 5.1 vLLM V1 架构总览（vLLM V1 Architecture Overview）
 
-> GPU 每步前向只要 ~5 ms，CPU 侧的调度、组批、detokenize 却可能把它拖成 10 ms。V1 的解法是把引擎拆成几类进程，让 CPU 的活与 GPU 前向重叠。本章逐行讲解 vLLM V1 的进程架构与一次请求的完整数据流，给出 diff 协议的控制面字节上界命题，并立起机制 ↔ 文件的映射总表——第 1–4 章的公式各自落在哪个文件，一查便知 | 前置：inference 1.1（请求生命周期与 SLO）、1.2（prefill / decode 计算）、2.1（块管理）、4.1（迭代级调度与每步循环）；models 2.4（KV cache 容量） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；vLLM V1 重构 blog [C]（开放技术博客、非闭源，2025-01-27，全文核实）；代码 `vllm/v1/{engine,executor,worker}/` + `vllm/entrypoints/`（2026-11-23 main tarball file:line 核实；调度器与 KV 管理器全量逐行讲解见 5.2，分布式与编译见 5.3，高级特性见 5.4）
+> GPU 前向只要 5 ms，CPU 调度与输出处理却能把步时拖到 7 ms。V1 的解法是进程拆分加只发增量：本章拆解架构与数据流，算 diff 协议的 IPC 上界 | 前置：inference 1.1（请求生命周期与 SLO）、1.2（prefill / decode 计算）、2.1（块管理）、4.1（迭代级调度与每步循环）；models 2.4（KV cache 容量） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；vLLM V1 重构 blog [C]（开放技术博客、非闭源，2025-01-27，全文核实）；代码 `vllm/v1/{engine,executor,worker}/` + `vllm/entrypoints/`（2026-11-23 main tarball file:line 核实；调度器与 KV 管理器全量逐行讲解见 5.2，分布式与编译见 5.3，高级特性见 5.4）
 
 ## 1. 重构动机：CPU 开销从哪里来
 
@@ -28,13 +28,9 @@ blog 把 V0 的结构性问题归成三条，V1 逐条对治（[vLLM V1 blog](..
 | 每步重建输入 tensor 与 metadata | CPU 组批开销随 batch 涨 | Persistent Batch：缓存 tensor 只应用 diff + Numpy 替代 Python 原生操作 | `InputBatch`（§5） |
 | prefix caching 低命中时 CPU 开销大、默认关闭 | 高复用 workload 白白重算前缀 | 常数时间驱逐 + 最小化 Python 对象创建，0% 命中吞吐损失 <1%，默认开启 | `FreeKVCacheBlockQueue`（5.2 §5） |
 
-第一条的机制谱系值得多说一句：multiprocessing API server（ZeroMQ IPC，让 API server 与 AsyncLLM 重叠）在 V0.6.0 已落地；V1 把同一手法推进到 AsyncLLM 核心，blog 逐字「creating an isolated EngineCore execution loop that focuses exclusively on the scheduler and model executor」——tokenize、多模态预处理、detokenize、流式推送全部留在 frontend，与核心循环重叠。这不是新发明，是把「CPU 活移出 GPU 关键路径」从 API 层贯彻到引擎层。
+第一条的机制谱系值得多说一句。multiprocessing API server（ZeroMQ IPC，让 API server 与 AsyncLLM 重叠）在 V0.6.0 已落地。V1 把同一手法推进到 AsyncLLM 核心，blog 逐字「creating an isolated EngineCore execution loop that focuses exclusively on the scheduler and model executor」——tokenize、多模态预处理、detokenize、流式推送全部留在 frontend，与核心循环重叠。这不是新发明，是把「CPU 活移出 GPU 关键路径」从 API 层贯彻到引擎层。
 
 > **坑**：把 V1 blog 的 alpha 限制清单当现状。触发条件：照 2025-01-27 blog 写「V1 不支持 PP / spec decode / structured output / LoRA / Prometheus / logprobs」；现象：与当前 main 全面冲突——这些特性现在全有，且 **V0 已从代码库移除**（`vllm/engine/llm_engine.py` 只剩一行别名「LLMEngine is an alias of vllm.v1.engine.llm_engine.LLMEngine」，`envs.py` 无 `VLLM_USE_V1`，2026-11-23 tarball 核实）。规避：blog 只作重构动机与架构描述的来源，特性支持面一律以当前 main 为准；限制清单是 alpha 快照，引用必须带「历史」限定。
-
-**本章数值设定**（全章例题复用，与 1.2 / 2.1 / 4.1 一致）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16）， $\kappa L$ = 128 KiB/token；硬件 H100 SXM（bf16 dense 峰值 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）。
-
-blog 的 ~5 ms / 1.7× / <1% 是 blog benchmark 的实测值，逐处标注； $t_{\mathrm{cpu}}$ = 2 ms 是教学假设。进程数与 IPC 字节例用本章 §2 / §5 声明的部署设定。
 
 ## 2. 进程架构：四类进程与两个入口
 
@@ -132,7 +128,7 @@ def step(self):
 
 `execute_model` 与 `sample_tokens` 在 worker 侧也是两个独立方法（`GPUModelRunner` L1865 / L2279，§5），这个分离就是 async scheduling 的接口：前向产 hidden states 暂存，采样何时做由调度侧定。
 
-没活时 busy loop 不空转烧 CPU：`_process_input_queue`（L1840）在 `has_work()` 为假时阻塞在 `input_queue.get(block=...)`，先通知 idle 回调、清空 aborts 队列，再睡到下一条请求来（源码「EngineCore waiting for work」debug 日志）。有活但本步没跑前向（如请求在等远端 KV）时，`_process_engine_step`（L1897）`time.sleep(0.001)` 让出 GIL，给后台传输线程进度——这是 KV connector 异步加载（8.4）不被 busy loop 饿死的细节。
+没活时 busy loop 不空转烧 CPU。`_process_input_queue`（L1840）在 `has_work()` 为假时阻塞在 `input_queue.get(block=...)`：先通知 idle 回调、清空 aborts 队列，再睡到下一条请求来（源码「EngineCore waiting for work」debug 日志）。有活但本步没跑前向（如请求在等远端 KV）时，`_process_engine_step`（L1897）`time.sleep(0.001)` 让出 GIL，给后台传输线程进度——这是 KV connector 异步加载（8.4）不被 busy loop 饿死的细节。
 
 每步收尾还有 `post_step`（L750）：非 async scheduling 时从 worker 取 draft token ids 更新回 scheduler（投机解码的 draft 回填，5.4）；async 时这步在 worker 侧做，core 不取。
 
@@ -173,7 +169,7 @@ worker 侧对应持 persistent batch。所谓 persistent batch（持久批），
 
 块表 `BlockTables`（`gpu/block_table.py` L34）与请求状态 `RequestState`（`gpu/states.py` L9）同样常驻。这就是 blog 「Persistent Batch」的代码形态：V0 每步重建，V1 缓存 + diff。
 
-常驻状态的核心是 `RequestState`：它持 `req_id_to_index` / `index_to_req_id` 双向映射与 `free_indices` 空闲槽列表（请求结束归还槽、新请求复用槽，不重新分配），以及 `all_token_ids`（形状 [max_num_reqs, max_model_len] 的 token 矩阵，默认用 UVA（unified virtual addressing，统一虚拟寻址）而非纯 GPU resident 以省显存，源码注释「can be extremely large... several GBs」）、prompt_len / prefill_len / total_len / num_computed_tokens 等计数器。
+常驻状态的核心是 `RequestState`。它持 `req_id_to_index` / `index_to_req_id` 双向映射与 `free_indices` 空闲槽列表：请求结束归还槽、新请求复用槽，不重新分配。它还持 `all_token_ids`——形状 [max_num_reqs, max_model_len] 的 token 矩阵，默认用 UVA（unified virtual addressing，统一虚拟寻址）而非纯 GPU resident 以省显存（源码注释「can be extremely large... several GBs」）——以及 prompt_len / prefill_len / total_len / num_computed_tokens 等计数器。
 
 `GPUModelRunner.execute_model`（L1865）每步开头按固定顺序维护这些状态：`finish_requests`（L1286）→ `free_states`（L1302）→ `add_requests`（L1315）→ `update_requests`（L1376），再 `block_tables.apply_staged_writes`（L1888）把本步新块号落进块表——全是增量写，没有整批重建。
 
@@ -197,7 +193,7 @@ $$
 
 边界反例：被抢占的请求恢复时**按新请求重发全量**——scheduler.py L1606 注释逐字「A resumed request is re-sent in full, like a new one: its blocks were freed and its worker state dropped at preemption」。所以式 (2) 的 $n_{\mathrm{new}}$ 必须把恢复者计入，命题对「恢复 = 免费 diff」的直觉不成立。
 
-代入本章设定看量级（教学序列化约定：token id 按 int32 计 4 字节、req_id 计 8 字节、单条 diff 计 32 字节；msgpack 实际变长编码会更小，此处取上界）： $B$ = 64 条 decode 请求、上下文 $T$ = 4096、 $b$ = 64。
+代入本章设定看量级。例题与 1.2 / 2.1 / 4.1 的 Llama-3.1-8B 几何一致（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16， $\kappa L$ = 128 KiB/token），硬件 H100 SXM（bf16 dense 峰值 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）。教学序列化约定：token id 按 int32 计 4 字节、req_id 计 8 字节、单条 diff 计 32 字节；msgpack 实际变长编码会更小，此处取上界。取 $B$ = 64 条 decode 请求、上下文 $T$ = 4096、 $b$ = 64。
 
 - 全量重发协议每步发 64 × (4096 × 4 + 64 × 4 + 100) ≈ 64 × 16.35 KiB ≈ **1.02 MiB**；diff 协议每步只发 64 × 32 = **2 KiB**，比值 ≈ 523×。
 - 按 blog 的 5 ms/步折算：全量重发要持续 ~204 MiB/s 的序列化 + 拷贝带宽，diff 只要 ~0.4 MiB/s。前者本身就是可观的 CPU 开销（序列化 1 MiB 的 Python 对象远不止 memcpy），后者可忽略——这就是「worker 缓存 state + 只传 diff」把 IPC 移出关键路径的定量含义。
@@ -238,7 +234,7 @@ HTTP ─► AsyncLLM.add_request ─► InputProcessor ─► EngineCoreRequest
         OutputProcessor ◄──────────┘ ─► IncrementalDetokenizer ─► yield token
 ```
 
-离线与在线的差别只在 frontend 与 client：离线 `LLM.generate` → `LLMEngine.add_request`（L231）→ `LLMEngine.step`（L323）同步拉 `engine_core.get_output()`，默认 `SyncMPClient`（或调试用 `InprocClient` 直调）；在线走 `AsyncLLM` + `AsyncMPClient` 的 asyncio 流式。离线 `LLMEngine.step` 的内部顺序是「取输出 → process_outputs → abort 命中 stop string 的请求 → 记 stats」（L323-365），与在线 `OutputProcessor` 同一套输出处理逻辑，只是一个同步拉、一个异步推。
+离线与在线的差别只在 frontend 与 client。离线 `LLM.generate` → `LLMEngine.add_request`（L231）→ `LLMEngine.step`（L323）同步拉 `engine_core.get_output()`，默认 `SyncMPClient`（或调试用 `InprocClient` 直调）。在线走 `AsyncLLM` + `AsyncMPClient` 的 asyncio 流式。离线 `LLMEngine.step` 的内部顺序是「取输出 → process_outputs → abort 命中 stop string 的请求 → 记 stats」（L323-365），与在线 `OutputProcessor` 同一套输出处理逻辑，只是一个同步拉、一个异步推。
 
 EngineCore 内部的 busy loop 与五段 step 两条路径完全一致——这是 V1 「单卡/多卡、离线/在线行为一致」对称架构的体现（blog 第 4 点）。embedding / pooling 类请求走 `AsyncLLM.encode`（L1053）而非 generate，输出是 pooler 向量不是 token 流，但接入与 IPC 链相同。
 

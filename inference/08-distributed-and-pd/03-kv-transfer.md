@@ -1,14 +1,10 @@
 # 8.3 KV 传输与互联（KV Transfer and Interconnect）
 
-> 一条 32768-token prompt 的 KV 有 4 GiB，从 prefill 卡搬到 decode 卡——什么时候传、谁发起、传多久才算不亏？本章把传输拆成粒度 / 方向 / 时序三个自由度，推导逐层流水的暴露时间，展开 NIXL 与 Mooncake transfer engine 两个传输底座的 C++ 接口，再把带宽计算对到 TTFT 预算与跨 DC 生产披露 | 前置：1.2（ $\kappa$ 与 prefill/decode 计算）、2.4（KV offload 带宽需求式 (3)、GDR 与拷贝路径、Mooncake 架构）、6.3（SGLang PD bootstrap 与 chunk 流水、命题 2）、8.2（PD goodput、传输 vs 重算带宽阈值 $\mathrm{BW}^{\ast}$ ）；5.3 / 5.4（vLLM connector）与 7.4（DeepInfer 部署）只复述 | 锚点：NIXL（[NVIDIA, ai-dynamo/nixl](../references.md)，教学参照 + 官方实现，cb66ce83）、Mooncake transfer engine（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]，继承 kvcache-ai/Mooncake 2cdbaeeb）、DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）、Splitwise（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]）、Beyond the Buzz（[Mitra et al., 2025](../references.md)，arXiv:2506.05508，[B]）、DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、vLLM / SGLang repo [A]；代码锚点 2026-11-23 核实
+> 4 GiB 的 KV 从 prefill 卡搬到 decode 卡，全计入 TTFT 就吃掉 2 s 预算的 4.3%。本章算逐层流水怎么把暴露压到 1/32，再对到跨 DC 披露 | 前置：1.2（ $\kappa$ 与 prefill/decode 计算）、2.4（KV offload 带宽需求式 (3)、GDR 与拷贝路径、Mooncake 架构）、6.3（SGLang PD bootstrap 与 chunk 流水、命题 2）、8.2（PD goodput、传输 vs 重算带宽阈值 $\mathrm{BW}^{\ast}$ ）；5.3 / 5.4（vLLM connector）与 7.4（DeepInfer 部署）只复述 | 锚点：NIXL（[NVIDIA, ai-dynamo/nixl](../references.md)，教学参照 + 官方实现，cb66ce83）、Mooncake transfer engine（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]，继承 kvcache-ai/Mooncake 2cdbaeeb）、DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）、Splitwise（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]）、Beyond the Buzz（[Mitra et al., 2025](../references.md)，arXiv:2506.05508，[B]）、DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]）、vLLM / SGLang repo [A]；代码锚点 2026-11-23 核实
 
 ## 1. 传输语义：粒度、方向、时序
 
-4 GiB KV 在 400 Gbps 网络上要传 85.9 ms——若这段时间全部计入 TTFT，2 s 的 SLO 预算一下吃掉 4.3%。能不能把它藏进 prefill 计算里？答案取决于传输的三个自由度，本节先把它们定义清楚。
-
-**本章统一参数**：主设定 = Llama-3.1-8B GQA（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16，与 2.4 一致）， $\kappa$ = 4096 B/token/层、 $\kappa L$ = 131072 B/token = 128 KiB；硬件 H100 SXM（bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA, 官方 datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 989.5 = 494.75 TFLOPS（教学假设，接 2.4 §2）；prompt $T$ = 32768（与 6.3 传输设定一致）。
-
-传输设定：400 Gbps = 50 GB/s（单 NIC，按 $10^9$ 计）；跨 DC 每 8 GPU 共享 400 Gbps → 每 GPU 6.25 GB/s（DeepInfer doc L97 官方披露）。生产披露设定 = DeepInfer V4.1-Flash（ $L$ = 40、主 KV per-16 FP4 $\kappa$ = 288 B/token/层，[W] + doc，7.3 §4 格式计算复述），换设定的原因：跨 DC 生产数字只存在于该设定。MLA 对照设定 = DeepSeek-V3 系（FP8 KV $\kappa$ = 576 B/token/层、 $L$ = 61、 $N_{\mathrm{act}}$ = 37B，复述 8.2 的数值设定），仅用于 $\mathrm{BW}^{\ast}$ 对照表。
+4 GiB KV 在 400 Gbps 网络上要传 85.9 ms——若这段时间全部计入 TTFT，2 s 的 SLO 预算一下吃掉 4.3%。能不能把它藏进 prefill 计算里？答案取决于传输的三个自由度，本节先把它们定义清楚。例题取 Llama-3.1-8B GQA（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16， $\kappa$ = 4096 B/token/层、 $\kappa L$ = 131072 B/token = 128 KiB，与 2.4 一致），prompt $T$ = 32768（与 6.3 传输设定一致）；硬件 H100 SXM（bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA, 官方 datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 989.5 = 494.75 TFLOPS（教学假设，接 2.4 §2）；网络 400 Gbps = 50 GB/s（单 NIC，按 $10^9$ 计）。
 
 所谓 P2D 传输（prefill-to-decode KV transfer），是指 prefill 实例算出的 KV cache 经网络送到 decode 实例、供其继续生成的数据面搬运。它有三个正交自由度：
 
@@ -32,7 +28,7 @@ decode                                                  ↑ 末层到齐 → DEC
              传输藏进计算，暴露的只有末层尾巴
 ```
 
-Splitwise 对这两种组合给了生产级裁定（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，§IV-C / §VI-A）：serialized 传输「starts only after the prompt phase has finished and the first token is generated」且须在下一个输出 token 前完成——直接顶高 max TBT 与端到端延迟；layer-wise 在每层末尾触发异步传输、prompt 计算继续下一层，附带两个收益：token 相更早启动、prompt 机 KV 内存更早释放。
+Splitwise 对这两种组合给了生产级裁定（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，§IV-C / §VI-A）。serialized 传输「starts only after the prompt phase has finished and the first token is generated」且须在下一个输出 token 前完成——直接顶高 max TBT 与端到端延迟。layer-wise 在每层末尾触发异步传输、prompt 计算继续下一层，附带两个收益：token 相更早启动、prompt 机 KV 内存更早释放。
 
 代价是逐层细粒度同步，小 prompt 上同步开销可能反增 TTFT——所以 Splitwise 按 prompt 大小切换：H100 上 < 512 token 用 serialized，更大用 layer-wise（token 数启动时已知）。实测数字：layer-wise 把第二 token 延迟开销从 serialized 的 64% 压到 16.5%（3.9× 改善），端到端开销从 3% 压到 0.8%；非重叠尾巴近似常数（A100 ~8 ms / H100 ~5 ms，200 vs 400 Gbps）。
 
@@ -40,7 +36,7 @@ Splitwise 对这两种组合给了生产级裁定（[Patel et al., 2024](../refe
 
 P2D 时序还有一个容易漏的事实：**第一个输出 token 在 prefill 侧采样**，其 id / logprobs 经 aux 通道随 KV 传到 decode（6.3 §4-5 讲过）；decode 侧 KV 到齐后置 `ForwardMode.PREBUILT`，只做 metadata 填充、不跑 prefill forward，第一次真实 forward 已是第二个 token 的 DECODE 步。
 
-所以要分清首 token 的**计算**与**交付**：计算在 prefill 侧早完成（不等待 KV 传输），但交付须等首 token 经 aux 通道随末 chunk 到达 decode、再流给用户——用户感知的 TTFT 因此含暴露传输项（式 (4) 的 $t_{\mathrm{exposed}}$ ，与 6.3 §4「暴露＝计入 TTFT 的传输时间」同一定义）；被重叠藏住的部分不计入，只有暴露尾巴计入。「第二 token」的说法限于 decode 侧第一次真实 forward（PREBUILT 之后的 DECODE 步），不是 TTFT 的交付时刻。
+所以要分清首 token 的**计算**与**交付**：计算在 prefill 侧早完成（不等待 KV 传输），但交付须等首 token 经 aux 通道随末 chunk 到达 decode、再流给用户——用户感知的 TTFT 因此含暴露传输项（式 (4) 的 $t_{\mathrm{exposed}}$ ，与 6.3 §4「暴露＝计入 TTFT 的传输时间」同一定义）。被重叠藏住的部分不计入，只有暴露尾巴计入。「第二 token」的说法限于 decode 侧第一次真实 forward（PREBUILT 之后的 DECODE 步），不是 TTFT 的交付时刻。
 
 ## 2. 逐层流水的暴露时间
 
@@ -219,7 +215,7 @@ P2D 语境下 GDR 的价值：Dynamo 的 NIXL KV 传输是 **VRAM→VRAM 直传*
 
 小片段问题与 bounce buffer：当 ctx 与 gen 的 attention 切分不同（ctx TP ≠ gen TP / attention DP），一次 KV write 由大量小 fragment 组成，每个 fragment 一个 NIXL descriptor——描述符开销主导。TRT-LLM 的对策是 bounce buffer：sender 把小 fragment gather 进一块连续缓冲、按 chunk 发送，receiver 再 scatter 回 KV cache（默认 ≥ 1024 descriptor 且平均 ≤ 16 KiB 才启用，8.4 §5 详）。这是「把小块聚合成大拷贝」的 P2D 版本，与 2.4 §4 坑注的规避手段同源。
 
-**边界声明**：RDMA 协议（RC/UC/QP）与 NIC 硬件归 gpu 9.1、PCIe 拓扑归 gpu 7.2、NVLink 域归 gpu 7.1、交换机归 gpu 10.1、NCCL 实现归 gpu 8.4。本章只讲传输语义（push/pull、layer-wise、Segment/descriptor）、带宽计算与系统设计；GDR 的 PCIe 直连机制、RoCE vs InfiniBand 的协议差异不展开。
+RDMA 协议（RC/UC/QP）与 NIC 硬件归 gpu 9.1、PCIe 拓扑归 gpu 7.2、NVLink 域归 gpu 7.1、交换机归 gpu 10.1、NCCL 实现归 gpu 8.4。本章只讲传输语义（push/pull、layer-wise、Segment/descriptor）、带宽计算与系统设计；GDR 的 PCIe 直连机制、RoCE vs InfiniBand 的协议差异不展开。
 
 ## 6. 带宽需求：TTFT 预算、egress/ingress 与跨 DC
 
@@ -239,7 +235,7 @@ $$
 \mathrm{BW}_{\mathrm{req}} = \frac{\kappa L T}{t_{\mathrm{budget}}} \qquad (5)
 $$
 
-代入本章参数：TTFT SLO 2 s、份额 10% → $t_{\mathrm{budget}}$ = 0.2 s， $`\mathrm{BW}_{\mathrm{req}}`$ = 4.295 GB / 0.2 s = 21.5 GB/s。400 Gbps 单 NIC（50 GB/s）满足（余量 2.3×）；跨 DC 每 GPU 6.25 GB/s 不满足 full serialized——但 layer-wise 把暴露压到 2.68 ms（命题 1），远小于 0.2 s 预算，所以**预算约束的是暴露时间而非裸传输时间**，这是 2.4 §3 offload 计算与 P2D 计算的关键差异：offload 取回没有计算可重叠（取回前无法开算），P2D 传输可以藏进 prefill 后续层。
+代入本章参数：TTFT SLO 2 s、份额 10% → $t_{\mathrm{budget}}$ = 0.2 s， $`\mathrm{BW}_{\mathrm{req}}`$ = 4.295 GB / 0.2 s = 21.5 GB/s。400 Gbps 单 NIC（50 GB/s）满足（余量 2.3×）；跨 DC 每 GPU 6.25 GB/s 不满足 full serialized——但 layer-wise 把暴露压到 2.68 ms（命题 1），远小于 0.2 s 预算，所以**预算约束的是暴露时间而非裸传输时间**。这是 2.4 §3 offload 计算与 P2D 计算的关键差异：offload 取回没有计算可重叠（取回前无法开算），P2D 传输可以藏进 prefill 后续层。
 
 ### 6.2 egress / ingress：实例级摊销计算
 
@@ -283,7 +279,7 @@ DeepInfer 官方披露（doc L97 逐字）：
 
 > 「Because V4.1 Flash compresses the KV cache substantially, splitting P and D across data centers is technically feasible (at some cost in reliability, e.g., the fiber running between data centers is easily severed by construction work). Budget roughly 400 Gbps of interconnect bandwidth per 8 GPUs. In practice, DeepSeek's inference nodes are deployed in different but adjacent data centers.」
 
-压缩是带宽需求的直接除数（2.4 §3 讲过）。V4.1 主 KV per-16 FP4： $\kappa$ = 288 B/token/层（256 B E2M1 数据 + 32 B E4M3 scale，7.3 §4 格式计算）， $L$ = 40 → $\kappa L$ = 11520 B/token。bf16 反事实： $\kappa$ = 1024 B（512 元素 × 2）、 $\kappa L$ = 40960 B/token。压缩比 = 40960/11520 = 3.56×。代入 $T$ = 32768：
+压缩是带宽需求的直接除数（2.4 §3 讲过）。生产披露换 V4.1-Flash 设定（原因：跨 DC 生产数字只存在于该设定）：主 KV per-16 FP4， $\kappa$ = 288 B/token/层（256 B E2M1 数据 + 32 B E4M3 scale，7.3 §4 格式计算，[W] + doc）， $L$ = 40 → $\kappa L$ = 11520 B/token。bf16 反事实： $\kappa$ = 1024 B（512 元素 × 2）、 $\kappa L$ = 40960 B/token。压缩比 = 40960/11520 = 3.56×。代入 $T$ = 32768：
 
 | 设定 | $\kappa L$ （B/token） | KV 字节（ $T$ = 32768） | @6.25 GB/s 每 GPU | TTFT 预算 0.2 s |
 | --- | --- | --- | --- | --- |
@@ -292,7 +288,7 @@ DeepInfer 官方披露（doc L97 逐字）：
 | V3 系 FP8（对照） | 35136 | 1.151 GB | 184.2 ms | 达标（full） |
 | 8B GQA bf16（本章参数） | 131072 | 4.295 GB | 687.2 ms | 超预算（full） |
 
-压缩把跨 DC 传输从「超预算」翻成「达标且余量 3.3×」——这就是 doc「compresses substantially → technically feasible」的数字依据。再对 $\mathrm{BW}^{\ast}$ ：V3 系 MLA FP8 的 $\mathrm{BW}^{\ast} = \kappa L F_{\mathrm{eff}} / (2 N_{\mathrm{act}}) = 35136 \times (1979 \times 10^{12} \times 0.4) / (2 \times 37 \times 10^9) = 0.376$ GB/s ≈ 3 Gbps（复述 8.2 的数值设定，H100 FP8）；跨 DC 每 GPU 6.25 GB/s = 50 Gbps ≫ 3 Gbps（16.6×）→ 传输远优于重算，与 doc L97 自洽。V4.1 $\kappa L$ 更小（11520 vs 35136，3.05×）， $\mathrm{BW}^{\ast}$ 同向更低、余量更大。
+压缩把跨 DC 传输从「超预算」翻成「达标且余量 3.3×」——这就是 doc「compresses substantially → technically feasible」的数字依据。再对 $\mathrm{BW}^{\ast}$ ：V3 系 MLA FP8 的 $\mathrm{BW}^{\ast} = \kappa L F_{\mathrm{eff}} / (2 N_{\mathrm{act}}) = 35136 \times (1979 \times 10^{12} \times 0.4) / (2 \times 37 \times 10^9) = 0.376$ GB/s ≈ 3 Gbps（复述 8.2 的数值设定，H100 FP8）。跨 DC 每 GPU 6.25 GB/s = 50 Gbps ≫ 3 Gbps（16.6×），传输远优于重算，与 doc L97 自洽。V4.1 $\kappa L$ 更小（11520 vs 35136，3.05×）， $\mathrm{BW}^{\ast}$ 同向更低、余量更大。
 
 > **坑**：把「跨 DC 可行」读成「跨 DC 无代价」。触发条件：只引带宽计算忽略 doc 同句的可靠性括注；现象：以为压缩解决了全部问题。事实：doc 明说可靠性代价——DC 间光纤易被施工挖断，所以 DeepSeek 部署在**不同但相邻**的 DC（缩短光纤路径、降低单点故障概率），且 layer-wise 重叠 + 压缩共同压低暴露时间。规避：带宽计算与可靠性代价并列，跨 DC 选型须同时评估（8.5 容错）。
 

@@ -1,12 +1,12 @@
 # 8.4 PD 分离系统实现对照（PD Disaggregation Systems: A Comparative Walkthrough）
 
-> 同样叫「PD 分离」，vLLM 的 connector、SGLang 的 bootstrap、Dynamo 的 router、TRT-LLM 的 transceiver、DeepInfer 的存储中转、MemServe 的 memory pool——它们到底差在哪？本章按六轴（KV 传输路径 / 调度编排 / 弹性 / 开源完整度 / 硬件支持 / 适用规模）对照六个系统，本章重点是对照表与选型论断；各系统实现要点只复述结论 + 指引（6.3 / 7.4 已展开的内容不重复） | 前置：8.2（PD 原理：goodput / xPyD 配比 / 传输 vs 重算阈值）、8.3（KV 传输语义与带宽计算）、6.3（SGLang disaggregation 实现）、7.1 / 7.4（DeepInfer 架构与部署）、5.3 / 5.4（vLLM connector）；训练侧并行计算只复述 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）、Dynamo（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照 + 官方实现，c41b6dfc）、TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）、NIXL / Mooncake（教学参照 / [A]）；代码锚点 2026-11-23 核实
+> 都叫 PD 分离，但 KV 走的路不同：有的直传、有的存储中转、有的 memory pool。路径定性能计算形态，开源完整度定自建成本。本章按六轴对照六个系统并给选型论断 | 前置：8.2（PD 原理：goodput / xPyD 配比 / 传输 vs 重算阈值）、8.3（KV 传输语义与带宽计算）、6.3（SGLang disaggregation 实现）、7.1 / 7.4（DeepInfer 架构与部署）、5.3 / 5.4（vLLM connector）；训练侧并行计算只复述 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]）、Dynamo（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照 + 官方实现，c41b6dfc）、TensorRT-LLM（[NVIDIA, TensorRT-LLM](../references.md)，教学参照 + 官方实现）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）、NIXL / Mooncake（教学参照 / [A]）；代码锚点 2026-11-23 核实
 
 ## 1. 对照框架：原理一层，实现一层
 
 六个系统都叫「PD 分离」，为什么不能拿一张功能清单打勾就选型？因为差异不在「有没有」，而在 KV 走哪条路、谁编排、缺哪块开源。8.2 回答了「该不该分离、配多少 P/D」，本章回答「分离之后，各系统怎么把 KV 搬过去、谁编排、能不能弹性」。两层不混：原理计算（goodput、xPyD、 $\mathrm{BW}^{\ast}$ ）归 8.2，传输计算（egress/ingress、暴露时间）归 8.3，本章只把各系统的实现件对回这两层计算，再给选型论断。
 
-**本章统一参数**：传输带宽接 8.3（400 Gbps = 50 GB/s、跨 DC 每 GPU 6.25 GB/s）；实例计数写 $n_P / n_D$ （8.2 约定；P/D 单独出现时指阶段名，不是数量）；Dynamo 成本模型用 block 当量（与模型几何无关）；数值实例为教学构造值（逐处声明）。六轴对照框架：
+六轴对照框架（P/D 单独出现时指阶段名；实例计数写 $n_P / n_D$ ，接 8.2 约定；传输带宽接 8.3，Dynamo 成本模型用 block 当量、与模型几何无关，数值实例为教学构造值、逐处声明）：
 
 | 轴 | 问什么 | 为什么这轴决定选型 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 | 硬件支持 | 哪些 GPU / 互联 / 传输 backend？ | 决定部署栈约束 |
 | 适用规模 | 单节点 / 集群内 / 跨 DC？ | 决定拓扑与可靠性预算 |
 
-**模块实现指引**：SGLang 实现见 6.3，DeepInfer VE-P-D 见 7.4，vLLM connector 见 5.3 / 5.4；本章给对照表与选型论断。9.2 的其他引擎对照只给选型定位，细节以本章为准。
+模块实现指引：SGLang 见 6.3，DeepInfer VE-P-D 见 7.4，vLLM connector 见 5.3 / 5.4；本章给对照表与选型论断。9.2 的其他引擎对照只给选型定位，细节以本章为准。
 
 ## 2. vLLM：connector 抽象与角色分件
 
@@ -88,7 +88,7 @@ $$
 
 数值实例（教学构造值，block 当量）：请求 $I_P$ = 100、 $I_D$ = 100。worker A（cache-hot 但重载）： $A_P$ = 200、 $C_{\mathrm{ov}}$ = 80、 $A_D$ = 500、 $R$ = 50、 $w_R$ = 0、 $s_P$ = 1 → cost = max(0, 200+100−80) + (500+100) = 220 + 600 = 820。worker B（cache-cold 但轻载）： $A_P$ = 0、 $C_{\mathrm{ov}}$ = 0、 $A_D$ = 100 → cost = 100 + 200 = 300。**B 胜出**（300 $\lt$ 820），尽管 A 有 80 block 命中——命中省的 80 block 被 A 的活跃负载（220+600）压倒。
 
-**命题 1**（cache-hot 不保证选中）：存在合法负载配置，使 $C_{\mathrm{ov}} \gt 0$ 的 cache-hot worker 成本高于 $C_{\mathrm{ov}} = 0$ 的 cache-cold worker，路由选后者。**证明**（构造）：上例 A/B 即见证——A 的命中信用 80 只折减 prefill 项，decode 项 $A_D + I_D$ = 600 与活跃负载不受信用影响；B 虽无命中，总成本 300 $\lt$ 820。证毕。边界：cache-hot 且轻载（ $A_P$ = 0、 $A_D$ = 0、 $C_{\mathrm{ov}}$ = 80 → cost = 20 + 100 = 120）仍胜出——亲和不是被取消，而是被负载项压倒。overlap_credit 含 device/host/disk/shared-cache 四级信用，`overlap_score_credit_decay` 在 cache-rich worker 过载时折减 device-local 信用；conditional-disagg 例外式 cost = max(0, potential_decode_blocks − overlap_credit) + active_request_blocks，让 cache-hot decode worker 绕过 prefill。
+**命题 1**（cache-hot 不保证选中）：存在合法负载配置，使 $C_{\mathrm{ov}} \gt 0$ 的 cache-hot worker 成本高于 $C_{\mathrm{ov}} = 0$ 的 cache-cold worker，路由选后者。**证明**（构造）：上例 A/B 即见证——A 的命中信用 80 只折减 prefill 项，decode 项 $A_D + I_D$ = 600 与活跃负载不受信用影响；B 虽无命中，总成本 300 $\lt$ 820。证毕。边界：cache-hot 且轻载（ $A_P$ = 0、 $A_D$ = 0、 $C_{\mathrm{ov}}$ = 80 → cost = 20 + 100 = 120）仍胜出——亲和不是被取消，而是被负载项压倒。overlap_credit 含 device/host/disk/shared-cache 四级信用，`overlap_score_credit_decay` 在 cache-rich worker 过载时折减 device-local 信用。conditional-disagg 例外式 cost = max(0, potential_decode_blocks − overlap_credit) + active_request_blocks，让 cache-hot decode worker 绕过 prefill。
 
 **命题 2**（零信用退化）：当 $C_{\mathrm{ov}} = 0$ 且各 worker 活跃负载（ $A_P, A_D, R$ ）相等时，cost 排序退化为按 $s_P I_P + I_D$ 排序，与 cache 状态无关——KV-aware 路由退化为纯负载均衡。**证明**（要点）：代入 $C_{\mathrm{ov}} = 0$ ，prefill 项 = $s_P (A_P + I_P)$ ；活跃负载相等则 $s_P A_P + A_D + w_R R$ 为常数，cost 差只来自 $s_P I_P + I_D$ 。完整证明留作练习 2。含义：没有命中信用时，KV-aware 路由不比 shortest-prefill-first 的 block 版多知道任何事——index 的价值全在信用项。
 
@@ -96,7 +96,7 @@ prefill load model 默认静态至首 output token（`--router-prefill-load-mode
 
 ### 4.3 planner：SLA 驱动伸缩（详见 8.5）
 
-planner（components/src/dynamo/planner/README.md + planner-design.md）是 SLA-driven autoscaling controller，双模：**throughput-based**（traffic prediction + engine perf model → 副本数下界保 TTFT/ITL SLA；bootstrap 来自 worker self-benchmark / AI Configurator / profiler / live FPM regression）+ **load-based**（ForwardPassMetrics FPM event plane reactive，optimization_target: sla → online regression 修正目标 TTFT/ITL；支持 vLLM/SGLang/TRT-LLM 含 attention-DP per-rank 信号）。throughput 设下界、load 实时调整；prefill/decode/aggregated 各有 PlannerEnginePerfModel；KV hit rate + spec decode accept length 预测器。伸缩触发计算与 DeepInfer autoscaling 的对照归 8.5，本章只列双模结构。
+planner（components/src/dynamo/planner/README.md + planner-design.md）是 SLA-driven autoscaling controller，双模。**throughput-based**：traffic prediction + engine perf model → 副本数下界保 TTFT/ITL SLA；bootstrap 来自 worker self-benchmark / AI Configurator / profiler / live FPM regression。**load-based**：ForwardPassMetrics FPM event plane reactive，optimization_target: sla → online regression 修正目标 TTFT/ITL；支持 vLLM/SGLang/TRT-LLM 含 attention-DP per-rank 信号。throughput 设下界、load 实时调整；prefill/decode/aggregated 各有 PlannerEnginePerfModel；KV hit rate + spec decode accept length 预测器。伸缩触发计算与 DeepInfer autoscaling 的对照归 8.5，本章只列双模结构。
 
 ## 5. TensorRT-LLM：Python transceiver V2 + NIXL（当前形态）
 
@@ -108,7 +108,7 @@ TRT-LLM 的 disagg 是 C++ executor + MPI/UCX 吗？**不是**——这是本章
 
 bounce buffer（L176-186）：ctx 与 gen 的 attention 切分不同（ctx TP ≠ gen TP / attention DP）时，一次 KV write 由大量小 fragment 组成、每 fragment 一个 NIXL descriptor。bounce buffer 让 sender 把小 fragment gather 进连续缓冲、按 chunk 发送，receiver scatter 回 KV cache。默认启用条件：**≥ 1024 descriptor 且平均 ≤ 16 KiB**（head-matched 布局如 MLA / 对称 TP 走标准 NIXL）。数值实例（教学构造）：一次 write 2048 descriptor × 8 KiB = 16 MiB → 满足条件（2048 ≥ 1024、8 ≤ 16），gather 后按默认 max_chunk_size 32 MiB 一个 chunk 发出，descriptor 2048 → 1。这是 8.3 §5「小块聚合成大拷贝」的 TRT-LLM 实现。
 
-编排三路线：(1) **Dynamo**（smart router + pre/post-processing workers + K8s，§4）；(2) **trtllm-serve disaggregated**（ctx + gen 各 OpenAI-compatible server + disaggregated orchestrator server，`ctx_params` 握手；扩 orchestrator 用 **Coordinator + Worker Fleet**：fleet workers 经 `SO_REUSEPORT` 共享端口、无路由状态，coordinator 拥 cluster state 与 `/select` `/finish` `/renew` API、KV-aware routing 经 ZMQ event-ingest；output-length prediction ridge/ridge_gbm → generation priority shorter-first）；(3) **Triton BLS**（blog05，Executor API 仅 TensorRT backend）。
+编排三路线。(1) **Dynamo**（smart router + pre/post-processing workers + K8s，§4）。(2) **trtllm-serve disaggregated**（ctx + gen 各 OpenAI-compatible server + disaggregated orchestrator server，`ctx_params` 握手；扩 orchestrator 用 **Coordinator + Worker Fleet**：fleet workers 经 `SO_REUSEPORT` 共享端口、无路由状态，coordinator 拥 cluster state 与 `/select` `/finish` `/renew` API、KV-aware routing 经 ZMQ event-ingest；output-length prediction ridge/ridge_gbm → generation priority shorter-first）。(3) **Triton BLS**（blog05，Executor API 仅 TensorRT backend）。
 
 KV 传输机制：overlap（KV 传输与其他请求计算重叠 + 多 GPU 集并行传输）；cache layout transformation（device-to-device 直传，ctx/gen 不同并行策略需 block mapping 编排，TP2 ctx → PP2 gen 例）；unique global request ID（snowflake 64-bit，`DisaggregatedParams.disagg_request_id`，ctx↔gen 传输 keyed by it，全局 ID 范围 [1<<40, 2^63) 与 worker-local [0, 1<<40) 不相交）；`schedule_style` context_first / generation_first。
 
@@ -132,7 +132,9 @@ MemServe 有官方代码吗？没有（[Hu et al., 2024](../references.md)，arX
 
 transfer 三步（§4）：**allocation → transmission → insertion**。receiver 调 `alloc_mem` 分配 HBM/DRAM、返地址列表 + parallelism config（allocation）；sender 经最快可用路径传 KV、收完通知 sender（transmission）；receiver 若 `transfer_with_insert` 则把新传 prompt tokens + historical KV 插入本地 index（insertion）。**指定 dst addr 可跳 allocation → layer-by-layer 传输**（§4，与 8.3 §1 layer-wise 语义同构）。实现用 NCCL send/recv 对（GPU-GPU）、socket（任一侧 DRAM）（§7）。
 
-context caching + disagg 首次结合（§5）：四步——distributed API 复现 disagg → prefill-only instance 加 caching → decode-only 加 caching → **decode-to-prefill 数据传输**（多轮对话历史 KV 回流）；huge pages 共优内存布局 + 网络传输；context caching cost model。global scheduler（§6）：**global prompt tree**（distributed radix tree + instance 持有字段）locality-aware best-effort routing 最大化 KV 复用——与 Dynamo KV-aware routing（§4.2）同目标、不同实现（论文树 vs 生产 index + 成本模型）。failure handling/scaling（§4.4）：cluster manager heartbeat 检测故障、广播 cluster info、instance 释放故障 instance 分配的 memory block 防泄漏。
+context caching + disagg 首次结合（§5）：四步——distributed API 复现 disagg → prefill-only instance 加 caching → decode-only 加 caching → **decode-to-prefill 数据传输**（多轮对话历史 KV 回流）；huge pages 共优内存布局 + 网络传输；context caching cost model。global scheduler（§6）：**global prompt tree**（distributed radix tree + instance 持有字段）locality-aware best-effort routing 最大化 KV 复用——与 Dynamo KV-aware routing（§4.2）同目标、不同实现（论文树 vs 生产 index + 成本模型）。
+
+failure handling/scaling（§4.4）：cluster manager heartbeat 检测故障、广播 cluster info、instance 释放故障 instance 分配的 memory block 防泄漏。
 
 实现与评估（§7-8，论文设定）：MemPool + global scheduler from scratch 5.6K SLOC Python + 1.6K C++；改 vLLM 200 SLOC Python + 400 CUDA C++。ShareGPT 上 PD-disagg + caching 最优：disagg vs colocated JCT 改善至多 42%，+caching 再 29%；LooGLE（长 prompt 短生成）disagg 10.8% + caching 26.9%。这些是论文模拟/原型数字，无官方 repo 可复现——选型时只作机制参照，不作生产部署选项（§8）。
 

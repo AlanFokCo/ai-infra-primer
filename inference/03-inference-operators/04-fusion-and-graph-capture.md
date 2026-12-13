@@ -1,12 +1,10 @@
 # 3.4 融合、图捕获与编译（Fusion, Graph Capture, and Compilation）
 
-> decode 一步要 launch 三百个 kernel，CPU 提交开销吃掉步时的十分之一到三分之一——CUDA Graph 怎么把这笔开销抹掉，attention 的动态 shape 为什么必须排除在图外？融合两个 pointwise 算子省多少 HBM 字节，batch-invariant 模式固定 reduction 顺序又要付出多少吞吐？本章给出融合 IO 节省、launch 开销、piecewise 切分语义三个计算，以及 torch.compile / TileLang / NanoFlow 的算子层机制 | 前置：1.2（步时带宽计算与三组配置）、1.4（采样链与 batch invariance 现象，本章给出 kernel 层机制）、2.1（block table）、3.3（量化 GEMM 与 MoE 算子、Marlin 自适应 tiling）；models 4.1（FlashAttention IO 计算）与 models 2.6（SwiGLU）只引用结论不重推 | 锚点：TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）、NanoFlow（[Zhu et al., 2024](../references.md)，arXiv:2408.12757，[A]）、vLLM / SGLang 编译与 batch-invariant 实现（[vLLM repo](../references.md)、[SGLang repo](../references.md)，[A]）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方实现）、batch-invariance 博客（[He, 2025](../references.md)，[C] 开放技术博客、非闭源）、TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照 + 官方实现）
+> decode 一步 launch 三百个 kernel，CPU 提交在 batch 1 时吃掉步时的三分之一。本章算清融合与 CUDA Graph 各省多少，再算确定性的吞吐代价 | 前置：1.2（步时带宽计算与三组配置）、1.4（采样链与 batch invariance 现象，本章给出 kernel 层机制）、2.1（block table）、3.3（量化 GEMM 与 MoE 算子、Marlin 自适应 tiling）；models 4.1（FlashAttention IO 计算）与 models 2.6（SwiGLU）只引用结论不重推 | 锚点：TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）、NanoFlow（[Zhu et al., 2024](../references.md)，arXiv:2408.12757，[A]）、vLLM / SGLang 编译与 batch-invariant 实现（[vLLM repo](../references.md)、[SGLang repo](../references.md)，[A]）、DeepInfer（[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方实现）、batch-invariance 博客（[He, 2025](../references.md)，[C] 开放技术博客、非闭源）、TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照 + 官方实现）
 
-## 1. 主流量之外的开销与本章统一参数
+## 1. 主流量之外的开销：步时不止权重与 KV 读
 
-1.2 的步时计算只算了两个主流量：权重读与 KV 读。8B decode $B$ = 64、 $T$ = 4096 的带宽下界是 15.1 ms——但步时不止这两个：每个 kernel 的 CPU launch（发射：CPU 把 kernel 提交给 GPU）、pointwise（逐元素）算子之间落 HBM 的中间结果、batch 组成变化带来的 reduction（归约）漂移，都是主流量之外的**开销**（本章「开销」指主流量之外的 CPU 提交、中间 tensor IO、同步与编译成本）。本章回答算子层怎么对付这些开销：融合省中间 IO（§2）、CUDA Graph 省 launch（§3）、torch.compile 把两者自动化（§4）、TileLang 提供手写融合 kernel 的声明式路线（§5）、batch-invariant kernel 用固定 reduction 顺序换确定性（§6）、NanoFlow 用 nano-batch 流水把异构资源重叠起来（§7）。本章到算法、IO 与接口这一层；warp / tensor core / SASS 指令级与 Triton codegen 内部见 gpu 5.4 / 6.3，引擎编译模块完整代码见 5.3 / 6.3。
-
-本章统一参数（按 1.2 的 8B dense 配置，换平台随文说明）：Llama-3.1-8B， $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $d_{\mathrm{ff}}$ = 14336（models 1.2 §9 config 参数）；硬件 H100 SXM（HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、prefill $T$ = 4096 计算下界 66.5 ms——两者是 1.2 §2–3 的算例，不重推； $B$ = 1 步时 4.81 ms 为**本章权重-only 下界算例**（权重 16.1 GB ÷ 带宽；加上 KV 读 0.537 GB 的完整下界 ≈ 4.97 ms，KV 项 +3.3%——下文 launch 开销只算权重，随文注）。局部记号： $S$ = 单个 tensor 的字节数、 $n$ = 融合链的算子数、 $n_{\mathrm{ker}}$ = 每步 kernel 数、 $t_{\mathrm{launch}}$ = 每 kernel 的 CPU 提交开销（声明教学值 5 μs，量级 ~μs；测量与微架构来源归 gpu 3.3 / 11.2）、 $\tau_{\mathrm{step}}$ = 步时。 $B$ = batch 内序列数（decode 每序列 1 token）。
+1.2 的步时计算只算了两个主流量：权重读与 KV 读。例题沿用 1.2 的 8B dense 配置（Llama-3.1-8B： $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $d_{\mathrm{ff}}$ = 14336，models 1.2 §9 config 参数；硬件 H100 SXM：HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露；换平台随文说明）：decode $B$ = 64、 $T$ = 4096 的带宽下界是 15.1 ms，prefill $T$ = 4096 计算下界 66.5 ms，两者是 1.2 §2–3 的算例，不重推。但步时不止这两个主流量：每个 kernel 的 CPU launch（发射：CPU 把 kernel 提交给 GPU）、pointwise（逐元素）算子之间落 HBM 的中间结果、batch 组成变化带来的 reduction（归约）漂移，都是主流量之外的**开销**（CPU 提交、中间 tensor IO、同步与编译成本）。本章到算法、IO 与接口这一层；warp / tensor core / SASS 指令级与 Triton codegen 内部见 gpu 5.4 / 6.3，引擎编译模块完整代码见 5.3 / 6.3。
 
 ## 2. 算子融合：中间 tensor 的 IO 流量
 
@@ -38,9 +36,9 @@ $$
 \tau_{\mathrm{launch}} = n_{\mathrm{ker}} \cdot t_{\mathrm{launch}} \qquad (2)
 $$
 
-**符号**： $n_{\mathrm{ker}}$ = 每步 kernel 数； $t_{\mathrm{launch}}$ = 每 kernel CPU 提交开销（教学值 5 μs；PyTorch eager（即时执行）栈含 Python 分发，实际更高，本计算为下界）。代入：330 × 5 μs = 1.65 ms。 $B$ = 64 步时 15.1 ms → 占 10.9%； $B$ = 1 步时 4.81 ms（只算权重，§1）→ 占 **34.3%**（按完整下界 4.97 ms 则 ≈ 33%）。小 batch decode 的步时里约三分之一是 CPU 提交——这就是图捕获的动机。注意：GPU 时间远大于 CPU 提交且异步队列能跑在前面时，launch 项部分已被隐藏；图的收益在 CPU-bound 区（小 batch decode）最确定。
+**符号**： $n_{\mathrm{ker}}$ = 每步 kernel 数； $t_{\mathrm{launch}}$ = 每 kernel CPU 提交开销（声明教学值 5 μs，量级 ~μs，测量与微架构来源归 gpu 3.3 / 11.2；PyTorch eager（即时执行）栈含 Python 分发，实际更高，本计算为下界）。代入：330 × 5 μs = 1.65 ms。 $B$ = 64 步时 15.1 ms → 占 10.9%； $B$ = 1 步时 4.81 ms（本章权重-only 下界算例：权重 16.1 GB ÷ 带宽；加上 KV 读 0.537 GB 的完整下界 ≈ 4.97 ms，KV 项 +3.3%，launch 开销只算权重）→ 占 **34.3%**（按完整下界 4.97 ms 则 ≈ 33%）。小 batch decode 的步时里约三分之一是 CPU 提交——这就是图捕获的动机。注意：GPU 时间远大于 CPU 提交且异步队列能跑在前面时，launch 项部分已被隐藏；图的收益在 CPU-bound 区（小 batch decode）最确定。
 
-所谓 CUDA Graph，是指把一段 kernel 调用的 DAG（有向无环图）一次性录制、之后整体重放的机制。capture（捕获）：在 stream capture 模式下跑一遍前向，CUDA 记录每个 kernel 的 launch 参数与**固定指针**、以及 stream（GPU 命令队列）间的依赖边；replay（重放）：一次提交整张图，CPU 成本 ≈ 单次 graph launch。静态三要求：指针固定（输入输出 buffer 常驻）、shape 与 grid 固定、kernel 序列固定；**内容动态合法**——replay 读的是 buffer 的当前内容，把新数据写进同一 buffer 即可。
+所谓 CUDA Graph，是指把一段 kernel 调用的 DAG（有向无环图）一次性录制、之后整体重放的机制。capture（捕获）：在 stream capture 模式下跑一遍前向，CUDA 记录每个 kernel 的 launch 参数与**固定指针**、以及 stream（GPU 命令队列）间的依赖边。replay（重放）：一次提交整张图，CPU 成本 ≈ 单次 graph launch。静态三要求：指针固定（输入输出 buffer 常驻）、shape 与 grid 固定、kernel 序列固定；**内容动态合法**——replay 读的是 buffer 的当前内容，把新数据写进同一 buffer 即可。
 
 $$
 \tau_{\mathrm{replay}} \approx \tau_{\mathrm{GPU}} + t_{\mathrm{graph}}, \qquad \Delta_{\mathrm{launch}} \approx (n_{\mathrm{ker}} - 1) \thinspace t_{\mathrm{launch}} \qquad (3)
@@ -52,7 +50,7 @@ full graph vs piecewise（分段图）：full 把整个前向（含 attention）
 
 **命题 2**（piecewise replay 正确性）。若切分点算子是仅有的 launch 参数随步变化的算子，且所有被捕获 kernel 只经固定指针 buffer 访问随步变化的数据，则「更新 buffer 内容 → 按原顺序 replay 各段、切分点算子 eager 执行」与 eager 全量执行结果一致。**证明**（路线：指针固定 → 内容可见 → 顺序保持，三步）：capture 记录的是指针值与 launch 配置，replay 原样使用——指针固定成立；graph 读内存当前值，向同一 buffer 写新数据对 replay 可见——内容可见成立；顺序保持步（stream 依赖边在 capture 中保留、replay 按原序执行，对段数归纳）**留作练习 2**。∎ 边界反例：把 grid 依赖 $T$ 的 kernel 捕进图而不作切分点，replay 按旧 grid 执行、结果错误——这正是 attention 必须排除在外的理由，也是命题前提「切分点覆盖全部动态 launch 参数算子」的必要性。
 
-vLLM 的配置面（**版本漂移注**，`vllm/config/compilation.py`，2026-11-23 tarball 核实）：编译方式枚举已更名 **CompilationMode**（L38）——NONE = 0（eager）/ STOCK_TORCH_COMPILE = 1（标准 torch.compile）/ DYNAMO_TRACE_ONCE = 2（单次 Dynamo trace）/ **VLLM_COMPILE = 3**（自定义 Inductor backend：caching + piecewise compilation + shape specialization + custom passes）；图模式枚举 **CUDAGraphMode**（L165）——NONE / PIECEWISE / FULL / FULL_DECODE_ONLY = (FULL, NONE) / FULL_AND_PIECEWISE = (FULL, PIECEWISE)，V1 默认 FULL_AND_PIECEWISE：decode 批走 full graph、prefill 与混合批走 piecewise。FULL_DECODE_ONLY 只给 decode 批捕 full graph、混合批不捕——适合 P/D（prefill/decode 分离，8.2）的 D 实例省图内存。实现件：`compilation/{piecewise_backend,cuda_graph,backends,partition_rules,breakable_cudagraph,cudagraph_pool}.py`。SGLang 同构：`srt/compilation/cuda_piecewise_backend.py`（+ backend / compilation_config / compile_phase / npu_piecewise_backend），piecewise CUDA graph、attention 动态 shape 排除。
+vLLM 的配置面（**版本漂移注**，`vllm/config/compilation.py`，2026-11-23 tarball 核实）：编译方式枚举已更名 **CompilationMode**（L38）——NONE = 0（eager）/ STOCK_TORCH_COMPILE = 1（标准 torch.compile）/ DYNAMO_TRACE_ONCE = 2（单次 Dynamo trace）/ **VLLM_COMPILE = 3**（自定义 Inductor backend：caching + piecewise compilation + shape specialization + custom passes）。图模式枚举 **CUDAGraphMode**（L165）——NONE / PIECEWISE / FULL / FULL_DECODE_ONLY = (FULL, NONE) / FULL_AND_PIECEWISE = (FULL, PIECEWISE)，V1 默认 FULL_AND_PIECEWISE：decode 批走 full graph、prefill 与混合批走 piecewise。FULL_DECODE_ONLY 只给 decode 批捕 full graph、混合批不捕——适合 P/D（prefill/decode 分离，8.2）的 D 实例省图内存。实现件：`compilation/{piecewise_backend,cuda_graph,backends,partition_rules,breakable_cudagraph,cudagraph_pool}.py`。SGLang 同构：`srt/compilation/cuda_piecewise_backend.py`（+ backend / compilation_config / compile_phase / npu_piecewise_backend），piecewise CUDA graph、attention 动态 shape 排除。
 
 > **坑**：旧名 CompilationLevel 与「PIECEWISE = 3」在当前 main 不存在（2026-11-23 核实）——触发条件：照旧 blog / 旧版文档写配置；现象：枚举对不上、级别语义错位（旧 3 是 piecewise 编译，新 3 是 VLLM_COMPILE）；规避：按 CompilationMode + CUDAGraphMode 双枚举写，版本锚定核实日期。
 
@@ -94,13 +92,18 @@ def f(x):
 torch.compile(f)(torch.randn(64, 4096, device="cuda"))
 ```
 
-`y.sum() > 0` 的值运行时才知道，编译期无法定分支——图在此切断，两侧各自成图、分支判断 eager 执行。dynamic shape 的处理：符号维（如 batch 维记 $s_0$ ）+ guards；guard 失效（batch 越过假设区间）触发 recompile（重编译），编译成本计入启动与抖动。vLLM 的 VLLM_COMPILE = 3 在此之上加四件（config docstring 逐字）：caching（编译缓存）、piecewise compilation（按 splitting_ops 切段编译，接 §3 的分段图）、shape specialization（按 `compile_sizes` / cudagraph capture size 特化，消掉符号维）、custom passes（自定义融合 pass，pass = 编译器对图的一轮变换——`pass_config` 的 fuse_attn_quant 等开关，2026-11-23 tarball 核实；§2 的 RMSNorm+quant / SiLU+mul 正是 pass 的目标形态）。
+`y.sum() > 0` 的值运行时才知道，编译期无法定分支——图在此切断，两侧各自成图、分支判断 eager 执行。dynamic shape 的处理：符号维（如 batch 维记 $s_0$ ）+ guards；guard 失效（batch 越过假设区间）触发 recompile（重编译），编译成本计入启动与抖动。vLLM 的 VLLM_COMPILE = 3 在此之上加四件（config docstring 逐字）：
+
+- caching：编译缓存。
+- piecewise compilation：按 splitting_ops 切段编译，接 §3 的分段图。
+- shape specialization：按 `compile_sizes` / cudagraph capture size 特化，消掉符号维。
+- custom passes：自定义融合 pass（pass = 编译器对图的一轮变换）——`pass_config` 的 fuse_attn_quant 等开关，2026-11-23 tarball 核实；§2 的 RMSNorm+quant / SiLU+mul 正是 pass 的目标形态。
 
 编译与图捕获正交：compile 减 $n_{\mathrm{ker}}$ （融合）并特化 shape，graph 减每次 launch 的成本；piecewise graph 依赖 piecewise compilation（mode = VLLM_COMPILE 且 splitting_ops 非空，config docstring 原文），full graph 则有无编译都支持。合并计算（声明教学估计）：pointwise 融合把 $n_{\mathrm{ker}}$ 从 330 压到约 150，再整体 replay → launch 项 ≈ 单次 graph launch，式 (2) 的 1.65 ms 趋零。边界：Inductor / Triton 内部归 gpu 5.4；vLLM 编译模块完整代码细节在 5.3，SGLang 归 6.3。
 
 ## 5. TileLang / TileKernels：声明式的融合 kernel
 
-Marlin 的技术清单有八项（3.3 §2），每个 kernel 都手写一遍代价太高——有没有声明式路线？TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）的答案是 tile 抽象的 DSL（domain-specific language，领域专用语言）：AI kernel 的数据流模式高度规整——tile 在 DRAM（显存）与 SRAM（片上缓存）之间搬运、tile 上执行一串计算；TileLang 把**调度空间**（thread binding、layout、tensorize、pipeline）与**数据流**解耦，调度封装成一组可定制注解与原语（摘要原文），用户写数据流、编译器负责其余优化。多硬件后端（NVIDIA + Ascend）；tile 到 thread / warp（线程束）的映射与指令选择归 gpu 4.3 / 5.4。
+Marlin 的技术清单有八项（3.3 §2），每个 kernel 都手写一遍代价太高——有没有声明式路线？TileLang（[Wang et al., 2025](../references.md)，arXiv:2504.17577，[A]）的答案是 tile 抽象的 DSL（domain-specific language，领域专用语言）。AI kernel 的数据流模式高度规整——tile 在 DRAM（显存）与 SRAM（片上缓存）之间搬运、tile 上执行一串计算。TileLang 把**调度空间**（thread binding、layout、tensorize、pipeline）与**数据流**解耦，调度封装成一组可定制注解与原语（摘要原文），用户写数据流、编译器负责其余优化。多硬件后端（NVIDIA + Ascend）；tile 到 thread / warp（线程束）的映射与指令选择归 gpu 4.3 / 5.4。
 
 TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照 + 官方实现）是这条路线的算子库实证（README，2026-11-23 核实）：数十个 TileLang 优化算子——MoE routing top-k / scoring、per-token / per-block / per-channel FP8/FP4 cast / dequant + fused SwiGLU+quant（§2 的生产实例）、Engram gating（fused RMSNorm，前反向）、mHC（Sinkhorn normalization，迭代行列归一）、RoPE；多数接近硬件算力或带宽极限，已用于内部训练与推理；2026-09-30 起 NVIDIA + Ascend 双后端运行时自动选择。DeepInfer 的 custom ops 在 `deepinfer/model_executor/layers/tilelang_ops/`（candidate_blocks.py / compress.py / norm.py / fused_sample.py 等，2026-11-23 tarball 核实）——3.3 的 DSA（DeepSeek sparse attention）candidate blocks、量化 cast、采样在此都有 TileLang 实现；FlashMLA 的 fused kernel 与 DeepInfer 亦基于 TileLang（tilelang 条目原文）。Engram / mHC 的模型侧形式化在 models 维度展开，本章只列算子名。
 
@@ -126,13 +129,15 @@ TileKernels（[DeepSeek-AI, TileKernels](../references.md)，教学参照 + 官�
 
 vLLM 的一件细节把 3.3 与本章钉在一起：batch-invariant 模式对 GPTQ 权重**先 dequant、绕开 Marlin**——docstring 逐字「the Marlin GEMM picks its tiling and K-split from the number of tokens」（`batch_invariant.py`，2026-11-23 核实）。Marlin 的自适应 tiling 是它快的原因（3.3 §2），也是它非 batch-invariant 的原因：确定性与自适应分区不可兼得，模式开关只能二选一。
 
-代价算到数。机制：固定 split-K 放弃小 batch 的最优并行度——[1, K] × [K, 4096] 的 GEMV（矩阵-向量乘），128×128 输出 tile 只切出 32 个 block，对 132 个 SM（streaming multiprocessor；SM 数取 H100 SXM 教学假设）的占用率（有输出 tile 可算的 SM 占比）仅 24%；split-K × 4 给 128 block ≈ 97%——但份数随 batch 自适应正是漂移源，batch-invariant 必须对所有 batch 用同一保守分区，小 batch 吞吐下降。博客实测（Performance 表，[C] 官方博客披露）：Qwen-3-8B 单 GPU、1000 条序列输出长 90–110，vLLM 默认 26 s、未优化确定性版 55 s、改进 attention kernel 后 42 s——即 2.1× / 1.6× 的端到端时间膨胀（吞吐相应下降）。用途：调试、评测、需要可复现的生产场景，以及 true on-policy RL（采样器与训练器 bitwise 一致 → KL 散度（分布差异度量）为 0 → 严格 on-policy，博客原文；训练侧编排归 training 8.5）。按需开关，纯吞吐场景关——这是 1.3 SLO 操作点选择的又一实例。
+代价算到数。机制：固定 split-K 放弃小 batch 的最优并行度。[1, K] × [K, 4096] 的 GEMV（矩阵-向量乘），128×128 输出 tile 只切出 32 个 block，对 132 个 SM（streaming multiprocessor；SM 数取 H100 SXM 教学假设）的占用率（有输出 tile 可算的 SM 占比）仅 24%；split-K × 4 给 128 block ≈ 97%。但份数随 batch 自适应正是漂移源，batch-invariant 必须对所有 batch 用同一保守分区，小 batch 吞吐下降。
+
+博客实测（Performance 表，[C] 官方博客披露）：Qwen-3-8B 单 GPU、1000 条序列输出长 90–110，vLLM 默认 26 s、未优化确定性版 55 s、改进 attention kernel 后 42 s，即 2.1× / 1.6× 的端到端时间膨胀（吞吐相应下降）。用途：调试、评测、需要可复现的生产场景，以及 true on-policy RL（采样器与训练器 bitwise 一致 → KL 散度（分布差异度量）为 0 → 严格 on-policy，博客原文；训练侧编排归 training 8.5）。按需开关，纯吞吐场景关——这是 1.3 SLO 操作点选择的又一实例。
 
 ## 7. NanoFlow：设备内 nano-batch 流水
 
 1.2 证明了 decode GEMM 是 memory-bound——NanoFlow 摘要却说 end-to-end serving 对多数常见 workload 是 compute bound，矛盾吗？不矛盾，两者视角不同：1.2 讲的是**单算子**（decode 权重 GEMM 强度 $\approx B \ll R$ ）；NanoFlow 讲的是**端到端混合负载**（prefill + decode、attention + FFN + 通信合计，摘要逐字「end-to-end LLM serving is compute bound for most common workloads and LLMs」，[Zhu et al., 2024](../references.md)，[A]，arXiv:2408.12757）。端到端算力利用率低的根源不是单算子 roofline，而是**异构算子在设备内串行执行**：compute（tensor core）、memory（HBM 带宽）、network（NIC，网卡）三类资源轮流忙、互相闲。
 
-NanoFlow 的机制（摘要原文）：nano-batching——把输入切成更小的 nano-batch、复制算子让各份独立执行，打破顺序算子间的依赖；execution unit scheduling——划分设备功能单元、不同算子在不同单元同时执行；自动搜索 nano-batch 的数量、大小、顺序与资源分配，目标是最小化执行时间、约束是并发算子的互相干扰（共享 SM / L2 使单算子变慢）。repo 含 gemv / pipeline 实现代码（efeslab/Nanoflow，[A] 代码核实）。
+NanoFlow 的机制（摘要原文）有三件。nano-batching：把输入切成更小的 nano-batch、复制算子让各份独立执行，打破顺序算子间的依赖。execution unit scheduling：划分设备功能单元、不同算子在不同单元同时执行。自动搜索 nano-batch 的数量、大小、顺序与资源分配，目标是最小化执行时间、约束是并发算子的互相干扰（共享 SM / L2 使单算子变慢）。repo 含 gemv / pipeline 实现代码（efeslab/Nanoflow，[A] 代码核实）。
 
 流水的收益。路线：串行时间 = 各段之和 → 流水稳态 = 最长段 → 比值给上界。三类资源各一段：
 

@@ -1,16 +1,12 @@
 # 8.5 弹性伸缩与容错（Elasticity and Fault Tolerance）
 
-> 流量摆动让在线容量追不上需求，硬件故障让在线容量瞬间出现缺口——伸缩与容错为什么共用同一份冗余？prefill 按 non-cached token 数定机数、decode 按 running request 数调整，grace 1 min 把未完成请求连同 KV 一次性转发，quota 利用率高于 0.8 禁 scale-in，大 EP 单 GPU 故障让整实例不可用、却靠请求级 rerouting 而非缩短重启来保 SLO。本章把这些官方披露规则还原成可算的触发计算、迁移成本与冗余成本 | 前置：1.1（goodput 与 SLO attainment）、1.2（prefill FLOPs 与 decode 带宽计算）、1.3（Little 定律与排队）、2.1 / 2.4（KV 容量与抢占重算计算）、4.2（Llumnix 迁移机制与成本）、7.4（Wide-EP、EPLB 与 release 边界）；8.2（xPyD 配比）与 9.1（容量规划）只复述指引；training 7.3（SDC）纯文字指引 | 锚点：DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，L251 / L253 / L257 / L261 / L265 / L119，核实 2026-11-23）、Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray v0）、Dynamo planner（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）
+> 伸缩与容错共用同一份冗余：利用率压在 0.8 以下，就保证至少 20% 容量可吸收故障。本章把官方披露规则还原成可算的触发计算、迁移成本与冗余成本 | 前置：1.1（goodput 与 SLO attainment）、1.2（prefill FLOPs 与 decode 带宽计算）、1.3（Little 定律与排队）、2.1 / 2.4（KV 容量与抢占重算计算）、4.2（Llumnix 迁移机制与成本）、7.4（Wide-EP、EPLB 与 release 边界）；8.2（xPyD 配比）与 9.1（容量规划）只复述指引；training 7.3（SDC）纯文字指引 | 锚点：DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，L251 / L253 / L257 / L261 / L265 / L119，核实 2026-11-23）、Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray v0）、Dynamo planner（[NVIDIA, ai-dynamo/dynamo](../references.md)，教学参照）、MemServe（[Hu et al., 2024](../references.md)，arXiv:2406.17565，[B]，无官方 repo）
 
 ## 1. 伸缩与容错共用同一份冗余
 
 先回答一个更基本的问题：一个 serving 集群的在线容量，为什么永远不等于它「刚好需要」的容量？因为需求随流量摆动，而容量随硬件故障跳变——两者都让「在线容量 ≠ 需求」成为常态而非例外。弹性伸缩（elasticity）调容量去追需求，容错（fault tolerance）在容量出现缺口时保住请求的 SLO。本章的论点是：这两件事共用同一份冗余——多备的容量既是伸缩的缓冲，也是故障的落点。
 
-**本章统一参数**：数值算例接 1.3 / 4.2 的 8B/H100 设定，以便与 4.2 的迁移成本直接核对——Llama-3.1-8B 几何（ $L = 32$ 、 $\kappa L = 128$ KiB/token、matmul 计数 $N = 7.50 \times 10^{9}$ ），H100 SXM（ $F_{\mathrm{eff}} = 494.75$ TFLOPS = 50% × 989.5、每 GPU 可供 KV 的 HBM 预算取 60 GiB 教学值），单机 8 GPU；工作负载 $\lambda = 1000$ req/s、 $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、prefix 命中率 $h = 0.5$ 、TPOT SLO 上限 $\tau = 20$ ms（本章 $\tau$ = TPOT SLO，与 1.4 采样温度 $\tau$ 不同章不同义； $\lambda$ = 到达率，非 GAE 参数）。
-
-DeepInfer 生产规则与生产数字（EP64、64P+64D、grace 1 min、quota 0.8、400 Gbps/8 GPU、重启分钟级）按「官方披露」+ doc 行号单独标注，**不与 8B 教学算例混算**；换设定处一句话声明。字节一律写文字「字节」或 $\mathrm{bytes}$ ；实例计数写 $n_P / n_D$ （8.2 约定），P / D 单独出现时指阶段名。
-
-边界：本章讲 serving 侧弹性与容错的系统设计；RDMA / NVLink 硬件与网络拓扑归 gpu 7.1 / 9.1 / 10.1，训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2，KV 传输带宽计算详 8.3。
+DeepInfer 生产规则与生产数字（EP64、64P+64D、grace 1 min、quota 0.8、400 Gbps/8 GPU、重启分钟级）按「官方披露」+ doc 行号单独标注，不与 8B 教学算例混算；换设定处一句话声明。实例计数写 $n_P / n_D$ （8.2 约定），P / D 单独出现时指阶段名。本章讲 serving 侧弹性与容错的系统设计；RDMA / NVLink 硬件与网络拓扑归 gpu 7.1 / 9.1 / 10.1，KV 传输带宽计算详 8.3。
 
 ```text
 需求与容量的两条曲线（伸缩追需求，冗余吸收故障）
@@ -31,7 +27,7 @@ DeepInfer 生产规则与生产数字（EP64、64P+64D、grace 1 min、quota 0.8
 
 ## 2. 伸缩触发：non-cached tokens 与 running requests
 
-DeepInfer 的 autoscaling 用什么信号定机数？doc L251 逐字（官方披露，2026-11-23 核实）：「Prefill determines the number of machines it needs from the number of non-cached tokens; decode adjusts based on the number of running requests. Adjustments are rate-limited and bounded above and below.」两相用不同信号——prefill 看 non-cached token 数（算力需求），decode 看 running request 数（并发需求）。本节把这条规则还原成两个可算的触发计算。
+DeepInfer 的 autoscaling 用什么信号定机数？doc L251 逐字（官方披露，2026-11-23 核实）：「Prefill determines the number of machines it needs from the number of non-cached tokens; decode adjusts based on the number of running requests. Adjustments are rate-limited and bounded above and below.」两相用不同信号——prefill 看 non-cached token 数（算力需求），decode 看 running request 数（并发需求）。本节把这条规则还原成两个可算的触发计算。数值算例接 1.3 / 4.2 的 8B/H100 设定，以便与 4.2 的迁移成本直接核对：Llama-3.1-8B 几何（ $L$ = 32、 $\kappa L$ = 128 KiB/token、matmul 计数 $N = 7.50 \times 10^{9}$ ），H100 SXM（ $F_{\mathrm{eff}}$ = 494.75 TFLOPS = 50% × 989.5、每 GPU 可供 KV 的 HBM 预算取 60 GiB 教学值），单机 8 GPU。工作负载 $\lambda$ = 1000 req/s（到达率，非 GAE 参数）、 $T_{\mathrm{in}}$ = 4096、 $T_{\mathrm{out}}$ = 512、prefix 命中率 $h$ = 0.5、TPOT SLO 上限 $\tau$ = 20 ms（本章 $\tau$ = TPOT SLO，与 1.4 采样温度 $\tau$ 不同章不同义）。
 
 **prefill 侧：non-cached token 率定机数。** 路线（3 步）：先把到达率折成「需要真正计算的 token 率」（扣掉 prefix cache 命中），再除以单机 prefill 算力容量，最后向上取整。关键一步是命中部分不耗 prefill 算力——这是用 non-cached 而非 total tokens 的全部理由。设到达率 $\lambda$ 、输入长 $T_{\mathrm{in}}$ 、命中率 $h$ ，则 non-cached token 到达率
 
@@ -109,7 +105,7 @@ $$
 
 1 min 窗口为何宽裕？式 (6) 的转发是 ms 级，而长尾请求自然结束是 s 级：剩余输出 $T_{\mathrm{out}}^{\mathrm{rem}}$ 个 token 按 $\tau = 20$ ms 自然结束需 $T_{\mathrm{out}}^{\mathrm{rem}} \times 20$ ms，要超过 60 s grace 须 $T_{\mathrm{out}}^{\mathrm{rem}} > 3000$ token。所以 grace 窗口的主要作用不是「等转发」，而是「放短请求自然走、少迁几条」；窗口末仍剩的长尾请求，转发成本（ms）远小于其自然结束时间（s），迁走即释放整机。
 
-**Llumnix 的伸缩编排（复述 4.2 + 指引）。** 4.2 已展开迁移机制与成本（多阶段、gloo 后端、migration_policy），本章只补伸缩编排层。Llumnix 用 virtual usage 统一四场景（load balancing / de-fragmentation / prioritization / drain-saturate for auto-scaling，论文 §4.4）：所谓 virtual usage，是指把请求对实例资源的占用折算成一个可加减的统一度量，其「空闲度」freeness $F$ 可负（负值表示该实例应收缩）。auto-scaling 即 drain-saturate 场景——把低 freeness 实例的请求迁出（drain）以释放整机、或把请求迁入（saturate）以填满实例；论文 §6.5 给 freeness 阈值 [10, 60]、同激进度下至多省 16% 成本 / 同 P99 prefill 延迟目标下至多省 36%。全局调度器（instance-oriented，按 load 配对 src/dst）+ 每实例 llumlet（local scheduler + migration coordinator）的两层架构见论文 §4.3；代码锚 llumnix-ray v0 `llumnix/llumlet/migration_coordinator.py` MigrationCoordinator L228 / migrate_out L251、`scaler.py` Scaler L84、`manager.py`（global scheduler）。迁移传输用 Gloo Send/Recv 而非 NCCL（论文 §5：NCCL 并发调用 unsafe，迁移须与推理并行）——机制与成本详 4.2，不重推。
+**Llumnix 的伸缩编排（复述 4.2 + 指引）。** 4.2 已展开迁移机制与成本（多阶段、gloo 后端、migration_policy），本章只补伸缩编排层。Llumnix 用 virtual usage 统一四场景（load balancing / de-fragmentation / prioritization / drain-saturate for auto-scaling，论文 §4.4）。所谓 virtual usage，是指把请求对实例资源的占用折算成一个可加减的统一度量，其「空闲度」freeness $F$ 可负（负值表示该实例应收缩）。auto-scaling 即 drain-saturate 场景——把低 freeness 实例的请求迁出（drain）以释放整机、或把请求迁入（saturate）以填满实例；论文 §6.5 给 freeness 阈值 [10, 60]、同激进度下至多省 16% 成本 / 同 P99 prefill 延迟目标下至多省 36%。全局调度器（instance-oriented，按 load 配对 src/dst）+ 每实例 llumlet（local scheduler + migration coordinator）的两层架构见论文 §4.3；代码锚 llumnix-ray v0 `llumnix/llumlet/migration_coordinator.py` MigrationCoordinator L228 / migrate_out L251、`scaler.py` Scaler L84、`manager.py`（global scheduler）。迁移传输用 Gloo Send/Recv 而非 NCCL（论文 §5：NCCL 并发调用 unsafe，迁移须与推理并行）——机制与成本详 4.2，不重推。
 
 > **坑**：Llumnix 版本与后端漂移。触发条件：按 v1 或 NCCL 后端写 v0 机制；现象：机制锚 v0 = llumnix-project/llumnix-ray（论文实现，末次更新 2026-03），v1 重构另立 llumnix-project/llumnix（cloud-native）；v0 迁移后端默认 gloo（`RayColMigrationBackend` L220，pygloo bf16→glooFloat16 L212-215），NCCL 并发 unsafe 非默认；规避：本章机制与代码锚一律 v0，v1 只作版本注。
 
@@ -161,7 +157,7 @@ $$
 | hang（挂起） | NCCL 集合通信卡死 / 死锁，进程活着但不产出 | watchdog 超时（步时无进展） | 超时判故障 → rerouting |
 | SDC（静默数据损坏） | 硬件状态正常、输出错，无日志预警 | 健康检查不可检；间接统计判据 | 见 training 7.3 |
 
-健康检查的公开实现锚：Llumnix 用 Ray actor liveness + heartbeat 检故障实例、故障 instance 的请求 abort 后由 Ray 重启 actor（论文 §5）；MemServe 的 cluster manager 用 heartbeat 检故障、广播 cluster info、释放故障 instance 占的 memory block 防泄漏（§4.4，[B] 讲论文不推测代码）；Dynamo 用 worker register/deregister + discovery 做 readiness（runtime xPyD，worker 运行时加入 / 移除，8.4 讲过）。三者共同点：检测面是「实例是否还在正常产出」，检出后把请求从故障实例摘走——这正是 §6 rerouting 的触发端。SDC（silent data corruption，静默数据损坏）是唯一健康检查检不出的通道：计算结果错而硬件状态正常，须走间接统计判据 + 定点硬件测试，其故障统计设定与检出方法归 training 7.3（纯文字指引，本章不展开）。
+健康检查的公开实现锚：Llumnix 用 Ray actor liveness + heartbeat 检故障实例、故障 instance 的请求 abort 后由 Ray 重启 actor（论文 §5）。MemServe 的 cluster manager 用 heartbeat 检故障、广播 cluster info、释放故障 instance 占的 memory block 防泄漏（§4.4，[B] 讲论文不推测代码）。Dynamo 用 worker register/deregister + discovery 做 readiness（runtime xPyD，worker 运行时加入 / 移除，8.4 讲过）。三者共同点：检测面是「实例是否还在正常产出」，检出后把请求从故障实例摘走——这正是 §6 rerouting 的触发端。SDC（silent data corruption，静默数据损坏）是唯一健康检查检不出的通道：计算结果错而硬件状态正常，须走间接统计判据 + 定点硬件测试，其故障统计设定与检出方法归 training 7.3（纯文字指引，本章不展开）。
 
 **训推集群共调度。** doc L119 逐字（官方披露）：「Training and inference clusters are managed together, and the resource allocation between them can be adjusted dynamically.」训练与推理集群统一管理，两者间的资源分配可随流量动态调整。从 serving 侧资源视角看：推理需求有昼夜摆动，低谷时推理把 GPU 让给训练、高峰时收回；§5 的 ready 机池与在线余量正是让这个动态分配可行的缓冲——推理缩容释放的机器进训练池，推理扩容从 ready 池即时取机。边界：训练侧弹性算法/checkpoint 数学归 training 7.4，K8S 作业调度/弹性编排归 cluster 3.1/3.2，本章只讲 serving 侧的资源分配视角，不越训练侧编排。
 

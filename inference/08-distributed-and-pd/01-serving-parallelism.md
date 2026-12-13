@@ -1,6 +1,6 @@
 # 8.1 Serving 侧并行策略与通信计算（Serving-Side Parallelism: Strategies and Accounting）
 
-> training 5.1 算过每层 4 次 all-reduce——serving 只跑前向，这 4 次变成几次、消息缩到多大、为什么延迟项反而成了主项？MLA 只有一个 KV head，TP 切不动它，DP attention 凭什么消掉复制？LoongServe 的弹性序列并行、DeepInfer release 的 balanced CP、训练侧的 ring CP，三个「CP」各是什么？本章把 training 5.1–5.5 的五维并行计算翻译到 serving 侧，重推 TP decode 延迟与 DP attention 通信，落到一张模型规模 × 上下文 × SLO × 拓扑的组合决策表 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（ $\kappa$ 、decode 强度与 Wide-EP 入口）、1.3（scale-up domain 与硬件参数表）、3.3（EP dispatch/combine 语义与字节计算）、4.3（chunked prefill）、5.3 / 6.3（vLLM / SGLang 分布式执行结构）、7.4（Wide-EP 生产参数与 EPLB）；training 5.1 / 5.2 / 5.3 / 5.4 / 5.5 只复述结论 + 指引，不重推训练计算 | 锚点：LoongServe（[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现）、DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、SGLang v0.4 blog（[SGLang Team, 2024](../references.md)，[C] 开放技术博客、非闭源）、vLLM / SGLang repo（[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、NVIDIA datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）
+> serving 无 backward，TP 归约减半——但 decode 消息缩到 B token，延迟项反成主项。本章算 TP 与 DP attention 通信与度数决策 | 前置：1.1（TTFT / TPOT / goodput 定义）、1.2（ $\kappa$ 、decode 强度与 Wide-EP 入口）、1.3（scale-up domain 与硬件参数表）、3.3（EP dispatch/combine 语义与字节计算）、4.3（chunked prefill）、5.3 / 6.3（vLLM / SGLang 分布式执行结构）、7.4（Wide-EP 生产参数与 EPLB）；training 5.1 / 5.2 / 5.3 / 5.4 / 5.5 只复述结论 + 指引，不重推训练计算 | 锚点：LoongServe（[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现）、DeepInfer doc + repo（[DeepSeek-AI, inference_deployment_qa.md](../references.md)、[DeepSeek-AI, DeepInfer](../references.md)，教学参照 + 官方披露）、SGLang v0.4 blog（[SGLang Team, 2024](../references.md)，[C] 开放技术博客、非闭源）、vLLM / SGLang repo（[A]）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、NVIDIA datasheet（[NVIDIA, H100/H200/B200 datasheet](../references.md)，[C] 官方规格披露）
 
 ## 1. 从训练到 serving：无 backward 改变了什么
 
@@ -17,16 +17,6 @@ training 5.1–5.5 五个维度的结论与 serving 侧的变化对照如下（�
 | EP | dispatch/combine 每 token 每层 $2k d_{\mathrm{model}}$ 元素上界，木桶 $\max_j R_j$ | decode 小消息延迟敏感；Wide-EP 每步 $\propto 1/e$ + EPLB 兜底 | training 5.4 §1-2/§4；3.3 §6、7.4；本章 §4 |
 | CP | ring attention 训练计算，固定度，含反向 | 三义区分：LoongServe ESP ≠ 训练 CP ≠ DeepInfer balanced CP | training 5.2；本章 §6 |
 | 组合 | world size 乘积约束 + group 树，TP 进节点、PP/DP/EP 可跨节点 | 模型规模 × 上下文 × SLO × 拓扑 → $t/p/e/d$ 决策表 | training 5.5 §3/§6；本章 §7 |
-
-**符号区分**（本书符号约定 §4.3）：training 5.1 通信计算里的 $b$ 是 micro-batch 序列数、 $s$ 是序列长、 $h$ 是 hidden 宽；复述到本维度一律译作 $B$ （batch 内 token 数，decode 时每序列 1 token，故 $B$ = 序列数）、 $s \to 1$ 、 $h \to d_{\mathrm{model}}$ 。training 4.1 式 (3) 的 $\alpha$ （每跳延迟）译作 $\tau_{\mathrm{hop}}$ 、 $\beta$ （每字节时间）译作 $1/\mathrm{BW}$ 。
-
-本维度的 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度，与其他维度同名字母的含义区分开。models 4.5 / training 5.4 的 $d$ （hidden 维）译作 $d_{\mathrm{model}}$ （本维度 $d$ 留给 DP 度，与 $d_{\mathrm{model}}$ 严格区分）；training 5.1 的 $a_{kv}$ （KV head 数）译作 $H_{kv}$ 。字节一律写文字「字节」或 $\mathrm{bytes}$ ； $b$ 留给 block size，见 2.1。
-
-**本章统一参数**（全章例题复用，换设定随文声明）：模型主锚 V4.1-Flash（[W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6）；硬件主锚 8 卡 NVLink 节点，NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向约定见 gpu 7.2；H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s 双向总和、单向 900 GB/s，换卡处随文注）；激活 bf16（每元素 2 字节），KV 精度随文注。
-
-TP 延迟计算取 $t$ = 8、 $B$ = 60；DP attention 与 PP 例题取 $B$ = 64（原因：DP 按请求均分需整除，60 不整除 8，padding 到 64，§5 声明）；长上下文演示取 $T$ = 131072（原因：展示 KV 主导区，§5 声明）。生产数字标「官方披露」+ doc 行号 + 核实日期 2026-11-23。
-
-边界声明：本章讲 serving 侧并行的传输语义、带宽/延迟计算与组合决策。RDMA / NVLink 硬件、NCCL 实现、交换机拓扑归 gpu 7.1 / 7.2 / 8.4 / 9.1 / 10.1（纯文字指引，不挂链接）；PD 分离的原理归 8.2、KV 传输归 8.3、系统对照归 8.4、弹性容错归 8.5；引擎侧执行结构（通信组、归约路径、配置面）已在 5.3 / 6.3 / 7.4 展开，本章只复述结论 + 指引。V4.1-Flash 模型侧形式化（CED / YOCO / Engram / DSpark）归 models 维度，本章只引 config 字段做 serving 计算。
 
 ## 2. TP serving：每层 2 次前向归约与 decode 延迟计算
 
@@ -69,9 +59,9 @@ $$
 
 **符号**： $M_{\mathrm{msg}}$ = 单次 all-reduce 的消息字节数；系数 2 = bf16 每元素字节数（字节量已编码在系数里，bytes 不占字母）； $B$ = batch 内序列数（decode 设定，每序列 1 token，故亦为 batch token 数）； $d_{\mathrm{model}}$ = hidden 宽。
 
-代入本章参数 $B$ = 60、 $d_{\mathrm{model}}$ = 5120： $M_{\mathrm{msg}} = 2 \times 60 \times 5120 = 614{,}400$ 字节 ≈ 0.61 MB。 $B$ = 1 时 10,240 字节 = 10 KiB——亚 MB 级小消息。prefill 设定（ $T$ 个 token 一次前向，换设定的原因：展示消息随 token 数线性涨）： $T$ = 4096 → 41.9 MB，是 decode $B$ = 60 的 68 倍。
+代入本章参数（模型主锚 V4.1-Flash [W]： $L$ = 40、 $d_{\mathrm{model}}$ = 5120、 $H_{kv}$ = 1、共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64、 $E$ = 384 routed + 1 shared、 $k$ = 6；激活 bf16 每元素 2 字节，KV 精度随文注） $B$ = 60： $M_{\mathrm{msg}} = 2 \times 60 \times 5120 = 614{,}400$ 字节 ≈ 0.61 MB。 $B$ = 1 时 10,240 字节 = 10 KiB——亚 MB 级小消息。prefill 设定（ $T$ 个 token 一次前向，换设定的原因：展示消息随 token 数线性涨）： $T$ = 4096 → 41.9 MB，是 decode $B$ = 60 的 68 倍。
 
-每步时间。training 4.1 式 (2)(3) 的 ring 计算讲过（每卡收发字节乘 $2(t-1)/t$ 、延迟项 $2(t-1)$ 跳），符号翻译后，每步 $2L$ 次归约的总时间：
+每步时间。training 4.1 式 (2)(3) 的 ring 计算讲过（每卡收发字节乘 $2(t-1)/t$ 、延迟项 $2(t-1)$ 跳），符号翻译（training 的 $\alpha$ 每跳延迟译作 $\tau_{\mathrm{hop}}$ 、 $\beta$ 每字节时间译作 $1/\mathrm{BW}$ ；本维度 $\alpha$ 留给投机接受率、 $\gamma$ 留给 draft 长度），每步 $2L$ 次归约的总时间：
 
 $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (2)
@@ -79,7 +69,7 @@ $$
 
 **符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；ring 设定下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，custom allreduce / multimem 可压跳数，5.3 §4；教学值 10–20 μs，本章取 15 μs——5.3 取 5 μs，两者都是量级示意非实测，实测依硬件与实现归 gpu 7.2 / 8.4 / 11.2）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和 [C]，发送字节按单向计，方向约定见 gpu 7.2）； $t$ = TP 度。
 
-代入 $t$ = 8、 $L$ = 40、 $B$ = 60：ring 系数 $2 \times 7/8 = 1.75$ ，带宽项 $= 1.75 \times 614400 / (4.5 \times 10^{11}) = 2.39$ μs，每次归约 $15 + 2.39 = 17.39$ μs，每步 $\tau_{\mathrm{TP}} = 80 \times 17.39 = 1391.1$ μs ≈ 1.39 ms（纯延迟项 $80 \times 15 = 1.2$ ms）。带宽项只占 13.7%——**延迟项主导**。
+代入 $t$ = 8（硬件主锚 8 卡 NVLink 节点，H100 / H200 datasheet 数值，1.3 参数表；B200 为 1.8 TB/s 双向总和、单向 900 GB/s，换卡处随文注）、 $L$ = 40、 $B$ = 60：ring 系数 $2 \times 7/8 = 1.75$ ，带宽项 $= 1.75 \times 614400 / (4.5 \times 10^{11}) = 2.39$ μs，每次归约 $15 + 2.39 = 17.39$ μs，每步 $\tau_{\mathrm{TP}} = 80 \times 17.39 = 1391.1$ μs ≈ 1.39 ms（纯延迟项 $80 \times 15 = 1.2$ ms）。带宽项只占 13.7%——**延迟项主导**。
 
 两个极限读数。其一， $B$ = 1：消息缩到 1/60，带宽项降到 0.04 μs，每步 $\tau_{\mathrm{TP}} = 1203.2$ μs——消息量缩 60 倍，通信时间只降 13.5%。延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它，这是 latency-bound（通信时间由固定延迟而非带宽决定）的定量含义。
 
@@ -143,7 +133,7 @@ token 级流水的时序（ $p$ = 2，在飞 micro-batch mb1/mb2，每格 $t_s$ 
 
 那 PP 买的是什么？容量，不是单请求延迟。每 token 仍要串行遍历全部 $L$ 层， $p \cdot t_s$ 不减；PP 把权重与 KV 切到 $p$ 段，每卡只持 $1/p$ ，装得下更大的模型与 batch。吞吐侧，满流水让 $p$ 个 stage 同时读各自的 KV、算各自的层，聚合 HBM 带宽 $p \cdot \mathrm{BW}$ 被用满。这落到一条可判定的访存计算：
 
-**命题 2**（KV 读的切分与复制）：decode PP 下每 stage 每 micro-batch 的 KV 读字节为 $(B/m)\cdot \kappa \cdot (L/p)\cdot T$ ；TP 下若 $H_{kv} \lt t$ （MLA 恒有 $H_{kv}$ = 1），每 rank 每步 KV 读字节为 $B \cdot \kappa L T$ ，与 $t$ 无关。即 PP 按层切 KV 读、DP 按请求切 KV 读，而 TP 在 MLA 上复制 KV 读。
+**命题 2**（KV 读的切分与复制）：decode PP 下每 stage 每 micro-batch 的 KV 读字节为 $(B/m)\cdot \kappa \cdot (L/p)\cdot T$ ；TP 下若 $H_{kv} \lt t$ （ $H_{kv}$ = KV head 数，training 5.1 记号 $a_{kv}$ ；MLA 恒有 $H_{kv}$ = 1），每 rank 每步 KV 读字节为 $B \cdot \kappa L T$ ，与 $t$ 无关。即 PP 按层切 KV 读、DP 按请求切 KV 读，而 TP 在 MLA 上复制 KV 读。
 
 **证明**（路线：KV 的物理驻留位置 → 每步谁读哪几行，两步）：
 
@@ -172,7 +162,7 @@ MoE 的 expert 切到 $e$ 张卡后，token 按路由流动——serving 侧的 
 - 3.3 §6 式 (6)——serving 字节计算 $`\mathrm{bytes}_{\mathrm{dispatch}} = Bk\thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}`$ （FP8 dispatch 每元素 1 字节，scale 另计），decode 逐 peer KB 级 → 延迟主导 → low-latency kernel 存在的定量依据。
 - 7.4 §2——Wide-EP（大 $e$ 的 EP 部署，decode EP64–128 量级，定义见 1.2 §6 / 7.4 §1）每卡权重流量 $\propto E/e$ ，每步通信量 $\propto 1/e$ ，随度数增大下降，直到通信/同步成为主导（EP>32 递减，doc L293-297）。
 
-每步暴露延迟。每 MoE 层 dispatch + combine 两次 all-to-all， $L_{\mathrm{moe}}$ 个 MoE 层每步共 $2L_{\mathrm{moe}}$ 次。每次 all-to-all 的时间同为「固定延迟 + 带宽项」结构，带宽项按**每 rank 共享出口链路**计算（一 rank 的全部发送字节过自己的 NIC / NVLink 端口；逐 peer 交换在交换 fabric 上并行，聚合时间不串行累加 $e-1$ 份）： $`\tau_{\mathrm{a2a}} + \frac{e-1}{e}\cdot \frac{(B/d)\thinspace k\thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}}{\mathrm{BW}}`$ （每 rank 发送 $(B/d)k\thinspace d_{\mathrm{model}}$ 个元素、其中 $(e-1)/e$ 发往他卡； $\tau_{\mathrm{a2a}}$ 为 all-to-all 固定延迟，教学值与 $\tau_{\mathrm{lat}}$ 同量级 10–20 μs，launch + 组同步开销，实测归 gpu 8.1 / 10.3）。
+每步暴露延迟。每 MoE 层 dispatch + combine 两次 all-to-all， $L_{\mathrm{moe}}$ 个 MoE 层每步共 $2L_{\mathrm{moe}}$ 次。每次 all-to-all 的时间同为「固定延迟 + 带宽项」结构。带宽项按**每 rank 共享出口链路**计算（一 rank 的全部发送字节过自己的 NIC / NVLink 端口；逐 peer 交换在交换 fabric 上并行，聚合时间不串行累加 $e-1$ 份）： $`\tau_{\mathrm{a2a}} + \frac{e-1}{e}\cdot \frac{(B/d)\thinspace k\thinspace d_{\mathrm{model}} \cdot \mathrm{bytes}_{\mathrm{act}}}{\mathrm{BW}}`$ （每 rank 发送 $(B/d)k\thinspace d_{\mathrm{model}}$ 个元素、其中 $(e-1)/e$ 发往他卡； $\tau_{\mathrm{a2a}}$ 为 all-to-all 固定延迟，教学值与 $\tau_{\mathrm{lat}}$ 同量级 10–20 μs，launch + 组同步开销，实测归 gpu 8.1 / 10.3）。
 
 代入 $B$ = 64、 $d$ = $e$ = 8、 $k$ = 6，FP8 dispatch（换设定的原因：对照 3.3 §6 的 FP8 / IB 锚）：每 rank 每层 dispatch 发送 $8 \times 6 \times 5120 \times 1 = 245{,}760$ 字节，共享出口带宽项 $= 0.875 \times 245760 / (5 \times 10^{10}) = 4.30$ μs，延迟项 $\tau_{\mathrm{a2a}}$ 15 μs 仍主导（带宽占 22%）。
 
@@ -196,7 +186,7 @@ MLA 只有一个共享 KV head，TP 按 head 切时 latent 无处可切、每 ra
 
 所谓 DP attention，是指 attention 按请求切给各 DP rank 独立算、MoE/FFN 仍在全 world 上切分的混合并行（定义见 6.3 §1，配置面不重展开）。
 
-问题的源头（不重推）：training 5.1 §8——GQA 当 $H_{kv} \lt t$ 时 KV 侧无 head 可切、每 rank 持完整 KV 投影与激活；MLA 的 latent 投影被全部 head 共享、无处可切，复制的 latent 激活还随序列长线性涨。6.3 §1 式 (3) 已给容量计算 $M_{\mathrm{rank}} = \kappa L T \cdot B/d$ （V3 参数数值）：纯 TP（ $d$ = 1）每 rank 持全量 $B$ 条请求的 KV， $d$ = $t$ 时复制因子降到 1。命题 2 把同一件事落到带宽：TP 每 rank KV 读 $B\kappa L T$ 与 $t$ 无关，DP 每 rank $(B/d)\kappa L T$ 。
+问题的源头（不重推）：training 5.1 §8——GQA 当 $H_{kv} \lt t$ 时 KV 侧无 head 可切、每 rank 持完整 KV 投影与激活；MLA 的 latent 投影被全部 head 共享、无处可切，复制的 latent 激活还随序列长线性涨。6.3 §1 式 (3) 已给容量计算 $M_{\mathrm{rank}} = \kappa L T \cdot B/d$ （ $d$ = DP 度；models / training 的 $d$ 表 hidden 维，本维度译作 $d_{\mathrm{model}}$ ，V3 参数数值）：纯 TP（ $d$ = 1）每 rank 持全量 $B$ 条请求的 KV， $d$ = $t$ 时复制因子降到 1。命题 2 把同一件事落到带宽：TP 每 rank KV 读 $B\kappa L T$ 与 $t$ 无关，DP 每 rank $(B/d)\kappa L T$ 。
 
 通信计算的路线：先追踪每 rank 在 attention 输出端持有什么 layout，再看 MoE 侧需要什么 layout，两者不一致处就是要付的边界通信——关键一步是「token 的 home rank = dispatch 源 rank = combine 目的 rank」是否成立。
 
@@ -208,7 +198,7 @@ MLA 只有一个共享 KV head，TP 按 head 切时 latent 无处可切、每 ra
 2. $d = e$ 时 EP 组与 DP 组是同一组 rank：dispatch 把每条 token 的 hidden 发往其 $k$ 个 expert 所在 rank，源 rank 恰是 token 的 home rank；combine 把 expert 输出发回 home rank——而 home rank 正是下一层 attention 需要该 token 的 rank。layout 全程一致，边界 mismatch 为零，无额外 all-gather / reduce-scatter。
 3. MoE 块内只有 dispatch + combine 两次 all-to-all，故每层合计 2 次。∎
 
-正例： $d$ = $e$ = 8、 $B$ = 64 → 每 rank 8 条请求，dispatch 每 rank 每层发送 $8 \times 6 \times 5120 \times 2 = 491{,}520$ 字节（bf16）。边界反例：若 $a \gt 1$ （attention 仍 TP），attention 块内 1 次 all-reduce 不可免—— $d = e$ 只消边界通信，不消 attention TP 自身的归约；若 MoE 用 TP 而非 EP，边界 all-gather + reduce-scatter 不可免（字节恒等证明留作练习 3）。
+正例： $d$ = $e$ = 8、 $B$ = 64（DP 按请求均分需整除，60 不整除 8，padding 到 64）→ 每 rank 8 条请求，dispatch 每 rank 每层发送 $8 \times 6 \times 5120 \times 2 = 491{,}520$ 字节（bf16）。边界反例：若 $a \gt 1$ （attention 仍 TP），attention 块内 1 次 all-reduce 不可免—— $d = e$ 只消边界通信，不消 attention TP 自身的归约；若 MoE 用 TP 而非 EP，边界 all-gather + reduce-scatter 不可免（字节恒等证明留作练习 3）。
 
 边界对齐的数据流（world = 8， $d$ = $e$ = 8、 $a$ = 1，#DP = #EP）：
 
@@ -243,7 +233,7 @@ $$
 
 三形式字节比 91.8 : 45.9 : 39.3——DP attention 把 attention 部分归零，总字节减半（MoE TP 形）到减 57%（EP 形）；MoE 部分本身在 MoE TP 形与纯 TP 的 MoE 部分相同（各 45.9 MB），EP 形再减 14%（39.3 vs 45.9）。
 
-但 decode 的瓶颈是延迟不是字节（§2），诚实的暴露延迟读数须并列（本段 $B$ = 64、NVLink 单向 450 GB/s、 $\tau_{\mathrm{lat}}$ = $\tau_{\mathrm{a2a}}$ = 15 μs）：纯 TP 每步 80 次归约 × 17.55 μs = 1.40 ms（全暴露）；DP + MoE TP 每步 40 次 all-reduce 等价 × 17.55 μs = 0.70 ms（attention 归约消失，减半）；DP + EP 每步 80 次 all-to-all × 15.96 μs = 1.28 ms（**未重叠上界**，次数与纯 TP 同——每 MoE 层 2 次）。
+但 decode 的瓶颈是延迟不是字节（§2），诚实的暴露延迟读数须并列（本段 $B$ = 64、NVLink 单向 450 GB/s、 $\tau_{\mathrm{lat}}$ = $\tau_{\mathrm{a2a}}$ = 15 μs）。纯 TP 每步 80 次归约 × 17.55 μs = 1.40 ms（全暴露）。DP + MoE TP 每步 40 次 all-reduce 等价 × 17.55 μs = 0.70 ms（attention 归约消失，减半）。DP + EP 每步 80 次 all-to-all × 15.96 μs = 1.28 ms（**未重叠上界**，次数与纯 TP 同——每 MoE 层 2 次）。
 
 EP 形式的次数不减，赢在三处：其一，字节更小且逐 peer 消息 KB 级（§4）；其二，dispatch/combine 可融合重叠（Mega MoE / TBO，§4），暴露部分可压向零，而 all-reduce 是层内屏障；其三，也是决定性的一条——KV 读与容量。
 
@@ -269,7 +259,7 @@ attention 权重在 DP（ $a$ = 1）下复制，但被复制的只是 attention 
 
 **训练 CP**（复述 + 指引，不重推）：training 5.2 的 ring attention 顺着序列维切 KV、环状流通，causal 负载均衡用 striped / zigzag 修法，Ulysses 用 all-to-all 换维；度数固定、含反向通信计算。serving 侧不直接搬——推理无 backward，且 serving 的序列长与资源需求逐请求、逐阶段动态变化，固定度 CP 无法适配。
 
-**LoongServe ESP**（elastic sequence parallelism，弹性序列并行；[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现，2026-11-23 核实）。所谓 ESP，是指每 iteration 动态决定请求的并行度（Degree of Parallelism, DoP）的 serving 序列并行：prefill 阶段把 DoP 设到全集群 GPU 数加速长 prompt，转入轻量的 decode 阶段降 DoP 减通信、释放资源给其他请求（论文 §3）。执行单元是 elastic instance——持完整模型副本、内部用统一模型并行的独立单元；ESP 组跨 instance 组建，DoP = 组内 instance 数。为什么弹性走 SP 维而非 TP 维？改 TP 度要重启整个推理 runtime，分钟级甚至更久（论文 §2.4），latency-sensitive serving 不可接受；SP 维改 DoP 不需重切模型参数。
+**LoongServe ESP**（elastic sequence parallelism，弹性序列并行；[Wu et al., 2024](../references.md)，arXiv:2404.09526，[A]，LoongServe/LoongServe 官方实现，2026-11-23 核实）。所谓 ESP，是指每 iteration 动态决定请求的并行度（Degree of Parallelism, DoP）的 serving 序列并行：prefill 阶段把 DoP 设到全集群 GPU 数加速长 prompt，转入轻量的 decode 阶段降 DoP 减通信、释放资源给其他请求（论文 §3）。执行单元是 elastic instance——持完整模型副本、内部用统一模型并行的独立单元。ESP 组跨 instance 组建，DoP = 组内 instance 数。为什么弹性走 SP 维而非 TP 维？改 TP 度要重启整个推理 runtime，分钟级甚至更久（论文 §2.4），latency-sensitive serving 不可接受；SP 维改 DoP 不需重切模型参数。
 
 两个弹性机制各消一项迁移成本：
 
@@ -278,7 +268,7 @@ attention 权重在 DP（ $a$ = 1）下复制，但被复制的只是 attention 
 
 对照 reactive migration 的两项代价：1M-token 7B 模型 KV 超 488 GB，即便 NVLink/InfiniBand 高带宽，单请求迁移仍数秒（远超一个 decode step）；且碎片约束要求每 instance 有 $O(blsh/d)$ 空闲显存（论文记号， $l$ = 层数）——600K 请求 DoP=3、三 instance 空闲 100k/200k/400k slot 时，总量够但首 instance OOM。
 
-调度侧（论文 §5）：global manager + dispatcher + elasticity controller + 统一 KV cache pool。SIB（scaling information base）profiling + 解析模型估 prefill 迭代时间——常数项 + 线性项（FFN）+ 二次项（attention）三项，系数由少量 profiling 最小二乘拟合（论文式 (7) 的三项系数是论文局部记号，本维度 $\alpha$ / $\gamma$ 另有含义，故用文字复述、不接其字母）；DP batching 用 prefix sum 在多项式时间求最优分批与 DoP；decode DoP 取启动时最小 best DoP（模型并行度），运行时只缩到 KV 装得下的最小 DoP。
+调度侧（论文 §5）：global manager + dispatcher + elasticity controller + 统一 KV cache pool。SIB（scaling information base）profiling + 解析模型估 prefill 迭代时间——常数项 + 线性项（FFN）+ 二次项（attention）三项，系数由少量 profiling 最小二乘拟合（论文式 (7) 的三项系数是论文局部记号，本维度 $\alpha$ / $\gamma$ 另有含义，故用文字复述、不接其字母）。DP batching 用 prefix sum 在多项式时间求最优分批与 DoP；decode DoP 取启动时最小 best DoP（模型并行度），运行时只缩到 KV 装得下的最小 DoP。
 
 评估（论文 §7）：吞吐至多 3.85× vs chunked prefill（LightLLM SplitFuse）、5.81× vs DistServe（4P+4D，8.2）、4.64× vs vLLM。ESP 是学术方案（长上下文 serving），与 DeepInfer 生产取舍是不同设定；LoongServe 论文 v2（2024-10）/ repo 2024-11 稳定，机制无漂移。
 
@@ -319,7 +309,7 @@ DeepInfer 生产组合是这张表的一个实例： $t$ = 1、 $c$ = 1、 $p$ =
 
 通信硬件与拓扑的边界（纯文字指引）：本章只讲传输语义（all-reduce / all-to-all / all-gather / reduce-scatter / P2P 的归约与投递语义）、带宽/延迟计算与组合决策。NVLink / RDMA 的硬件实现、NCCL 集合通信库的算法选择与拓扑探测、交换机与网络协议，归 gpu 7.1 / 8.4 / 9.1 / 10.1 / 10.2（灵衢非 NVIDIA，按 inference 1.3 [C] keynote 只引规格事实，不做微架构展开）。
 
-scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低延迟、域外 RDMA 低一个量级），本章只用其结论做度数约束，不展开硬件层。
+scale-up domain 的 serving 侧定义已在 1.3 §3 给出（域内高带宽低延迟、域外 RDMA 低一个量级），本章只用其结论做度数约束，不展开硬件层。V4.1-Flash 模型侧形式化（CED / YOCO / Engram / DSpark）归 models 维度，本章只引 config 字段做 serving 计算；PD 分离原理归 8.2、KV 传输归 8.3、系统对照归 8.4、弹性容错归 8.5。
 
 ## 总结
 

@@ -1,16 +1,14 @@
 # 6.1 SGLang 架构与 RadixAttention 实现（SGLang Architecture and RadixAttention Implementation）
 
-> 一个含多次 gen 调用的 Python 程序如何落到 GPU 上执行，前一次调用的 KV 又凭什么自动成为后一次调用的缓存？本章把 SGLang 的前端语言与 srt 运行时逐段读一遍，把 RadixAttention 的基数树与两级内存池对回 2.2 的公式，并按调度 / KV / IPC 三条轴对照 vLLM 的架构选择 | 前置：2.2（RadixAttention 机制与命中节省）、2.1（块表与块池）、4.1（迭代级调度循环）、1.4（结构化输出原理）、models 2.4（前缀不可变命题） | 锚点：SGLang [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）；sglang-repo [A]（`python/sglang/{lang,srt}`，2026-11-23 main fresh tarball file:line 核实）；XGrammar [Dong et al., 2024] [A]、Outlines [Willard & Louf, 2023] [A]、guidance（教学参照 + 官方实现）；SGLang v0.4 blog [C]（开放技术博客、非闭源）
+> 多次 gen 调用的程序怎么落到 GPU，前一次 KV 凭什么成为后一次的缓存？本章读 SGLang 前端与运行时，按调度 / KV / IPC 三轴对照 vLLM | 前置：2.2（RadixAttention 机制与命中节省）、2.1（块表与块池）、4.1（迭代级调度循环）、1.4（结构化输出原理）、models 2.4（前缀不可变命题） | 锚点：SGLang [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）；sglang-repo [A]（`python/sglang/{lang,srt}`，2026-11-23 main fresh tarball file:line 核实）；XGrammar [Dong et al., 2024] [A]、Outlines [Willard & Louf, 2023] [A]、guidance（教学参照 + 官方实现）；SGLang v0.4 blog [C]（开放技术博客、非闭源）
 
 ## 1. 两层协同设计：前端语言与运行时
 
-写一个多调用 LLM 程序——agent 控制、few-shot 评测、branch-solve-merge prompting——每一步都是拼字符串、发调用、等结果、再拼字符串。用 OpenAI 式裸 API 写这类程序，字符串操纵与并行控制全靠手工，论文报告等价程序需要 2.1× 的代码行数（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，§2）。SGLang 的回答是把程序抽象成一层嵌入式 DSL（domain-specific language，领域特定语言），再为这层 DSL 协同设计一个运行时：论文摘要报告在 agent / 推理 / JSON 解码 / RAG / 多轮对话等 workload 上至多 6.4× 吞吐提升（摘要数字，随 workload 变化，baseline 含 Guidance / vLLM / LMQL）。
+写一个多调用 LLM 程序——agent 控制、few-shot 评测、branch-solve-merge prompting——每一步都是拼字符串、发调用、等结果、再拼字符串。用 OpenAI 式裸 API 写这类程序，字符串操纵与并行控制全靠手工，论文报告等价程序需要 2.1× 的代码行数（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，§2）。SGLang 的回答是把程序抽象成一层嵌入式 DSL（domain-specific language，领域特定语言），再为这层 DSL 协同设计一个运行时。论文摘要报告在 agent / 推理 / JSON 解码 / RAG / 多轮对话等 workload 上至多 6.4× 吞吐提升（摘要数字，随 workload 变化，baseline 含 Guidance / vLLM / LMQL）。
 
 SGLang 系统由两层组成：前端语言（frontend language）与 SGLang Runtime（SRT）后端。前端提供 gen / select / fork 等原语操纵 prompt 状态，后端负责调度、KV 复用与约束解码。论文 §2 把它归入 low-level 系统（与 LMQL / Guidance 同族，区别于 LangChain / DSPy 等 high-level 系统），差异点在一句原文：「comes with its own co-designed runtime」——前端知道运行时能做什么复用，运行时知道前端的程序结构，两层互相喂信息。
 
-两层之间的接口契约只有一条：**前端发送完整 prompt，运行时做前缀匹配与复用**。论文 §3.1 原文：「The frontend interpreter sends full prompts to the runtime, and the runtime performs prefix matching and reuse.」前端不需要知道 KV 缓存里有什么、在哪台机器；命中判定完全在后端的基数树里完成（机制见 2.2 §3，实现在本章 §4 逐段读）。这条契约就是「自动跨调用复用」的全部含义——多调用程序的每一次 gen 都带全量前缀到达，重复前缀的 KV 由运行时跳过重算。
-
-**本章数字**（与 2.2 / 4.1 用同一组，全章例题复用）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa L$ = 128 KiB/token（每 token 全层 KV 字节）； $N = 7.50 \times 10^{9}$（matmul 计算量，1.2）；硬件 H100 SXM（bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）。代码锚点一律 sgl-project/sglang main 2026-11-23 fresh tarball（路径相对 `python/sglang/`）；与论文 / blog 说法不一致的地方，逐处给版本差异说明。
+两层之间的接口契约只有一条：**前端发送完整 prompt，运行时做前缀匹配与复用**。论文 §3.1 原文：「The frontend interpreter sends full prompts to the runtime, and the runtime performs prefix matching and reuse.」前端不需要知道 KV 缓存里有什么、在哪台机器；命中判定完全在后端的基数树里完成（机制见 2.2 §3，实现在本章 §4 逐段读）。这条契约就是「自动跨调用复用」的全部含义——多调用程序的每一次 gen 都带全量前缀到达，重复前缀的 KV 由运行时跳过重算。代码锚点一律 sgl-project/sglang main 2026-11-23 fresh tarball，路径相对 `python/sglang/`；与论文 / blog 说法不一致的地方，逐处给版本差异说明。
 
 ```
 前端 lang/                          后端 srt/
@@ -72,7 +70,7 @@ def fork(self, size=1, position_ids_offset=None):
 
 摘录与官方的差别：官方还复制 messages_ / images_ / cur_role 等状态字段，这里只留与 KV 复用相关的主干。复制的是 prompt **文本**，不是 KV——KV 复用发生在后端：size 个副本的 prompt 共享同一段前缀，运行时匹配到同一棵子树。论文 §3.1 的 Frontend Hint 机制更进一步：fork 时前端先把公共前缀作为 hint 发送，确保它被插入树中，再发各副本的剩余 prompt。前端用程序结构知识帮运行时提前建好缓存，这就是两层一起设计的具体好处。
 
-跨调用复用能省多少，2.2 命题 2 已经推导过：命中 $\delta$ 前缀省 $2N\delta + 2L \thinspace d_{\mathrm{model}} \delta^{2}$ FLOPs（推导见 2.2 §4，这里不重复）。代入本章数字看一个最小实例：character description 程序 `s += context + "name:" + gen("name", stop="\n") + "job:" + gen("job", stop="\n")`（论文 §5 例），context 1000 token、name 输出 20 token，则第二次 gen 的 prompt 前 1020 token 命中第一次调用留下的 KV，只有 `"job:"` 几个 token 走 prefill——线性项省 $2 \times 7.5 \times 10^{9} \times 1020$ ≈ 15.3 TFLOP。
+跨调用复用能省多少，2.2 命题 2 已经推导过：命中 $\delta$ 前缀省 $2N\delta + 2L \thinspace d_{\mathrm{model}} \delta^{2}$ FLOPs（推导见 2.2 §4，这里不重复）。代入本章数字看一个最小实例（与 2.2 / 4.1 同一组：Llama-3.1-8B 几何 $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16， $\kappa L$ = 128 KiB/token 即每 token 全层 KV 字节； $N = 7.50 \times 10^{9}$ 为 1.2 的 matmul 计算量；硬件 H100 SXM：bf16 dense 989.5 TFLOPS、HBM 3.35 TB/s，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）：character description 程序 `s += context + "name:" + gen("name", stop="\n") + "job:" + gen("job", stop="\n")`（论文 §5 例），context 1000 token、name 输出 20 token，则第二次 gen 的 prompt 前 1020 token 命中第一次调用留下的 KV，只有 `"job:"` 几个 token 走 prefill——线性项省 $2 \times 7.5 \times 10^{9} \times 1020$ ≈ 15.3 TFLOP。
 
 ## 3. 后端 srt：三进程链与 ZMQ IPC
 
@@ -154,7 +152,7 @@ while len(key) > 0 and child_key in node.children.keys():
     if len(key): child_key = key.child_key(self.page_size)
 ```
 
-返回 MatchResult.device_prefix_len = 各段 value 长度之和——这就是 2.2 式 (2) 的 $\delta$（命中前缀长度）。逐边比较走 RadixKey.match（L179）：指数搜索（gallop）加二分定位首个分歧 token，C 级切片比较、无逐 token Python 循环，结果向下取整到 page_size——2.2 命题 1 的 $O(T)$ 比较上界不变，常数落在 C 层。_split_node（L684）在匹配边界把节点一分为二：`new_node.value = child.value[:split_len].clone()`，只拷贝索引 tensor 切片，KV 本体留在池里不动（2.2 命题 1 的「分裂不增加 KV 占用」在代码里就是这一行）。
+返回 MatchResult.device_prefix_len = 各段 value 长度之和——这就是 2.2 式 (2) 的 $\delta$（命中前缀长度）。逐边比较走 RadixKey.match（L179）：指数搜索（gallop）加二分定位首个分歧 token，C 级切片比较、无逐 token Python 循环。结果向下取整到 page_size——2.2 命题 1 的 $O(T)$ 比较上界不变，常数落在 C 层。_split_node（L684）在匹配边界把节点一分为二：`new_node.value = child.value[:split_len].clone()`，只拷贝索引 tensor 切片，KV 本体留在池里不动（2.2 命题 1 的「分裂不增加 KV 占用」在代码里就是这一行）。
 
 insert（L433）走 _insert_helper；请求侧入口 _insert_cache（L455）先从 req_to_token 行取本请求的 KV 索引，插入后调 `free_segment(kv_indices[cache_protected_len : result.prefix_len])`（L509-512）。
 
@@ -214,7 +212,7 @@ KV 的索引和 KV 的字节分开存：请求级映射表（req_to_token_pool�
 
 对照 1.2 的 $\kappa$ 定义：MHA/GQA 每 token 每层 $2 H_{kv} d_{\mathrm{head}} \cdot \mathrm{bytes}$，MLA $(d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}$（无因子 2、无 $H_{kv}$ 乘）——池的 buffer 形状就是 $\kappa$ 公式的直接编码。DSATokenToKVPool（L5467）另加 indexer K，FP4 / MXFP8 量化池（L3648 / L3874）与 MambaPool（L521）各按几何扩展，目录已扩展（2026-11-23 核实），不展开。
 
-**分配器**分 page 粒度两档：`allocator/token.py` TokenToKVPoolAllocator（L28）page = 1 token——free_pages = arange(1, size+1)，slot 0 留作 padding（注释：「The padded slot 0 is used for writing dummy outputs from padded tokens」），alloc 直接切 free_pages 前缀；`allocator/paged.py` PagedTokenToKVPoolAllocator（L132）page > 1——发给请求的索引恒 page 对齐，decode 续写时按 `(seq_lens-1) % page_size == 0` 判断是否开新 page（Triton kernel 加速）。论文里 page = 1 token（§3.1 原文：「the size of each page is equivalent to one token」）；当前实现 page_size 可配置，大于 1 时命中与分配都按 page 对齐——2.2 §2 的尾部损失（期望 $b/2$）对 page 同样成立。
+**分配器**分 page 粒度两档。`allocator/token.py` TokenToKVPoolAllocator（L28）page = 1 token：free_pages = arange(1, size+1)，slot 0 留作 padding（注释：「The padded slot 0 is used for writing dummy outputs from padded tokens」），alloc 直接切 free_pages 前缀。`allocator/paged.py` PagedTokenToKVPoolAllocator（L132）page > 1：发给请求的索引恒 page 对齐，decode 续写时按 `(seq_lens-1) % page_size == 0` 判断是否开新 page（Triton kernel 加速）。论文里 page = 1 token（§3.1 原文：「the size of each page is equivalent to one token」）；当前实现 page_size 可配置，大于 1 时命中与分配都按 page 对齐——2.2 §2 的尾部损失（期望 $b/2$）对 page 同样成立。
 
 两级映射的 shape 如下：
 
@@ -249,7 +247,7 @@ page = 1 相对 vLLM $b$ = 64 的命中粒度优势，2.2 §2 已经算过：64 
 
 论文自己也承认一个开放问题：**概率分布偏斜**。压缩边改变了模型「看到」的选项空间——`"[ABCD][+-]?"` 例中，若选项换成 Excellent / Above Average 等长词，模型可能把 A 误映射到 Above Average，因为它在压缩边上看不见完整的选项集合；精确计算每个选项的概率要对所有导向它的 token 序列求和，开销大。论文的 workaround 是把 choices / regex 直接放进 prefill prompt 让模型感知选项，但「doesn't solve the underlying issue of distorted probabilities」（Appendix B 逐字，open problem）。
 
-当前实现是另一套做法（2026-11-23 main 核实）：`constrained/grammar_manager.py` GrammarManager（L37）管 grammar 队列与 backend 创建；backend 族三件——XGrammarGrammar（xgrammar_backend.py L78）/ XGrammarGrammarBackend（L201，**默认 backend**，[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、GuidanceBackend（llguidance_backend.py L224，经 llguidance Rust 移植集成，[guidance](../references.md)，教学参照 + 官方实现）、OutlinesGrammarBackend（outlines_backend.py L88，[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）。v0.4 blog 报告 XGrammar 集成使 JSON decoding 至多 10× faster（[SGLang v0.4 blog](../references.md)，[C] 开放技术博客、非闭源，--grammar-backend xgrammar）。
+当前实现是另一套做法（2026-11-23 main 核实）：`constrained/grammar_manager.py` GrammarManager（L37）管 grammar 队列与 backend 创建。backend 族三件——XGrammarGrammar（xgrammar_backend.py L78）/ XGrammarGrammarBackend（L201，**默认 backend**，[Dong et al., 2024](../references.md)，arXiv:2411.15100，[A]）、GuidanceBackend（llguidance_backend.py L224，经 llguidance Rust 移植集成，[guidance](../references.md)，教学参照 + 官方实现）、OutlinesGrammarBackend（outlines_backend.py L88，[Willard & Louf, 2023](../references.md)，arXiv:2307.09702，[A]）。v0.4 blog 报告 XGrammar 集成使 JSON decoding 至多 10× faster（[SGLang v0.4 blog](../references.md)，[C] 开放技术博客、非闭源，--grammar-backend xgrammar）。
 
 > **坑**：把论文的 compressed FSM / jump-forward 当成当前默认 runtime 的行为。触发条件：照论文 §4 描述预测当前 SGLang 的约束解码路径；现象：当前 main 的 jump-forward 符号仅存于 `constrained/inkling2_grammar.py` try_jump_forward（L229，返回 None 的 stub，jump_and_retokenize 直接 raise），默认 XGrammar backend 走 mask 路线、无 jump。规避：论文机制按原始 runtime 引用，当前实现锚 GrammarManager + 三 backend（版本日期 2026-11-23）；两套说法都给，不混写。
 
@@ -259,7 +257,7 @@ page = 1 相对 vLLM $b$ = 64 的命中粒度优势，2.2 §2 已经算过：64 
 
 代码位置（`lang/backend/openai.py`，2026-11-23 核实）：L100 注释「API speculative execution」；_prepare_spec_execution（L109）把采样参数的 stop 剔除、max_tokens 覆写为 num_api_spec_tokens（L116），并断言多次调用的采样参数一致（L132，不一致则投机匹配无意义）；开关是装饰器参数 `@function(num_api_spec_tokens=128)`（L153 错误提示逐字给出用例）；重试上限 spec_max_num_tries = 3（L104）。
 
-论文结果（§6 逐字）：GPT-3.5 三字段抽取 prompt，few-shot 下匹配准确率高，「reduces the cost of input tokens by about threefold due to the extraction of three fields」。代入教学算例：context 1000 token、三字段各输出 20 token，naive 三次调用的 input ≈ 3 × 1000 + 已生成字段回填 + 模板 ≈ 3060 token；投机一次调用的 input 只有 context + 首字段模板 ≈ 1002 token（续生成的 128 token 上限覆盖三字段输出，output 费两种方案相近），input 费比值 ≈ 3.05×，与论文 ~3× 一致。
+论文结果（§6 逐字）：GPT-3.5 三字段抽取 prompt，few-shot 下匹配准确率高，「reduces the cost of input tokens by about threefold due to the extraction of three fields」。代入教学算例：context 1000 token、三字段各输出 20 token，naive 三次调用的 input ≈ 3 × 1000 + 已生成字段回填 + 模板 ≈ 3060 token。投机一次调用的 input 只有 context + 首字段模板 ≈ 1002 token（续生成的 128 token 上限覆盖三字段输出，output 费两种方案相近），input 费比值 ≈ 3.05×，与论文 ~3× 一致。
 
 > **说明**：这里只计 input token 费；匹配失败重试时成本回升，few-shot 准确率是前提。
 

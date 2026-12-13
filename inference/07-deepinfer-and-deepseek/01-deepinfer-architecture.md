@@ -1,6 +1,6 @@
 # 7.1 DeepInfer 架构逐行讲解（DeepInfer Architecture Walkthrough）
 
-> 一个日服务 155 万亿 token 的生产引擎，开源 release 却只含「单引擎」功能——release 边界到底画在哪，缺的每一件对应完整 serving 系统的哪个组件？本章逐行讲解 DeepInfer 的 repo 结构、step 循环、双平台抽象与 config 映射，给出 release 边界 ↔ 完整 serving 系统的缺口映射命题，并为 7.2-7.4 立架构对照基线 | 前置：inference 5.1（vLLM V1 进程架构）、6.1 / 6.2（SGLang 架构与 overlap 调度）、4.1（迭代级调度）、2.1（块管理）、1.1（在线 / 离线分界）；models 2.4（KV cache 容量） | 锚点：DeepInfer [教学参照 + 官方实现]（deepseek-ai/DeepInfer main@a679bb86，README + doc/inference_deployment_qa.md v0.2，2026-11-23 fresh tarball file:line 核实）；V4.1-Flash config [W]（hf-mirror 传输核实）；生产数字一律标「官方披露」+ doc 行号；vLLM [A] / SGLang [A] 为对照基线（5.1 / 6.1 已逐行讲解）
+> 日服务 155 万亿 token 的生产引擎，开源 release 却只含单引擎功能——边界画在哪？本章按决策范围逐件核对：实例内全在 release，跨实例编排只在 doc | 前置：inference 5.1（vLLM V1 进程架构）、6.1 / 6.2（SGLang 架构与 overlap 调度）、4.1（迭代级调度）、2.1（块管理）、1.1（在线 / 离线分界）；models 2.4（KV cache 容量） | 锚点：DeepInfer [教学参照 + 官方实现]（deepseek-ai/DeepInfer main@a679bb86，README + doc/inference_deployment_qa.md v0.2，2026-11-23 fresh tarball file:line 核实）；V4.1-Flash config [W]（hf-mirror 传输核实）；生产数字一律标「官方披露」+ doc 行号；vLLM [A] / SGLang [A] 为对照基线（5.1 / 6.1 已逐行讲解）
 
 ## 1. 定位：生产引擎的开源版，三个边界先说清
 
@@ -28,8 +28,6 @@ DeepInfer 是 DeepSeek 生产推理引擎的开源 release（README L3 逐字 "t
 | Batch-invariant inference | `DEEPINFER_BATCH_INVARIANT=1`，NVIDIA only（L27） | 见 3.4 |
 | Deterministic sampling | BATCH_INVARIANT=1 + ENABLE_MTP_VARLEN=0 + 固定 `seq_seed`（L28） | 见 1.4 |
 | Structured outputs | `so_args={"schema_type","schema"}`（L29，examples/_structured_output.py） | 本章 §3，9.4 |
-
-**本章数值设定**（全章例题复用这一组数字）：模型几何 = V4.1-Flash config [W]（§5 表，只列 serving 字段不推导）；硬件 = SM100（README L83 benchmark 设定：prefill 4 卡 / decode 64 卡，各在一个 scale-up domain 内）；repo 锚 = main@a679bb86（2026-11-03 commit，doc v0.2，2026-11-23 fresh tarball 核实）；生产数字 = 官方披露 + doc 行号，核实 2026-11-23。Ascend 950 侧本章只列出双平台抽象，kernel 性能数归 7.3。
 
 ## 2. Release 边界：三项不含，与一条实例边界命题
 
@@ -94,7 +92,7 @@ README 明说三项不在 release，但 PE/CE 角色（§3）、StateBlock 落�
 | kvcache-store 编排 | L165-169 / L187 | 不在 repo，仅 doc（3FS 文件系统另开源） | 三层存储表 / GC LRU / TTL | 见 2.4 / 8.4 |
 | 弹性平台层 | L249-265 | 不在 repo，仅 doc | autoscaling / grace 1 min / quota 冗余 / EP failover | 8.5 |
 
-README 三项与表行的对应：项一（KV cache system）= Entrypoint directory / fetch 编排 + kvcache-store 两行——引擎侧 block / state 管理在 release，缺的是跨机存储系统；项二（VE/P/D disaggregation）= 三个 LB 行 + 编排，引擎侧角色功能已实现；项三（DP LB）= Prefill LB + Decode LB 两行。缺口的代价有官方定量数字：在线负载均衡达到完全均衡离线 benchmark 的约 80%（doc L155 逐字 "roughly 80% of a perfectly balanced offline benchmark"，官方披露）——这约两成的吞吐差距就是编排层的生产价值（7.4 详展）。
+README 三项与表行的对应：项一（KV cache system）= Entrypoint directory / fetch 编排 + kvcache-store 两行——引擎侧 block / state 管理在 release，缺的是跨机存储系统。项二（VE/P/D disaggregation）= 三个 LB 行 + 编排，引擎侧角色功能已实现。项三（DP LB）= Prefill LB + Decode LB 两行。缺口的代价有官方定量数字：在线负载均衡达到完全均衡离线 benchmark 的约 80%（doc L155 逐字 "roughly 80% of a perfectly balanced offline benchmark"，官方披露）——这约两成的吞吐差距就是编排层的生产价值（7.4 详展）。
 
 > **说明**：「另开源」与「仅 doc」是两种不同的缺口。Recipe、kernel 栈六 repo、3FS 文件系统都有独立开源 repo，缺的只是 DeepInfer 内的集成编排；Entrypoint 与三个 DP LB 则连独立 repo 都没有，只有 doc 架构披露。读 release 时先分清这一层，才不会把「不在本 repo」误读成「闭源」。
 
@@ -156,7 +154,7 @@ DeepInfer/
 
 **结构化输出**：structure_output/ 的 XGrammarCompiler（compiler.py L14）编译 grammar，mask.py 的 allocate_vocab_mask（L10）/ XGrammarUtils（L23）产 token mask，SOMatcherBuilder（so_matcher_builder.py build L58）支持 replay_tokens 恢复 matcher 状态——抢占恢复后 grammar 状态不丢。SO 的生产形态（专用机异步编译、请求入引擎前取编译结果）是 doc L344-348 披露，归 9.4；引擎侧 SO 在 release。
 
-deep_cluster/（硬件拓扑绑定）与 vendor/（六个 kernel submodule）是 repo 新增目录，本章不展开（2026-11-23 核实）。**benchmark 方法学**：examples/benchmark.py（588 行）默认参数 --decode_num_requests 64 / --context_length 32768 / --prefill_batch_size 32768，_trace.py 的 dump_trace 产 kernel usage trace（doc L281 一手，7.3 详展）；sweep/run_sweep.sh 复现 README L83 的 Pareto 图（4 SM100 prefill / 64 decode，各单 scale-up domain）。MFU 的算法值得单独说清：FlopsEstimator（csrc/engine/flops_estimator.hpp L28）按 FP8 等效 FLOPs 计（flops_coef FP4=1 / FP8=2 / BF16=4 / TF32=8），注释逐字排除 draft / padding / replicas——MFU 度量的是 target 模型吞吐，DFlash 加速用的额外计算不计入（L22-27）。读 DeepInfer 的 MFU 数字时先对齐这个算法，否则会与含 draft 的算法混比。
+deep_cluster/（硬件拓扑绑定）与 vendor/（六个 kernel submodule）是 repo 新增目录，本章不展开（2026-11-23 核实）。**benchmark 方法学**：examples/benchmark.py（588 行）默认参数 --decode_num_requests 64 / --context_length 32768 / --prefill_batch_size 32768，_trace.py 的 dump_trace 产 kernel usage trace（doc L281 一手，7.3 详展）；sweep/run_sweep.sh 复现 README L83 的 Pareto 图（4 SM100 prefill / 64 decode，各单 scale-up domain）。MFU 的算法值得单独说清：FlopsEstimator（csrc/engine/flops_estimator.hpp L28）按 FP8 等效 FLOPs 计（flops_coef FP4=1 / FP8=2 / BF16=4 / TF32=8），注释逐字排除 draft / padding / replicas。MFU 度量的是 target 模型吞吐，DFlash 加速用的额外计算不计入（L22-27）。读 DeepInfer 的 MFU 数字时先对齐这个算法，否则会与含 draft 的算法混比。
 
 ## 4. step() 循环：C++ 调度器、步型投票与 ZOS
 
@@ -197,7 +195,7 @@ ZOS（zero-overhead scheduling，零开销调度）是 CPU 调度与 GPU 执行�
 
 lineage（6.2 已讲，不重推）：SGLang 的 event_loop_overlap + FutureMap 是同一问题的 Python 侧解（6.2 的 bubble 消除计算与 future token 正确性证明），其 idea 自认源自 NanoFlow [Zhu et al., 2024] [A]（arXiv:2408.12757，v0.4 blog 逐字）；DeepInfer 在此之上把调度热路径本身搬进 C++——overlap 藏残余 CPU 工作，C++ 压低 CPU 工作本身，两手法叠加。引擎侧的测量闭环在 `post_process`（L984）：prompt 步先 pe_do_save_kvcache，再 _process_model_outputs，最后 `update_mtp_runtime`（L995-1002）用 forward / sample 的 CUDA event elapsed_time 喂 MTPVarlen——DSpark 的硬件吞吐曲线由此在线更新（7.2）。
 
-NORMAL 引擎的步型决策值得单独逐行讲解：DP 组内每步必须同型（全组 prefill 或全组 decode），靠投票统一（scheduler.hpp L299-314）。两类尝试点：ALL 点每 `PREFILL_ATTEMPT_INTERVAL` = 70 个 decode step 一次，全员都有 prefill 活才做，防一个 rank 干活其余陪跑；ANY 点每 `PREFILL_ANY_ATTEMPT_INTERVAL` = 100 步一次，任一 rank 有活就一起做，给孤立 rank 兜底（environ.py L181 / L184 默认值）；投票前还有 GPU_CACHE_PREFILL_WATERMARK 水位门。机制原因：attention DP 下各 rank 的步形状必须对齐，否则 all-reduce / all-to-all 同步点上先完成的 rank 空等——这是 #DP = #EP 耦合（doc L33）在调度器的落地（8.1 详展）。PROMPT 引擎则断言每步必 prompt_run（llm_engine.py L947-949，PE 不 decode）；COMPLETION 禁抢占重算（§3）。
+NORMAL 引擎的步型决策值得单独逐行讲解：DP 组内每步必须同型（全组 prefill 或全组 decode），靠投票统一（scheduler.hpp L299-314）。两类尝试点。ALL 点每 `PREFILL_ATTEMPT_INTERVAL` = 70 个 decode step 一次，全员都有 prefill 活才做，防一个 rank 干活其余陪跑。ANY 点每 `PREFILL_ANY_ATTEMPT_INTERVAL` = 100 步一次，任一 rank 有活就一起做，给孤立 rank 兜底（environ.py L181 / L184 默认值）。投票前还有 GPU_CACHE_PREFILL_WATERMARK 水位门。机制原因：attention DP 下各 rank 的步形状必须对齐，否则 all-reduce / all-to-all 同步点上先完成的 rank 空等——这是 #DP = #EP 耦合（doc L33）在调度器的落地（8.1 详展）。PROMPT 引擎则断言每步必 prompt_run（llm_engine.py L947-949，PE 不 decode）；COMPLETION 禁抢占重算（§3）。
 
 ## 5. config 与 env：DEEPINFER_* 族与 HF→engine 映射
 
@@ -263,7 +261,7 @@ $$
 \mathrm{len}(\mathrm{ratios}) = L + L_{\mathrm{nextn}} = 40 + 3 = 43, \qquad n_{\mathrm{prefill}} = \min\lbrace i : \mathrm{ratio}_i = 1 \rbrace = 20 \qquad (2)
 $$
 
-**符号**： $L$ = num_hidden_layers = 40； $L_{\mathrm{nextn}}$ = num_nextn_predict_layers = 3； $`\mathrm{ratio}_i`$ = compress_ratios 第 i 项； $n_{\mathrm{prefill}}$ = _n_prefill_layer 返回值。代入全字段：compress_ratios = [0, 0, 2×18, 1×20, 0, 0, 0]——下标 0-1 为 0（窗层）、2-19 为 2（18 个压缩层）、20-39 为 1（20 层）、40-42 为 0（3 个 nextn）；首个 ratio == 1 在下标 20，故 backbone 前 20 层为 prefill 侧（encoder）、后 20 层为 YOCO consumer（cache_engine.py L113 以 layer ≥ n_prefill_layer 判 consumer 层）。43 = 40 + 3 的断言与 20 的读法都可用 python 一行复核（练习 1）。
+**符号**： $L$ = num_hidden_layers = 40； $L_{\mathrm{nextn}}$ = num_nextn_predict_layers = 3； $`\mathrm{ratio}_i`$ = compress_ratios 第 i 项； $n_{\mathrm{prefill}}$ = _n_prefill_layer 返回值。代入全字段：compress_ratios = [0, 0, 2×18, 1×20, 0, 0, 0]——下标 0-1 为 0（窗层）、2-19 为 2（18 个压缩层）、20-39 为 1（20 层）、40-42 为 0（3 个 nextn）。首个 ratio == 1 在下标 20，故 backbone 前 20 层为 prefill 侧（encoder）、后 20 层为 YOCO consumer（cache_engine.py L113 以 layer ≥ n_prefill_layer 判 consumer 层）。43 = 40 + 3 的断言与 20 的读法都可用 python 一行复核（练习 1）。
 
 > **坑**：把 dflash 当第二种投机方法。触发条件：同时看到 config 的 dspark_* 与代码的 dflash_cfg / DFlash 类；现象：误读为两套方法，或按 DSpark 名找不到实现。规避：DSpark 是模型 / 技术名（config dspark_* 字段族），DFlash 是引擎实现名——_build_dflash_cfg L177 做 dspark_* → dflash_cfg 映射，draft 模型类 = models/mtp/dflash.py DFlash L82、ConfidenceHead L46，CUDA graph runner = worker/dflash_cuda_graph_runner.py，env = DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE。vLLM 侧 spec_decode 目录同时有 dspark/ 与 dflash/，两引擎命名各自独立。7.2 按 DFlash 类名逐行讲解。
 

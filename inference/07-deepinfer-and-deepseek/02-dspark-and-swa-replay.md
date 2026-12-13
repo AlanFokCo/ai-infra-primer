@@ -1,16 +1,12 @@
 # 7.2 DSpark 与 SWA Bounded Replay（DSpark and SWA Bounded Replay）
 
-> 固定 draft 5 个 token、平均只被接受 3.29 个——那 34.2% 打在低概率 token 上的 verify 算力，能不能按期望吞吐逐请求抢回来？SWA 窗口态一旦 miss，精确重建的 token 数随上下文与层数涨（20 层要 2,560 个）——能不能把它固定在常数 128？本章逐行讲解 DSpark（引擎实现名 DFlash）的 Confidence Head → cumprod → 全局 top-k → 期望吞吐 argmax 变长 verify 链与它的 ZOS GPU 重算，证明 SWA bounded replay 的恒定成本与 hit policy 正确性，并核对 StateBlock 落盘字节 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ / $E[K]$ 定义、batch 浪费计算）、4.5（EAGLE-2 confidence 剪枝前缀封闭）、6.2（overlap 与数据依赖分类）、2.2（前缀命中）、2.4 §8（StateBlock 字节与放置）、2.3 §4（MXFP8 格式计算）、7.1（release 边界与 config 概要） | 锚点：DeepInfer repo（教学参照 + 官方实现，main@a679bb86，`models/mtp/dflash.py` DFlash L82 / ConfidenceHead L46、`csrc/engine/mtp_varlen.hpp` MTPVarlen L133、`worker/cache_engine.py` StateBlock L221，2026-11-23 fresh tarball 核实）、DeepInfer doc（教学参照 + 官方披露，L217-245 / L303-324）、V4.1-Flash config [W]、YOCO [Sun et al., 2024] [A]（arXiv:2405.05254，模型侧源头指引）、TileLang [Wang et al., 2025] [A]（arXiv:2504.17577）
+> draft 5 个接受 3.29 个——34.2% verify 算力打在低概率 token 上。本章算变长 verify 抢回浪费，并证 SWA 重建恒为 128 token | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ / $E[K]$ 定义、batch 浪费计算）、4.5（EAGLE-2 confidence 剪枝前缀封闭）、6.2（overlap 与数据依赖分类）、2.2（前缀命中）、2.4 §8（StateBlock 字节与放置）、2.3 §4（MXFP8 格式计算）、7.1（release 边界与 config 概要） | 锚点：DeepInfer repo（教学参照 + 官方实现，main@a679bb86，`models/mtp/dflash.py` DFlash L82 / ConfidenceHead L46、`csrc/engine/mtp_varlen.hpp` MTPVarlen L133、`worker/cache_engine.py` StateBlock L221，2026-11-23 fresh tarball 核实）、DeepInfer doc（教学参照 + 官方披露，L217-245 / L303-324）、V4.1-Flash config [W]、YOCO [Sun et al., 2024] [A]（arXiv:2405.05254，模型侧源头指引）、TileLang [Wang et al., 2025] [A]（arXiv:2504.17577）
 
 ## 1. 两项浪费：verify 算力与窗口态重建
 
 fixed-5 投机解码每步给每个请求验 5 个 draft token，平均只接受 3.29 个——浪费比例 $1 - 3.29/5 = 0.342$（34.2%，DeepInfer 官方披露增益表，doc L309-316，核实 2026-11-23；accepted 指被接受 draft 数 $E[K]$，4.4 §3 定义）。单请求下这 34.2% 浪费的是闲置算力，不花钱（4.4 §1：verify 计算只占步时 1.7%）；大 batch 短上下文下 verify 进入 compute-bound，每个被浪费的 token 都真实拉长墙钟（4.4 §6 已算 71.5% 浪费）。DSpark 的变长 verify 正是冲这项浪费来的：按每个 draft token 的预测接受率排序，把 verify 预算分给边际收益最高的前缀子集，而非统一 $\gamma$。
 
-第二项浪费在 KV 侧。V4.1-Flash 的滑动窗口注意力（sliding window attention，SWA）只保留最近 128 个 token 的窗口态（config `sliding_window` = 128 [W]）；窗口态不进 paged block，住在 state cache 的固定 slot 里（doc L217）。前缀缓存命中后若窗口态 miss，朴素做法是把命中前缀重算一遍重建窗口——重算量随上下文长 $T$ 涨；CED（模型侧架构名，形式化归 models 维度）架构下 decoder 层的精确重建还要把依赖锥逐层展开，20 层要末 2,560 个 token（doc L241）。SWA bounded replay 把重算固定在末 128 个 token：截断注意力窗到重算段内，成本与 $T$ 和层数无关（doc L237）。
-
-**本章数值设定**（全章例题复用）：模型 = V4.1-Flash（40 层 + 3 nextn，encoder 20 层 / YOCO（You Only Cache Once）consumer 20 层， $d_{\mathrm{model}}$ = 5120，SWA 窗 $w$ = 128，落盘粒度 $b$ = 128，最大回溯 $\delta$ = 6，KEEP_TOKENS = 140）；DSpark 生产 draft $\gamma$ = 5（`dspark_block_size` = 5 [W]，`DEEPINFER_USE_NEXTN_DECODE` 默认 5）。§4 变长 verify 算例用教学批 $B$ = 2、nextn 5 与一条声明的教学成本曲线（非实测）；§6 生产增益表用官方 EP64/DP64 benchmark（SM100，官方披露）；§7-§9 用 $w$ = 128、 $L_{\mathrm{enc}} = L_{\mathrm{dec}}$ = 20、528 B/token。换设定处逐节说明。
-
-符号（本章局部，按本书符号约定 §4.3 翻译）： $B$ = batch 内请求数； $T$ = 上下文长（doc 引文原记号 L 译为 $T$，L 在本章表示层数）； $L$ = 40 层， $L_{\mathrm{enc}} / L_{\mathrm{dec}}$ = 20； $H$ = 命中长（重算起点边界）， $H_1$ = block KV 命中长（doc 原记号 L1）； $Q$ = total_q（每步 verify 总 token 预算，含 golden）； $m = Q - B$ = 额外 draft 预算； $r_{i,j}$ = 第 $i$ 请求第 $j$ 位置的逐位置接受概率估计， $a_{i,j}$ = 前缀接受概率（cumprod）； $N_{\mathrm{out}}$ = 每步产出 token 数（与 4.4 $N_{\mathrm{tok}}$ 同一记号）。选择计数用 $m$（ $k$ 留给 MoE top-k，本书符号约定 §4.3；代码 / doc 里的「top-k」是选择术语，不是 MoE 的 $k$）；成本写 $\mathrm{cost}(Q)$（ $c$ 留给 CP 度，本章不用）。
+第二项浪费在 KV 侧。V4.1-Flash 的滑动窗口注意力（sliding window attention，SWA）只保留最近 128 个 token 的窗口态（config `sliding_window` = 128 [W]）；窗口态不进 paged block，住在 state cache 的固定 slot 里（doc L217）。前缀缓存命中后若窗口态 miss，朴素做法是把命中前缀重算一遍重建窗口——重算量随上下文长 $T$ 涨（doc 原记号 L，本章译作 $T$， $L$ 表示层数）；CED（模型侧架构名，形式化归 models 维度）架构下 decoder 层的精确重建还要把依赖锥逐层展开，20 层要末 2,560 个 token（doc L241）。SWA bounded replay 把重算固定在末 128 个 token：截断注意力窗到重算段内，成本与 $T$ 和层数无关（doc L237）。
 
 > **坑**：把 DSpark 当成另一种投机方法去找 `dspark.py`。触发条件：按 config 字段名 `dspark_*` 推引擎类名；现象：DeepInfer release 里没有 DSpark 类——引擎实现命名是 **DFlash**（`models/mtp/dflash.py` DFlash L82），config `dspark_*` 经 `hugging_face/config.py` `_build_dflash_cfg` L177 映射为 `cfg.dflash_cfg`。规避：DSpark 是模型 / 技术名（config `dspark_*`），DFlash 是引擎实现名，一句对照说清；vLLM 侧 `spec_decode/` 同时有 `dspark/` 与 `dflash/` 目录（5.4 注），两引擎命名各自独立，勿混。
 
@@ -29,7 +25,7 @@ draft 模型长什么样？模型侧结构形式化归 models 维度，本节只
 
 draft 是一个 128 expert top-3 的小 MoE（主模型 384 top-6 的约 1/3 宽、1/2 深路由），加一个 rank 256 的低秩 Markov 修正。引擎实现 DFlash（`models/mtp/dflash.py` L82，2026-11-23 核实）持 3 层 `DFlashDecoderLayer`（= config `num_nextn_predict_layers` = 3），关键部件逐件对 config：
 
-- **特征融合投影**：`projection` = ReplicatedLinear( $3 \times d_{\mathrm{model}} \to d_{\mathrm{model}}$ )（L148），把 `dspark_target_layer_ids` = [37, 38, 39] 三层的 target hidden 拼成 $3 \times 5120 = 15360$ 维再投回 5120 维——draft 消费 target 已算出的多层特征，不重跑主干（4.5 §3 MTP「draft 复用 target 隐藏态」的结构相同接口）。
+- **特征融合投影**：`projection` = ReplicatedLinear( $3 \times d_{\mathrm{model}} \to d_{\mathrm{model}}$ )（L148），把 `dspark_target_layer_ids` = [37, 38, 39] 三层的 target hidden 拼成 $3 \times 5120 = 15360$ 维（ $d_{\mathrm{model}}$ = 5120，V4.1-Flash config [W]）再投回 5120 维——draft 消费 target 已算出的多层特征，不重跑主干（4.5 §3 MTP「draft 复用 target 隐藏态」的结构相同接口）。
 - **Markov 低秩修正**：`markov_w1` = VocabParallelEmbedding(vocab 129280 → 256)、`markov_w2` = ReplicatedLinear(256 → vocab)（L166-175）。采样第 $j$ 步时，上一步采出的 draft token 经 w1 查表得 256 维 embedding，再经 w2 映回 vocab 维加到 logits 上（`sample_drafts` L311-312：`logits = markov_w2(markov_w1(draft_token_ids), out_acc=logits)`）——一个 rank 256 的 token 级 Markov 修正，参数量 $129280 \times 256 \times 2 \approx 6.62 \times 10^{7}$（两个矩阵），相对主模型可忽略。
 - **块并行 draft**：`_embed_draft_init_tokens` L230 把 block 5 个位置全填 `noise_token_id` 128799、位置 0 放 golden token（上一步已确认的 token），一次 forward 并行算出 5 个位置的 hidden；采样仍逐 step 进行（Markov 修正消费上一步采出的 token）。这是引擎实现的「块并行 draft」——draft 层前向一次打 5 位置，而非串行 5 次前向。
 - **Confidence Head**：`ConfidenceHead` L46，docstring 逐字「Predict the acceptance probability of each draft token」。结构 = ReplicatedLinear( $d_{\mathrm{model}} + \mathrm{markov\_rank} \to 1$ )，前向是融合 TileLang op `confidence_head_fused`（`tilelang_ops/dflash.py` L10），语义逐字：`sigmoid(cat([hidden, markov_emb], -1) @ weight / temperature)`。temperature 逐 step 可配（env `DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE`，标量或 nextn 元组，environ.py L141-148）。输出 $r_{i,j} \in (0,1)$ 是**逐位置独立的接受概率估计**——尚未 cumprod（§3）。
@@ -52,7 +48,7 @@ $$
 
 ## 4. 变长 verify 的期望吞吐最优
 
-给定 $B$ 个请求各 5 个 draft、各自的 $a_{i,j}$，怎么选每请求验几个，使期望吞吐最大？路线：先把「期望产出」写成被选前缀概率之和（线性期望），再证固定预算下 top-m 选择最优且自动前缀可行（交换论证 + 单调性），最后对总预算逐前缀扫描 argmax（成本只依赖总量）——关键一步是 cumprod 单调性把「全局 top-m」与「逐请求前缀」两个约束合一。
+给定 $B$ 个请求各 5 个 draft、各自的 $a_{i,j}$，怎么选每请求验几个，使期望吞吐最大？路线：先把「期望产出」写成被选前缀概率之和（线性期望），再证固定预算下 top-m 选择最优且自动前缀可行（交换论证 + 单调性），最后对总预算逐前缀扫描 argmax（成本只依赖总量）——关键一步是 cumprod 单调性把「全局 top-m」与「逐请求前缀」两个约束合一。选择计数记 $m$（ $k$ 留给 MoE top-k；代码 / doc 里的「top-k」是选择术语），成本写 $\mathrm{cost}(Q)$（ $c$ 留给 CP 度，本章不用）。
 
 **期望产出**。每请求每步恒产 1 个 golden token 位（最后确认 token 的前向产出下一 token，即 4.4 的 bonus / 重采样位），加上被接受的 draft。设被选去 verify 的 draft 位置集合为 $S$（前缀封闭），由线性期望：
 
@@ -66,7 +62,7 @@ $$
 
 **证明**（路线：cumprod 单调不增 + 阈值论证，两步）。其一，因 $r_{i,j} \le 1$，式 (1) 给 $a_{i,j+1} = a_{i,j} \cdot r_{i,j+1} \le a_{i,j}$——同一请求内 $a$ 沿位置单调不增。其二，取前 $m$ 等价于设阈值 $\tau$ = 第 $m$ 大的 $a$（此 $\tau$ 是证明内局部阈值记号，与 3.3 步时 $\tau(e)$、wide_ep 图自有设定 τ=3.25 无关），保留 $a \ge \tau$ 者（同值按 flat index 升序打破平局）。若 $(i,j)$ 入选（ $a_{i,j} \ge \tau$ ），则对 $u \lt j$ 有 $a_{i,u} \ge a_{i,j} \ge \tau$；同值时 $(i,u)$ 的 flat index 更小、排序更靠前，故 $(i,u)$ 必入选。逐位上推得前缀封闭。证毕。
 
-边界反例（排序对象不可换成 raw confidence）：若按 $r$ 而非 $a$ 排序，前缀封闭破坏。取 seq0 $r$ = [0.30, 0.95]（ $a$ = [0.30, 0.285]）、seq1 $r$ = [0.50, 0.50]（ $a$ = [0.50, 0.25]）， $m$ = 2：按 $r$ 取 top-2 = 0.95（seq0 位 2）与 0.50（seq1 位 1）——seq0 位 2 入选而位 1 落选，不可行（位 2 无法脱离位 1 被验）；按 $a$ 取 top-2 = 0.50（seq1 位 1）与 0.30（seq0 位 1），可行，期望接受 0.80，高于 raw 选择的真实期望 0.785（seq0 位 2 须位 1 先接受，贡献 0.285 而非 0.95）。这正是 `mtp_varlen.hpp` L160 注释「需要保证 confidence_{i+1,...,nextn} 不影响 draft_token_i 是否被验证」的正确性要件：排序必须用 cumprod 后的 $a$，后续位置的概率不能把前面位置挤出预算。对照 4.5 命题 1（EAGLE-2 树版前缀封闭）：那里 confidence 沿树路径单调不增，这里沿链位置单调不增，同一阈值论证。
+边界反例（排序对象不可换成 raw confidence）：若按 $r$ 而非 $a$ 排序，前缀封闭破坏。取 seq0 $r$ = [0.30, 0.95]（ $a$ = [0.30, 0.285]）、seq1 $r$ = [0.50, 0.50]（ $a$ = [0.50, 0.25]）， $m$ = 2：按 $r$ 取 top-2 = 0.95（seq0 位 2）与 0.50（seq1 位 1）——seq0 位 2 入选而位 1 落选，不可行（位 2 无法脱离位 1 被验）。按 $a$ 取 top-2 = 0.50（seq1 位 1）与 0.30（seq0 位 1），可行，期望接受 0.80，高于 raw 选择的真实期望 0.785（seq0 位 2 须位 1 先接受，贡献 0.285 而非 0.95）。这正是 `mtp_varlen.hpp` L160 注释「需要保证 confidence_{i+1,...,nextn} 不影响 draft_token_i 是否被验证」的正确性要件：排序必须用 cumprod 后的 $a$，后续位置的概率不能把前面位置挤出预算。对照 4.5 命题 1（EAGLE-2 树版前缀封闭）：那里 confidence 沿树路径单调不增，这里沿链位置单调不增，同一阈值论证。
 
 优化目标写成显式（期望吞吐 = 期望产出 / 步时，即每步期望产出 token 数除以该步墙钟）：
 
@@ -108,7 +104,7 @@ $$
 | 9 | 11 | 16 | 6.37644 | 6.42 | 0.9932 |
 | 10 | 12 | 16 | 6.40164 | 6.42 | 0.9971 |
 
-argmax 在 $m$ = 6，`best_bsz` = $Q$ = 8。top-6 = seq0 前 4（0.9, 0.765, 0.612, 0.4284）+ seq1 前 2（0.7, 0.42），故 `seqlens_q` = [5, 3]（各含 1 golden），verified = [4, 2]。两个结构事实读表即得：其一，吞吐非单调—— $m$ = 2 到 3 跨过 graph 边界 4→8，成本从 3.78 跳到 4.66，吞吐反降（0.9696→0.9367），所以必须穷举扫描而非贪心加到边际为负；其二， $m$ = 6 到 7 跨 8→16，成本 4.66→6.42，吞吐从峰值 1.2501 跌到 0.9474——最优预算恰停在 graph 边界 8 上。被砍的是 seq0 位 5（0.25704）与 seq1 位 3-5（0.21, 0.084, 0.0252），全是低概率尾部，accepted 几乎不损而成本省一档。
+argmax 在 $m$ = 6，`best_bsz` = $Q$ = 8。top-6 = seq0 前 4（0.9, 0.765, 0.612, 0.4284）+ seq1 前 2（0.7, 0.42），故 `seqlens_q` = [5, 3]（各含 1 golden），verified = [4, 2]。两个结构事实读表即得。其一，吞吐非单调—— $m$ = 2 到 3 跨过 graph 边界 4→8，成本从 3.78 跳到 4.66，吞吐反降（0.9696→0.9367），所以必须穷举扫描而非贪心加到边际为负。其二， $m$ = 6 到 7 跨 8→16，成本 4.66→6.42，吞吐从峰值 1.2501 跌到 0.9474——最优预算恰停在 graph 边界 8 上。被砍的是 seq0 位 5（0.25704）与 seq1 位 3-5（0.21, 0.084, 0.0252），全是低概率尾部，accepted 几乎不损而成本省一档。
 
 ```
 DSpark 一步数据流（B 个请求，draft 5）：
@@ -160,7 +156,7 @@ sched(N+1) 时：confidence(N) 还在 GPU → CPU 只定 total_q（N−2 轮 a�
 
 ## 6. 生产增益表：+4–7% 与 conc16 的 −1.5%（官方披露）
 
-变长 verify 在生产上赚多少？DeepInfer 官方 doc L307-316 给全表（Open-PerfectBlend 数据集，EP64/DP64 benchmark，教学参照 + 官方披露，核实 2026-11-23）。doc L307 逐字：「dynamic-length verification cuts the number of draft tokens verified per step by about 30% (5.00 → 3.2–4.4) while leaving the average accepted length essentially unchanged (3.29 vs. 3.20). Computed from EP64/DP64 benchmark data, that works out to +4–7% throughput at the production operating point (~60 concurrent sequences per rank).」全表六行（doc L309-316，逐字）：
+变长 verify 在生产上赚多少？DeepInfer 官方 doc L307-316 给全表（Open-PerfectBlend 数据集，SM100 上 EP64/DP64 benchmark，教学参照 + 官方披露，核实 2026-11-23）。doc L307 逐字：「dynamic-length verification cuts the number of draft tokens verified per step by about 30% (5.00 → 3.2–4.4) while leaving the average accepted length essentially unchanged (3.29 vs. 3.20). Computed from EP64/DP64 benchmark data, that works out to +4–7% throughput at the production operating point (~60 concurrent sequences per rank).」全表六行（doc L309-316，逐字）：
 
 | conc (seqs/rank) | fixed verified | dynamic verified | fixed accepted | dynamic accepted | fixed tok/s/rank | dynamic tok/s/rank | gain |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -181,7 +177,7 @@ sched(N+1) 时：confidence(N) 还在 GPU → CPU 只定 total_q（N−2 轮 a�
 
 窗口态 miss 后重算多少 token 才够？先说清 CED 架构的 serving 含义，再给 replay 机制与恒定成本命题。模型侧形式化归 models 维度，本节只引 config [W] 与 doc 官方披露。
 
-**CED serving 含义**。V4.1-Flash 40 层分两侧：encoder（prefill）20 层 + YOCO consumer（decoder）20 层。引擎读法 `hugging_face/config.py` `_n_prefill_layer` L158 = `compress_ratios` 首个 ratio==1 的索引 = 20（config `compress_ratios` 43 项 = [0, 0, 2×18, 1×20, 0, 0, 0]，前 20 层 encoder、后 20 层 consumer、末 3 项 nextn [W]；`_build_attn_module_list` L146 断言 ratios 长度 = n_layer + nextn）。decoder 层 block KV 的来源，doc L241 逐字（官方披露）：「In the CED architecture the decoder layers' block KV cache is projected from the last encoder layer's hidden state」——decoder block KV 由末 encoder 层 hidden 投影而来，故 prefill 的 block KV 计算只发生在 encoder 层，decoder 层每层只需算自己的 SWA KV。config `kv_source_layer_ids` = [2, 8, 14, 20] 原样列出 [W]；引擎 `_source_map` L62 把每层映射到不大于它的最近源层（`layer_kv_map`）。
+**CED serving 含义**。V4.1-Flash 40 层 + 3 nextn 分两侧：encoder（prefill）20 层 + YOCO（You Only Cache Once）consumer（decoder）20 层。引擎读法 `hugging_face/config.py` `_n_prefill_layer` L158 = `compress_ratios` 首个 ratio==1 的索引 = 20（config `compress_ratios` 43 项 = [0, 0, 2×18, 1×20, 0, 0, 0]，前 20 层 encoder、后 20 层 consumer、末 3 项 nextn [W]；`_build_attn_module_list` L146 断言 ratios 长度 = n_layer + nextn）。decoder 层 block KV 的来源，doc L241 逐字（官方披露）：「In the CED architecture the decoder layers' block KV cache is projected from the last encoder layer's hidden state」——decoder block KV 由末 encoder 层 hidden 投影而来，故 prefill 的 block KV 计算只发生在 encoder 层，decoder 层每层只需算自己的 SWA KV。config `kv_source_layer_ids` = [2, 8, 14, 20] 原样列出 [W]；引擎 `_source_map` L62 把每层映射到不大于它的最近源层（`layer_kv_map`）。
 
 > **坑**：拿 doc「末 encoder 层 hidden 投影」与 config `kv_source_layer_ids` = [2, 8, 14, 20] 做模型侧调和。触发条件：试图从四个源层 id 反推「末层」到底是哪层、或推导投影的模型侧语义；现象：两源表述存在张力（doc 单数「last encoder layer」vs config 四个源层 id），强行调和会越界做模型侧推导。规避：维持说明——doc 标官方披露、config 字段原样 [W]，两源并列不调和；形式化归 models。引擎实现可引 `v4_modules/yoco.py` `yoco_shared_hidden_required` L24 docstring：consumer SWA 的 `kv_swa` 由 shared hidden（首个 consumer 层的 attn-norm hidden）投影——这是引擎读法，非模型侧推导。
 
@@ -275,7 +271,7 @@ $$
 
 > **坑**：把 1,415,040 B 标成 StateBlock slot 总尺寸。触发条件：引 doc L223 数字时省略「仅 stored region」限定；现象：slot 实际含 dropped region（consumer SWA + ca_state/ica_state）与 ring +6 余量，总尺寸更大，误标会低估显存 / 高估落盘占比。规避：1,415,040 = `state_size_to_disk` = 仅 stored region（20 层 × 134 × 528）落盘；slot 总尺寸另计（`total_bytes_inference`）。
 
-**128 粒度落盘规则**（doc L219 官方披露）。SWA 只在 128 倍数位置落盘：prefill 末留 1 token 向下取整到 128 倍数，不足一个 128 单元本轮不落；chunked prefill 中途不落、只末 chunk 落。decode 跨 128 边界时把当前窗 copy 进 device 上的 replica region，finish 取最近完成 copy 向下取整到 128 边界；copy 位置至多越界 5 token，由 slot ring 窗口外 +6 吸收（§8 坑注的 ring 6）。kvstore ring 可大于 inference 窗：`get_kvstore_swa_block_size` L101 = inference 134 + 加项，加项 = (PREFILL_STORE_EXTRA_SIZE 128 + yoco extra) **当且仅当 `DEEPINFER_PREFILL_STORE_EXTRA_STATE` 开启**（environ.py L170 `EnvVar.bool()` 默认 False，L77 bool 默认），否则加项为 0；yoco extra = KEEP_TOKENS（截断开启时，`get_yoco_store_extra_tokens`）。docstring 逐字：「因为 kvstore 落盘只在 128（落盘粒度）的整倍数落，prefill 时可能不会触发落盘，多存一段才能保证多轮命中。」故 extra-state 开启且 compact 140 时 kvstore ring = 134 + 128 + 140 = 402 token/层；默认关闭时加项为 0、ring = inference 134。slot 数 `get_num_state_slots` L201 = int(max_num_seqs × 1.2) + 1（`NUM_STATE_SLOTS_RATIO` 1.2，max_num_seqs 64 → 77）。
+**128 粒度落盘规则**（doc L219 官方披露）。SWA 只在 128 倍数位置落盘：prefill 末留 1 token 向下取整到 128 倍数，不足一个 128 单元本轮不落；chunked prefill 中途不落、只末 chunk 落。decode 跨 128 边界时把当前窗 copy 进 device 上的 replica region，finish 取最近完成 copy 向下取整到 128 边界；copy 位置至多越界 5 token，由 slot ring 窗口外 +6 吸收（§8 坑注的 ring 6）。kvstore ring 可大于 inference 窗：`get_kvstore_swa_block_size` L101 = inference 134 + 加项。加项 = (PREFILL_STORE_EXTRA_SIZE 128 + yoco extra) **当且仅当 `DEEPINFER_PREFILL_STORE_EXTRA_STATE` 开启**（environ.py L170 `EnvVar.bool()` 默认 False，L77 bool 默认），否则加项为 0；yoco extra = KEEP_TOKENS（截断开启时，`get_yoco_store_extra_tokens`）。docstring 逐字：「因为 kvstore 落盘只在 128（落盘粒度）的整倍数落，prefill 时可能不会触发落盘，多存一段才能保证多轮命中。」故 extra-state 开启且 compact 140 时 kvstore ring = 134 + 128 + 140 = 402 token/层；默认关闭时加项为 0、ring = inference 134。slot 数 `get_num_state_slots` L201 = int(max_num_seqs × 1.2) + 1（`NUM_STATE_SLOTS_RATIO` 1.2，max_num_seqs 64 → 77）。
 
 **放置与传输**（2.4 §1 / §8 已讲，doc 官方披露）。SWA KV 不进 persistent cache、留生产机内存（doc L223）；Entrypoint 内存目录（逻辑统一、物理按 key 分区）记录持有机，跨机 hit 走 400G VLAN pull-back（doc L231，L168 三层表 SWA 行：local host memory / single copy / nothing on 3FS / 400G VLAN）。SWA 与 block KV 共享 P-to-D 传输路径（doc L227）。release 边界（7.1 已讲）：StateBlock / cache_engine 引擎侧在 release 可逐行讲解；Entrypoint 目录与跨机 fetch 编排不在 repo，只讲 doc 披露架构、不推测代码。
 

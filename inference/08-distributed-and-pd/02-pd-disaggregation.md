@@ -1,12 +1,6 @@
 # 8.2 PD 分离原理（Prefill-Decode Disaggregation）
 
-> prefill 与 decode 同卡时，一条 32768 token 的 prompt 能把同批 decode 的 TBT 打到 52 倍尖刺，TTFT 与 TPOT 两个 SLO 还被锁在同一份并行度决策上——分离之后 per-GPU goodput 能提多少、两池 GPU 配比怎么定、KV 传输比重算便宜的条件是什么？本章推导 PD 分离的原理：干扰与 goodput 分解（DistServe）、phase splitting 与异构池（Splitwise）、xPyD 配比、传输 vs 重算的带宽阈值、何时分离的决策边界 | 前置：1.1（TTFT / TPOT / goodput 定义式 (3)）、1.2（prefill / decode 算力带宽计算与 $\kappa$ 几何）、1.3（datasheet 参数与 M/M/1 排队）、4.3（stall 计算与 chunked prefill）、2.4（KV offload 与 Mooncake）；8.1（serving 并行）、8.3（KV 传输）、8.4（系统实现对照）为同 Part 章节，本章只讲原理计算、实现给指引 | 锚点：DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]，LLMServe/DistServe）、Splitwise（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，仅作者模拟器）、Mooncake（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]）、Sarathi-Serve（[Agrawal et al., 2024](../references.md)，arXiv:2403.02310，[A]，对照）、Beyond-the-Buzz（[Mitra et al., 2025](../references.md)，arXiv:2506.05508，[B]，proprietary 模拟器）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）、NVIDIA datasheet（[NVIDIA datasheet](../references.md)，[C]，官方规格披露）
-
-**本章统一参数**：主数值设定接 1.2 / 1.3 / 4.3 的 8B dense bf16 @ H100 SXM—— $L = 32$ 、 $d_{\mathrm{model}} = 4096$ 、 $H_{kv} = 8$ 、 $d_{\mathrm{head}} = 128$ 、 $N = 7.50 \times 10^{9}$ （matmul 计数）、 $\kappa = 4096$ B/token/层（GQA-8，1.2 式 (3)）、权重字节 $W = 1.606 \times 10^{10}$ B、BF16 dense 峰值 989.5 TFLOPS、HBM 3.35 TB/s（[NVIDIA datasheet](../references.md)，[C]）；workload $\lambda = 10$ req/s、 $T_{\mathrm{in}} = 4096$ 、 $T_{\mathrm{out}} = 512$ 、TTFT SLO 0.5 s、TPOT SLO 30 ms（接 1.1 教学数值）；prefill MFU（Model FLOPs Utilization，有效算力占峰值比）取 0.5、两池利用率余量 $\rho_P = \rho_D = 0.8$ 为教学假设（实际值由 profiling 定，§2 的 simulator 即干这件事）。
-
-两处换设定均声明原因：§2 的 goodput 数值用 DistServe 论文的 13B / A100 设定（接 1.1 §3 先例，为核对论文原文）；§5 的传输 vs 重算换 V3 MLA FP8 KV @ H100 FP8（原因：MLA + 量化 KV 是跨 DC 传输的生产形态，且与 DeepInfer 官方披露直接可比）。
-
-**符号区分**：**本章 $\lambda$ = 到达率（req/s），非 training GAE 的 $\lambda$ 参数**； $n_P / n_D$ = P / D 两池的 GPU 数（全章统一；实例数 = GPU 数 ÷ 每实例 GPU 数，§2 声明 $a_P / a_D$ ）； $\beta$ = 每 GPU HBM 带宽（接 1.3 符号）；字节一律写文字「字节」或 $\mathrm{bytes}$ ；batch 用文字或并发数 $C$ 表达， $B$ 留给 8.1 的 batch 记号。
+> 32768 token 的 prefill 独占一步，同批 decode 的 TBT 尖刺 52 倍，两个 SLO 锁在同一并行度上。本章算分离的 goodput、配比与传输阈值 | 前置：1.1（TTFT / TPOT / goodput 定义式 (3)）、1.2（prefill / decode 算力带宽计算与 $\kappa$ 几何）、1.3（datasheet 参数与 M/M/1 排队）、4.3（stall 计算与 chunked prefill）、2.4（KV offload 与 Mooncake）；8.1（serving 并行）、8.3（KV 传输）、8.4（系统实现对照）为同 Part 章节，本章只讲原理计算、实现给指引 | 锚点：DistServe（[Zhong et al., 2024](../references.md)，arXiv:2401.09670，[A]，LLMServe/DistServe）、Splitwise（[Patel et al., 2024](../references.md)，arXiv:2311.18677，[B]，仅作者模拟器）、Mooncake（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]）、Sarathi-Serve（[Agrawal et al., 2024](../references.md)，arXiv:2403.02310，[A]，对照）、Beyond-the-Buzz（[Mitra et al., 2025](../references.md)，arXiv:2506.05508，[B]，proprietary 模拟器）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）、NVIDIA datasheet（[NVIDIA datasheet](../references.md)，[C]，官方规格披露）
 
 ## 1. 干扰：为什么一张卡伺候不了两个 SLO
 
@@ -14,7 +8,7 @@
 
 机制是迭代级调度的直接推论：batch 是执行的原子单位，批内所有序列共享 iteration 时长（1.1 命题 1），所以一条长 prefill 就能劫持全批 decode 序列的下一 token 延迟。所谓 stall，是指 decode 序列因所在 iteration 混入非 decode 工作而等待、TBT 远超正常步时的现象（按逐间隔 TBT 样本度量，不是请求级 TPOT 均值——均值会被几百个正常间隔稀释，4.3 §1 同注）。
 
-尖刺只是第一层问题。第二层是**决策耦合**：colocated（同卡混部）形态下 prefill 与 decode 共享同一份并行度配置与 batch 决策，而两相的偏好相反——prefill compute-bound，要 intra-op 并行（TP，算子内切分）压单请求执行时间换 TTFT；decode memory-bound，要大 batch 加 replication / inter-op 并行（PP，层间流水）扩容量换 TPOT 与吞吐（DistServe §2.3 / §3，[Zhong et al., 2024](../references.md)，[A]）。耦合之下配置只能按更严的那个 SLO 选，另一相被迫 over-provision（过度配置）。优先级调度也救不了：prefill 优先则 decode 排队等待（queuing delay 涨），decode 优先则 prefill 等待，纯 decode 批又让算力闲置（decode memory-bound，算力不是瓶颈）——两种优先序都逃不出耦合（DistServe §2.3「Ineffective scheduling」）。
+尖刺只是第一层问题。第二层是**决策耦合**：colocated（同卡混部）形态下 prefill 与 decode 共享同一份并行度配置与 batch 决策，而两相的偏好相反。prefill compute-bound，要 intra-op 并行（TP，算子内切分）压单请求执行时间换 TTFT；decode memory-bound，要大 batch 加 replication / inter-op 并行（PP，层间流水）扩容量换 TPOT 与吞吐（DistServe §2.3 / §3，[Zhong et al., 2024](../references.md)，[A]）。耦合之下配置只能按更严的那个 SLO 选，另一相被迫 over-provision（过度配置）。优先级调度也救不了：prefill 优先则 decode 排队等待（queuing delay 涨），decode 优先则 prefill 等待，纯 decode 批又让算力闲置（decode memory-bound，算力不是瓶颈）——两种优先序都逃不出耦合（DistServe §2.3「Ineffective scheduling」）。
 
 **命题 1**（colocated goodput 受更严 SLO 约束）。记 $`\mathcal{G}_{\mathrm{TTFT}}`$ 、 $`\mathcal{G}_{\mathrm{TPOT}}`$ 分别为只满足 TTFT SLO、只满足 TPOT SLO 时的最大请求率（attainment（达标率）目标 $\theta$ 相同），则 colocated 的 per-GPU goodput（1.1 式 (3) 定义）为
 
@@ -44,7 +38,7 @@ r1 的 TBT：   15.1 ms       15.1 ms      15.1 ms     无尖刺
 
 ## 2. DistServe：goodput 最大化的分解
 
-分离后 per-GPU goodput 从 1.6 rps 提到 3.3 rps（2.1 倍）——这是 DistServe 的 13B / A100 / 90% attainment 答案（论文 §1）；摘要的全评估设定是「7.4× more requests or 12.6× tighter SLO」（>90% 请求满足延迟约束）。本节把这个数从两相各自的速率重推导出来，再顺着推导结构讲论文的 placement 算法（placement 的精确定义见下文推导路线段）。本节数值用论文 13B / A100 设定（本章开头已声明）。
+分离后 per-GPU goodput 从 1.6 rps 提到 3.3 rps（2.1 倍）——这是 DistServe 的 13B / A100 / 90% attainment 答案（论文 §1）；摘要的全评估设定是「7.4× more requests or 12.6× tighter SLO」（>90% 请求满足延迟约束）。本节把这个数从两相各自的速率重推导出来，再顺着推导结构讲论文的 placement 算法（placement 的精确定义见下文推导路线段）。本节数值用 DistServe 论文的 13B / A100 / 90% attainment 设定（接 1.1 §3 先例，为核对论文原文）。
 
 **goodput 定义复述**（1.1 式 (3)，符号照搬，不重推）：
 
@@ -80,7 +74,7 @@ $$\mathcal{G}^{\ast} = \frac{g_P g_D}{g_P + g_D} = \frac{1}{\dfrac{1}{g_P} + \fr
 
 整数部署把连续最优打了折扣。论文 Algorithm 1 末行按实例粒度向上取整：目标总率 $R$ 下，prefill 实例数 $\lceil R/(a_P g_P) \rceil$ 、decode 实例数 $\lceil R/(a_D g_D) \rceil$ 。代入 $R$ = 10 rps、单卡实例： $\lceil 10/5.6 \rceil = 2$ 个 prefill 实例 + $\lceil 10/10 \rceil = 1$ 个 decode 实例，即 2P+1D， $R_{\mathrm{sys}}$ = 10 rps（式 (2)），摊到 3 张 GPU 得 3.33 rps/GPU——比连续最优 3.59 低约 7%（取整损失），仍是 colocate 1.6 的 2.1 倍。反向配比 1P+2D： $R_{\mathrm{sys}} = \min(5.6,\ 20) = 5.6$ rps，per-GPU 掉到 1.87——瓶颈切到 prefill 侧。**配比是优化变量不是常数**，这是 §4 xPyD 推导的入口（1.1 练习 3 算过同一件事）。
 
-simulator 与二分搜索。attainment 没有解析闭式：真实 workload 的输入输出长度分布不齐、到达不规则，给定配置的达标率只能仿真估计。DistServe 的做法（§4.1 + Appendix A）：从历史 trace 拟合到达与长度分布、重采样新 trace 喂 simulator；simulator 用 FLOPs + 内存访问分析 + latency model 估执行时间（§6.4 验证与真实 profiling 吻合）；对每个配置，在 $\lambda$ 上**二分搜索**满足 attainment 目标的最大率——谓词「 $\mathrm{Attain}(\lambda) \ge \theta$ 」对 $\lambda$ 单调（命题 1 证明的第一步），二分合法，每步一次仿真。搜索复杂度 $O(N M^{2})$ （ $N$ = 每实例节点上限、 $M$ = 每节点 GPU 数，通常 8），最大设置求解不到 1.3 分钟（§6.5）——快到可以随 workload 漂移周期性 replan（§4.3）。
+simulator 与二分搜索。attainment 没有解析闭式：真实 workload 的输入输出长度分布不齐、到达不规则，给定配置的达标率只能仿真估计。DistServe 的做法（§4.1 + Appendix A）：从历史 trace 拟合到达与长度分布、重采样新 trace 喂 simulator。simulator 用 FLOPs + 内存访问分析 + latency model 估执行时间（§6.4 验证与真实 profiling 吻合）。对每个配置，在 $\lambda$ 上**二分搜索**满足 attainment 目标的最大率——谓词「 $\mathrm{Attain}(\lambda) \ge \theta$ 」对 $\lambda$ 单调（命题 1 证明的第一步），二分合法，每步一次仿真。搜索复杂度 $O(N M^{2})$ （ $N$ = 每实例节点上限、 $M$ = 每节点 GPU 数，通常 8），最大设置求解不到 1.3 分钟（§6.5）——快到可以随 workload 漂移周期性 replan（§4.3）。
 
 并行度偏好可以从排队论读出形状。prefill 单请求即饱和 GPU（13B 512-token on A100）、长度均匀时 FCFS 无 batching，是 M/D/1 队列（1.3 §5 M/M/1 的定长服务版）：执行时间 $D$ 恒定、Poisson 到达率 $\lambda$ 、 $\lambda D \lt 1$ ，平均 TTFT 为
 
@@ -92,13 +86,13 @@ $$\mathrm{Avg\_TTFT} = D + \frac{\lambda D^{2}}{2(1 - \lambda D)} \qquad (4)$$
 
 placement 算法按集群带宽分两版。**Algorithm 1（高节点亲和）**：跨节点有 InfiniBand 级高带宽时，KV 传输可略、两相解耦，命题 3 的两级分解成立，P / D 实例可放任意两节点。
 
-**Algorithm 2（低节点亲和）**：跨节点带宽受限、只有节点内 NVLink 高带宽时，把同一 inter-op stage 的 prefill 段与 decode 段 colocate 进同一节点（instance segment），强制 KV 传输只走 NVLink；枚举 inter-op 度 1 到 $N$ + 节点内配置（get_intra_node_configs），约束同节点内 P 段与 D 段的 GPU 数之和不超过 $M$ （每节点 GPU 数，通常 8），联合 simulate 选 per-GPU goodput 最优再 replication。此时命题 3 的分解前提失效——不是传输时间不可略，而是 placement 约束把两相的可行集耦合了（P 段选多大，D 段就只剩多少），必须联合枚举。大模型还有显存约束：175B（350 GB）一对 P+D 实例要 700 GB，8 × 80 GB = 640 GB 的单节点装不下（论文 §4.2 例），约束一并进搜索。
+**Algorithm 2（低节点亲和）**：跨节点带宽受限、只有节点内 NVLink 高带宽时，把同一 inter-op stage 的 prefill 段与 decode 段 colocate 进同一节点（instance segment），强制 KV 传输只走 NVLink。枚举 inter-op 度 1 到 $N$ + 节点内配置（get_intra_node_configs），约束同节点内 P 段与 D 段的 GPU 数之和不超过 $M$ （每节点 GPU 数，通常 8），联合 simulate 选 per-GPU goodput 最优再 replication。此时命题 3 的分解前提失效——不是传输时间不可略，而是 placement 约束把两相的可行集耦合了（P 段选多大，D 段就只剩多少），必须联合枚举。大模型还有显存约束：175B（350 GB）一对 P+D 实例要 700 GB，8 × 80 GB = 640 GB 的单节点装不下（论文 §4.2 例），约束一并进搜索。
 
 传输开销的定量前提（论文 §3.3）：OPT-66B 单条 512-token 请求的 KV ≈ 1.13 GB；10 rps 到达率需要 11.3 GB/s = 90 Gbps 才能使传输开销不可见。InfiniBand 800 Gbps 或节点内 NVLink（A100 600 GB/s）都远高于此——「传输可略」不是假设，是带宽计算的结论；低带宽集群达不到，才有 Algorithm 2 的 placement 约束。
 
 运行时还有两个配套设计（§4.3）：KV 用 **pull** 语义——decode 实例按需取 KV，prefill 实例的 HBM 当排队缓冲，burst 到达时不会压垮 decode 侧显存（push/pull 的传输语义与实现归 8.3）；workload 漂移触发 replan，重跑 placement 算法秒级、权重重载分钟级，远快于小时级的负载变化。
 
-边界声明：DistServe 有官方实现 LLMServe/DistServe（[A]，SwiftTransformer C++ backend，论文脚注自链）；本章只讲论文算法与计算，不展开引擎代码。各引擎的 PD 实现对照（vLLM KV connector / SGLang disaggregation / Dynamo / TRT-LLM / DeepInfer VE-P-D）归 8.4；SGLang 的 bootstrap 与 KV 传输实现见 6.3，DeepInfer 生产形态见 7.4。
+DistServe 有官方实现 LLMServe/DistServe（[A]，SwiftTransformer C++ backend，论文脚注自链）；本章只讲论文算法与计算，引擎实现对照归 8.4。
 
 ## 3. Splitwise 与 Mooncake：phase splitting 与 KVCache-centric
 
@@ -119,6 +113,8 @@ Mooncake 走的是另一条杠杆（[Qin et al., 2024](../references.md)，[A]�
 ## 4. xPyD：两池 GPU 配比怎么定
 
 prefill 配多少 GPU、decode 配多少？所谓 xPyD，是指 x 份 prefill 配 y 份 decode 的部署配比记法（文字记法，如 2P1D、64P+64D；份的粒度是实例或 GPU，随文声明）。答案不是 1:1 这种常数，而是 workload 形状与硬件参数的函数——本节从头推导。路线四步：先由 prefill 算力需求定 $n_P$ ；再用 Little 定律得 decode 并发、折成 KV 带宽需求定 $n_D$ ；然后相比，观察两个相消；最后代数字、讨论边界。关键一步是第三步： $\lambda$ 与 TPOT 在配比里精确相消，剩下的只有长度分布与硬件参数。
+
+例题接 1.2 / 1.3 / 4.3 的 8B dense bf16 @ H100 SXM： $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $N = 7.50 \times 10^{9}$ （matmul 计数）、 $\kappa$ = 4096 B/token/层（GQA-8，1.2 式 (3)）、权重字节 $W = 1.606 \times 10^{10}$ B、BF16 dense 峰值 989.5 TFLOPS、HBM 3.35 TB/s（[NVIDIA datasheet](../references.md)，[C]）。workload $\lambda$ = 10 req/s（到达率，非 training GAE 的 $\lambda$ 参数）、 $T_{\mathrm{in}}$ = 4096、 $T_{\mathrm{out}}$ = 512、TTFT SLO 0.5 s、TPOT SLO 30 ms（接 1.1 教学数值）。prefill MFU（Model FLOPs Utilization，有效算力占峰值比）取 0.5、两池利用率余量 $\rho_P = \rho_D = 0.8$ 为教学假设（实际值由 profiling 定，§2 的 simulator 即干这件事）。
 
 **P 侧：算力需求**。每请求 prefill 约 $2 N_{\mathrm{act}} T_{\mathrm{in}}$ FLOPs（1.2 式 (1) 参数项；二次项在 $T_{\mathrm{in}}$ = 4096 时占 6.7%，折进 MFU 与利用率余量，完整计算见 1.2），到达率 $\lambda$ 下需求率为 $\lambda \cdot 2 N_{\mathrm{act}} T_{\mathrm{in}}$ 。每 GPU 有效供给 $F_P \rho_P$ ，故
 
@@ -166,7 +162,7 @@ $$n_P : n_D = \frac{2 N_{\mathrm{act}} T_{\mathrm{in}}}{F_P\thinspace  \rho_P} :
 
 DeepInfer 的生产披露（官方披露，[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照，2026-11-23 核实，doc L91 逐字）：「1P + 1D is deployable. In practice the GPU ratio between P and D is roughly 1:1. Since the recommended decode configuration is EP64 or above, the smallest efficient deployment unit is 64 GPUs of prefill plus 64 GPUs of decode.」
 
-三个信息：~1:1 是**生产流量 mix 的经验配比**（doc「In practice」），不是理论常数——式 (8) 说明它随输入输出长度比与硬件 $F/\beta$ 比移动；64P+64D 是**最小高效单元**，量子化来自 decode 推荐 EP64 以上（Wide-EP 最小 decode 域，7.4 讲过）；1P+1D 可部署（小规模）。需求侧配比（式 (8)）与部署侧配比之间隔着实例 / 通信域粒度的向上取整——「最优配比」在实践中是阶梯函数，不是光滑曲线。
+三个信息。~1:1 是**生产流量 mix 的经验配比**（doc「In practice」），不是理论常数——式 (8) 说明它随输入输出长度比与硬件 $F/\beta$ 比移动。64P+64D 是**最小高效单元**，量子化来自 decode 推荐 EP64 以上（Wide-EP 最小 decode 域，7.4 讲过）。1P+1D 可部署（小规模）。需求侧配比（式 (8)）与部署侧配比之间隔着实例 / 通信域粒度的向上取整——「最优配比」在实践中是阶梯函数，不是光滑曲线。
 
 Beyond-the-Buzz 把配比做成了求解器（[Mitra et al., 2025](../references.md)，[B]，NVIDIA；proprietary 高保真模拟器、无官方代码，按论文讲不推测代码）。所谓 rate matching，是指求平衡两相吞吐的 P:D 实例比；§3.2 的做法是对每对候选 prefill / decode 并行映射，用 **integer solver** 求 ctx:gen（context:generation = prefill:decode）实例比（Appendix B：TTL 约束下最小化总 GPU 数）。
 
@@ -186,7 +182,7 @@ $$t_{\mathrm{xfer}} = \frac{\kappa L T}{\mathrm{BW}} \qquad (9)$$
 
 $$t_{\mathrm{recomp}} = \frac{2 N_{\mathrm{act}} T + 2 L T^{2} d_{\mathrm{model}}}{F_{\mathrm{eff}}} \approx \frac{2 N_{\mathrm{act}} T}{F_{\mathrm{eff}}} \qquad (10)$$
 
-**符号**： $\kappa$ = 每 token 每层 KV 字节数（1.2 式 (3)）；近似取前向线性项（attention 二次项下面单独加回）。per-token 读数（V3 设定，本章开头已声明）：传输每 token $\kappa L$ = 35136 字节，重算每 token $2 N_{\mathrm{act}} = 7.4 \times 10^{10}$ FLOPs——两者都线性于 $T$ ，系数就是阈值的全部内容。
+**符号**： $\kappa$ = 每 token 每层 KV 字节数（1.2 式 (3)）；近似取前向线性项（attention 二次项下面单独加回）。per-token 读数（V3 设定，换设定原因与具体数值见下文代入处）：传输每 token $\kappa L$ = 35136 字节，重算每 token $2 N_{\mathrm{act}} = 7.4 \times 10^{10}$ FLOPs——两者都线性于 $T$ ，系数就是阈值的全部内容。
 
 传输更便宜的条件（「便宜」比墙钟时间，非货币成本，2.4 §2 同注；干扰与预算下面加回），三步代数（路线：列不等式 → 两边同除 $T$ → 解出 $\mathrm{BW}$ ）：
 
@@ -200,7 +196,7 @@ $$\mathrm{BW}^{\ast} = \frac{\kappa L\thinspace  F_{\mathrm{eff}}}{2 N_{\mathrm{
 
 > **坑**：把临界写成「临界上下文长度」。触发条件：见传输字节随 $T$ 涨就断言「长上下文传输赢、短上下文重算赢」；现象：前向线性项下两边同 $\propto T$ 、 $T$ 相消，长度根本不在临界条件里——按「临界长度」做的决策在所有长度上同向错误；规避：临界是带宽阈值 $`\mathrm{BW}^{\ast}`$ ，长度依赖只从下面三条渠道进入。
 
-代入 V3 设定（本章开头已声明换设定：MLA + FP8 KV 是跨 DC 传输的生产形态）： $\kappa$ = 576 B（V3 MLA 576 元素 × FP8 每元素 1 字节；scale 开销约 1/32 略去，格式计算归 2.3）， $L$ = 61， $\kappa L$ = 35136 B/token； $F_{\mathrm{eff}}$ = 1979 TFLOPS × MFU 0.4 = 791.6 TFLOPS（H100 FP8 dense，[NVIDIA datasheet](../references.md)，[C]）； $2 N_{\mathrm{act}} = 7.4 \times 10^{10}$ FLOPs/token（V3 激活 37B，[DeepSeek-AI, 2024](../references.md)，[A]）。
+代入 V3 设定（换设定原因：MLA + FP8 KV 是跨 DC 传输的生产形态，且与 DeepInfer 官方披露直接可比）： $\kappa$ = 576 B（V3 MLA 576 元素 × FP8 每元素 1 字节；scale 开销约 1/32 略去，格式计算归 2.3）， $L$ = 61， $\kappa L$ = 35136 B/token； $F_{\mathrm{eff}}$ = 1979 TFLOPS × MFU 0.4 = 791.6 TFLOPS（H100 FP8 dense，[NVIDIA datasheet](../references.md)，[C]）； $2 N_{\mathrm{act}} = 7.4 \times 10^{10}$ FLOPs/token（V3 激活 37B，[DeepSeek-AI, 2024](../references.md)，[A]）。
 
 得每 token 重算 93.5 μs， $`\mathrm{BW}^{\ast}`$ = 35136 字节 ÷ 93.5 μs ≈ 0.376 GB/s ≈ 3 Gbps。对照 DeepInfer 跨 DC 官方披露（doc L97，官方披露，2026-11-23 核实）：~400 Gbps / 8 GPU，每 GPU 份额 6.25 GB/s = 阈值的 16.6 倍——**传输远优于重算**，与 doc「压缩 KV 使跨 DC P/D 技术可行」的论断自洽（可靠性代价如光纤易被施工挖断，是另一项代价）。全量核对（ $T$ = 4096）：KV 143.9 MB，传输 23.0 ms vs 重算 382.9 ms，比值同为 16.6。
 

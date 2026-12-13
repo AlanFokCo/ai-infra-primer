@@ -1,14 +1,12 @@
 # 1.4 采样与解码策略（Sampling and Decoding Strategies）
 
-> 模型吐出的是一行 logits，用户要的是一段合法、可复现、可流式读取的文本——中间这层转换有哪些必须算清的数学与必须踩对的工程？本章讲清截断采样的再归一化、logits processor 链、Gumbel-max 等价、结构化输出的 mask 原理、batch invariance 与流式 detokenization | 前置：1.1（请求生命周期、流式返回）、1.3（decode 步时与 batch 设定）、models 1.1（自回归分解与祖先采样）、models 2.3（softmax 与 max 减法）；KV cache COW 见 2.1 | 锚点：top-p [A]（arXiv:1904.09751）、min-p [A]（arXiv:2407.01082）、XGrammar [A]（arXiv:2411.15100）、Outlines [A]（arXiv:2307.09702）、guidance（教学参照）、batch-invariance 博客 [C]（开放技术博客、非闭源）、vLLM / SGLang / DeepInfer sampling 实现
+> 模型吐 logits，用户要合法、可复现、可流式读的文本——设了种子也不够，greedy 换个 batch 照样变输出。本章算清这层转换的数学与工程 | 前置：1.1（请求生命周期、流式返回）、1.3（decode 步时与 batch 设定）、models 1.1（自回归分解与祖先采样）、models 2.3（softmax 与 max 减法）；KV cache COW 见 2.1 | 锚点：top-p [A]（arXiv:1904.09751）、min-p [A]（arXiv:2407.01082）、XGrammar [A]（arXiv:2411.15100）、Outlines [A]（arXiv:2307.09702）、guidance（教学参照）、batch-invariance 博客 [C]（开放技术博客、非闭源）、vLLM / SGLang / DeepInfer sampling 实现
 
-## 1. 从 logits 到 token：采样分布与符号设定
+## 1. 从 logits 到 token：一行 logits 怎么变成一个 token
 
 一行 logits 怎么变成一个 token？模型侧的答案 models 1.1 已给出：自回归分解 $p(x) = \prod_t p(x_t \mid x_{\lt t})$ ，每步对词表做一个 categorical 分布、祖先采样（ancestral sampling）逐 token 抽取——本章只引用这一句，分布的模型侧定义归 models 1.1，不重推。
 
-serving 侧的问题是另一组：这个 categorical 分布要不要截断、logits 要先过哪些 processor、浮点怎么算才不溢出、同样的输入为什么换个 batch 就吐出不同的字、字节流怎么增量地还原成文本。这些是本章要回答的问题。
-
-**本章设定**：词表大小记 $V$ ，token $i$ 的 logit 记 $z_i$ 、概率记 $p_i$ ；温度记 $\tau$（**非序列长 $T$**，亦与 1.3 TPOT SLO 上限 $\tau$ 不同章不同义）； $B$ = batch 内序列数。截断参数：top-k 数记 $k_{\mathrm{top}}$（**与 MoE top-k 的 $k$ 区分**，本书符号约定 §4.3： $k$ 留给 MoE top-k）、top-p 阈值记 $p_{\mathrm{th}}$ 、min-p 基准比例记 $\eta$ 。penalty 系数：repetition 记 $r$（ $r > 1$）、frequency / presence 记 $\alpha_{\mathrm{freq}}$ / $\alpha_{\mathrm{pres}}$（**与投机解码接受率 $\alpha$（4.4）无关**，下标区分）、token $i$ 已出现次数记 $c_i$ 。beam 宽度记 $w$ 。全章数值例用一个 5-token 玩具分布 $p = [0.4, 0.25, 0.15, 0.12, 0.08]$（和为 1）与 logits $z = [2, 1, 0]$，换设定处一句说明。
+serving 侧的问题是另一组：这个 categorical 分布要不要截断、logits 要先过哪些 processor、浮点怎么算才不溢出、同样的输入为什么换个 batch 就吐出不同的字、字节流怎么增量地还原成文本。
 
 最朴素的解码是 greedy：每步取 logit 最大的 token（等价于 $\tau \to 0$ 的采样极限）。greedy 给定 logits 是确定的，但「确定」不等于「可复现」——logits 本身随 batch 组成漂移（§6）。带温度的采样把 logits 缩放后做 softmax：
 
@@ -16,15 +14,15 @@ $$
 p_i = \frac{\exp(z_i / \tau)}{\sum_{j=1}^{V} \exp(z_j / \tau)} \qquad (1)
 $$
 
-**符号**： $\tau > 0$ = 温度； $V$ = 词表大小。 $\tau < 1$ 锐化分布（放大 logit 差）、 $\tau > 1$ 平坦化、 $\tau \to 0$ 退化为 greedy、 $\tau \to \infty$ 趋于均匀。代入 $z = [2, 1, 0]$： $\tau = 1$ 给 $p = [0.665, 0.245, 0.090]$； $\tau = 0.5$（logit 变 $[4, 2, 0]$）给 $[0.867, 0.117, 0.016]$——温度减半，头部 token 概率从 0.665 抬到 0.867。温度是多样性与连贯性的旋钮，但它只改分布形状，不解决「长尾 token 偶发乱码」——那要截断。
+**符号**： $\tau > 0$ = 温度（**非序列长 $T$**，亦与 1.3 TPOT SLO 上限 $\tau$ 不同章不同义）； $V$ = 词表大小； $z_i$ = token $i$ 的 logit， $p_i$ 为其采样概率。 $\tau < 1$ 锐化分布（放大 logit 差）、 $\tau > 1$ 平坦化、 $\tau \to 0$ 退化为 greedy、 $\tau \to \infty$ 趋于均匀。代入玩具 logits $z = [2, 1, 0]$（教学设定，全章复用）： $\tau = 1$ 给 $p = [0.665, 0.245, 0.090]$； $\tau = 0.5$（logit 变 $[4, 2, 0]$）给 $[0.867, 0.117, 0.016]$——温度减半，头部 token 概率从 0.665 抬到 0.867。温度是多样性与连贯性的旋钮，但它只改分布形状，不解决「长尾 token 偶发乱码」——那要截断。
 
 ## 2. 截断采样：top-k / top-p / min-p 与再归一化
 
 为什么不能直接从完整 softmax 采样？因为长尾里藏着低概率的坏 token，偶发抽中就是一段乱码或重复。截断采样把分布限制在一个「核」上再归一化。三种截断的差别只在核怎么选。
 
-**top-k**：保留 logit 最大的 $k_{\mathrm{top}}$ 个 token，其余置零。核大小固定，与分布形状无关——分布很尖时仍强行保留 $k_{\mathrm{top}}$ 个（含坏 token），分布很平时又砍掉太多合理选项。这是 top-k 的结构性缺陷。
+**top-k**：保留 logit 最大的 $k_{\mathrm{top}}$ 个 token（下标与 MoE top-k 的 $k$ 区分，本书符号约定 §4.3 把 $k$ 留给 MoE），其余置零。核大小固定，与分布形状无关——分布很尖时仍强行保留 $k_{\mathrm{top}}$ 个（含坏 token），分布很平时又砍掉太多合理选项。这是 top-k 的结构性缺陷。
 
-**top-p（nucleus sampling）**：核大小随分布自适应。把概率降序排列 $p_{(1)} \ge p_{(2)} \ge \cdots$ ，累积和 $C_j = \sum_{i \le j} p_{(i)}$ ，取累积质量首次达到 $p_{\mathrm{th}}$ 的最小前缀（[Holtzman et al., 2019](../references.md)，arXiv:1904.09751，[A]）：
+**top-p（nucleus sampling）**：核大小随分布自适应。把概率降序排列 $p_{(1)} \ge p_{(2)} \ge \cdots$ ，累积和 $C_j = \sum_{i \le j} p_{(i)}$ ，取累积质量首次达到阈值 $p_{\mathrm{th}}$ 的最小前缀（[Holtzman et al., 2019](../references.md)，arXiv:1904.09751，[A]）：
 
 $$
 S_p = \lbrace (1), \ldots, (j^{\ast}) \rbrace, \qquad j^{\ast} = \min \lbrace j : C_j \ge p_{\mathrm{th}} \rbrace \qquad (2)
@@ -32,7 +30,7 @@ $$
 
 **符号**： $p_{(i)}$ = 降序第 $i$ 个概率； $C_j$ = 前 $j$ 个累积质量； $j^{\ast}$ = 核的末位秩； $S_p$ = nucleus。约定：含跨阈 token（ $C_{j^{\ast}} \ge p_{\mathrm{th}}$ 的那个本身入核），这是 Holtzman 原文「最小集合使累积概率 $\ge p$」的约定。
 
-**命题 1**（nucleus 最小性）： $S_p$ 是降序前缀中累积质量 $\ge p_{\mathrm{th}}$ 的**最小**集合（按基数）。**证明**： $C_j$ 随 $j$ 单调增（概率非负），故 $\lbrace j : C_j \ge p_{\mathrm{th}} \rbrace$ 是一个上集，其最小元 $j^{\ast}$ 存在且唯一；任何基数更小的前缀 $j < j^{\ast}$ 都有 $C_j < p_{\mathrm{th}}$ ，不满足质量约束。正例： $p = [0.4, 0.25, 0.15, 0.12, 0.08]$、 $p_{\mathrm{th}} = 0.8$，累积 $C = [0.4, 0.65, 0.80, 0.92, 1.0]$， $j^{\ast} = 3$（ $C_3 = 0.80$ 首次达阈），核 $S_p = \lbrace 1, 2, 3 \rbrace$。反例（边界）：若误取 $j = 2$， $C_2 = 0.65 < 0.8$ 不达标——最小性把「恰好够」与「不够」分开。
+**命题 1**（nucleus 最小性）： $S_p$ 是降序前缀中累积质量 $\ge p_{\mathrm{th}}$ 的**最小**集合（按基数）。**证明**： $C_j$ 随 $j$ 单调增（概率非负），故 $\lbrace j : C_j \ge p_{\mathrm{th}} \rbrace$ 是一个上集，其最小元 $j^{\ast}$ 存在且唯一；任何基数更小的前缀 $j < j^{\ast}$ 都有 $C_j < p_{\mathrm{th}}$ ，不满足质量约束。正例用 5-token 玩具分布 $p = [0.4, 0.25, 0.15, 0.12, 0.08]$（和为 1，全章复用）、 $p_{\mathrm{th}} = 0.8$，累积 $C = [0.4, 0.65, 0.80, 0.92, 1.0]$， $j^{\ast} = 3$（ $C_3 = 0.80$ 首次达阈），核 $S_p = \lbrace 1, 2, 3 \rbrace$。反例（边界）：若误取 $j = 2$， $C_2 = 0.65 < 0.8$ 不达标——最小性把「恰好够」与「不够」分开。
 
 截断后必须再归一化，否则概率和小于 1、不是合法分布。通用截断再归一化（对任意核 $S$）：
 
@@ -68,7 +66,7 @@ $$
 z_i \leftarrow z_i - \alpha_{\mathrm{freq}} \cdot c_i - \alpha_{\mathrm{pres}} \cdot \mathbf{1}[c_i > 0] \qquad (6)
 $$
 
-**符号**： $r > 1$ = repetition 因子； $c_i$ = token $i$ 在已生成序列中的出现次数； $\alpha_{\mathrm{freq}}$ / $\alpha_{\mathrm{pres}}$ = frequency / presence 系数； $\mathbf{1}[\cdot]$ = 指示函数。frequency 按出现次数线性压（越常用越压），presence 只按「是否出现过」二值压（出现一次即压）。ban tokens 是 mask 的特例：对禁位 $z_i \leftarrow -\infty$，softmax 后概率精确为 0（models 2.4 §1 的 $-\infty$ 极限语义）。
+**符号**： $r > 1$ = repetition 因子； $c_i$ = token $i$ 在已生成序列中的出现次数； $\alpha_{\mathrm{freq}}$ / $\alpha_{\mathrm{pres}}$ = frequency / presence 系数（下标与投机解码接受率 $\alpha$（4.4）区分，两者无关）； $\mathbf{1}[\cdot]$ = 指示函数。frequency 按出现次数线性压（越常用越压），presence 只按「是否出现过」二值压（出现一次即压）。ban tokens 是 mask 的特例：对禁位 $z_i \leftarrow -\infty$，softmax 后概率精确为 0（models 2.4 §1 的 $-\infty$ 极限语义）。
 
 **命题 2**（penalty 不可交换）：乘性 repetition（式 (5)）与加性 frequency（式 (6)）一般不可交换，链顺序改变输出。**证明**（构造反例）：取 $z = [2, -1]$、 $c = [1, 0]$、 $r = 2$、 $\alpha_{\mathrm{freq}} = 1$。先 repetition 后 frequency：token 0 正 logit 除 2 得 1，再减 $1 \times 1$ 得 0；token 1 未出现不动，得 $[0, -1]$。先 frequency 后 repetition：token 0 减 1 得 1，再除 2 得 0.5；得 $[0.5, -1]$。两序结果不同（ $0 \ne 0.5$），故不可交换。
 
@@ -108,7 +106,7 @@ $$
 
 工程含义：Gumbel-max 把采样变成逐 token 独立的「加噪声 + argmax」，无需先算全词表 softmax，且 argmax 对 logits 的公共平移不变（与式 (7) 同源）——这是它在 fused sampling kernel 里被采用的数学依据（kernel 归 3.3）。
 
-processor 链的 shape 变化如下图（ $B$ 条序列并行，每行独立）：
+processor 链的 shape 变化如下图（ $B$ = batch 内序列数， $B$ 条序列并行，每行独立）：
 
 ```
  logits z [B, V]
@@ -165,7 +163,7 @@ beam search 与 KV cache 的耦合是 serving 侧的真问题： $w$ 条 beam �
 
 机制对照的关键：Outlines 把 regex 编译成字符级 FSM，再**离线**把每个 FSM 状态映射到「从该状态出发能合法 emit 的 token 集合」建成 index——运行时每步只做一次 O(1) 查表，mask 开销与词表大小无关（[Willard & Louf, 2023](../references.md)，[A]）。
 
-XGrammar 处理更强的 CFG（JSON schema 的嵌套递归是上下文无关而非正则），用 PDA；其自适应 mask 扩展把词表分成上下文无关 token（mask 可预计算）与上下文相关 token（须运行时按 PDA 栈状态检查，占比小），预计算 + 少量运行时检查结合（[Dong et al., 2024](../references.md)，[A]）。
+XGrammar 处理更强的 CFG（JSON schema 的嵌套递归是上下文无关而非正则），用 PDA。其自适应 mask 扩展把词表分成上下文无关 token（mask 可预计算）与上下文相关 token（须运行时按 PDA 栈状态检查，占比小），预计算 + 少量运行时检查结合（[Dong et al., 2024](../references.md)，[A]）。
 
 表达力与开销的取舍：FSM 只能表正则语言但 mask 全预计算、最便宜；PDA 能表上下文无关语言但需运行时栈检查；guidance 以程序表达约束、灵活但运行时逻辑最重。生产部署中 grammar 编译可异步化、结构化输出专用机形态归 9.4 展开，本章不展开引擎实现。
 
@@ -177,7 +175,7 @@ greedy 解码为什么换个 batch 就吐出不同的字？因为 logits 本身�
 
 把这条接到 serving：matmul / attention / RMSNorm 都含 reduction（按某个维度求和）。reduction 的分区与顺序随 batch 组成变化——batch 大小不同，split-K 的切分、线程块的归约树形状就不同，求和顺序随之不同，由非结合律 logits 末位比特不同。两个 logit 接近时，末位漂移足以翻转 argmax，greedy 也吐出不同 token。
 
-Thinking Machines 博客（[He, 2025](../references.md)，[C] 开放技术博客、非闭源，2025-09-10，URL 已核实）把浮点非结合称为 "the original sin"，并指出「concurrency + floating point」假说（atomicAdd 累加顺序随并发完成顺序不定）**只是部分解释**——batch 组成改变 reduction 分区/顺序同样改变结果，无需并发非确定性。解法是 batch-invariant kernels：固定 reduction order，使输出与 batch 组成无关（RMSNorm / matmul / attention 三类）。
+Thinking Machines 博客（[He, 2025](../references.md)，[C] 开放技术博客、非闭源，2025-09-10，URL 已核实）把浮点非结合称为 "the original sin"，并指出「concurrency + floating point」假说（atomicAdd 累加顺序随并发完成顺序不定）**只是部分解释**。batch 组成改变 reduction 分区/顺序同样改变结果，无需并发非确定性。解法是 batch-invariant kernels：固定 reduction order，使输出与 batch 组成无关（RMSNorm / matmul / attention 三类）。
 
 引擎的 batch-invariant 模式入口对照（kernel 层固定 reduction order 的实现——split-K 固定分区、禁 atomicAdd 非确定累加——归 3.4，本章只列模式入口）：
 

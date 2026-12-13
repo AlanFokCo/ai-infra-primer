@@ -6,8 +6,6 @@
 
 从 host DRAM 取 KV 比读 HBM 慢多少？从 SSD 取又慢多少？先把三层数字定下来——本章后面所有决策都是这张表的代入。KV offload 是把 KV cache 从 GPU HBM 挪到更低层存储、需要时再取回的系统手段；分层存储（tiered storage）是按带宽 / 延迟 / 容量把存储介质排成层级、按访问热度放置数据的结构。
 
-**本章设定**：主数字 = Llama-3.1-8B GQA（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16，与 2.3 一致），硬件 H100 SXM（80 GB HBM3、3.35 TB/s、PCIe Gen5，[NVIDIA, 官方 datasheet](../references.md)，[C] 官方规格披露）；生产披露数字 = DeepInfer V4.1-Flash（40 层 MLA）+ 专用 3FS 集群，换数字的原因：生产数字只存在于该环境。KV 容量见 models 2.4 式 (9)（models 的 $b$ = 每元素字节数，本书写成 $\mathrm{bytes}$ ；本章 $b$ 专指 block size）：本章 $\kappa L$ = 131072 B/token = 128 KiB， $T$ = 32768 时单序列 4 GiB；V4.1 数字 $\kappa L$ = 40960 B/token = 40 KiB（bf16，512 元素 = 448 latent + 64 rope，几何见 1.2 §3），同 $T$ 单序列 1.25 GiB。
-
 三层数字如下。**延迟列是 GPU 侧访问延迟**（含 PCIe / 网络 / 文件系统栈），不是介质本征延迟：
 
 | 层 | 带宽（GPU 侧） | 延迟（GPU 侧，量级） | 容量（量级） | 出处 |
@@ -16,7 +14,7 @@
 | host DRAM | 介质百 GB/s 量级；GPU 侧受 PCIe Gen5 单向 ~64 GB/s 封顶 | μs 量级（PCIe 往返 + 拷贝栈） | TB 量级（服务器配置） | datasheet + 教学量级 |
 | SSD（3FS 集群） | 单服务器 ≥40 GB/s 读 / 5 GB/s 写；单盘 GB/s 量级 | ms 量级（网络 + 文件系统栈） | 20 × 30.73 TB/服务器；集群 ~100 PiB | DeepInfer doc 官方披露 |
 
-两条说明，不混用。其一，介质本征延迟另有一组数字——DRAM ~50-100 ns、NVMe SSD ~10-100 μs（教学量级），GPU 侧延迟在其上叠加 PCIe / 网络 / 软件栈，两列数字不可互相代入。其二，DRAM 介质带宽是百 GB/s 量级（DDR5 多通道服务器），但 GPU 访问 host DRAM 必须过 PCIe，**本章 DRAM 层带宽一律取 PCIe 单向 ~64 GB/s**：datasheet 的「PCIe Gen5 128 GB/s」是双向合计，D2H 或 H2D 单方向拷贝取半（Gen5 x16：32 GT/s × 16 lane ÷ 8 = 64 GB/s，128b/130b 编码再折约 1.5%，教学设定）。SSD 层的 40 GB/s 读 / 5 GB/s 写是 DeepInfer 存储服务器官方披露（每服务器 20 × 30.73 TB SSD、保留 24h 数据，核实 2026-11-23）；读写不对称 8×，写路径的计算在 §4 的 write-back。
+两条说明，不混用。其一，介质本征延迟另有一组数字——DRAM ~50-100 ns、NVMe SSD ~10-100 μs（教学量级），GPU 侧延迟在其上叠加 PCIe / 网络 / 软件栈，两列数字不可互相代入。其二，DRAM 介质带宽是百 GB/s 量级（DDR5 多通道服务器），但 GPU 访问 host DRAM 必须过 PCIe，**本章 DRAM 层带宽一律取 PCIe 单向 ~64 GB/s**。datasheet 的「PCIe Gen5 128 GB/s」是双向合计，D2H 或 H2D 单方向拷贝取半（Gen5 x16：32 GT/s × 16 lane ÷ 8 = 64 GB/s，128b/130b 编码再折约 1.5%，教学设定）。SSD 层的 40 GB/s 读 / 5 GB/s 写是 DeepInfer 存储服务器官方披露（每服务器 20 × 30.73 TB SSD、保留 24h 数据，核实 2026-11-23）。读写不对称 8×，写路径的计算在 §4 的 write-back。
 
 ```
               带宽（GPU 侧）        延迟（GPU 侧）     容量
@@ -37,7 +35,7 @@
 
 DeepInfer 的放置策略不是按热度统一的 L1/L2/L3，而是**按 KV 类型分列**（官方披露，doc 三层表）：in-flight block KV + state KV → 推理 GPU HBM；SWA KV → 本地 host memory（单副本、不上 3FS，跨机命中走 400G VLAN 拉取）；paged block KV → 专用 3FS 集群（无应用层副本，靠 3FS 自身冗余）。逻辑容量 ~14.4 TB/GPU（物理更大；逻辑 = 扣除冗余与预留后可用于 KV 的容量）。集群规模 ~100 PiB SSD（1 PiB = $2^{50}$ bytes，约合 $1.13 \times 10^{17}$ bytes）。SWA KV 为何不进持久缓存，§8 的 StateBlock 给出计算。
 
-为什么 offload 是必选项而非可选项？容量计算：本章 8B 满窗（ $T$ = 131072）单序列 16 GiB，权重 bf16 约 16 GB，H100 的 80 GB 装一条满窗请求就去了近半； $B$ = 32 并发满窗 cache 达 512 GiB（约合 550 GB），是单卡 HBM 80 GB 的 6.9×——不挪出去，batch 根本凑不起来（models 2.4 §5 的计算，这里只代入）。offload 把容量约束从 HBM 解绑到 DRAM / SSD，batch 上限随之从「HBM 装得下几条」变成「带宽取回来得及几条」——后者正是 §2 的不等式。
+为什么 offload 是必选项而非可选项？先算容量。例题取 Llama-3.1-8B GQA 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16，与 2.3 一致），按 models 2.4 式 (9) 得 $\kappa L$ = 131072 B/token = 128 KiB（models 的 $b$ = 每元素字节数，本书写成 $\mathrm{bytes}$ ；本章 $b$ 专指 block size）。满窗 $T$ = 131072 单序列 16 GiB，权重 bf16 约 16 GB，H100 SXM 的 80 GB 装一条满窗请求就去了近半（硬件取 [NVIDIA, 官方 datasheet](../references.md)，[C] 官方规格披露）； $B$ = 32 并发满窗 cache 达 512 GiB（约合 550 GB），是单卡 HBM 80 GB 的 6.9×——不挪出去，batch 根本凑不起来（models 2.4 §5 的计算，这里只代入）。offload 把容量约束从 HBM 解绑到 DRAM / SSD，batch 上限随之从「HBM 装得下几条」变成「带宽取回来得及几条」——后者正是 §2 的不等式。
 
 ## 2. 分层命中成本：什么时候取比重算便宜
 
@@ -51,7 +49,7 @@ $$
 
 符号表： $E[t_{\mathrm{KV}}]$ = 「拿到前缀 KV」这一步的期望墙钟时间（不含 suffix prefill、排队与首 token 计算，TTFT 完整计算在 1.1 / 9.1）； $t_{\mathrm{recompute}}$ = 全 miss 时重算前缀的 prefill 时间。重算计算见 1.2 式 (1)：prefill FLOPs $\approx 2 N_{\mathrm{act}} T + 2 L T^{2} d_{\mathrm{model}}$ ——二次项系数 2 **已含 causal 减半**（平均可见长 $T/2$ ；不打 causal mask 的双向场景系数才是 4，见 1.2 §2 说明 / models 2.4 §6），不得再取半；除以有效算力 $F_{\mathrm{eff}}$ 。
 
-代入本章数字（ $T$ = 32768， $F_{\mathrm{eff}}$ = 50% × 989.5 TFLOPS = 494.75 TFLOPS，教学假设）：KV = 4.295 GB； $t_2$ = 4.295/64 ≈ 67 ms（PCIe）， $t_3$ = 4.295/40 ≈ 107 ms（单存储服务器读），400 Gbps 网络（= 50 GB/s）≈ 86 ms。重算：权重项 $2 \times 8 \times 10^{9} \times 32768$ = 5.24 × $10^{14}$ FLOPs（ $N$ = 8 × $10^{9}$ 为圆整数，1.2 用 matmul 数字 $N$ = 7.50 × $10^{9}$ ，差约 7%，本章例题统一用圆整数）；attention 项 $2 L T^{2} d_{\mathrm{model}}$ = 2 × 32 × $32768^{2}$ × 4096 = 2.81 × $10^{14}$ （已含 causal 减半）；合计 8.06 × $10^{14}$ ， $t_{\mathrm{recompute}}$ ≈ 1.63 s（ $F_{\mathrm{eff}}$ 取峰值 50% 是 prefill compute-bound 下的 MFU 教学假设，实测按引擎 profile 代入）。**取回比重算便宜 15–24×**——三层里最慢的 SSD 层也便宜一个量级。
+代入本章数字（ $T$ = 32768， $F_{\mathrm{eff}}$ = 50% × 989.5 TFLOPS = 494.75 TFLOPS，教学假设）：KV = 4.295 GB； $t_2$ = 4.295/64 ≈ 67 ms（PCIe）， $t_3$ = 4.295/40 ≈ 107 ms（单存储服务器读），400 Gbps 网络（= 50 GB/s）≈ 86 ms。重算：权重项 $2 \times 8 \times 10^{9} \times 32768$ = 5.24 × $10^{14}$ FLOPs（ $N$ = 8 × $10^{9}$ 为圆整数，1.2 用 matmul 数字 $N$ = 7.50 × $10^{9}$ ，差约 7%，本章例题统一用圆整数）。attention 项 $2 L T^{2} d_{\mathrm{model}}$ = 2 × 32 × $32768^{2}$ × 4096 = 2.81 × $10^{14}$ （已含 causal 减半）。合计 8.06 × $10^{14}$ ， $t_{\mathrm{recompute}}$ ≈ 1.63 s（ $F_{\mathrm{eff}}$ 取峰值 50% 是 prefill compute-bound 下的 MFU 教学假设，实测按引擎 profile 代入）。**取回比重算便宜 15–24×**——三层里最慢的 SSD 层也便宜一个量级。
 
 为什么便宜这么多？把两笔成本都写成 $T$ 的函数，比值的结构就出来了。
 
@@ -63,7 +61,7 @@ $$
 
 且 $\mathrm{BW}^{\ast}$ 与 $T$ 无关。**证明路线**：两笔成本各写成 $T$ 的函数、作比、约去 $T$ ——关键一步是 KV 字节与重算 FLOPs 都线性于 $T$ 。**证明**： $t_{\mathrm{fetch}} = \kappa L T / \mathrm{BW}$ ， $t_{\mathrm{recompute}} = 2 N_{\mathrm{act}} T / F_{\mathrm{eff}}$ ； $t_{\mathrm{fetch}} \lt t_{\mathrm{recompute}}$ 两边同除 $T$ （ $T > 0$ ）再整理，得 $\mathrm{BW} > \kappa L F_{\mathrm{eff}} / (2 N_{\mathrm{act}})$ ，与 $T$ 无关。证毕。
 
-代入本章数字： $\mathrm{BW}^{\ast}$ = 131072 × 4.9475 × $10^{14}$ / (1.6 × $10^{10}$) ≈ 4.05 GB/s。含义：PCIe 64 GB/s、400G 网络 50 GB/s、单存储服务器 40 GB/s 全部高于临界值一个量级——8B @ H100 从任何一层取回都比重算便宜；单块 NVMe SSD（GB/s 量级）在临界值附近，是「取回 vs 重算」的分界介质。两个边界（命题前提的失效方向）：其一，attention 二次项使重算成本超线性于 $T$ ，长 $T$ 下 $\mathrm{BW}^{\ast}$ 进一步下降——上例含 attention 项的实际临界值 = 4.295 GB / 1.63 s ≈ 2.64 GB/s，长上下文更偏向取回；其二，小 KV 时固定延迟项主导，不等式须加回延迟项，「与 $T$ 无关」不再成立。
+代入本章数字： $\mathrm{BW}^{\ast}$ = 131072 × 4.9475 × $10^{14}$ / (1.6 × $10^{10}$) ≈ 4.05 GB/s。含义：PCIe 64 GB/s、400G 网络 50 GB/s、单存储服务器 40 GB/s 全部高于临界值一个量级——8B @ H100 从任何一层取回都比重算便宜；单块 NVMe SSD（GB/s 量级）在临界值附近，是「取回 vs 重算」的分界介质。两个边界（命题前提的失效方向）。其一，attention 二次项使重算成本超线性于 $T$ ，长 $T$ 下 $\mathrm{BW}^{\ast}$ 进一步下降——上例含 attention 项的实际临界值 = 4.295 GB / 1.63 s ≈ 2.64 GB/s，长上下文更偏向取回。其二，小 KV 时固定延迟项主导，不等式须加回延迟项，「与 $T$ 无关」不再成立。
 
 > **说明**：「取回比重算便宜」是带宽不等式，不是容量不等式。容量计算决定 offload 能不能做（放不下才挪），带宽计算决定 offload 值不值（取回快于重算才赚）——两者独立，临界带宽与剩余容量无关。
 
@@ -91,7 +89,7 @@ $$
 
 同样 4 GiB KV，用 CUDA copy engine 搬与用 RDMA NIC 直写，差别不只是带宽，还有谁来付成本。DeepInfer 的生产选择是后者。
 
-时机：swap-out（D2H）发生在驱逐 / 抢占（4.2 的 recompute vs swap 计算）与 write-back（prefix cache 持久化，2.2）；swap-in（H2D）发生在 prefix 命中后的调度。write-back 是 best-effort：DeepInfer 写失败不上报引擎，读时严格校验保正确（官方披露）——**写路径可以丢，读路径是正确性边界**，丢了写只是命中率损失，不是正确性损失。写带宽也要算：SSD 层写 5 GB/s、读 40 GB/s，不对称 8×；本章每 token 写 $\kappa L$ = 128 KiB，单服务器写容量 ≈ 5 × $10^{9}$ / 131072 ≈ 3.8 × $10^{4}$ token/s，由多实例共享——write-back 必须批量、限速、可丢，否则写路径挤占读路径的带宽预算。
+时机：swap-out（D2H）发生在驱逐 / 抢占（4.2 的 recompute vs swap 计算）与 write-back（prefix cache 持久化，2.2）；swap-in（H2D）发生在 prefix 命中后的调度。write-back 是 best-effort：DeepInfer 写失败不上报引擎，读时严格校验保正确（官方披露）——**写路径可以丢，读路径是正确性边界**，丢了写只是命中率损失，不是正确性损失。写带宽也要算：SSD 层写 5 GB/s、读 40 GB/s，不对称 8×。本章每 token 写 $\kappa L$ = 128 KiB，单服务器写容量 ≈ 5 × $10^{9}$ / 131072 ≈ 3.8 × $10^{4}$ token/s，由多实例共享。write-back 必须批量、限速、可丢，否则写路径挤占读路径的带宽预算。
 
 拷贝路径三条：(1) SM kernel 拷贝——vLLM `kv_offload/cpu/swap_blocks_triton.py` 的机制例证（Triton kernel 搬块），占 SM、与计算争资源；(2) CUDA copy engine（DMA）——不占 SM，但细粒度块拷贝性能差（下方坑注）；(3) GDR——GDR（GPUDirect RDMA）是 RDMA NIC 绕过 host memory 与 CPU 拷贝栈、直接读写 GPU HBM 的 PCIe 直连数据路径（硬件协议层归 gpu 9.2）。DeepInfer swap-in 说法（官方披露，doc 逐字）：
 
@@ -114,9 +112,9 @@ forward             [L0][L1][L2][L3]...  SM：第 i 层计算与第 i+1 层传�
 
 模拟场景至多 525% 吞吐提升、真实 workload 多服务 75% 请求——Mooncake 的摘要数字（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]）。架构赌注一句话：以 KVCache 而非 GPU 为调度中心。
 
-Mooncake 是 Kimi 的生产 serving 平台：prefill / decode 集群分离，利用 GPU 集群**闲置的 CPU / DRAM / SSD** 做 disaggregated KVCache cache——KV 池化在集群级，而非 2.2 的实例内 prefix 复用；KVCache-centric scheduler 平衡有效吞吐与 SLO；过载场景用 prediction-based early rejection（预测将违反 SLO 的请求提前拒绝，保住已接请求的达标率）。资源的关键在「闲置」二字：GPU 节点的 host DRAM / SSD 本已随机器配置存在，KV 池化用的是 stranded capacity，成本是机会成本而非新增硬件——这与 §8 DeepInfer 专用存储集群（新增硬件、换故障域与弹性）是两种不同的成本结构。
+Mooncake 是 Kimi 的生产 serving 平台：prefill / decode 集群分离，利用 GPU 集群**闲置的 CPU / DRAM / SSD** 做 disaggregated KVCache cache——KV 池化在集群级，而非 2.2 的实例内 prefix 复用。KVCache-centric scheduler 平衡有效吞吐与 SLO。过载场景用 prediction-based early rejection（预测将违反 SLO 的请求提前拒绝，保住已接请求的达标率）。资源的关键在「闲置」二字：GPU 节点的 host DRAM / SSD 本已随机器配置存在，KV 池化用的是 stranded capacity，成本是机会成本而非新增硬件——这与 §8 DeepInfer 专用存储集群（新增硬件、换故障域与弹性）是两种不同的成本结构。
 
-transfer engine 是传输底座（repo design doc，docs/source/design/transfer-engine/）：零拷贝传输库，两个核心抽象——**Segment**：RAM Segment = 可远程读写的 DRAM/VRAM 地址空间，每进程一个，内部划 Buffer 注册 (GPUDirect) RDMA；NVMeof Segment = NVMe 文件偏移直传 DRAM/VRAM，零拷贝。**BatchTransfer**：异步 Read/Write，同步非连续空间，design doc 称之为异步且更灵活的 AllScatter/AllGather。接口为 TransferEngine 类（mooncake-transfer-engine/include/transfer_engine.h）；Transport 当前列表：Tcp / Rdma / Efa / NVMeoF / Nvlink / IntraNodeNvlink / Hip / Shm。
+transfer engine 是传输底座（repo design doc，docs/source/design/transfer-engine/），一个零拷贝传输库，核心抽象有两个。**Segment**：RAM Segment 是可远程读写的 DRAM/VRAM 地址空间，每进程一个，内部划 Buffer 注册 (GPUDirect) RDMA；NVMeof Segment 把 NVMe 文件偏移直传 DRAM/VRAM，零拷贝。**BatchTransfer**：异步 Read/Write，同步非连续空间，design doc 称之为异步且更灵活的 AllScatter/AllGather。接口为 TransferEngine 类（mooncake-transfer-engine/include/transfer_engine.h）；Transport 当前列表：Tcp / Rdma / Efa / NVMeoF / Nvlink / IntraNodeNvlink / Hip / Shm。
 
 拓扑感知路径选择：每服务器生成 topology matrix 广播集群；NIC 按内存类型分 preferred / secondary 列表，正常走 preferred（本地 NUMA / 本地 PCIe switch 的 GDR 路径），故障时两列表皆可用；多网卡池化 + 重试；本地目标走 memcpy / cudaMemcpy。带宽：池化聚合带宽 = 各 NIC 带宽之和——§3「单盘不够就池化」的实现。硬件 / 拓扑 / RDMA 协议细节归 gpu 7.2 / 9.1 / 9.2 / 10.1；PD 分离的编排与 goodput 计算在 8.2 / 8.3。
 
@@ -134,7 +132,7 @@ LMCache 集成（[LMCache, LMCache repo](../references.md)，教学参照 + 官�
 
 FUSE 路径实测上限 ~400K 4KiB reads/s——换算带宽 400000 × 4096 ≈ 1.64 GB/s，距存储服务器 ≥40 GB/s 的读能力差 24×。3FS 的答案是 USRBIO：绕过 FUSE。
 
-架构（[DeepSeek-AI, 3FS repo](../references.md)，教学参照 + 官方实现，核实 2026-11-23）：cluster manager / metadata service（无状态，FoundationDB）/ storage service / client（FUSE + native）四组件；RDMA 网络（IB / RoCE）；文件切 chunk 跨 replication chain 条带化。存储侧冗余是 **CRAQ 链式复制**：CRAQ 是写顺着链传播、全节点确认后提交（write-all），读可落任意节点（read-any）的链式复制变体——强一致，读压力分摊到全链。**开源 repo 的冗余机制只有 CRAQ，没有 erasure coding**（全 repo 无 EC 实现 / 文档，经核实）——EC 是另一回事，§8 分开讲。CRAQ 的读写：write-all 使写延迟顺着链逐跳累积（链长 × 每跳延迟），read-any 使读吞吐随链长线性扩展（每个节点都可服务读）——读多写少的 KV workload 恰好贴合这个不对称；对照 §8 EC 的 any-10 读，两者都用冗余换读性能，但 CRAQ 付全副本容量、EC 付 20% 冗余。
+架构（[DeepSeek-AI, 3FS repo](../references.md)，教学参照 + 官方实现，核实 2026-11-23）：cluster manager / metadata service（无状态，FoundationDB）/ storage service / client（FUSE + native）四组件；RDMA 网络（IB / RoCE）；文件切 chunk 跨 replication chain 条带化。存储侧冗余是 **CRAQ 链式复制**：CRAQ 是写顺着链传播、全节点确认后提交（write-all），读可落任意节点（read-any）的链式复制变体——强一致，读压力分摊到全链。**开源 repo 的冗余机制只有 CRAQ，没有 erasure coding**（全 repo 无 EC 实现 / 文档，经核实）——EC 是另一回事，§8 分开讲。CRAQ 的读写：write-all 使写延迟顺着链逐跳累积（链长 × 每跳延迟），read-any 使读吞吐随链长线性扩展（每个节点都可服务读）。读多写少的 KV workload 恰好贴合这个不对称。对照 §8 EC 的 any-10 读，两者都用冗余换读性能，但 CRAQ 付全副本容量、EC 付 20% 冗余。
 
 USRBIO（User Space Ring Based IO，src/lib/api/UsrbIo.md）：应用直接向 FUSE 进程内的 3FS I/O 队列提交请求，绕过 FUSE 限制（如最大单 I/O 尺寸）。两个共享内存抽象：**Iov** = 用户与 FUSE 进程间的大段零拷贝区（IB 内存注册由 FUSE 进程管理，读入 Iov、写先入 Iov）；**Ior** = io_uring 式小共享环（io_depth 控制批处理，多环推荐多线程）。fd 须注册后方可用 USRBIO；fio engine 在 benchmarks/fio_usrbio/。
 
@@ -154,7 +152,9 @@ doc 数字的一处张力：10+2 蕴含 12 节点组（10 数据 + 2 校验）�
 
 EC 计算（按 10+2 标准语义推导）：存储开销 12/10 = 1.2×（20% 冗余），可用分数 10/12 ≈ 83.3%——对照三副本 3× 开销，容量效率 2.5×。读尾延迟：any-10 意味着不等最慢的 1–2 个节点，尾延迟由第 10 快的响应决定（顺序统计量，教学推导）——EC 不仅省容量，还买尾延迟容忍。GC Worker 做 LRU 回收（每存储节点一实例，水位以下触发，doc L115 官方披露）；TTL 见 2.2（agent 72h / chatbot 7d 近乎无损，官方披露）。
 
-**专用集群 vs 分层权衡**（关键推导，doc L175 官方披露）：DeepInfer 选专用 3FS 集群而非计算节点本地分层，三条理由——(1) 任何 prefill 机命中任何前缀（「Since any engine can hit any prefix, there is no prefix-affinity routing」），避免 prefix affinity 与负载均衡路由的冲突（2.2 已讲）：KV 若留在计算节点，命中就把请求绑死在特定机器，负载均衡失效；(2) 存储与计算 autoscaling 解耦——缓存容量按命中率需求扩缩（TTL × 到达率 × 复用距离决定值得留多少 KV），计算按 QPS 扩缩，两条曲线形状不同：流量翻倍时计算要翻倍，缓存未必（复用距离不变则命中率不变），互不绑架；(3) 计算节点故障率比存储节点高一个量级以上（「more than an order of magnitude higher」）——KV 放计算节点，节点故障即缓存损失，专用存储集群隔离故障域。代价面：专用集群多一跳网络（§1 的 ms 量级延迟）与独立存储硬件。权衡 = 命中率收益 + 弹性收益 + 故障域收益 vs 网络延迟 + 硬件成本；DeepInfer 的生产选择是专用集群，前提是 §2 的带宽计算成立（网络取回仍远快于重算）。
+**专用集群 vs 分层权衡**（关键推导，doc L175 官方披露）：DeepInfer 选专用 3FS 集群而非计算节点本地分层，理由有三条。其一，任何 prefill 机命中任何前缀（「Since any engine can hit any prefix, there is no prefix-affinity routing」），避免 prefix affinity 与负载均衡路由的冲突（2.2 已讲）：KV 若留在计算节点，命中就把请求绑死在特定机器，负载均衡失效。其二，存储与计算 autoscaling 解耦——缓存容量按命中率需求扩缩（TTL × 到达率 × 复用距离决定值得留多少 KV），计算按 QPS 扩缩，两条曲线形状不同：流量翻倍时计算要翻倍，缓存未必（复用距离不变则命中率不变），互不绑架。其三，计算节点故障率比存储节点高一个量级以上（「more than an order of magnitude higher」）——KV 放计算节点，节点故障即缓存损失，专用存储集群隔离故障域。
+
+代价面：专用集群多一跳网络（§1 的 ms 量级延迟）与独立存储硬件。权衡 = 命中率收益 + 弹性收益 + 故障域收益 vs 网络延迟 + 硬件成本；DeepInfer 的生产选择是专用集群，前提是 §2 的带宽计算成立（网络取回仍远快于重算）。
 
 StateBlock（SWA state cache，doc L217-223 官方披露）：每序列一个固定 slot，state_size_to_disk = 20 层 × 134 token × 528 B = 1,415,040 B/seq（MXFP8 SWA KV 格式，仅 stored region 落盘），约合 1.35 MiB。528 B 的构成（推导值，算术观察）：512 维共享 KV 向量（448 latent + 64 rope）× 1 字节 + 512/32 = 16 个 E8M0 scale 字节 = 528 B——与 MXFP8 per-32 格式一致（2.3 §4 式 (4)）。128 token 粒度存储、ring buffer 窗口外 +6 位置（copy 位置至多越界 5 token）。SWA KV 不进持久 cache、留生产机内存，Entrypoint 内存目录（逻辑统一、物理按 key 分区）记录持有机——这解释了 §1 放置表的 SWA 行：窗口态复用距离短、跨机命中走 400G VLAN 即够，不值得付持久化的写放大。
 
@@ -172,7 +172,7 @@ write-back 与版本（doc L195 / L199 官方披露）：写失败不上报引�
 
 **SGLang HiSparse**（hisparse_guide.mdx）：DSA 系模型 decode 侧 GPU 只留小 hot buffer（如 4K token），全量 KV 在 CPU pinned memory；CUDA kernel 按 attention score **on-demand top-k swap-in**（短序列 fast path / 长序列 hit detection → LRU reordering → miss handling）；eager backup 异步回写上一 token KV。前提三条：DSA 系模型（DeepSeek-V3.2、GLM-5.1、Kimi-K3.1 DSA 层、DeepSeek V4、MiniMax M3）+ PD 分离模式 + 仅 decode 实例。PD 集成 direct-to-host：prefill GPU 经 RDMA 直写 decode host pool（绕过 decode GPU，消除 KV 传输的瞬时显存尖峰）；DeepSeek V4 direct-to-host 只写 C4 KV，c4_indexer 与 C128 KV 仍 D2D。路径：python/sglang/srt/mem_cache/hisparse_memory_pool.py、python/sglang/srt/managers/hisparse_coordinator.py、python/sglang/kernels/ops/kvcache/hisparse.py（注意最后一个在 kernels/ 下、不在 srt/ 下）。机制对照：HiCache 是容量驱动分层（全量 KV 都可能换入），HiSparse 是 attention 驱动分层（只换入 top-k 位置）——后者传输量由 index_topk 决定、与 $T$ 无关（DSA 链路见 models 4.2 §6，推导不重复）。
 
-**DeepInfer 对照**（[DeepSeek-AI, DeepInfer doc](../references.md)，官方披露，doc L183）：decode 不开 KV offload、也不用 Hi-Sparse——「Decode is not bound by cache capacity」；但 decode 产生的 KV 仍写盘提命中率。原因：V4.1 MLA $\kappa$ 小（bf16 40 KiB/token，主 KV 低精度 11.25 KiB/token，2.3 §4 推导）+ Wide-EP decode 大显存池（1.2 已讲）→ decode 不被容量约束；GQA 大 $\kappa$ 模型（本章 128 KiB/token，3.2× 于 V4.1 bf16、11.4× 于其主 KV 低精度）则相反。结论：offload 与否取决于 $\kappa T B$ vs HBM 容量的计算，不是引擎风尚——§2 的临界带宽回答「值不值」，本节的容量计算回答「要不要」。决策链三步：先算容量（ $\kappa T B$ 是否超 HBM，决定要不要挪），再算临界带宽（取回是否快于重算，决定挪了值不值），最后选介质与拷贝路径（PCIe / 网络 / GDR，决定怎么挪）——§1 至 §4 就是这条链的三步，引擎差异只在第三步的实现与第一步的阈值。
+**DeepInfer 对照**（[DeepSeek-AI, DeepInfer doc](../references.md)，官方披露，doc L183）：decode 不开 KV offload、也不用 Hi-Sparse——「Decode is not bound by cache capacity」；但 decode 产生的 KV 仍写盘提命中率。原因：生产数字换 DeepInfer V4.1-Flash（40 层 MLA）+ 专用 3FS 集群——生产披露只存在于该环境。V4.1 的 $\kappa L$ = 40960 B/token = 40 KiB（bf16，512 元素 = 448 latent + 64 rope，几何见 1.2 §3）， $T$ = 32768 时单序列 1.25 GiB；主 KV 低精度再降到 11.25 KiB/token（2.3 §4 推导）。加上 Wide-EP decode 大显存池（1.2 已讲），decode 不被容量约束；GQA 大 $\kappa$ 模型（本章 128 KiB/token，3.2× 于 V4.1 bf16、11.4× 于其主 KV 低精度）则相反。结论：offload 与否取决于 $\kappa T B$ vs HBM 容量的计算，不是引擎风尚——§2 的临界带宽回答「值不值」，本节的容量计算回答「要不要」。决策链三步：先算容量（ $\kappa T B$ 是否超 HBM，决定要不要挪），再算临界带宽（取回是否快于重算，决定挪了值不值），最后选介质与拷贝路径（PCIe / 网络 / GDR，决定怎么挪）——§1 至 §4 就是这条链的三步，引擎差异只在第三步的实现与第一步的阈值。
 
 ## 10. CXL L2 展望：为什么 DeepInfer 当前不用
 

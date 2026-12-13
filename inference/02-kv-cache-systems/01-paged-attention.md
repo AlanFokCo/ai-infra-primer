@@ -1,6 +1,6 @@
 # 2.1 PagedAttention 与块管理（PagedAttention and Block Management）
 
-> 几十条并发请求的 KV cache 如何装进一块固定显存，且每请求的浪费不超过一个块？本章从连续分配的三种浪费推出碎片上界与 block size 的取舍，给出 COW 正确性的命题与证明，并用 vLLM V1 的块池 / 协调器机制片段把这些语义对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，commit pin 1fd30e4f6e8f；模块全量逐行讲解见 5.2）
+> 几十条并发请求的 KV cache 怎么装进固定显存，每请求浪费还不超过一个块？本章证明这个上界，算 block size 取舍，把 COW 共享对到代码 | 前置：models 2.4（KV cache 容量式 (9)、前缀不可变命题）、inference 1.2（每 token KV 字节数 κ 的几何表与 prefill / decode 计算） | 锚点：vLLM / PagedAttention [Kwon et al., 2023] [A]（arXiv:2309.06180 + vllm-project/vllm）；机制片段 `vllm/v1/core/` 四文件与 `config/cache.py`（2026-11-23 main 核实，commit pin 1fd30e4f6e8f；模块全量逐行讲解见 5.2）
 
 ## 1. 连续分配的三种浪费：装得下，却用不满
 
@@ -14,9 +14,7 @@ $$
 
 **符号**： $\kappa$ = 每 token 每层 KV 字节数（MHA / GQA 形，K、V 两份合计）； $L$ = 层数； $T$ = 序列长； $B$ = batch 内请求数； $H_{kv}$ = KV head 数； $d_{\mathrm{head}}$ = head 维； $\mathrm{bytes}$ = 每元素字节数（bf16 = 2）。MLA 形无因子 2、无 $H_{kv}$ 乘： $\kappa = (d_{\mathrm{latent}} + d_{\mathrm{rope}}) \cdot \mathrm{bytes}$，低秩推导归 models 4.1、几何数字见 1.2。
 
-**本章数值设定**（全章例题复用这一组数字）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16）， $\kappa$ = 4096 字节 = 4 KiB， $\kappa L$ = 128 KiB/token；block size $b$ 取 16（论文实验值）与 64（当前引擎默认值）两档，版本差异见 §3；KV 池 48 GiB（教学设定：H100 SXM 80 GB × 0.9 预算 − 权重 16 GB − 激活预留，取整；H100 规格见 1.3 datasheet 表）。§6 换一组教学反事实层分布，原因在该节说明。
-
-代入式 (1)： $T$ = 131072（128K 满窗）、 $B$ = 1 时 $`\mathrm{Mem}_{\mathrm{KV}}`$ = 128 KiB × 131072 = 16 GiB——一条长上下文请求的 cache 与整个模型权重同量级（models 2.4 §5 同一数字）。 $B$ = 32 时 512 GiB，远超单卡显存。容量计算说明 cache 是显存主项；但「装不下」只是问题的一半，另一半是「装得下却用不满」——碎片。
+代入 Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16）到式 (1)，得 $\kappa$ = 4096 字节 = 4 KiB、 $\kappa L$ = 128 KiB/token，下文例题复用这组数字。 $T$ = 131072（128K 满窗）、 $B$ = 1 时 $`\mathrm{Mem}_{\mathrm{KV}}`$ = 128 KiB × 131072 = 16 GiB——一条长上下文请求的 cache 与整个模型权重同量级（models 2.4 §5 同一数字）。 $B$ = 32 时 512 GiB，远超单卡显存。容量计算说明 cache 是显存主项；但「装不下」只是问题的一半，另一半是「装得下却用不满」——碎片。
 
 连续分配按请求的最大可能长度 $M$ 预留整段显存。设请求实际长度 $T$，预留浪费（指已划给该请求、尚未写入 KV 的 slot；slot = 存储位，一个 token 的 KV 位置）为：
 
@@ -36,7 +34,9 @@ $$
 
 先排除一个直觉方案：为什么不保持连续、但按需动态扩容？因为 KV tensor 必须连续才能被 kernel 消费，每次扩容都要把已有 KV 整段搬进新区域。逐 token 扩容时（几何级预分配只是把预留浪费请回来），第 $t$ 步搬 $t \thinspace \kappa L$ 字节，全程累计 $\sum_{t=1}^{T} t \thinspace \kappa L \approx T^{2} \kappa L / 2$。代入 $T$ = 4096：约 $4096^{2}/2 \times 131072$ ≈ 1.1 TB 的累计拷贝，按 H100 HBM 3.35 TB/s 折合约 0.33 s； $T$ = 131072 满窗时达约 1125 TB、折合 336 s（按单向流量折算；memcpy 含读 + 写两份流量，实际时间约 2×）。二次增长使连续动态扩容在长上下文下不可行。分页把每步成本降为块表追加一项 + 至多分配一块，搬运只在 COW 时发生且至多一块（§5）。连续与分页的差别不是「省一点内存」，是每步 $O(T)$ 拷贝与 $O(1)$ 记录的差别。
 
-碎片为什么是 throughput 问题而不只是内存问题？因为浪费的显存直接压低了并发 batch。设 workload 为 $M$ = 2048 预留、实际平均长度 $T$ = 500（教学 workload）， $B$ = 64 条请求：连续预留需 64 × 2048 × 128 KiB = 16 GiB，实际只用 4 GiB；分页（ $b$ = 16）下每请求占 $\lceil 500/16 \rceil$ = 32 块 = 512 slot，共 64 × 512 × 128 KiB = 4 GiB。同一个 48 GiB 池，连续预留装得下 192 条请求，分页装得下 768 条——4 倍并发。而 decode 的权重 GEMM 算术强度 $I \approx B$（models 2.4 §6 / inference 1.2 已推导；总强度另受 KV 读制约，饱和上界见 models 2.4 式 (12)）：并发翻 4 倍意味着权重 GEMM 的强度同翻 4 倍，decode 吞吐随之上升。所以碎片的终点是吞吐：省下的每一个块都换成 batch 里的一个位置。
+碎片为什么是 throughput 问题而不只是内存问题？因为浪费的显存直接压低了并发 batch。设 workload 为 $M$ = 2048 预留、实际平均长度 $T$ = 500（教学 workload）， $B$ = 64 条请求：连续预留需 64 × 2048 × 128 KiB = 16 GiB，实际只用 4 GiB。分页（ $b$ = 16，论文实验值；当前引擎默认 64，版本差异见 §3）下每请求占 $\lceil 500/16 \rceil$ = 32 块 = 512 slot，共 64 × 512 × 128 KiB = 4 GiB。同一个 48 GiB 池（教学设定：H100 SXM 80 GB × 0.9 预算 − 权重 16 GB − 激活预留，取整；H100 规格见 1.3 datasheet 表），连续预留装得下 192 条请求，分页装得下 768 条——4 倍并发。
+
+而 decode 的权重 GEMM 算术强度 $I \approx B$（models 2.4 §6 / inference 1.2 已推导；总强度另受 KV 读制约，饱和上界见 models 2.4 式 (12)）：并发翻 4 倍意味着权重 GEMM 的强度同翻 4 倍，decode 吞吐随之上升。所以碎片的终点是吞吐：省下的每一个块都换成 batch 里的一个位置。
 
 ```
 连续分配（按最大长度 M 预留，请求间留空隙）：
@@ -189,7 +189,9 @@ if required_blocks > available_blocks:
     return None    # 分配失败 → 调度器排队或抢占
 ```
 
-代入本章数字看量级： $b$ = 64 时池含 6144 块，若配 watermark = 0.01，则 `watermark_blocks` = $\lfloor 0.01 \times 6144 \rfloor$ = 61 块 = 488 MiB——新请求准入时这 488 MiB 必须空着，留给 running 请求下一步的增量。当前 main 的 `SchedulerConfig.watermark` 默认 0.0（`config/scheduler.py` L232，2026-11-23 核实），即默认不做额外预留，机制保留为可配置的 admission 门。抢占策略本身是论文 §4.5 的设定：FCFS（first-come-first-served，先到先服务）；all-or-nothing 驱逐——一条序列的块要么全逐要么全留，因为 attention 每步读它的全部块，逐一半等于全逐；最晚到达的请求先被抢占；beam（beam search，束搜索，每步保留 top-k 候选）候选组（sequence group）成组调度（gang-scheduling，同抢占同恢复），共享块的序列必须同进同退。恢复有 recompute（重算 KV）与 swap（换出到 CPU 内存）两条路，成本计算归 4.2；论文 §7.3 实验设定：swap 按块拷贝，小 $b$ 意味着同样字节数拆成更多次小拷贝、PCIe 效率低，recompute 开销不高于 swap 延迟的 20%（论文实验 workload 内）。
+代入本章数字看量级： $b$ = 64 时池含 6144 块，若配 watermark = 0.01，则 `watermark_blocks` = $\lfloor 0.01 \times 6144 \rfloor$ = 61 块 = 488 MiB——新请求准入时这 488 MiB 必须空着，留给 running 请求下一步的增量。当前 main 的 `SchedulerConfig.watermark` 默认 0.0（`config/scheduler.py` L232，2026-11-23 核实），即默认不做额外预留，机制保留为可配置的 admission 门。
+
+抢占策略本身是论文 §4.5 的设定：FCFS（first-come-first-served，先到先服务）。驱逐是 all-or-nothing——一条序列的块要么全逐要么全留，因为 attention 每步读它的全部块，逐一半等于全逐；最晚到达的请求先被抢占。beam（beam search，束搜索，每步保留 top-k 候选）候选组（sequence group）成组调度（gang-scheduling，同抢占同恢复），共享块的序列必须同进同退。恢复有 recompute（重算 KV）与 swap（换出到 CPU 内存）两条路，成本计算归 4.2。论文 §7.3 实验设定：swap 按块拷贝，小 $b$ 意味着同样字节数拆成更多次小拷贝、PCIe 效率低，recompute 开销不高于 swap 延迟的 20%（论文实验 workload 内）。
 
 块写满时还有一步记录：`cache_full_blocks`（`block_pool.py` L203）为满块计算 hash 并插入 `cached_block_hash_to_block`——这是前缀缓存的块 hash 基础，hash 链的构造与命中判定在 2.2 §2 展开。另有一个机制细节：池初始化时取出 0 号块作 null block（`block_pool.py` L161-165），作为「此处无需 KV」的占位——SWA 窗外位置、Mamba（状态空间模型）层的跳过块都映射到它，`ref_cnt` 不维护、永不释放。占位块让块表保持满长度，kernel 不必为缺块写分支。
 
@@ -227,7 +229,7 @@ $$
 \mathrm{copy} = b \thinspace \kappa L, \qquad \mathrm{save} = (n-1) \thinspace T_p \thinspace \kappa L \qquad (8)
 $$
 
-**符号**： $T_p$ = prompt 长度； $n$ = 共享同一 prompt 的输出数。代入本章数字： $b$ = 16 时单次拷贝 2 MiB，按 H100 HBM 3.35 TB/s（[NVIDIA datasheet](../references.md)，[C] 官方规格披露；1.3 参数表）device 侧拷贝约 0.63 μs；对照整段 prompt 拷贝（ $T_p$ = 2048）256 MiB ≈ 80 μs，差 128 倍 = $T_p / b$（读 + 写 2× 流量算法同 §1，两值同乘 2、比值不变）。 $n$ = 4、 $T_p$ = 2048 时节省 3 × 2048 × 128 KiB = 768 MiB，即 prompt KV 的 75%。论文 §6.3：beam search 共享至多省 55% 内存（workload 依赖，非普适上界）。
+**符号**： $T_p$ = prompt 长度； $n$ = 共享同一 prompt 的输出数。代入本章数字： $b$ = 16 时单次拷贝 2 MiB，按 H100 HBM 3.35 TB/s（[NVIDIA datasheet](../references.md)，[C] 官方规格披露；1.3 参数表）device 侧拷贝约 0.63 μs。对照整段 prompt 拷贝（ $T_p$ = 2048）256 MiB ≈ 80 μs，差 128 倍 = $T_p / b$（读 + 写 2× 流量算法同 §1，两值同乘 2、比值不变）。 $n$ = 4、 $T_p$ = 2048 时节省 3 × 2048 × 128 KiB = 768 MiB，即 prompt KV 的 75%。论文 §6.3：beam search 共享至多省 55% 内存（workload 依赖，非普适上界）。
 
 V1 的实现形态（机制级，2026-11-23 main 核实）：parallel sampling 在 engine 层 fork 出 $n$ 个子请求（`v1/engine/parallel_sampling.py` `ParentRequest`），共享经前缀 hash + `ref_cnt` + `touch`（§4）实现；共享半满尾块走 COW redirect——`single_type_kv_cache_manager.py` `_apply_cow` 分配私有块并记录（源块, 目标块）拷贝对，`take_pending_cow_copies` 取出交 worker 执行；beam search 编排在 entrypoints 层（`entrypoints/generate/beam_search/`）。四文件的模块全量逐行讲解归 5.2，这里只讲机制语义。
 
@@ -237,7 +239,7 @@ V1 的实现形态（机制级，2026-11-23 main 核实）：parallel sampling �
 
 ## 6. 混合 KV 几何：协调器与逐类型管理器
 
-同一模型里同时有 full attention、SWA、MLA 层时，各层类型的 $\kappa$ 与驻留量不同——一个块池如何服务不同块几何？V4.1-Flash 的 serving 含义正在此：config 给出 `sliding_window` = 128 与 MLA 几何（共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64；head_dim 512 已含 rope，kv_lora_rank 448 由引擎导出，见 1.2 §3）（[V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实），模型侧形式化归 models 维度；serving 侧的事实是不同层类型的 KV 生命周期不同——SWA 窗外 KV 可丢，full attention 全量保留。
+同一模型里同时有 full attention、SWA、MLA 层时，各层类型的 $\kappa$ 与驻留量不同——一个块池如何服务不同块几何？V4.1-Flash 的 serving 含义正在此：config 给出 `sliding_window` = 128 与 MLA 几何（共享 KV 向量 512 元素 = $d_{\mathrm{latent}}$ 448 + $d_{\mathrm{rope}}$ 64；head_dim 512 已含 rope，kv_lora_rank 448 由引擎导出，见 1.2 §3）（[V4.1-Flash config](../references.md)，[W]，hf-mirror 传输核实）。模型侧形式化归 models 维度；serving 侧的事实是不同层类型的 KV 生命周期不同——SWA 窗外 KV 可丢，full attention 全量保留。
 
 V1 的答案是分组协调（机制片段，2026-11-23 main 核实）：同几何的层划为一个 KVCacheGroup，每组一个 `SingleTypeKVCacheManager`（`single_type_kv_cache_manager.py`：`FullAttentionManager` / `SlidingWindowManager` / `MambaManager` 等类）；`KVCacheCoordinator`（`kv_cache_coordinator.py`）持 `single_type_managers` 元组，调度粒度 `scheduler_block_size` = 各组块大小的最小公倍数，分配需求逐组求和：
 

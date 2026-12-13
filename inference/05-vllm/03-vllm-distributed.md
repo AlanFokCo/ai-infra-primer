@@ -1,6 +1,6 @@
 # 5.3 vLLM 分布式执行与编译（vLLM Distributed Execution and Compilation）
 
-> 一步 decode 在 8 张卡上跑：通信落在哪几个函数、消息多大、谁来搬，attention kernel 与 CUDA Graph 又由哪几行配置决定？本章逐行讲解 vLLM 的执行链（executor → worker → model runner）、并行配置面与三条归约路径、attention backend 的引擎调用级接口、编译与图捕获模块、hisparse / kv_hints 两个新模块，末尾给三引擎分布式对照基线 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、1.2（decode 步时计算）、2.1（块表与 block size 权衡）、3.1（decode attention 算子族，算法级）、3.4（融合 / CUDA Graph / 编译，算子级）、2.4（KV offload 与分层计算）、4.3（chunked prefill 预算）；training 5.1（TP f/g 与通信时间）、training 4.1（ring all-reduce 计算）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，见 3.1）、SGLang repo（[SGLang repo](../references.md)，[A]，对照基线）、DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，对照基线）、Mooncake（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]）与 NIXL（[NIXL repo](../references.md)，教学参照，connector 基线）
+> serving 没有 backward，TP 归约位点减半；但 decode 消息缩 64 倍，通信时间只降 28.5%——延迟项才是主项。本章拆解执行链、归约路径与图捕获 | 前置：5.1（V1 架构与数据流）、5.2（调度器与 KV 管理器）、1.2（decode 步时计算）、2.1（块表与 block size 权衡）、3.1（decode attention 算子族，算法级）、3.4（融合 / CUDA Graph / 编译，算子级）、2.4（KV offload 与分层计算）、4.3（chunked prefill 预算）；training 5.1（TP f/g 与通信时间）、training 4.1（ring all-reduce 计算）只复述不重推 | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]）、vllm-project/vllm main（[vLLM repo](../references.md)，[A]，本章全部 file:line 核实于 2026-11-23 fresh tarball）、V1 官方 blog（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）、FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]，见 3.1）、SGLang repo（[SGLang repo](../references.md)，[A]，对照基线）、DeepInfer doc（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露，对照基线）、Mooncake（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]）与 NIXL（[NIXL repo](../references.md)，教学参照，connector 基线）
 
 ## 1. 执行链：一步 decode 经过哪几层进程
 
@@ -29,7 +29,7 @@ $$
 
 两条 IPC 通道不要混。frontend ↔ EngineCore 走 ZMQ + msgpack（5.1 逐行讲解）；executor ↔ worker 走**共享内存环**——`distributed/device_communicators/shm_broadcast.py` 的 MessageQueue L498 / ShmRingBuffer L280。分两条的理由是消息形态与频率不同：前者承载请求级控制消息与输出流（add_request、逐 token 输出），后者是每步一次的调度结果广播，负载为 persistent batch 的 diff（5.1 的 TP 对称架构：worker 侧缓存 request state、每步只传 diff）。高频小消息走共享内存环，省掉 socket 协议栈与一次拷贝。
 
-环缓冲语义（5.1 §5 留此逐行讲解；以下是共享内存广播环的机制描述，逐字段实现以源码为准）：ShmRingBuffer（L280）是固定槽位的共享内存环，写者**只写一份**并推进写指针，各 worker 持自己的读指针按序消费（对照逐 worker socket 发送需写 $t$ 份）；槽位复用要求读者跟上写者，否则写者等待——背压由此而来。MessageQueue（L498）在环上封装消息边界与 RPC 语义，executor 的 rpc_broadcast_mq（`multiproc_executor.py` L203）就是该环的一个实例。
+环缓冲语义（5.1 §5 留此逐行讲解；以下是共享内存广播环的机制描述，逐字段实现以源码为准）：ShmRingBuffer（L280）是固定槽位的共享内存环，写者**只写一份**并推进写指针，各 worker 持自己的读指针按序消费（对照逐 worker socket 发送需写 $t$ 份）。槽位复用要求读者跟上写者，否则写者等待——背压由此而来。MessageQueue（L498）在环上封装消息边界与 RPC 语义，executor 的 rpc_broadcast_mq（`multiproc_executor.py` L203）就是该环的一个实例。
 
 V1 blog 逐字给出动机：V0 的 scheduler 与 Worker 0 同进程以省 IPC，代价是单卡与多卡行为不对称；V1 把 scheduler 与 Worker 0 分进程，worker 侧缓存状态使单卡/多卡走同一条路径（[vLLM Team, 2025](../references.md)，[C] 开放技术博客、非闭源）。
 
@@ -55,10 +55,6 @@ API server 进程 ──ZMQ+msgpack──► EngineCore 进程
               └──────── 输出回 EngineCore → update_from_output（5.2）
 ──────────────────────────────────────────────────────────
 ```
-
-**本章数值设定**（全章例题复用，换设定随文声明）：主设定 = Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16），硬件 H100 SXM（HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS、NVLink 单向 450 GB/s（900 GB/s 为双向总和；发送字节按单向计，方向约定见 gpu 7.2）——1.3 datasheet 参数表，[NVIDIA datasheet](../references.md)，[C] 官方规格披露）；decode $B$ = 64、 $T$ = 4096 步时 15.1 ms、 $B$ = 1 权重-only 下界 4.81 ms、prefill $T$ = 4096 计算下界 66.5 ms——三者复用 1.2 / 3.4 的算例，不重推。TP 通信例取 $t$ = 8（NVLink 域内）。
-
-符号区分： $t, p, e, d$ = TP / PP / EP / DP 度（本书符号约定 §4.3）； $B$ = batch 内序列数（decode 每序列 1 token）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（教学值 5 μs，含 launch 与组同步）；字节数写「字节」；字母 b 表示 block size（2.1），不作字节数用。§7 换 V4.1-Flash 设定（原因：HiSparse 只服务 DSA/QSA 系稀疏 attention 模型），§8 的 DBO 例复用 3.4 §7 的教学参数。
 
 ## 2. 并行配置面：四个度数落到哪些字段
 
@@ -104,7 +100,7 @@ $$
 M_{\mathrm{msg}} = 2 \thinspace B \thinspace d_{\mathrm{model}} \qquad (2)
 $$
 
-**符号**： $M_{\mathrm{msg}}$ = 单次 all-reduce 的消息字节数；系数 2 = bf16 每元素字节数（字节量已编码在系数里）； $B$ = batch 内序列数（decode 设定，每序列 1 token）； $d_{\mathrm{model}}$ = hidden 宽。代入 $B$ = 64、 $d_{\mathrm{model}}$ = 4096： $M_{\mathrm{msg}}$ = 524288 字节 = 512 KiB； $B$ = 1 时 8192 字节 = 8 KiB。prefill 设定（ $T$ 个 token 一次前向，换设定的原因：展示消息量随 token 数线性涨）： $T$ = 4096 → 32 MiB，是 decode $B$ = 64 的 64 倍。
+**符号**： $M_{\mathrm{msg}}$ = 单次 all-reduce 的消息字节数；系数 2 = bf16 每元素字节数（字节量已编码在系数里）； $B$ = batch 内序列数（decode 设定，每序列 1 token）； $d_{\mathrm{model}}$ = hidden 宽。代入主设定 Llama-3.1-8B dense GQA（ $L$ = 32、 $d_{\mathrm{model}}$ = 4096、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、bf16）与 $B$ = 64： $M_{\mathrm{msg}}$ = 524288 字节 = 512 KiB； $B$ = 1 时 8192 字节 = 8 KiB。prefill 设定（ $T$ 个 token 一次前向，换设定的原因：展示消息量随 token 数线性涨）： $T$ = 4096 → 32 MiB，是 decode $B$ = 64 的 64 倍。
 
 每步 TP 通信时间复用 training 4.1 式 (2)(3) 的 ring 计算（每卡收发字节乘 $2(t-1)/t$ 、延迟项 $2(t-1)$ 跳），符号翻译：training 的 $\alpha$ （每跳延迟）在本维度译作 $\tau_{\mathrm{hop}}$ （ $\alpha$ 在本书表示投机接受率）、 $\beta$ （每字节时间）译作 $1/\mathrm{BW}$ ：
 
@@ -112,11 +108,11 @@ $$
 \tau_{\mathrm{TP}} = 2L \left( \tau_{\mathrm{lat}} + \frac{2(t-1)}{t} \cdot \frac{M_{\mathrm{msg}}}{\mathrm{BW}} \right) \qquad (3)
 $$
 
-**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1 的位点数，按 all-reduce 计；SP 变体换原语另计）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；教学值 5 μs，ring 算法下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，实测依硬件与实现）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和，发送字节按单向计，方向约定见 gpu 7.2）； $t$ = TP 度。代入 $t$ = 8、 $B$ = 64：带宽项 $= 1.75 \times 524288 / (4.5 \times 10^{11})$ = 2.04 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 2.04)$ ≈ 450 μs。 $B$ = 1：带宽项 0.032 μs， $\tau_{\mathrm{TP}}$ = 322 μs。
+**符号**： $\tau_{\mathrm{TP}}$ = 每步 TP 通信总时间； $2L$ = 每步归约次数（命题 1 的位点数，按 all-reduce 计；SP 变体换原语另计）； $\tau_{\mathrm{lat}}$ = 每次归约的固定延迟（含 launch、组同步与跳数；教学值 5 μs，ring 算法下 $\approx 2(t-1)\tau_{\mathrm{hop}}$ ，实测依硬件与实现）； $\mathrm{BW}$ = 链路单向带宽（NVLink 单向 450 GB/s；datasheet 规格 900 GB/s 为双向总和，发送字节按单向计，方向约定见 gpu 7.2）； $t$ = TP 度。代入 $t$ = 8（TP 通信例取 NVLink 域内 8 卡）、 $B$ = 64：带宽项 $= 1.75 \times 524288 / (4.5 \times 10^{11})$ = 2.04 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 2.04)$ ≈ 450 μs。 $B$ = 1：带宽项 0.032 μs， $\tau_{\mathrm{TP}}$ = 322 μs。
 
 **消息量缩 64 倍，通信时间只降 28.5%**——延迟项与消息量无关，小 batch decode 的 TP 成本几乎全是它。
 
-读数须带基准注：450 μs 对单卡步时 15.1 ms 是 2.98%、322 μs 对 $B$ = 1 的 4.81 ms 是 6.70%，但这两个分母是**单卡对照基线**——TP 后权重读与算力按 $t$ 分片，步时本身下降，通信占比随之上升。度数选择、TPOT 全量计算与 NVLink 域边界归 8.1（该章完整推导 TP decode 延迟），本章只给「次数减半 + 延迟项主导」这两条结构结论与对应代码。
+读数须带基准注。步时基线复用 1.2 / 3.4 的算例（H100 SXM：HBM 3.35 TB/s、BF16 dense 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，1.3 datasheet 参数表），不重推：decode $B$ = 64、 $T$ = 4096 步时 15.1 ms， $B$ = 1 权重-only 下界 4.81 ms，prefill $T$ = 4096 计算下界 66.5 ms。450 μs 对单卡步时 15.1 ms 是 2.98%、322 μs 对 $B$ = 1 的 4.81 ms 是 6.70%，但这两个分母是**单卡对照基线**——TP 后权重读与算力按 $t$ 分片，步时本身下降，通信占比随之上升。度数选择、TPOT 全量计算与 NVLink 域边界归 8.1（该章完整推导 TP decode 延迟），本章只给「次数减半 + 延迟项主导」这两条结构结论与对应代码。
 
 prefill 侧代入：带宽项 $= 1.75 \times 33.55 \times 10^{6} / (4.5 \times 10^{11})$ = 130.5 μs， $\tau_{\mathrm{TP}} = 64 \times (5 + 130.5)$ = 8.67 ms，对 66.5 ms 单卡 prefill 是 13.0%——**带宽项主导，与 decode 相反**。
 
@@ -189,7 +185,7 @@ backend 族（`v1/attention/backends/`，2026-11-23）：
 
 注册表在 `backends/registry.py`；目录已大幅扩展（b12x / composite / flashinfer_ts / turboquant / ultraquant / zentorch_sdpa 等，2026-11-23 核实），其余 backend 超出本章范围，名录见 registry.py。
 
-block size 偏好是代码与公式的一个直接接缝。2.1 式 (6)(7) 给出碎片与块表开销权衡下的最优 $b^{\ast}$ ；引擎侧默认 64（`config/cache.py` DEFAULT_BLOCK_SIZE L185），但 backend 侧有两种不同的约束形态：`mla/sparse_swa.py` 的 get_preferred_block_size 返回 256（L166-167，**偏好覆盖**）；`mla/cpu_mla.py` 无 get_preferred_block_size，16 来自 supports_block_size 的硬约束（L71-72：`block_size is None or block_size == 16`）加平台层强制（模块 docstring L25-26 逐字「the platform layer forces block_size=16 for MLA models」）——**只接受 16，不是偏好覆盖**。机制解释：式 (7) 的权衡是**内存侧**的，backend 的偏好或硬约束是**kernel 访存粒度侧**的（一次 gather 的连续字节数、tile 形状）——最终 $b$ 取两者的交集，而不是任一单独最优。
+block size 偏好是代码与公式的一个直接接缝。2.1 式 (6)(7) 给出碎片与块表开销权衡下的最优 $b^{\ast}$ ；引擎侧默认 64（`config/cache.py` DEFAULT_BLOCK_SIZE L185），但 backend 侧有两种不同的约束形态。`mla/sparse_swa.py` 的 get_preferred_block_size 返回 256（L166-167，**偏好覆盖**）。`mla/cpu_mla.py` 无 get_preferred_block_size，16 来自 supports_block_size 的硬约束（L71-72：`block_size is None or block_size == 16`）加平台层强制（模块 docstring L25-26 逐字「the platform layer forces block_size=16 for MLA models」）——**只接受 16，不是偏好覆盖**。机制解释：式 (7) 的权衡是**内存侧**的，backend 的偏好或硬约束是**kernel 访存粒度侧**的（一次 gather 的连续字节数、tile 形状）——最终 $b$ 取两者的交集，而不是任一单独最优。
 
 metadata 构建走 get_builder_cls 返回的 builder：它把 scheduler 输出（每请求 token 数、block table、KV 写入 slot）转成 backend 专用 metadata。3.1 §6 已展示 FlashAttentionMetadata 的 block_table / scheduler_metadata / max_num_splits 三件与 max_num_splits 的三态语义（0 启发式 / full graph 固定上界 / batch-invariant 取 1），此处不重列，见 3.1 §6。CommonAttentionMetadata（L410）承载跨 backend 的公共字段，专用字段由各 backend 的 metadata 类扩展。CUDA Graph 兼容由 AttentionCGSupport 声明（backend 支持哪种图模式），与 §6 的 CUDAGraphMode 配对：声明不支持 full graph 的 backend 只能走 piecewise 或 eager。
 
@@ -251,7 +247,7 @@ AttentionBackend（L57）
 | cudagraph_pool.py / breakable_cudagraph.py / caching.py | — | 图内存池 / 可断图 / 编译缓存 |
 | passes/ | fusion / collective_fusion / sequence_parallelism 等 | Inductor 自定义 pass |
 
-链条读法：support_torch_compile 装饰模型 → Dynamo trace 出 FX graph → VLLM_COMPILE backend 接手（CompilerManager）→ split_graph（L580）按 partition_rules.py 的规则在 attention 算子处切段 → 每段经 PiecewiseCompileInterpreter（L714）编译 → 运行时 PiecewiseBackend（L86）按输入 shape 落在哪个 RangeEntry（L80）选对应编译产物 → 段外层由 CUDAGraphWrapper（L144）按 CUDAGraphEntry（L127，每捕获 size 一条）capture / replay。两个索引键不要混：**RangeEntry 按 shape 区间索引编译产物，CUDAGraphEntry 按捕获 size 索引图**——前者决定「跑哪份编译代码」，后者决定「重放哪张图」。
+链条读法：support_torch_compile 装饰模型，Dynamo trace 出 FX graph，VLLM_COMPILE backend 接手（CompilerManager）。split_graph（L580）按 partition_rules.py 的规则在 attention 算子处切段，每段经 PiecewiseCompileInterpreter（L714）编译。运行时 PiecewiseBackend（L86）按输入 shape 落在哪个 RangeEntry（L80）选对应编译产物；段外层由 CUDAGraphWrapper（L144）按 CUDAGraphEntry（L127，每捕获 size 一条）capture / replay。两个索引键不要混：**RangeEntry 按 shape 区间索引编译产物，CUDAGraphEntry 按捕获 size 索引图**——前者决定「跑哪份编译代码」，后者决定「重放哪张图」。
 
 passes/ 里的 collective_fusion 值得单独点名：它把通信算子与相邻计算融合进同一 Inductor pass 的变换范围——这是**编译器级**的通信-计算重叠手段，与 §4 的手写归约路径、§8 的 DBO 批级重叠是三个不同层次（编译器 / kernel / 批调度）。sequence_parallelism pass 则对应 §3 命题 1 边界里的 SP 变体（归约换 reduce-scatter + all-gather 对）。
 
@@ -358,7 +354,7 @@ DBO（Dual Batch Overlap）是 vLLM 侧的**计算-通信重叠**，与 CPU-GPU 
 
 代入 3.4 §7 的教学参数（ $C$ = 6 ms、 $M$ = 4 ms）：串行 10 ms，DBO = 6 + 2 = 8 ms，加速 1.25×； $C = M$ = 5 ms 时 7.5 ms，加速 1.333× = 上界。对照 3.4 式 (4) 的 NanoFlow 三资源流水上界（同参数 12/6 = 2×）：**两资源对半切的上界 4/3 低于三资源流水的 2×**——资源轴越多、可重叠的段越多，上界越高；DBO 只重叠计算与通信两轴，且只切两半。
 
-前提失效方向三条（都会让实际加速低于上界）：其一，通信占 SM——DeepEP 的 dispatch / combine 占 SM（3.3 的实测），与计算并发时互相干扰， $C/2$ 与 $M/2$ 的线性可分假设破产（与 3.4 §7 的干扰折扣结构相同）；其二，半批后 kernel 效率下降——小 batch 的 GEMM 占用率与 grouped GEMM padding 计算（3.3 §4）都随 batch 缩小而恶化；其三，**步间重叠**——若与 async scheduling 的跨步流水组合（5.2 §8），本步通信可与下一步计算重叠，上界放宽到 $(C+M)/\max(C,M)$ ，那是另一个计算，本命题只计单步 makespan。所以 4/3 是同步步骤语义下的理想上界，实测须按 profile 折扣。
+前提失效方向三条（都会让实际加速低于上界）。其一，通信占 SM——DeepEP 的 dispatch / combine 占 SM（3.3 的实测），与计算并发时互相干扰， $C/2$ 与 $M/2$ 的线性可分假设破产（与 3.4 §7 的干扰折扣结构相同）。其二，半批后 kernel 效率下降——小 batch 的 GEMM 占用率与 grouped GEMM padding 计算（3.3 §4）都随 batch 缩小而恶化。其三，**步间重叠**——若与 async scheduling 的跨步流水组合（5.2 §8），本步通信可与下一步计算重叠，上界放宽到 $(C+M)/\max(C,M)$ ，那是另一个计算，本命题只计单步 makespan。所以 4/3 是同步步骤语义下的理想上界，实测须按 profile 折扣。
 
 ```
 DBO ping-pong（C=6 ms、M=4 ms，半批各 C/2=3、M/2=2）
@@ -393,7 +389,7 @@ DBO：
 | PD KV 接口 | KVConnectorBase_V1 + NixlPush/Pull + MooncakeConnector + MultiConnector | disaggregation/base/conn.py 四抽象 + mooncake / nixl backend | 3FS kvcache-store + GDR swap-in（2.4 / 8.4） |
 | 权重更新 | sleep / wake_up + weight_transfer/ engines（5.4 §6） | checkpoint_engine + release/resume_memory_occupation（6.3） | → 9.3 |
 
-PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`distributed/kv_transfer/kv_connector/v1/base.py` 的 KVConnectorBase_V1 L182 / KVConnectorRole L140（scheduler / worker 角色）/ SupportsHMA L102；NIXL 后端 `nixl/connector.py` NixlBaseConnector L79 / **NixlPullConnector L374 / NixlPushConnector L415**（push / pull 双模式，分件 base_scheduler / base_worker / push_* / pull_*）；Mooncake 后端 `mooncake/mooncake_connector.py` MooncakeConnector L798 / MooncakeConnectorScheduler L1023 / MooncakeConnectorWorker L1377；**MultiConnector L142**（`multi_connector.py`）组合多个 connector——HiSparse 的 local connector 与 PD 的 remote connector 共存就靠它（§7）。另有 OffloadingConnector L56 / SimpleCPUOffloadConnector L81（KV offload 侧，5.4 §4 逐行讲解）与 hf3fs / lmcache / mooncake_store / moriio / umbp / flexkv 等后端。传输语义、带宽计算与编排对照归 8.3 / 8.4。
+PD KV 接口的基线细节（为 8.4 立，本章不展开传输计算）：`distributed/kv_transfer/kv_connector/v1/base.py` 的 KVConnectorBase_V1 L182 / KVConnectorRole L140（scheduler / worker 角色）/ SupportsHMA L102。NIXL 后端 `nixl/connector.py` NixlBaseConnector L79 / **NixlPullConnector L374 / NixlPushConnector L415**（push / pull 双模式，分件 base_scheduler / base_worker / push_* / pull_*）。Mooncake 后端 `mooncake/mooncake_connector.py` MooncakeConnector L798 / MooncakeConnectorScheduler L1023 / MooncakeConnectorWorker L1377。**MultiConnector L142**（`multi_connector.py`）组合多个 connector——HiSparse 的 local connector 与 PD 的 remote connector 共存就靠它（§7）。另有 OffloadingConnector L56 / SimpleCPUOffloadConnector L81（KV offload 侧，5.4 §4 逐行讲解）与 hf3fs / lmcache / mooncake_store / moriio / umbp / flexkv 等后端。传输语义、带宽计算与编排对照归 8.3 / 8.4。
 
 对照表的三条可核对的结构差异：
 

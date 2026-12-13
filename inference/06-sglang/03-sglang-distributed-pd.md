@@ -8,7 +8,7 @@ v0.4 blog 的 DP attention 基准命令是 `--tp 8 --enable-dp-attention`（[SGL
 
 > **坑**：照旧 blog / 旧文档找 `enable_dp_attention` 字段——当前 `server_args.py` L345/L355 里它只出现在 `resolved_dict()`：`resolved["enable_dp_attention"] = resolving_view(self).attn_dp_size > 1`，专为仍从 `/server_info` 读该键的客户端保留。触发条件：版本漂移（2026-11-23 核实）；后果：按布尔字段写配置逻辑会拿到派生值而非输入值；规避：配置一律读 `attn_dp_size`，派生关系见下。
 
-新配置面的三个输入字段（`arg_groups/fields/parallel.py`）：`dp_size` L77 = 整模型 DP 副本数（每副本一套独立引擎）；`attn_dp_size` L85 = TP 组**内部**的 attention DP 宽度，help 逐字「the number of data-parallel attention groups inside the TP group, one scheduler each, while the FFN stays tensor parallel」；`attn_cp_size` = attention CP 宽度。DP attention 就是 attention 按请求切给各 DP rank 独立算、MoE/FFN 仍在全 world 上切分的混合并行（通信在 8.1，本节只讲配置与容量）。`tp_size` 的语义同时变了：它是 **world size**（总进程数），不是 attention 的实际 TP 度——`arg_groups/parallel_hook.py` L136/L149 两处注释逐字「The tp_size is the world size, not the real tensor parallel size」。
+新配置面有三个输入字段（`arg_groups/fields/parallel.py`）。`dp_size` L77 = 整模型 DP 副本数（每副本一套独立引擎）；`attn_dp_size` L85 = TP 组**内部**的 attention DP 宽度，help 逐字「the number of data-parallel attention groups inside the TP group, one scheduler each, while the FFN stays tensor parallel」；`attn_cp_size` = attention CP 宽度。DP attention 就是 attention 按请求切给各 DP rank 独立算、MoE/FFN 仍在全 world 上切分的混合并行（通信在 8.1，本节只讲配置与容量）。`tp_size` 的语义同时变了：它是 **world size**（总进程数），不是 attention 的实际 TP 度——`arg_groups/parallel_hook.py` L136/L149 两处注释逐字「The tp_size is the world size, not the real tensor parallel size」。
 
 派生规则落在 `runtime_context.py` `derive_attn_tp_size` L73，源码一行 `return tp_size // attn_dp_size // attn_cp_size`。对正整数，链式整除等价于单次下取整：
 
@@ -18,7 +18,7 @@ $$
 
 **符号**：三个量均为配置整数。本章数学记号 $t$ = `tp_size`（world size）、 $d$ = `attn_dp_size`、 $c$ = `attn_cp_size`（CP 度，本书符号约定 §4.3）、 $e$ = `ep_size`、 $a$ = `attn_tp_size`（attention TP 度，派生量）；代码字段名以 backtick 出现。
 
-整除不是假设而是断言：`attn_cp_size > 1` 时 `parallel_hook.py` L137-141 要求 `tp_size % attn_cp_size == 0` 且 `tp_size % (attn_dp_size * attn_cp_size) == 0`；`attn_dp_size > 1` 时另有 L389 断言 `tp_size % attn_dp_size == 0`—— $c$ = 1 情形（cp gate 不触发）的整除保证由它兜底；MoE 侧断言以 `moe_dp_size > 1` 为前提——L153 要求 `ep_size * moe_dp_size <= tp_size`，`ep_size > 1` 时 L159 收紧为等式（另断言 `pp_size == 1`）。代入 blog 的 8 卡设定： $t$ = 8、 $d$ = 8、 $c$ = 1，式 (1) 得 $a$ = 1——每张卡独立算自己那份请求的 attention；MoE 侧 `ep_size` = 8、`moe_dp_size` = 1，不触发该组断言，EP 组直接铺满 world。
+整除不是假设而是断言。`attn_cp_size > 1` 时 `parallel_hook.py` L137-141 要求 `tp_size % attn_cp_size == 0` 且 `tp_size % (attn_dp_size * attn_cp_size) == 0`。`attn_dp_size > 1` 时另有 L389 断言 `tp_size % attn_dp_size == 0`—— $c$ = 1 情形（cp gate 不触发）的整除保证由它兜底。MoE 侧断言以 `moe_dp_size > 1` 为前提：L153 要求 `ep_size * moe_dp_size <= tp_size`，`ep_size > 1` 时 L159 收紧为等式（另断言 `pp_size == 1`）。代入 blog 的 8 卡设定： $t$ = 8、 $d$ = 8、 $c$ = 1，式 (1) 得 $a$ = 1——每张卡独立算自己那份请求的 attention；MoE 侧 `ep_size` = 8、`moe_dp_size` = 1，不触发该组断言，EP 组直接铺满 world。
 
 rank（进程编号）布局由 `derive_attention_ranks` L79 给出，docstring 逐字「The rank layout is (dp, cp, tp), with tp changing fastest」：
 
@@ -57,9 +57,7 @@ $$
 
 **符号**： $M_{\mathrm{rank}}$ = 单 rank KV cache 字节数； $\kappa$ = 每 token 每层 KV 字节（1.2 式 (3)）； $L$ = 层数； $T$ = 序列长； $B$ = 全局 batch（DP 合计）； $d$ = `attn_dp_size`。要点在复制因子：纯 TP（ $d$ = 1）时每 rank 持全量 $B$ 条请求的 KV，全 world 聚合是必要量的 $t$ 倍； $d$ = $t$ 时复制因子 `attn_tp_size` = 1，聚合无冗余。
 
-**本章数字**就此固定：MLA 几何用 1.2 §3 几何表 V3 行（ $L$ = 61、 $d_{\mathrm{latent}}$ = 512、 $d_{\mathrm{rope}}$ = 64、bf16 $\kappa$ = 1152 B/token/层， $\kappa L$ = 70272 B/token ≈ 68.6 KiB/token）；容量例 $T$ = 4096、 $B$ = 64（教学示例值），硬件 8×H100 节点（blog 基准硬件）；传输例换 $T$ = 32768，原因：chunk 划分演示需要多个 chunk（§4）。
-
-代入式 (3)：单序列 KV = 70272 × 4096 = 287834112 B ≈ 274.5 MiB； $d$ = 1 时每 rank 64 条 = 17.16 GiB， $d$ = 8 时每 rank 8 条 = 2.14 GiB——**同一全局 batch，每 rank KV 驻留降到 1/8**，腾出的 HBM 换更大 batch。blog 的实测回报是 8×H100 上 DeepSeek-Coder-V2-Instruct-FP8 decode 吞吐 1.9×（[SGLang Team, 2024](../references.md)，[C]，v0.4 vs v0.3）。all-gather/dispatch 的通信与 DP controller（`data_parallel_controller.py` `DataParallelController` L159、`LoadBalanceMethod` L106 四值）分别在 8.1 与 6.2，此处不展开。
+代入式 (3)（MLA 几何用 1.2 §3 几何表 V3 行： $L$ = 61、 $d_{\mathrm{latent}}$ = 512、 $d_{\mathrm{rope}}$ = 64、bf16 $\kappa$ = 1152 B/token/层， $\kappa L$ = 70272 B/token ≈ 68.6 KiB/token；容量例 $T$ = 4096、 $B$ = 64 为教学示例值，硬件 8×H100 节点是 blog 基准硬件）：单序列 KV = 70272 × 4096 = 287834112 B ≈ 274.5 MiB； $d$ = 1 时每 rank 64 条 = 17.16 GiB， $d$ = 8 时每 rank 8 条 = 2.14 GiB——**同一全局 batch，每 rank KV 驻留降到 1/8**，腾出的 HBM 换更大 batch。blog 的实测回报是 8×H100 上 DeepSeek-Coder-V2-Instruct-FP8 decode 吞吐 1.9×（[SGLang Team, 2024](../references.md)，[C]，v0.4 vs v0.3）。all-gather/dispatch 的通信与 DP controller（`data_parallel_controller.py` `DataParallelController` L159、`LoadBalanceMethod` L106 四值）分别在 8.1 与 6.2，此处不展开。
 
 PP 与 EP 的实现位置各一句：PP 走 `managers/scheduler_pp_mixin.py` + `distributed/pp_sync_window.py`，PD × PP 的层范围元数据见 §5 `KVArgs`；EP 的 dispatch/combine 算子见 3.3、生产部署在 7.4，`batch_overlap/` 的 TBO/SBO 计算-通信重叠（`MaybeTboDeepEPDispatcher` `two_batch_overlap.py` L1161）是另一机制、与 overlap scheduler 无关，读代码在 6.2。
 
@@ -101,7 +99,7 @@ PD 分离（PD disaggregation）就是 prefill 与 decode 部署在不同实例�
 - prefill 侧 `event_loop_normal_disagg_prefill`（`prefill.py` L856）：`ingest_requests` → `disagg_prefill_bootstrap_queue.move_bootstrapped(waiting_queue)` → `get_next_disagg_prefill_batch_to_run`（内部先对上一批调 `process_prefill_chunk` L1661 → `send_kv_chunk` L1753，再组新批）→ `run_batch` → `process_batch_result` → `process_disagg_prefill_transfer_queue`（poll 到 Success 才释放请求）。`PrefillBootstrapQueue` L270 为每条请求建 sender 并走 bootstrap 注册。
 - decode 侧 `event_loop_normal_disagg_decode`（`decode.py` L4063）：`ingest_requests` → `process_decode_queue` L4541 → `get_next_disagg_decode_batch_to_run` → `run_batch`。`process_decode_queue` 内：`DecodePreallocQueue` L471 **先预分配 KV 槽**再收 KV，`DecodeTransferQueue` L3303 poll 传输状态，`move_transferred` L3610 只把 poll 到 Success 的请求放进 waiting_queue。
 
-撮合发生在 bootstrap server：`BaseKVBootstrapServer`（`base/conn.py` L339）的公共实现 `CommonKVBootstrapServer`（`common/conn.py` L3244）是一个 aiohttp `web.Application` + dict store，由 `managers/disagg_service.py` `start_disagg_service` 在 prefill 侧启动（注释逐字「Start kv bootstrap server on prefill」）；prefill 的 KV manager 经 `register_to_bootstrap`（`base/conn.py` L173）注册服务器信息，decode 的 receiver 按 room 查询对端端点。`common/bootstrap.py` `BootstrapRoom` L18 / `DeferredBootstrap` L27 的模块 docstring 把边界说死（逐字）：「This table only joins a completed optimistic prefill with decode's control endpoint. It performs no I/O, including while holding its lock.」——**bootstrap 是纯控制面**，只做端点撮合；KV 数据面是 prefill GPU 到 decode GPU 的点对点 RDMA，不经过 bootstrap server。
+撮合发生在 bootstrap server：`BaseKVBootstrapServer`（`base/conn.py` L339）的公共实现 `CommonKVBootstrapServer`（`common/conn.py` L3244）是一个 aiohttp `web.Application` + dict store，由 `managers/disagg_service.py` `start_disagg_service` 在 prefill 侧启动（注释逐字「Start kv bootstrap server on prefill」）。prefill 的 KV manager 经 `register_to_bootstrap`（`base/conn.py` L173）注册服务器信息，decode 的 receiver 按 room 查询对端端点。`common/bootstrap.py` `BootstrapRoom` L18 / `DeferredBootstrap` L27 的模块 docstring 把边界说死（逐字）：「This table only joins a completed optimistic prefill with decode's control endpoint. It performs no I/O, including while holding its lock.」——**bootstrap 是纯控制面**，只做端点撮合；KV 数据面是 prefill GPU 到 decode GPU 的点对点 RDMA，不经过 bootstrap server。
 
 ```
 时间 →
@@ -145,13 +143,13 @@ decode 侧     prealloc ──────────────────�
 
 边界反例：若非末 chunk 提前发送不满页，页是传输最小单元，页内未算出的槽位会随页一起传走（正确性错误）或下一 chunk 重发该页（带宽浪费）——页对齐推迟规则同时消掉两者。 $b$ = 1（SGLang 默认 page = 1 token，论文设定 [Zheng et al., 2023](../references.md)，[A]，6.1 已读）时对齐条件恒真，命题退化为平凡划分。
 
-代入本章数字： $T$ = 32768、 $T_{\mathrm{hit}}$ = 0、 $c_{\mathrm{chunk}}$ = 8192（示例值，`prefill.py` staging 代码的 fallback 同值； $c_{\mathrm{chunk}}$ = `chunked_prefill_size`，章内局部记号，与 CP 度 $c$ 区分）：4 个 chunk 各 8192 token × 70272 B = 575668224 B ≈ 549 MiB，合计 2302672896 B ≈ 2.14 GiB——与整段一次发送的字节数恒等。
+代入传输例（换 $T$ = 32768 长上下文，因为 chunk 划分演示需要多个 chunk）： $T_{\mathrm{hit}}$ = 0、 $c_{\mathrm{chunk}}$ = 8192（示例值，`prefill.py` staging 代码的 fallback 同值； $c_{\mathrm{chunk}}$ = `chunked_prefill_size`，章内局部记号，与 CP 度 $c$ 区分）：4 个 chunk 各 8192 token × 70272 B = 575668224 B ≈ 549 MiB，合计 2302672896 B ≈ 2.14 GiB——与整段一次发送的字节数恒等。
 
 ## 5. KV 传输接口：base/conn.py 的四个抽象与一组状态
 
 341 行的 `disaggregation/base/conn.py` 定义了 PD 数据面的全部契约——六个符号各管什么？
 
-`KVArgs` L62 是注册描述符：每 rank 把本地 KV buffer 的指针 / 长度 / 单条目长（`kv_data_ptrs` / `kv_data_lens` / `kv_item_lens`）+ 层号（`kv_layer_ids`）+ dtype 与布局（`kv_cache_dtype_str` / `kv_layout`，注释逐字「KV byte layout both PD roles must share」）注册给传输引擎；aux 通道（`aux_data_ptrs` 等）与混合注意力状态（`state_types`，`StateType` L17 枚举 SWA / DSA / MAMBA / BLOCK_SCALE 等——SWA 窗口态、DSA indexer、Mamba 卷积态都走同一接口）并列注册。
+`KVArgs` L62 是注册描述符：每 rank 把本地 KV buffer 的指针 / 长度 / 单条目长（`kv_data_ptrs` / `kv_data_lens` / `kv_item_lens`）+ 层号（`kv_layer_ids`）+ dtype 与布局（`kv_cache_dtype_str` / `kv_layout`，注释逐字「KV byte layout both PD roles must share」）注册给传输引擎。aux 通道（`aux_data_ptrs` 等）与混合注意力状态（`state_types`，`StateType` L17 枚举 SWA / DSA / MAMBA / BLOCK_SCALE 等——SWA 窗口态、DSA indexer、Mamba 卷积态都走同一接口）并列注册。
 
 几何与拓扑字段：`page_size`、`kv_head_num` / `total_kv_head_num`（TP 切片信息）、`ib_device` / `gpu_id`、`pp_rank` / `prefill_start_layer` / `prefill_end_layer`（PD × PP：每 PP stage 只传自己的层范围）、`host_kv_data_ptrs`（direct-to-host，2.4 §9 HiSparse PD 集成已讲）。一个容易漏读的字段：`state_dim_per_tensor` L94 注释逐字「Per-tensor TP slice dim, used when prefill/decode attn_tp_size differ」——**P/D 两侧允许异构并行度**（如 prefill TP4、decode DP8），切片元数据让 sender 按目的端宽度重排字节。
 
@@ -174,7 +172,7 @@ $$
 \mathrm{Bytes}_{\mathrm{send}} = \kappa L (T - T_{\mathrm{hit}}) + \mathrm{Bytes}_{\mathrm{aux}} \qquad (4)
 $$
 
-**符号**： $\kappa L (T - T_{\mathrm{hit}})$ = KV 本体（命题 2， $\kappa$ 见 1.2 式 (3)）；$`\mathrm{Bytes}_{\mathrm{aux}}`$ = aux 通道字节。aux 装的是**第一个输出 token 的元数据**：`MetadataBuffers`（`disaggregation/utils.py` L639）注释逐字「We transfer the metadata of first output token to decode」「The minimal size for RDMA is 64Bytes, so we pad it to > 64Bytes」——`output_ids` 槽位 16 × int32 = 64 B，另有 cached_tokens / logprobs；需要 hidden states 时（投机续跑）`output_hidden_states` 每请求 7168 × 2 = 14336 B = 14 KiB。aux 合计约 14.4 KB，对 2.14 GiB 的 KV 本体占比约 $6 \times 10^{-6}$——传输量由 KV 本体主导，aux 忽略不计（前提：大 KV、带宽项主导，同 2.4 §3）。传输时间即 2.4 式 (3) 解出时间的同一形式：
+**符号**： $\kappa L (T - T_{\mathrm{hit}})$ = KV 本体（命题 2， $\kappa$ 见 1.2 式 (3)）；$`\mathrm{Bytes}_{\mathrm{aux}}`$ = aux 通道字节。aux 装的是**第一个输出 token 的元数据**：`MetadataBuffers`（`disaggregation/utils.py` L639）注释逐字「We transfer the metadata of first output token to decode」「The minimal size for RDMA is 64Bytes, so we pad it to > 64Bytes」。`output_ids` 槽位 16 × int32 = 64 B，另有 cached_tokens / logprobs；需要 hidden states 时（投机续跑）`output_hidden_states` 每请求 7168 × 2 = 14336 B = 14 KiB。aux 合计约 14.4 KB，对 2.14 GiB 的 KV 本体占比约 $6 \times 10^{-6}$——传输量由 KV 本体主导，aux 忽略不计（前提：大 KV、带宽项主导，同 2.4 §3）。传输时间即 2.4 式 (3) 解出时间的同一形式：
 
 $$
 t_{\mathrm{send}} = \frac{\kappa L (T - T_{\mathrm{hit}})}{\mathrm{BW}} \qquad (5)
@@ -190,7 +188,7 @@ chunk 流水（§4）把暴露时间压到「末 chunk + aux + poll 间隔」：
 
 `TransferBackend` 枚举（`disaggregation/utils.py` L1006）列 mooncake / mori / nixl / ascend / fake 五值——两个主 backend 各实现什么？
 
-**mooncake**（`disaggregation/mooncake/conn.py`，4060 行）：`MooncakeKVManager` L364（`StagingManagerMixin` + `CommonKVManager`）；`init_engine` L519 起 transfer engine、`register_buffer_to_engine` L547 把 `KVArgs` 的 buffer 注册进去；发送族按场景分件——`send_kvcache` L1675（整池页索引 → 目的指针）、`send_kvcache_staged` L814（staging buffer 中转）、`send_kvcache_dcp` L1845（decode 侧 CP）、`send_kvcache_slice` L2204（TP 切片重排）、`send_aux` L2344（元数据，另有 TCP 变体 `send_aux_tcp` L2383）；`MooncakeKVSender` L4015 / `MooncakeKVReceiver` L4055 / `MooncakeKVBootstrapServer` L4059 是四抽象的 mooncake 实现。传输底座即 §2 的 `MooncakeTransferEngine` L117；Segment / BatchTransfer / 拓扑感知多 NIC 池化的机制见 2.4 §5（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]），这里不重新推导。
+**mooncake**（`disaggregation/mooncake/conn.py`，4060 行）：`MooncakeKVManager` L364（`StagingManagerMixin` + `CommonKVManager`）。`init_engine` L519 起 transfer engine，`register_buffer_to_engine` L547 把 `KVArgs` 的 buffer 注册进去。发送族按场景分件——`send_kvcache` L1675（整池页索引 → 目的指针）、`send_kvcache_staged` L814（staging buffer 中转）、`send_kvcache_dcp` L1845（decode 侧 CP）、`send_kvcache_slice` L2204（TP 切片重排）、`send_aux` L2344（元数据，另有 TCP 变体 `send_aux_tcp` L2383）。`MooncakeKVSender` L4015 / `MooncakeKVReceiver` L4055 / `MooncakeKVBootstrapServer` L4059 是四抽象的 mooncake 实现。传输底座即 §2 的 `MooncakeTransferEngine` L117；Segment / BatchTransfer / 拓扑感知多 NIC 池化的机制见 2.4 §5（[Qin et al., 2024](../references.md)，arXiv:2407.00079，[A]），这里不重新推导。
 
 > **坑**：给 MLA 模型开 `SGLANG_DISAGG_STAGING_BUFFER`——`prefill.py` L322-325 直接 raise，错误信息逐字「SGLANG_DISAGG_STAGING_BUFFER is designed for non-MLA models (e.g. GQA, MHA). MLA models should not set this flag.」触发条件：MLA 单 latent buffer 布局与 staging 网格不匹配；规避：MLA 走 `send_kvcache` 直传路径。
 

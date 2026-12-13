@@ -1,6 +1,6 @@
 # 4.2 调度器架构与抢占（Scheduler Architecture and Preemption）
 
-> KV cache 池装满的那一刻，调度器该牺牲谁、用什么代价把它请出去、又凭什么决定下一个进批的是谁？本章给出三队列架构与策略空间，推导 recompute vs swap 的恢复成本与临界带宽，拆解 FastServe 的 skip-join MLFQ 与 Llumnix 的在线迁移，并把 SGLang 九种调度策略与 vLLM 的 priority 队列对到源码 | 前置：inference 4.1（迭代级调度与每步循环）、2.1（块池、watermark、抢占语义）、2.4（PCIe 带宽与取回 vs 重算对比）、1.2（prefill FLOPs 计算）、1.1（TTFT / TBT 指标） | 锚点：FastServe（[Wu et al., 2023](../references.md)，arXiv:2305.05920，[A]，NSDI'26 发表 + LLMServe/FastServe 官方 artifact）；Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray）；vLLM / SGLang scheduler（[A]，机制片段 2026-11-23 main 核实，模块全量逐行讲解见 5.2 / 6.2）
+> KV 池装满的那一刻，调度器该牺牲谁、付什么代价请它出去、下一个进批的又是谁？本章推导两条恢复路的临界带宽，再拆 skip-join MLFQ 与跨实例迁移 | 前置：inference 4.1（迭代级调度与每步循环）、2.1（块池、watermark、抢占语义）、2.4（PCIe 带宽与取回 vs 重算对比）、1.2（prefill FLOPs 计算）、1.1（TTFT / TBT 指标） | 锚点：FastServe（[Wu et al., 2023](../references.md)，arXiv:2305.05920，[A]，NSDI'26 发表 + LLMServe/FastServe 官方 artifact）；Llumnix（[Sun et al., 2024](../references.md)，arXiv:2406.03243，[A]，llumnix-project/llumnix-ray）；vLLM / SGLang scheduler（[A]，机制片段 2026-11-23 main 核实，模块全量逐行讲解见 5.2 / 6.2）
 
 ## 1. 调度器架构：三队列与策略空间
 
@@ -38,8 +38,6 @@ SGLang 的抢占叫 retract：`retract_decode` 释放设备 KV，`release_req` �
 
 关键一步是认出 **recompute 是一次 prefill 而不是 $T$ 次 decode**：按 vLLM 论文 §4.5 原文，已生成的 token 与原 prompt 拼成新 prompt，全部位置的 KV 在一个 prompt-phase iteration 里生成（[Kwon et al., 2023](../references.md)，[A]）。
 
-**本章数值设定**（复用 1.2 / 2.1 / 2.4）：Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16）， $\kappa L$ = 128 KiB/token； $N = 7.50 \times 10^{9}$（只计 matmul 参数）；H100 SXM bf16 dense 峰值 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）， $F_{\mathrm{eff}}$ = 50% × 峰值 = 494.75 TFLOPS（2.4 的教学假设）；PCIe Gen5 x16 单向 ~64 GB/s（2.4 的设定）。§3 为复现论文原数改用论文的 OPT-175B / OPT-2.7B 设定；§4 迁移算例回到本章设定。
-
 设被抢占请求当前序列长 $T$（prompt + 已生成）。recompute 成本按 1.2 的 prefill 计算（线性项 + causal attention 二次项，与 2.4 同一计法）：
 
 $$
@@ -54,7 +52,7 @@ $$
 
 **符号**： $\kappa L$ = 每 token 全层 KV 字节（本章设定 128 KiB）； $\beta_{\mathrm{pcie}}$ = PCIe 单向**有效**拷贝带宽（理论值 Gen5 x16 ~64 GB/s，2.4 的设定；有效值可能远低于理论，下方坑注）；因子 2 = 往返。两式都忽略固定延迟项（kernel launch、拷贝栈建立），小 $T$ 时须加回。
 
-代入本章设定 $T$ = 4096：KV = 4096 × 128 KiB = 512 MiB，往返 1.07 × 10^9 B，按 64 GB/s 得 $t_{\mathrm{swap}}$ ≈ 16.8 ms；recompute FLOPs ≈ 6.58 × 10^13，按 494.75 TFLOPS 得 $t_{\mathrm{recompute}}$ ≈ 133 ms——理想拷贝下 swap 快约 7.9×。
+例题硬件取 H100 SXM（bf16 dense 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露），PCIe Gen5 x16 单向 ~64 GB/s（2.4 的设定）。代入 Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16，复用 1.2 / 2.1 / 2.4）与 $T$ = 4096：KV = 4096 × 128 KiB = 512 MiB，往返 1.07 × 10^9 B，按 64 GB/s 得 $t_{\mathrm{swap}}$ ≈ 16.8 ms；recompute FLOPs ≈ 6.58 × 10^13（ $N = 7.50 \times 10^{9}$ 只计 matmul 参数），按 494.75 TFLOPS 得 $t_{\mathrm{recompute}}$ ≈ 133 ms——理想拷贝下 swap 快约 7.9×。
 
 **命题 1**（恢复临界带宽）：swap 快于 recompute 当且仅当 $\beta_{\mathrm{pcie}} \gt \beta^{\ast}$，其中
 
@@ -94,9 +92,9 @@ $$
 
 输出长度未知的请求流，怎么调度才能逼近「短作业优先」？SRPT（shortest remaining processing time，最短剩余时间优先）需要知道剩余工作量，LLM 的输出长度恰恰不可预知。FastServe 利用的是半信息无关（semi information-agnostic）设定：**输出长度未知，但每次 iteration 的时间可预测**——prefill 时间随输入长度增长，decode 迭代时间近似常数（论文 §4.1，Fig.5 OPT-2.7B / A100 实测），轻量 profiling 即可提前取得（[Wu et al., 2023](../references.md)，[A]）。
 
-经典 MLFQ（multi-level feedback queue，多级反馈队列）是 LAS（least attained service，最少已获服务优先）的工程化近似： $n$ 个优先级队列 $Q_1, \ldots, Q_n$，quantum（时间片）逐级递增；新作业进最高优先级 $Q_1$，用完 quantum 未完成就降级。短作业在高优先级队列里就跑完，长作业逐级下沉——不需要作业大小知识就逼近 SRPT。但直接搬到 LLM 有一个两难：prefill（第一次 iteration）时间可能超过 $Q_1$ 的 quantum，此时抢占则中间激活作废重算，不抢占则队头阻塞回潮（论文 §4.1 的 strawman（稻草人方案）分析）。
+经典 MLFQ（multi-level feedback queue，多级反馈队列）是 LAS（least attained service，最少已获服务优先）的工程化近似： $n$ 个优先级队列 $Q_1, \ldots, Q_n$，quantum（时间片）逐级递增；新作业进最高优先级 $Q_1$，用完 quantum 未完成就降级。短作业在高优先级队列里就跑完，长作业逐级下沉——不需要作业大小知识就逼近 SRPT。但直接搬到 LLM 有一个两难。prefill（第一次 iteration）时间可能超过 $Q_1$ 的 quantum：此时抢占则中间激活作废重算，不抢占则队头阻塞回潮（论文 §4.1 的 strawman（稻草人方案）分析）。
 
-skip-join（跳级入队）的解法：**按预测的 prefill 时间 $t_{\mathrm{init}}$ 选入队层级**——跳过所有 quantum 小于 $t_{\mathrm{init}}$ 的高优先级队列，直接加入满足 $q_i \ge t_{\mathrm{init}}$ 的最高优先级队列 $Q_i$（ $q_i$ = $Q_i$ 的 quantum 时间预算；Algorithm 1： $p_{\mathrm{job}} = \min i\ \mathrm{s.t.}\ q_i \ge t_{\mathrm{init}}$）；降级按下一 iteration 时间选目标队列，quantum 逐级翻倍、 $Q_1$ quantum = 最小迭代时间（论文 §4.1 实现细节）。
+skip-join（跳级入队）的解法：**按预测的 prefill 时间 $t_{\mathrm{init}}$ 选入队层级**——跳过所有 quantum 小于 $t_{\mathrm{init}}$ 的高优先级队列，直接加入满足 $q_i \ge t_{\mathrm{init}}$ 的最高优先级队列 $Q_i$（ $q_i$ = $Q_i$ 的 quantum 时间预算；Algorithm 1： $p_{\mathrm{job}} = \min i\ \mathrm{s.t.}\ q_i \ge t_{\mathrm{init}}$）。降级按下一 iteration 时间选目标队列，quantum 逐级翻倍、 $Q_1$ quantum = 最小迭代时间（论文 §4.1 实现细节）。
 
 **命题 2**（skip-join 的 prefill 完整性）：按 skip-join 规则入队的请求，其第一次 iteration 不会因 quantum 耗尽被抢占；抢占粒度 = 单个 output token。**证明**：入队条件保证 $q_i \ge t_{\mathrm{init}}$，而第一次 iteration 耗时恰为 $t_{\mathrm{init}}$，故在 quantum 内完成；此后每次 iteration 只产一个 token，调度器在 iteration 边界决策，所以抢占只能发生在 token 边界。证毕。边界反例：profiling 低估 $t_{\mathrm{init}}$（实际 prefill 更慢，如长 prompt 触发 attention 二次项超估）时， $q_i \ge t_{\mathrm{init}}$ 的前提失效，prefill 仍可能被腰斩——预测精度是命题的前提，不是结论。
 
@@ -106,7 +104,7 @@ skip-join（跳级入队）的解法：**按预测的 prefill 时间 $t_{\mathrm
 
 MLFQ 的代价是 KV 压力：在途作业 = running + 各队列 pending，多于 run-to-completion（只保 running）。论文 Fig.8：OPT-2.7B、最大输出长度 20 的合成 workload 下，skip-join MLFQ 的峰值 KV 占用可达 FCFS 的 7×。两个 strawman 都不行：defer 新请求 → MLFQ 退化成 FCFS；kill + recompute 低优先级 → 浪费算力，且与饥饿提升组合可能死锁（被 kill 的请求提升后反过来 kill 当前请求，循环互杀）。
 
-FastServe 的答案是 **proactive swapping（主动换页）**：低优先级队列的 KV 主动换出到 host，即将调度的作业提前换入，换入传输与 running 作业的计算重叠——swap 开销移出关键路径。量级（论文 §4.2，OPT-175B 16 × A100）：单作业 KV ≈ 2.3 GB，decode 单步 ~60 ms，PCIe 4.0 × 16 全带宽 swap ~36 ms——reactive 串行会把步时拉长六成，proactive 重叠后藏进计算。
+FastServe 的答案是 **proactive swapping（主动换页）**：低优先级队列的 KV 主动换出到 host，即将调度的作业提前换入，换入传输与 running 作业的计算重叠——swap 开销移出关键路径。量级（论文 §4.2，OPT-175B 16 × A100；本节为复现论文原数改用论文的 OPT-175B / OPT-2.7B 设定）：单作业 KV ≈ 2.3 GB，decode 单步 ~60 ms，PCIe 4.0 × 16 全带宽 swap ~36 ms——reactive 串行会把步时拉长六成，proactive 重叠后藏进计算。
 
 KV 字节按本维度符号翻译（论文记号 $4lh(s+t)$，fp16 MHA： $h$ = hidden 宽 = $H_{kv} d_{\mathrm{head}}$，4 = K、V 两份 × 2 字节； $s, t$ = 输入 / 输出长，译作 $T_p, T_o$）： $`\mathrm{Mem}_{\mathrm{KV}} = \kappa L (T_p + T_o)`$， $\kappa L = 4lh$。代入 OPT-175B（ $l$ = 96、 $h$ = 12288）： $\kappa L$ = 4 × 96 × 12288 ≈ $4.72 \times 10^{6}$ B/token = 4.5 MiB； $T_p$ = 512、 $T_o$ = 1 时单作业 513 × 4.72 × 10^6 ≈ $2.42 \times 10^{9}$ B ≈ 2.25 GiB（论文报 2.3 GB，舍入差异）。
 
@@ -132,7 +130,7 @@ pending KV ──proactive swap-out──→ host; 即将调度者提前 swap-in
 
 全局调度器分 dispatch（新请求派发）与 migration（在途请求迁移）两路；迁移策略 Balanced（负载差收敛才迁，`migration_policy.py` L54-74）与 Defrag（高低负载配对整理碎片，L76-87），负载度量可选 remaining_steps 或 kv_blocks_ratio（`docs/Arguments.md`）。
 
-迁移本身是**多阶段**的：默认至多 3 阶段（`MIGRATION_MAX_STAGES` = 3），剩余块数少于 16 时做最后阶段（`MIGRATION_LAST_STAGE_MAX_BLOCKS` = 16，`config/default.py` L225-227 注释逐字）——前几阶段边 decode 边拷 KV，最后阶段短暂停拷完剩余小块；传输后端 gloo / nccl / rayrpc / grpc / kvtransfer（ipc / rdma，Arguments.md）。
+迁移本身是**多阶段**的：默认至多 3 阶段（`MIGRATION_MAX_STAGES` = 3），剩余块数少于 16 时做最后阶段（`MIGRATION_LAST_STAGE_MAX_BLOCKS` = 16，`config/default.py` L225-227 注释逐字）。前几阶段边 decode 边拷 KV，最后阶段短暂停拷完剩余小块；传输后端 gloo / nccl / rayrpc / grpc / kvtransfer（ipc / rdma，Arguments.md）。
 
 迁移成本计算（路线：总成本 = 批量传输时间 + 最后阶段停拷时间，关键一步是批量部分被持续 decode 掩盖，暴露的只有尾段）：
 
@@ -162,7 +160,7 @@ waiting 队列按什么顺序准入？SGLang 把答案集中在 `managers/schedu
 | CacheAgnostic | RANDOM | 随机 shuffle（L883-885） | 实验基线 |
 | CacheAgnostic | ROUTING_KEY | running 批中 routing key 频次降序（L979-1005） | 同 key 亲和 |
 
-CacheAware 族先对 waiting 请求做前缀匹配（`_compute_prefix_matches`），再按命中信息排序；CacheAgnostic 族不依赖匹配结果。两个公共机制值得单独记：其一，**temporary deprioritized**——与某 leader 请求共享未缓存前缀的请求被暂时压到队尾，等 leader 先把前缀算进缓存再跟进，避免重复 prefill（LPM / SPF / UNIBOOST 共用）；其二，**bounded LPM**——waiting 队列超过阈值时只在 `BOUNDED_LPM_WINDOW_SIZE` = 64 的窗口内做匹配（L181），控制每步匹配开销，窗口外按 FCFS 刷新。
+CacheAware 族先对 waiting 请求做前缀匹配（`_compute_prefix_matches`），再按命中信息排序；CacheAgnostic 族不依赖匹配结果。两个公共机制值得单独记。其一，**temporary deprioritized**：与某 leader 请求共享未缓存前缀的请求被暂时压到队尾，等 leader 先把前缀算进缓存再跟进，避免重复 prefill（LPM / SPF / UNIBOOST 共用）。其二，**bounded LPM**：waiting 队列超过阈值时只在 `BOUNDED_LPM_WINDOW_SIZE` = 64 的窗口内做匹配（L181），控制每步匹配开销，窗口外按 FCFS 刷新。
 
 **LPM**（longest prefix match）：命中越长越先跑，prefill 节省直接最大化（命中率 → 节省计算见 2.2）。代价是 §1 引过的饥饿论断——短前缀请求可能长期排不上。
 
@@ -196,7 +194,7 @@ $$
 
 > **坑**： $b(0)$ 发散（ $\ln(1/0)$）——恢复的 chunk 可能已无剩余工作量。源码以 $\max(U, 1)$ 兜底（L942）；自行实现同类 boost 时若漏掉这个钳位，零工作量请求会算出 inf 并污染排序。
 
-CacheAgnostic 族四种：**FCFS** 到达序，开 `enable_priority_scheduling` 后按 (priority × sign, 入队时间) 排序（L888-897，sign 由 `schedule_low_priority_values_first` 定）；**LOF**（longest output first）按 `max_new_tokens` 降序——长输出请求先开跑，其长 decode 与其他请求重叠，makespan（总完成时间）直觉（注意用的是上界 max_new_tokens 而非实际输出长）；**RANDOM** 随机 shuffle，作公平性 / 消融基线；**ROUTING_KEY** 按 running 批中 routing key 的出现频次排序——key 已在批内的请求优先、频次高者优先（L983-1005），实现同 key 请求的批内亲和；routing_key 是 API 传入的请求级字段（`io_struct.py` L361），与 LoRA 的 lora_id 字段相互独立。
+CacheAgnostic 族有四种。**FCFS** 到达序，开 `enable_priority_scheduling` 后按 (priority × sign, 入队时间) 排序（L888-897，sign 由 `schedule_low_priority_values_first` 定）。**LOF**（longest output first）按 `max_new_tokens` 降序——长输出请求先开跑，其长 decode 与其他请求重叠，makespan（总完成时间）直觉（注意用的是上界 max_new_tokens 而非实际输出长）。**RANDOM** 随机 shuffle，作公平性 / 消融基线。**ROUTING_KEY** 按 running 批中 routing key 的出现频次排序——key 已在批内的请求优先、频次高者优先（L983-1005），实现同 key 请求的批内亲和；routing_key 是 API 传入的请求级字段（`io_struct.py` L361），与 LoRA 的 lora_id 字段相互独立。
 
 ## 6. encoder cache 调度与策略决策表
 

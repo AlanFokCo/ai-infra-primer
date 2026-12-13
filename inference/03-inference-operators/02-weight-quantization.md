@@ -1,6 +1,6 @@
 # 3.2 权重量化算法（Weight Quantization Algorithms）
 
-> 把权重从 16 bit 压到 4 bit，为什么直接就近舍入（RTN）会让 OPT-66B 的 perplexity 从 9.34 爆到 110，而 GPTQ 能压回 9.55、加 act-order 后追平 9.34？本章拆三族算法——二阶误差补偿（GPTQ）、激活感知缩放（AWQ）、outlier 迁移（SmoothQuant / LLM.int8）——各自怎么改量化映射，并算清 INT4 / FP8 / MXFP4 / NVFP4 的格式字节计算 | 前置：1.2（decode 带宽计算与算术强度）、2.3 §2（均匀量化误差界）、2.3 §4（KV 侧格式计算，本章接着算权重侧）、training 1.3（FP8 E4M3/E5M2 与 V3 blockwise） | 锚点：GPTQ（arXiv:2210.17323）[A]、AWQ（arXiv:2306.00978）[A]、SmoothQuant（arXiv:2211.10438）[A]、LLM.int8（arXiv:2208.07339）[A]、OCP MX v1.0 规范 [C]（官方格式规范、开放标准、非闭源）、NVIDIA NVFP4 官方文档 [C]（开放文档、非闭源）、DeepSeek-V3（arXiv:2412.19437）[A]、V4.1-Flash config [W]、DeepInfer doc（教学参照 + 官方实现，生产数字为官方披露）
+> 同压 4 bit，就近舍入让 OPT-66B 的 PPL 从 9.34 爆到 110，GPTQ 压回 9.55。本章拆三族算法怎么改量化映射，再算清各格式每元素字节 | 前置：1.2（decode 带宽计算与算术强度）、2.3 §2（均匀量化误差界）、2.3 §4（KV 侧格式计算，本章接着算权重侧）、training 1.3（FP8 E4M3/E5M2 与 V3 blockwise） | 锚点：GPTQ（arXiv:2210.17323）[A]、AWQ（arXiv:2306.00978）[A]、SmoothQuant（arXiv:2211.10438）[A]、LLM.int8（arXiv:2208.07339）[A]、OCP MX v1.0 规范 [C]（官方格式规范、开放标准、非闭源）、NVIDIA NVFP4 官方文档 [C]（开放文档、非闭源）、DeepSeek-V3（arXiv:2412.19437）[A]、V4.1-Flash config [W]、DeepInfer doc（教学参照 + 官方实现，生产数字为官方披露）
 
 ## 1. 为什么压权重：decode 带宽下界与三族算法
 
@@ -23,10 +23,6 @@
 
 三族并非互斥：GPTQ 与 AWQ 都作用在 weight-only 路线，SmoothQuant / LLM.int8 作用在 W8A8（权重激活同压 INT8）路线。格式字节计算（§2）是所有路线共用的底座——先算清一个元素实际占几字节，再谈算法怎么压。
 
-**本章统一参数**：字节计算的基准层取单个线性层权重 $W \in \mathbb{R}^{4096 \times 4096}$ （16,777,216 个参数，bf16 = 32 MiB），全章格式开销与压缩比复用；算法推导的数字实例用 $2 \times 2$ / $2 \times 3$ 小矩阵（教学 toy，随文声明）；质量（perplexity）实例引 GPTQ / AWQ / SmoothQuant / LLM.int8 论文自报的 OPT / BLOOM / GLM 数字（换模型的原因：论文实验在这些模型族上，PPL 只能引原文，不在字节基准模型上）；§7 的 FP8/FP4 部署对照换 V3 / V4.1-Flash 参数（原因：格式披露只存在于这两者的 config / doc）。
-
-**符号约定**： $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ = 权重矩阵， $X \in \mathbb{R}^{d_{\mathrm{in}} \times n}$ = 校准激活（ $n$ = 校准 token 数），层输出 $Y = WX$ ； $q$ = 量化位宽、 $g$ = 量化组大小（元素数）、 $k$ = 块内元素数（按 OCP 规范记号，本章局部，与 MoE top-k 的 $k$ 无关）； $\Delta$ = 量化步长； $\alpha$ = 缩放指数 / 迁移强度（**本章局部记号，按 AWQ / SmoothQuant 原文，与 4.4 投机解码接受率 $\alpha$ 无关**）；字节数写「字节」或 $\mathrm{bytes}$ ；字母 $b$ 表示 KV block size（2.1），不作字节数用。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。
-
 ## 2. 量化格式：粒度、scale 与每元素字节
 
 一个 INT4 权重实际占多少字节？不是 0.5 就完——scale 也要存，粒度决定 scale 的数量。2.3 §4 算过 KV 侧每个元素占几字节（该章式 (4)）；本节把同一个算法推广到权重侧，补齐 INT 对称 / 非对称与二维块——2.3 预告的权重侧计算在这里补上。
@@ -43,7 +39,7 @@ $$
 Q(x) = \Delta \cdot \left( \mathrm{clamp}\left( \mathrm{Round}\left( \frac{x}{\Delta} \right) + z, 0, 2^{q}-1 \right) - z \right), \qquad \Delta = \frac{x_{\max} - x_{\min}}{2^{q} - 1} \qquad (2)
 $$
 
-符号表： $z = \mathrm{Round}(-x_{\min}/\Delta)$ = zero-point（整数偏移）； $\mathrm{clamp}(u, 0, 2^{q}-1)$ = 把整数代码截到 $[0, 2^{q}-1]$ ； $Q(x)$ = 重构值（与式 (1) 同语义，先量化成代码再减 $z$ 乘 $\Delta$ 还原）。其余同式 (1)。GPTQ 用非对称 min-max（§3），AWQ 用对称 absmax（§4）。非对称比对称多存一个 zero-point，开销翻倍——这是式 (4) 的来源。代入基准层 $q$ = 4、组内 $\mathrm{absmax}$ = 1.0：对称 $\Delta$ = 1.0/8 = 0.125，格点间距 0.125；一个取值 0.6 的权重落格点 0.625（ $5 \times 0.125$ ），舍入误差 0.025。
+符号表： $z = \mathrm{Round}(-x_{\min}/\Delta)$ = zero-point（整数偏移）； $\mathrm{clamp}(u, 0, 2^{q}-1)$ = 把整数代码截到 $[0, 2^{q}-1]$ ； $Q(x)$ = 重构值（与式 (1) 同语义，先量化成代码再减 $z$ 乘 $\Delta$ 还原）。其余同式 (1)。GPTQ 用非对称 min-max（§3），AWQ 用对称 absmax（§4）。非对称比对称多存一个 zero-point，开销翻倍——这是式 (4) 的来源。字节计算以单个线性层为基准层（ $W \in \mathbb{R}^{4096 \times 4096}$ ，16,777,216 个参数，bf16 = 32 MiB），全章格式开销与压缩比复用这层。代入 $q$ = 4、组内 $\mathrm{absmax}$ = 1.0：对称 $\Delta$ = 1.0/8 = 0.125，格点间距 0.125；一个取值 0.6 的权重落格点 0.625（ $5 \times 0.125$ ），舍入误差 0.025。
 
 粒度是「哪些元素共享一个 $\Delta$ 」的划分，四档由粗到细：**per-tensor**（整矩阵一个 scale）、**per-channel / per-row**（每输出通道一个 scale）、**group**（每 $g$ 个连续输入通道一个 scale，AWQ / GPTQ 用 $g$ = 128）、**block**（二维 $r \times c$ 块一个 scale，V3 / V4.1 权重块）。粒度越细，outlier 只抬高自己所在组的 scale，其余组的小元素保住——这正是 training 1.3 §6 论证的 blockwise 精度收益，此处不重推。每元素字节数（推广 2.3 式 (4) 到二维块 + zero-point）：
 
@@ -96,7 +92,7 @@ $$
 \hat{W} = \mathrm{argmin}_{\hat{W}} \lVert WX - \hat{W}X \rVert_F^2 \qquad (5)
 $$
 
-符号表： $W$ = 全精度权重 $[d_{\mathrm{out}}, d_{\mathrm{in}}]$ ； $X$ = 该层校准输入 $[d_{\mathrm{in}}, n]$ （GPTQ 用 128 段 × 2048 token 的 C4 随机片段）； $\lVert \cdot \rVert_F$ = Frobenius 范数（全元素平方和）。式 (5) 可按 $W$ 的行拆成独立子问题：记一行权重为列向量 $w \in \mathbb{R}^{d_{\mathrm{in}}}$ ，误差 $e = w - \hat{w}$ ，则该行输出误差 $\lVert e^{\top} X \rVert^2 = e^{\top} X X^{\top} e$ 。这是关于 $e$ 的二次型，Hessian 为（原文逐字）：
+符号表： $W$ = 全精度权重 $[d_{\mathrm{out}}, d_{\mathrm{in}}]$ ； $X$ = 该层校准输入 $[d_{\mathrm{in}}, n]$ （ $n$ = 校准 token 数；GPTQ 用 128 段 × 2048 token 的 C4 随机片段）； $\lVert \cdot \rVert_F$ = Frobenius 范数（全元素平方和）。GPTQ 原文的 $d_{\mathrm{row}} / d_{\mathrm{col}}$ 即本章 $d_{\mathrm{out}} / d_{\mathrm{in}}$ 。式 (5) 可按 $W$ 的行拆成独立子问题：记一行权重为列向量 $w \in \mathbb{R}^{d_{\mathrm{in}}}$ ，误差 $e = w - \hat{w}$ ，则该行输出误差 $\lVert e^{\top} X \rVert^2 = e^{\top} X X^{\top} e$ 。这是关于 $e$ 的二次型，Hessian 为（原文逐字）：
 
 $$
 H = 2 X X^{\top} \qquad (6)
@@ -161,11 +157,11 @@ GPTQ 块更新（B=128，Fig 2 重绘）
 逆 Hessian：预计算 Cholesky 因子，块内取对应行（不迭代降阶）
 ```
 
-**Step 3 Cholesky Reformulation**。式 (8) 反复迭代累积数值误差，尤其额外的矩阵求逆会让 $H_F^{-1}$ 变不定（indefinite），导致补偿朝错误方向激进更新、整层量化任意坏——模型越大越几乎必然出现（几 B 参数以上至少几层中招）。两个对策：其一 dampening，给 $H$ 对角加小常数 $\lambda$ （取平均对角值的 1%），即 $H^{-1} = (2XX^{\top} + \lambda I)^{-1}$ ；toy 平均对角 4、 $\lambda$ = 0.04。其二 Cholesky 预计算：量化列 $q$ 时只需 $H_{F_q}^{-1}$ 的第 $q$ 行（从对角元起），而式 (8) 的逐行消去本质就是对 $H^{-1}$ 做 Cholesky 分解（差别仅在 Cholesky 把第 $q$ 行除以 $\sqrt{[H^{-1}]_{qq}}$ ）。于是用稳定的 Cholesky kernel 一次性预计算全部所需行： $H^{-1} \leftarrow \mathrm{Cholesky}(H^{-1})^{\top}$ （上三角），配合 mild dampening 即可在大模型上稳健运行，还顺带提速。算法 1 的块内更新因此写成：量化列 $j$ 、误差 $E_{:,j} = (W_{:,j} - Q_{:,j}) / [H^{-1}]_{jj}$ 、块内更新 $W_{:,j:(i+B)} \leftarrow W_{:,j:(i+B)} - E_{:,j} \cdot [H^{-1}]_{j,j:(i+B)}$ （ $i$ = 块首列， $j:(i+B)$ 指块内第 $j$ 列到块末的剩余列，是块局部切片而非全局），其中 $[H^{-1}]$ 已是 Cholesky 因子。
+**Step 3 Cholesky Reformulation**。式 (8) 反复迭代累积数值误差，尤其额外的矩阵求逆会让 $H_F^{-1}$ 变不定（indefinite），导致补偿朝错误方向激进更新、整层量化任意坏——模型越大越几乎必然出现（几 B 参数以上至少几层中招）。两个对策。其一 dampening：给 $H$ 对角加小常数 $\lambda$ （取平均对角值的 1%），即 $H^{-1} = (2XX^{\top} + \lambda I)^{-1}$ ；toy 平均对角 4、 $\lambda$ = 0.04。其二 Cholesky 预计算：量化列 $q$ 时只需 $H_{F_q}^{-1}$ 的第 $q$ 行（从对角元起），而式 (8) 的逐行消去本质就是对 $H^{-1}$ 做 Cholesky 分解，差别仅在 Cholesky 把第 $q$ 行除以 $\sqrt{[H^{-1}]_{qq}}$ 。于是用稳定的 Cholesky kernel 一次性预计算全部所需行： $H^{-1} \leftarrow \mathrm{Cholesky}(H^{-1})^{\top}$ （上三角），配合 mild dampening 即可在大模型上稳健运行，还顺带提速。算法 1 的块内更新因此写成：量化列 $j$ 、误差 $E_{:,j} = (W_{:,j} - Q_{:,j}) / [H^{-1}]_{jj}$ 、块内更新 $W_{:,j:(i+B)} \leftarrow W_{:,j:(i+B)} - E_{:,j} \cdot [H^{-1}]_{j,j:(i+B)}$ ，其中 $[H^{-1}]$ 已是 Cholesky 因子。这里 $i$ = 块首列， $j:(i+B)$ 指块内第 $j$ 列到块末的剩余列，是块局部切片而非全局。
 
 ### 3.4 act-order 与工程开关
 
-repo README 的三个开关（[Frantar et al., 2022](../references.md)，[A]，IST-DASLab/gptq）：`--act-order` 按激活幅度降序量化列（即按 $H_{jj} = 2\sum_i X_{j,i}^2$ 降序，先量化激活能量大的通道）；`--static-groups` 预先定死 group 网格，使 act-order 无需推理侧改动（否则列重排会拖慢推理）；`--true-sequential` 在单个 Transformer block 内也顺序量化。act-order 对 outlier 模型收益显著：OPT-66B 4 bit Wiki2 PPL 9.55 → 9.34、3 bit 14.16 → 9.95；LLaMA-7B 7.15 → 6.09（act-order + true-sequential）。机制：大激活通道对输出误差贡献大（式 (6) 的 $H_{jj}$ ），先量化它们时其余列尚未量化、可供补偿；留到末尾则补偿空间枯竭。GPTQ 量化 OPT-175B / BLOOM-176B 约 4 GPU 小时（单 A100-80GB），校准集仅 128 × 2048 token 的 C4 片段、不见任务数据（zero-shot）。
+repo README 的三个开关（[Frantar et al., 2022](../references.md)，[A]，IST-DASLab/gptq）：`--act-order` 按激活幅度降序量化列（即按 $H_{jj} = 2\sum_i X_{j,i}^2$ 降序，先量化激活能量大的通道）。`--static-groups` 预先定死 group 网格，使 act-order 无需推理侧改动（否则列重排会拖慢推理）。`--true-sequential` 在单个 Transformer block 内也顺序量化。act-order 对 outlier 模型收益显著：OPT-66B 4 bit Wiki2 PPL 9.55 → 9.34、3 bit 14.16 → 9.95；LLaMA-7B 7.15 → 6.09（act-order + true-sequential）。机制：大激活通道对输出误差贡献大（式 (6) 的 $H_{jj}$ ），先量化它们时其余列尚未量化、可供补偿；留到末尾则补偿空间枯竭。GPTQ 量化 OPT-175B / BLOOM-176B 约 4 GPU 小时（单 A100-80GB），校准集仅 128 × 2048 token 的 C4 片段、不见任务数据（zero-shot）。
 
 > **说明**：GPTQ 与 AWQ 的取舍是「重建 vs 泛化」——GPTQ 在校准集上最小化层重建误差，AWQ 原文指出这可能过拟合校准集、且对 LLaMA-7B / OPT-66B 需要 reorder 技巧才管用；AWQ 只测逐通道激活平均幅度、对校准集依赖极小。两者不是谁取代谁，是校准数据敏感度与硬件友好度的不同权衡。
 
@@ -221,7 +217,7 @@ $$
 s = s_X^{\alpha}, \qquad \alpha^{\ast} = \mathrm{argmin}_{\alpha} \thinspace \mathcal{L}(s_X^{\alpha}) \qquad (13)
 $$
 
-符号表： $s_X$ = 逐通道激活平均幅度（ $\alpha$ 本章局部 = 缩放指数，见 §1）； $\alpha \in [0,1]$ ，0 = 不缩放、1 = 搜索空间内最激进。最小代入：某通道 $s_X$ = 4，取 $\alpha$ = 0.5 得 $s = 4^{0.5} = 2$ （该通道权重放大 2 倍、对应激活除 2）； $\alpha$ = 0 得 $s$ = 1（不缩放）、 $\alpha$ = 1 得 $s$ = 4（最激进）。 $\alpha$ 用 grid search（grid size 20）在 $[0,1]$ 上搜，再叠加 weight clipping 最小化 MSE。group size 128、INT4/INT3 weight-only、校准集取 Pile 的小子集（避免过拟合特定任务）。机制：salient 由激活幅度定（「activation-aware」）， $s_X^{\alpha}$ 把「保护强度」压成单旋钮， $\alpha$ 大则 salient 通道放大更多、非 salient 风险更大——式 (11) 的权衡由 grid search 自动定标。AWQ 不依赖回归或反传，对校准集依赖极小（只测逐通道平均幅度），保住校准分布外的泛化能力。
+符号表： $s_X$ = 逐通道激活平均幅度（ $\alpha$ 本章局部 = 缩放指数，按 AWQ 原文，与 4.4 投机解码接受率 $\alpha$ 无关）； $\alpha \in [0,1]$ ，0 = 不缩放、1 = 搜索空间内最激进。最小代入：某通道 $s_X$ = 4，取 $\alpha$ = 0.5 得 $s = 4^{0.5} = 2$ （该通道权重放大 2 倍、对应激活除 2）； $\alpha$ = 0 得 $s$ = 1（不缩放）、 $\alpha$ = 1 得 $s$ = 4（最激进）。 $\alpha$ 用 grid search（grid size 20）在 $[0,1]$ 上搜，再叠加 weight clipping 最小化 MSE。group size 128、INT4/INT3 weight-only、校准集取 Pile 的小子集（避免过拟合特定任务）。机制：salient 由激活幅度定（「activation-aware」）， $s_X^{\alpha}$ 把「保护强度」压成单旋钮， $\alpha$ 大则 salient 通道放大更多、非 salient 风险更大——式 (11) 的权衡由 grid search 自动定标。AWQ 不依赖回归或反传，对校准集依赖极小（只测逐通道平均幅度），保住校准分布外的泛化能力。
 
 > **坑**：把式 (9) 的等价当成量化后也等价——触发条件：以为「等价变换」意味着 $Q(W\mathrm{diag}(s))(\mathrm{diag}(s)^{-1}X) = WX$ ；现象：忽略 $\Delta'$ 变化，误判任意大 $s$ 都无损；后果：非 salient 通道误差被 $\Delta'/\Delta$ 放大、PPL 反弹（表 2 的 $s$ = 4）。规避：等价只在全精度成立，量化后误差比按式 (11) 算、 $s$ 由 grid search 定。
 
@@ -229,11 +225,11 @@ $$
 
 W8A8 把权重和激活都压到 INT8，权重好压、激活难压——激活 outlier 幅度可达正常值的 ~100×（[Xiao et al., 2022](../references.md)，arXiv:2211.10438，[A]）。per-channel 激活量化能保精度，却和 INT8 GEMM kernel 不兼容。怎么办？SmoothQuant 的答案：不在运行时做 per-channel 激活量化，而是离线把激活的量化难度**迁移**到权重上，让两者都变好压。
 
-三个分布事实（原文 §2）：(1) 少数激活通道幅度极大（大于 70）；(2) 同一通道跨 token 的方差小（outlier 通道持续地大）；(3) 原始权重分布平坦均匀。outlier 持续落在固定通道，所以可以离线统计、离线迁移。per-tensor INT8 下，通道 $i$ 的有效量化级数为 $2^{8} \cdot m_i / m$ （ $m_i$ = 通道 $i$ 最大幅度， $m$ = 整矩阵最大幅度）：outlier 把 $m$ 抬到 100、正常通道 $m_i$ = 1，有效级数只剩 256/100 ≈ 2.56（2-3 级），信息基本尽毁。per-channel 激活量化能救，但 INT8 GEMM 的 scale 只能按外维（激活的 token 维、权重的输出通道维）施加、在内维（输入通道维）插不进低吞吐指令——所以 per-channel 激活量化硬件不可行（原文 §3、Fig 3；per-channel 保精度的模拟验证见表 1）。
+三个分布事实（原文 §2）：(1) 少数激活通道幅度极大（大于 70）；(2) 同一通道跨 token 的方差小（outlier 通道持续地大）；(3) 原始权重分布平坦均匀。outlier 持续落在固定通道，所以可以离线统计、离线迁移。per-tensor INT8 下，通道 $i$ 的有效量化级数为 $2^{8} \cdot m_i / m$ （ $m_i$ = 通道 $i$ 最大幅度， $m$ = 整矩阵最大幅度）：outlier 把 $m$ 抬到 100、正常通道 $m_i$ = 1，有效级数只剩 256/100 ≈ 2.56（2-3 级），信息基本尽毁。per-channel 激活量化能救，但 INT8 GEMM 的 scale 只能按外维（激活的 token 维、权重的输出通道维）施加、在内维（输入通道维）插不进低吞吐指令。所以 per-channel 激活量化硬件不可行（原文 §3、Fig 3；per-channel 保精度的模拟验证见表 1）。
 
 ### 5.1 迁移等价与 α 权衡
 
-SmoothQuant 原文用行向量约定写迁移（原文式 (3)）： $Y = (X \mathrm{diag}(s)^{-1})(\mathrm{diag}(s) W)$ ， $X \in \mathbb{R}^{n \times d_{\mathrm{in}}}$ 、 $W \in \mathbb{R}^{d_{\mathrm{in}} \times d_{\mathrm{out}}}$ 。在本章统一约定（§1， $W [d_{\mathrm{out}}, d_{\mathrm{in}}]$ 、 $X [d_{\mathrm{in}}, n]$ 、 $Y = WX$ ）下是同一个恒等式：
+SmoothQuant 原文用行向量约定写迁移（原文式 (3)）： $Y = (X \mathrm{diag}(s)^{-1})(\mathrm{diag}(s) W)$ ， $X \in \mathbb{R}^{n \times d_{\mathrm{in}}}$ 、 $W \in \mathbb{R}^{d_{\mathrm{in}} \times d_{\mathrm{out}}}$ 。在本章约定（ $W [d_{\mathrm{out}}, d_{\mathrm{in}}]$ 、 $X [d_{\mathrm{in}}, n]$ 、 $Y = WX$ ，见 §3.1 式 (5) 符号表）下是同一个恒等式：
 
 $$
 Y = (W \thinspace \mathrm{diag}(s)) \thinspace (\mathrm{diag}(s)^{-1} X) = WX \qquad (14)
@@ -253,7 +249,9 @@ $$
 
 全数字实例（教学 toy，outlier 通道 $m_X$ = 100、平坦权重 $m_W$ = 1，积 = 100）： $\alpha$ = 0.5 时 $s$ = 10，平滑激活最大 10、调整后权重最大 10（几何平均 $\sqrt{100}$ = 10，均分）； $\alpha$ = 0.75 时 $s$ = 100^{0.75} ≈ 31.6，激活最大 100^{0.25} ≈ 3.16、权重最大 100^{0.75} ≈ 31.6； $\alpha$ = 1 时激活最大 1、权重最大 100。
 
-有效量化级数计算（另取正常通道 $m_X$ = 1、 $m_W$ = 1，与上方 outlier 通道对照）：迁移前 per-tensor max 被 outlier 抬到 100，正常通道 256 × 1/100 ≈ 2.56 级； $\alpha$ = 0.5 迁移后 outlier 通道激活 max 100 → 10、正常通道 $s$ = 1 故 max 仍 1，per-tensor max 降到 10，正常通道 256 × 1/10 = 25.6 级（10× 改善）； $\alpha$ = 1 才把激活全压平到 max 1、正常通道满级 256（难度全归权重）。注意「迁移后各通道激活 max 统一到 10」不成立：命题 4 给的是通道 max = $(m_X m_W)^{1-\alpha}$ ，正常通道积 1 → max 1、outlier 通道积 100 → max 10，两者不等——均分的是**同一通道内**权重与激活的难度，不是跨通道激活幅度。原文： $\alpha$ = 0.5 对 OPT/BLOOM 是 sweet spot（原文图 10 消融区间 0.4-0.6，过小激活难压、过大权重难压）；GLM-130B 激活 outlier 占比更高（~30%），取 $\alpha$ = 0.75 把更多难度迁给权重。SmoothQuant 使 OPT-175B / BLOOM-176B / GLM-130B / MT-NLG 530B 的 W8A8 保住精度，530B 单节点（8 GPU）serving、OPT-175B 用 FP16 一半的 GPU 数且更快。官方实现 mit-han-lab/smoothquant（论文摘要逐字自链）。
+有效量化级数计算（另取正常通道 $m_X$ = 1、 $m_W$ = 1，与上方 outlier 通道对照）：迁移前 per-tensor max 被 outlier 抬到 100，正常通道 256 × 1/100 ≈ 2.56 级。 $\alpha$ = 0.5 迁移后 outlier 通道激活 max 100 → 10、正常通道 $s$ = 1 故 max 仍 1，per-tensor max 降到 10，正常通道 256 × 1/10 = 25.6 级（10× 改善）。 $\alpha$ = 1 才把激活全压平到 max 1、正常通道满级 256（难度全归权重）。注意「迁移后各通道激活 max 统一到 10」不成立：命题 4 给的是通道 max = $(m_X m_W)^{1-\alpha}$ ，正常通道积 1 → max 1、outlier 通道积 100 → max 10，两者不等——均分的是**同一通道内**权重与激活的难度，不是跨通道激活幅度。
+
+原文： $\alpha$ = 0.5 对 OPT/BLOOM 是 sweet spot（原文图 10 消融区间 0.4-0.6，过小激活难压、过大权重难压）。GLM-130B 激活 outlier 占比更高（~30%），取 $\alpha$ = 0.75 把更多难度迁给权重。SmoothQuant 使 OPT-175B / BLOOM-176B / GLM-130B / MT-NLG 530B 的 W8A8 保住精度，530B 单节点（8 GPU）serving、OPT-175B 用 FP16 一半的 GPU 数且更快。官方实现 mit-han-lab/smoothquant（论文摘要逐字自链）。
 
 ```
 SmoothQuant 迁移（α=0.5，outlier 通道）
@@ -299,7 +297,7 @@ V3 用 128×128 权重块 + fp32 scale，V4.1-Flash config 写的是 `weight_blo
 
 V3 的 FP8 方案 training 1.3 §6 讲过（不重推）：全 E4M3、激活 $1 \times 128$ tile / 权重 $128 \times 128$ 块、在线量化（ $s_g = \mathrm{absmax}/448$ ）、每 128 个元素把部分和提升到 CUDA Core fp32 累加（ $N_C$ = 128，对抗 Tensor Core ~14 bit 累加精度）、E5M6 例外、相对 BF16 基线 loss 偏差 <0.25%（[DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]，§3.3）。权重块 scale 开销 4/16384 ≈ 0.024%（training 1.3 §6.3）。
 
-V4.1-Flash 把粒度推到 32×32 + ue8m0。字节数（式 (3)）：32×32 = 1024 个 FP8 元素（1024 字节）配 1 字节 ue8m0 scale，每元素 (1024+1)/1024 ≈ 1.00098 字节，scale 开销 1/1024 ≈ 0.098%——约是 V3 的 4 倍（块细 16 倍但 scale 从 4 字节缩到 1 字节，净 4 倍）。代价换收益：更细的块把 outlier 限制在更小范围，精度收益按 training 1.3 §6 的 blockwise 论证；ue8m0 纯指数 scale 的乘除是精确指数加减，不引入额外量化误差，且对 Blackwell 硬件友好——DeepGEMM 在 SM100 用 packed UE8M0（4 个 pack 进一个 int），SM90 用 FP32 scale（repo README，3.3 展开）。
+V4.1-Flash 把粒度推到 32×32 + ue8m0（部署对照换 V3 / V4.1-Flash 参数，因为格式披露只存在于这两者的 config / doc）。字节数（式 (3)）：32×32 = 1024 个 FP8 元素（1024 字节）配 1 字节 ue8m0 scale，每元素 (1024+1)/1024 ≈ 1.00098 字节，scale 开销 1/1024 ≈ 0.098%——约是 V3 的 4 倍（块细 16 倍但 scale 从 4 字节缩到 1 字节，净 4 倍）。代价换收益：更细的块把 outlier 限制在更小范围，精度收益按 training 1.3 §6 的 blockwise 论证；ue8m0 纯指数 scale 的乘除是精确指数加减，不引入额外量化误差，且对 Blackwell 硬件友好——DeepGEMM 在 SM100 用 packed UE8M0（4 个 pack 进一个 int），SM90 用 FP32 scale（repo README，3.3 展开）。
 
 expert 侧换 FP4。DeepInfer 生产披露（官方披露，doc 逐字，核实 2026-11-23，[DeepSeek-AI, DeepInfer doc](../references.md)，教学参照 + 官方实现）「Where is FP4 used?」标题下三条：主 KV per-16 e4m3「like NVFP4 but without the global scale」、indexer KV per-32 ue8m0 MXFP4、**MoE routed-expert weights per-32 ue8m0 MXFP4**。第三条与 config `expert_dtype` fp4 互证：routed expert 权重走 MXFP4（E2M1 元素 + per-32 E8M0 scale），每元素 0.53125 字节（式 (3)），对 FP8 权重再砍半。主 KV / indexer KV 每个元素占几字节已在 2.3 §4 算过，本章只算权重侧。
 
@@ -316,7 +314,7 @@ expert 侧换 FP4。DeepInfer 生产披露（官方披露，doc 逐字，核实 
 
 ## 8. 质量评估：perplexity / task，没有普适「无损」
 
-GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 上「无退化」——能不能据此说量化「无损」？不能。这些是**特定模型 × 特定位宽 × 特定粒度 × 特定任务**下的论文自报结果，不是普适定理。
+GPTQ 4 bit 在 OPT-66B 上追平全精度（9.34），LLM.int8() 8 bit 在 175B 上「无退化」——能不能据此说量化「无损」？不能。这些是**特定模型 × 特定位宽 × 特定粒度 × 特定任务**下的论文自报结果，不是普适定理。质量实例引 GPTQ / AWQ / SmoothQuant / LLM.int8 论文的 OPT / BLOOM / GLM 数字，因为论文实验在这些模型族上，PPL 只能引原文，不在字节基准层上。
 
 评估指标有两层。**perplexity**（语言建模，WikiText-2 / C4）是严格指标：对数似然的指数，量化误差直接抬高它。GPTQ 原文称 perplexity 是「very stringent accuracy metric」。**task benchmark**（zero-shot：LAMBADA / HellaSwag / PIQA / WinoGrande / MMLU 等）测下游能力：perplexity 接近不代表 task 精度保持，两者要分别报。SmoothQuant 对 GLM-130B 换用 MMLU / MNLI / QNLI / LAMBADA（因部分 benchmark 在其训练集里），正是 task 指标随模型变的例子。
 

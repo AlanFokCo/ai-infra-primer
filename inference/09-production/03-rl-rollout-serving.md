@@ -1,6 +1,6 @@
 # 9.3 RL Rollout Serving（RL Rollout Serving）
 
-> 训练侧算清了四模型显存、权重同步下界与 off-policy 校正（training 8.5）之后，推理引擎侧还欠什么？——显存怎么在不杀进程的前提下交还、新权重从哪条通道进引擎、长 CoT 截断后怎么续跑、rollout 的时长与吞吐怎么算。本章只写引擎侧，训练侧给结论与纯文字指引，不重推 | 前置：training 8.5（LLM-RL 系统实现）/ training 8.4（GRPO 与变体）纯文字指引；inference 5.4 §6（sleep mode 接口与 KV 失效命题）、6.3 §7（checkpoint_engine）、4.2（抢占成本）、4.4（投机解码）、2.1（KV 容量）、1.2（算力 / 带宽） | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]，repo HEAD 6aeedab553dd）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，HEAD ac0243723b0d）、veRL / HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]，HEAD 7b6c9cc0e19d）；OpenRLHF 引擎接口经 training 8.5 §7 纯文字指引（本维度无独立条目）；代码锚点 2026-11-24 contents API 核实
+> 训练侧算清了显存与权重同步下界，引擎侧还欠四件事：显存交还、权重接收、截断续跑、吞吐计算。本章只写引擎侧，训练侧给指引 | 前置：training 8.5（LLM-RL 系统实现）/ training 8.4（GRPO 与变体）纯文字指引；inference 5.4 §6（sleep mode 接口与 KV 失效命题）、6.3 §7（checkpoint_engine）、4.2（抢占成本）、4.4（投机解码）、2.1（KV 容量）、1.2（算力 / 带宽） | 锚点：vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A]，repo HEAD 6aeedab553dd）、SGLang（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，HEAD ac0243723b0d）、veRL / HybridFlow（[Sheng et al., 2024](../references.md)，arXiv:2409.19256，[A]，HEAD 7b6c9cc0e19d）；OpenRLHF 引擎接口经 training 8.5 §7 纯文字指引（本维度无独立条目）；代码锚点 2026-11-24 contents API 核实
 
 ## 1. 训练侧算清了哪些，引擎侧还欠四件事
 
@@ -15,11 +15,7 @@
 | off-policy 校正 | 两来源：staleness（版本错位）+ 引擎数值差；bypass vs decoupled；截断 IS / 拒采样 | training 8.5 §5 |
 | 长 CoT | response 长度漂移拉大 KV 与时长预算；max_len 截断切断 EOS | training 8.5 §8 |
 
-引擎侧还欠四件事：**显存切换与权重接收接口**（§2 vLLM sleep/wake、§3 SGLang checkpoint_engine / release-resume）；**colocate vs disagg rollout 的显存 / 通信权衡**（§4）；**partial / async rollout 的截断续跑与 staleness 控制**（§5）；**长 CoT 的 serving 含义与 rollout 吞吐计算**（§6 / §7），外加 veRL 与 OpenRLHF 的引擎接口对照（§7）。
-
-**本章设定**：权重 / 同步计算沿用 training 8.5 的 7B / 70B bf16 两档（权重字节 = 2N_a）；KV / 长度 / recompute 计算沿用 2.1 / 4.2 的 Llama-3.1-8B 几何（L = 32、H_kv = 8、d_head = 128、d_model = 4096、bf16，κL = 128 KiB/token，N = 7.50 × 10⁹ 只计 matmul 参数，F_eff = 494.75 TFLOPS，单卡 KV 池 48 GiB）；带宽只用 HybridFlow 测试床两档（节点内 600 GB/s、节点间约 25 GB/s）；其余数值为教学构造值，逐处声明。
-
-**符号区分**（本书符号约定 §4.3）：training 8.5 式 (2) 的 B = 带宽，本章写作 BW——B 在本维度留给 batch；N_a = actor 参数量（沿用 training 8.5）；G = GRPO 组大小（training 约定）；C = 并发序列数、n / m = 训练侧 / rollout 侧 GPU 数（本章声明，PD 实例计数 n_P / n_D 见 8.2 / 9.1）。
+引擎侧的四件欠账在 §2–§7 展开：§2 / §3 给两个引擎的显存切换与权重接收接口，§4 算 colocate vs disagg 的显存 / 通信权衡，§5 处理 partial / async rollout 的截断续跑与 staleness 控制，§6 / §7 算长 CoT 的 serving 含义与 rollout 吞吐，并对照 veRL 与 OpenRLHF 的引擎接口。
 
 ## 2. vLLM sleep/wake：不杀进程的显存切换
 
@@ -39,7 +35,7 @@ colocate 部署下训练器要显存时，推理引擎为什么不能直接杀�
 
 显存交还的计算（本章换 7B 设定，原因：与 training 8.5 权重计算对齐；5.4 §6 用 16.1 GB 权重教学值，得 3.35×）：单卡 80 GB，7B bf16 权重 2N_a = 14 GB + KV 池 40 GB（教学部署值，沿用 5.4 §6）= 54 GB，训练器可用 26 GB；sleep level 1 后（权重 offload 到 host、KV 丢弃）GPU 物理页全释放，训练器可用升到 80 GB 量级（80/26 ≈ 3.08×），代价是 host 侧 14 GB 权重备份与 wake_up 的 H2D 回拷。这就是 colocate 的收益，代价是每次切换的 sleep/wake 时间与 KV 重建（§4 的 s 项）。
 
-**权重传输引擎族**：`distributed/weight_transfer/` 当前六引擎——nccl / m2n / modelexpress / ipc / sharded_rdt / sparse_nccl（+ base / clients / factory / packed_tensor），训练器 → 推理引擎的权重传输后端族（2026-11-24 contents API 核实）。veRL 侧的映射：vllm_rollout 的 release（L204）调 sleep.remote、resume（L195）调 wake_up.remote(tags)；sleep_level 由 config.layered_summon 判——开启取 level 1（L125-129，代码带 memory overflow 警告，与 level 1 全量 host 备份语义自洽），否则取 VLLM_SLEEP_LEVEL 常量。「LoRA adapter 模式 level 1 只释 KV」是 sglang_rollout 的判据（L206，§7），两个 backend 别混——框架把引擎接口包成 rollout worker 的生命周期动作（§7）。
+**权重传输引擎族**：`distributed/weight_transfer/` 当前六引擎——nccl / m2n / modelexpress / ipc / sharded_rdt / sparse_nccl（+ base / clients / factory / packed_tensor），训练器 → 推理引擎的权重传输后端族（2026-11-24 contents API 核实）。veRL 侧的映射：vllm_rollout 的 release（L204）调 sleep.remote，resume（L195）调 wake_up.remote(tags)。sleep_level 由 config.layered_summon 判——开启取 level 1（L125-129，代码带 memory overflow 警告，与 level 1 全量 host 备份语义自洽），否则取 VLLM_SLEEP_LEVEL 常量。「LoRA adapter 模式 level 1 只释 KV」是 sglang_rollout 的判据（L206，§7），两个 backend 别混——框架把引擎接口包成 rollout worker 的生命周期动作（§7）。
 
 ## 3. SGLang checkpoint_engine / release-resume：另一套答案
 
@@ -92,7 +88,7 @@ $$
 t_{\mathrm{sync}} \ge \frac{2 N_a}{\mathrm{BW}} \qquad (3)
 $$
 
-**符号**：N_a = actor 参数量；BW = 同步路径有效带宽（bytes/s；training 8.5 原记号 B，本章译 BW，B 留给 batch）。代入 70B bf16（2N_a = 1.4 × 10¹¹ bytes）：600 GB/s → ≈ 0.23 s，25 GB/s → ≈ 5.6 s——与 training 8.5 §4 表同行同值（核对一致）。disagg 的 r 落在跨节点链路时以 5.6 s 起步；colocate 的 s 里本地同步走 NVLink 域，亚秒级。
+**符号**：N_a = actor 参数量；BW = 同步路径有效带宽（bytes/s；training 8.5 原记号 B，本章译 BW，B 留给 batch）。代入 70B bf16（权重 / 同步沿用 training 8.5 的 7B / 70B bf16 两档，权重字节 = 2N_a = 1.4 × 10¹¹ bytes；带宽用 HybridFlow 测试床两档：节点内 600 GB/s、节点间约 25 GB/s）：600 GB/s → ≈ 0.23 s，25 GB/s → ≈ 5.6 s——与 training 8.5 §4 表同行同值（核对一致）。disagg 的 r 落在跨节点链路时以 5.6 s 起步；colocate 的 s 里本地同步走 NVLink 域，亚秒级。
 
 每轮 GPU·时间成本（卡数 × 迭代时长）：colocate 用 n 卡，W_co = n(T_r + T_t + s)；disagg 用 n 训练卡 + m rollout 卡，W_dis = (n + m)(max(T_r, T_t) + r)。
 
@@ -141,7 +137,7 @@ partial rollout：一条长 CoT 轨迹（V1 async client 行为）
 代价：额外 prefill + 轨迹内策略版本混合（命题 2）
 ```
 
-重建成本计算（4.2 式 (1)，不重推）：保留前缀 T_pre = 8192，8B 设定 recompute FLOPs = 2NT_pre + 2LT_pre²d_model ≈ 1.405 × 10¹⁴，按 F_eff = 494.75 TFLOPS 得 ≈ 284 ms；对照丢弃前缀重新采样——8192 个 token 逐个 decode，按 5 ms/token（4.4 设定）要 ≈ 41 s。**重建比重采便宜约 144×**：prefill 是 compute-bound 一次过，decode 重采是 memory-bound 串行步——这就是「保留 tokens、重建 KV」优于「整条重采」的依据。
+重建成本计算（4.2 式 (1)，不重推；KV / 长度 / recompute 沿用 2.1 / 4.2 的 Llama-3.1-8B 几何：L = 32、H_kv = 8、d_head = 128、d_model = 4096、bf16，κL = 128 KiB/token，N = 7.50 × 10⁹ 只计 matmul 参数，F_eff = 494.75 TFLOPS，单卡 KV 池 48 GiB）：保留前缀 T_pre = 8192，8B 设定 recompute FLOPs = 2NT_pre + 2LT_pre²d_model ≈ 1.405 × 10¹⁴，按 F_eff = 494.75 TFLOPS 得 ≈ 284 ms；对照丢弃前缀重新采样——8192 个 token 逐个 decode，按 5 ms/token（4.4 设定）要 ≈ 41 s。**重建比重采便宜约 144×**：prefill 是 compute-bound 一次过，decode 重采是 memory-bound 串行步——这就是「保留 tokens、重建 KV」优于「整条重采」的依据。
 
 **命题 2**（轨迹内策略版本混合）：跨 k 次权重更新续跑的轨迹，其前缀 token 采样自旧版本策略、后缀采样自新版本策略，整条轨迹的采样分布不是单一策略。**证明**（构造）：abort-retain 机制保留的前缀由版本 v_i 采样（机制定义），续跑段由 v_{i+k} 采样（LB 重试用更新后权重），两段分布不同（权重更新改变策略），故轨迹是分段混合分布。证毕。边界：abort 与续跑之间若权重未更新（版本不变），退化为单一策略——混合不是必然，取决于是否跨版本。后果归 off-policy 校正：staleness 控制之外还要处理轨迹内版本差，序列级 ratio（training 8.4 §7 GSPO）与截断 IS / 拒采样（training 8.5 §5）是算法侧承接点，本章不重推。
 
@@ -161,7 +157,9 @@ $$
 
 时长侧的结论更硬：**rollout 时长由 batch 内最长序列决定**，这不是经验观察，是结构下界。
 
-**命题 3**（rollout 时长下界）：run-to-completion 设定下（迭代结束 = 全部序列完成），T_roll ≥ max_i T_i · t_step,min。**证明**（路线：自回归串行依赖 → 每 token 一步 → 单步下界，三步）：序列 i 的 T_i 个 token 必须逐个串行生成（自回归定义，前缀不可变命题归 models 2.4 / inference 2.1）；每步至少 t_step,min——decode 是 memory-bound，单步须读一遍全量权重，这是 1.2 带宽计算的下界而非拟合值；迭代须等最慢序列完成，故下界由最长序列定。证毕。代入：max_i T_i = 32768、t_step,min = 5 ms（4.4 的 8B @ H100 单步设定）→ T_roll ≥ 163.84 s ≈ 164 s。对照 §7 的平均估算 83.9 s——**最长序列到 32768 时，下界已超平均估算**，尾部决定时长。边界：partial rollout（§5）用 abort-续跑把迭代边界与序列完成解耦，下界转而约束单条轨迹的累计墙钟，不再约束单轮迭代——这正是它缓解尾部阻塞的机制。
+**命题 3**（rollout 时长下界）：run-to-completion 设定下（迭代结束 = 全部序列完成），T_roll ≥ max_i T_i · t_step,min。**证明**（路线：自回归串行依赖 → 每 token 一步 → 单步下界，三步）：序列 i 的 T_i 个 token 必须逐个串行生成（自回归定义，前缀不可变命题归 models 2.4 / inference 2.1）；每步至少 t_step,min——decode 是 memory-bound，单步须读一遍全量权重，这是 1.2 带宽计算的下界而非拟合值；迭代须等最慢序列完成，故下界由最长序列定。证毕。代入：max_i T_i = 32768、t_step,min = 5 ms（4.4 的 8B @ H100 单步设定）→ T_roll ≥ 163.84 s ≈ 164 s。对照 §7 的平均估算 83.9 s——**最长序列到 32768 时，下界已超平均估算**，尾部决定时长。
+
+边界：partial rollout（§5）用 abort-续跑把迭代边界与序列完成解耦，下界转而约束单条轨迹的累计墙钟，不再约束单轮迭代——这正是它缓解尾部阻塞的机制。
 
 ## 7. 引擎接口对照与 rollout 吞吐计算
 

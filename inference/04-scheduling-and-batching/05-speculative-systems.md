@@ -1,6 +1,6 @@
 # 4.5 投机解码系统实现（Speculative Decoding Systems）
 
-> 4.4 给了 draft-verify 的计算：加速比 $F$ 由接受率 $\alpha$ 与成本比 $c$ 决定。那 draft 模型究竟从哪来、引擎怎么把 propose-verify-accept 接进调度与显存管理？本章逐行讲解 EAGLE 三代、Medusa、MTP self-speculative、Draft & Verify 与 REST 的机制，对照 vLLM / SGLang / DeepInfer 的实现路径，再算 verify 的 prefill 形态对 chunked prefill 与 PD 分离的调度含义 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ 、加速比定理、tree verification）、models 4.5（MTP 目标）、inference 1.2（decode 计算）、2.1（块管理 / COW）、3.4（CUDA Graph）、4.3（chunked prefill） | 锚点：EAGLE 系列 [Li et al., 2024] [A]（arXiv:2401.15077 / 2406.16858 / 2503.01840，SafeAILab/EAGLE）、Medusa [Cai et al., 2024] [A]（arXiv:2401.10774，FasterDecoding/Medusa）、REST [He et al., 2023] [A]、Draft & Verify [Zhang et al., 2023] [A]、vLLM / SGLang [A]、V4.1-Flash config [W]、DeepInfer 官方 doc（教学参照 + 官方披露）
+> draft 模型从哪来？EAGLE 预测 feature、MTP 复用 nextn、REST 查表，成本比可差一个量级。本章对照各路线机制与接口，再算 verify 的调度代价 | 前置：4.4（接受规则、 $E[N_{\mathrm{tok}}]$ 、加速比定理、tree verification）、models 4.5（MTP 目标）、inference 1.2（decode 计算）、2.1（块管理 / COW）、3.4（CUDA Graph）、4.3（chunked prefill） | 锚点：EAGLE 系列 [Li et al., 2024] [A]（arXiv:2401.15077 / 2406.16858 / 2503.01840，SafeAILab/EAGLE）、Medusa [Cai et al., 2024] [A]（arXiv:2401.10774，FasterDecoding/Medusa）、REST [He et al., 2023] [A]、Draft & Verify [Zhang et al., 2023] [A]、vLLM / SGLang [A]、V4.1-Flash config [W]、DeepInfer 官方 doc（教学参照 + 官方披露）
 
 ## 1. EAGLE 系列：feature 级自回归与动态 tree
 
@@ -42,7 +42,7 @@ confidence 指一条候选路径上 draft 概率的乘积——它近似该路�
 
 数值实例（教学实例）：根的两个子候选 draft 概率 0.6（a1）、0.3（b1）；a1 的子候选 0.5（a2）、0.4（a3）；b1 的子候选 0.7（b2）、0.2（b3）。四条路径 confidence：a1-a2 = 0.30、a1-a3 = 0.24、b1-b2 = 0.21、b1-b3 = 0.06。预算 $m$ = 3 → 保留前三条，剪掉 b1-b3。保留节点 = a1、b1（第一层，作前缀）+ a2、a3、b2（第二层），共 5 个 draft token 送 verify。前缀封闭：b2 保留 → 其父 b1 必保留（0.3 $\ge$ 0.21），验证成立。对照静态 top-2 全展开（6 个 draft token），动态剪枝省 1 个 verify 节点而几乎不损接受率——被剪的 b1-b3 confidence 仅 0.06。
 
-EAGLE-3（[Li et al., 2025](../references.md)，arXiv:2503.01840，[A]，NeurIPS'25）解决数据 scaling 下收益受限的问题。EAGLE-1/2 约束 draft 必须预测 target 的 feature（feature prediction 约束），且只用 top-layer feature（措辞注：README 的「top-layer」泛指 EAGLE-1/2 所用的单层 feature，即 §1 的倒数第二层 feature，论文摘要措辞 second-to-top-layer；此处与 EAGLE-3 的多层融合对举）。
+EAGLE-3（[Li et al., 2025](../references.md)，arXiv:2503.01840，[A]，NeurIPS'25）解决数据 scaling 下收益受限的问题。EAGLE-1/2 约束 draft 必须预测 target 的 feature（feature prediction 约束），且只用单层 feature。措辞注：README 的「top-layer」泛指 EAGLE-1/2 所用的单层 feature，即 §1 的倒数第二层 feature，论文摘要措辞 second-to-top-layer；此处与 EAGLE-3 的多层融合对举。
 
 EAGLE-3 两处改动（repo README 说法）：其一，training-time test——训练时模拟推理的 drafting 过程（让 draft 消费自己的预测而非 teacher-forcing 的 target feature），消除训练 / 推理失配；其二，多层 feature 融合——用低 / 中 / 高层语义特征的融合替代单一 top-layer feature（top-layer feature 只为 next-token 预测优化，信息受限）。
 
@@ -70,7 +70,7 @@ DeepSeek 的 MTP（multi-token prediction）模块在推理时可直接作 draft
 
 机制：verify 时 target 主干已算出各位置的隐藏态，nextn 模块拿这个隐藏态 + 已采 token 的 embedding 预测下一个 token，链式回灌 $\gamma$ 步即得 draft 序列。draft 不重跑主干——只跑 nextn 模块本身，所以成本比 $c$ 极小。
 
-按层占比估算（memory-bound 教学估算，MoE expert 权重分布不均、精确值依 profiling）：V4.1 主干 40 层、单个 nextn 层约 $1/40 = 0.025$； $\gamma$ = 3 链式 draft、 $\alpha$ = 0.8 时，4.4 式 (8) 给 $F = (1-0.8^{4})/(0.2 \times (3 \times 0.025 + 1)) = 2.952/1.075 \approx 2.75$（约分形：分子分母同除 1−α；分子 2.952 即 γ=3 的期望产出，分母 1.075 即 γc+1）。nextn 层数从 V3 的 1 增到 V4.1 的 3，正是给链式 draft 更深的天然深度（ $\gamma$ 上限）。vLLM 实现：`v1/worker/gpu/spec_decode/mtp/speculator.py` 的 `MTPSpeculator`（继承 `TargetDependentARSpeculator`，2026-11-23 main 核实），draft 经 `load_eagle_model` 加载 nextn 模块、消费 target 隐藏态（§5 接口）。
+按层占比估算（memory-bound 教学估算，MoE expert 权重分布不均、精确值依 profiling）：V4.1 主干 40 层、单个 nextn 层约 $1/40 = 0.025$。 $\gamma$ = 3 链式 draft、 $\alpha$ = 0.8 时，4.4 式 (8) 给 $F = (1-0.8^{4})/(0.2 \times (3 \times 0.025 + 1)) = 2.952/1.075 \approx 2.75$（约分形：分子分母同除 1−α；分子 2.952 即 γ=3 的期望产出，分母 1.075 即 γc+1）。nextn 层数从 V3 的 1 增到 V4.1 的 3，正是给链式 draft 更深的天然深度（ $\gamma$ 上限）。vLLM 实现：`v1/worker/gpu/spec_decode/mtp/speculator.py` 的 `MTPSpeculator`（继承 `TargetDependentARSpeculator`，2026-11-23 main 核实），draft 经 `load_eagle_model` 加载 nextn 模块、消费 target 隐藏态（§5 接口）。
 
 MTP 路线的优势是「零额外 draft 训练 + 零额外主干计算」：nextn 模块随主模型一起训练（模型侧目标），推理时直接得到一个 $c \approx 1/L$ 的 draft。代价是 draft 深度受 nextn 层数限（V3 天然 $\gamma$ = 1，V4.1 天然 $\gamma$ = 3；链式更深则接受率跌），且接受率受 MTP 训练质量约束。这与 EAGLE 的「专门训一个 feature draft」互补：MTP 复用模型自带部件，EAGLE 外挂轻量网络。
 
@@ -100,9 +100,9 @@ def propose(self, input_batch, attn_metadata, slot_mappings,
     ...  # 返回 draft token ids [num_reqs, num_speculative_tokens]
 ```
 
-`last_hidden_states` 与 `aux_hidden_states` 两个参数正是 §1 / §3 的接口兑现：EAGLE-1 用**倒数第二层** feature（second-to-top-layer，与 §1 一致；经 `last_hidden_states` 参数传入——参数名是「target 隐藏态」的泛称，对 EAGLE-1 实取倒数第二层，勿按字面读成末层）、EAGLE-3 用多层融合 feature（`aux_hidden_states`，`eagle/eagle3_utils.py`）、MTP 用 nextn 隐藏态——draft 都消费 target 已算出的隐藏态，不重跑主干。接受侧 `rejection_sampler.py`（`RejectionSampler`）实现 4.4 §2 的拒绝采样 + 残差修正。
+`last_hidden_states` 与 `aux_hidden_states` 两个参数正是 §1 / §3 的接口兑现。EAGLE-1 用**倒数第二层** feature（second-to-top-layer，与 §1 一致），经 `last_hidden_states` 参数传入——参数名是「target 隐藏态」的泛称，对 EAGLE-1 实取倒数第二层，勿按字面读成末层。EAGLE-3 用多层融合 feature（`aux_hidden_states`，`eagle/eagle3_utils.py`），MTP 用 nextn 隐藏态。draft 都消费 target 已算出的隐藏态，不重跑主干。接受侧 `rejection_sampler.py`（`RejectionSampler`）实现 4.4 §2 的拒绝采样 + 残差修正。
 
-一轮的运行时数据流把三个接口串起来：propose 拿上一步 target 隐藏态出 $\gamma$ 个 draft token（写入 speculative KV slot，`slot_mappings` 指定块位置）→ target 对 $\gamma+1$ 个位置一次前向（verify，prefill 形态）→ `RejectionSampler` 逐位比 $p_i$ 与 $q_i$、定接受前缀长度 $n$ → 接受路径的 KV 提交、拒绝分支的 slot 回滚，`num_sampled` / `num_rejected` 反馈给下一步 propose 与调度器。
+一轮的运行时数据流把三个接口串起来。propose 拿上一步 target 隐藏态出 $\gamma$ 个 draft token，写入 speculative KV slot（`slot_mappings` 指定块位置）。target 对 $\gamma+1$ 个位置一次前向（verify，prefill 形态）。`RejectionSampler` 逐位比 $p_i$ 与 $q_i$、定接受前缀长度 $n$；接受路径的 KV 提交、拒绝分支的 slot 回滚，`num_sampled` / `num_rejected` 反馈给下一步 propose 与调度器。
 
 这条流里只有 verify 跑 target 主干，draft 与 accept 都是轻量算子——所以 $c$ 小的路线（EAGLE / MTP）整轮墙钟几乎等于一次 verify，4.4 式 (8) 的前提在接口层兑现。
 

@@ -1,10 +1,10 @@
 # 2.2 Prefix Caching 与 RadixAttention（Prefix Caching and RadixAttention）
 
-> 命中一段前缀能省下多少 prefill，缓存又凭什么不被死条目占满？本章给出前缀复用的两条实现路径——hash 链与基数树，推导命中率 → prefill 节省，并用 DeepInfer 生产披露校准 TTL 与命中率的权衡 | 前置：2.1（块表、ref_cnt、块池）、models 2.4（前缀不可变命题）、inference 1.2（prefill FLOPs 计算） | 锚点：SGLang / RadixAttention [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）、vLLM [A]、CachedAttention [B]（arXiv:2403.19708，无官方 repo）、CacheBlend [A]（arXiv:2405.16444）、Preble [A]（arXiv:2407.00023）、DeepInfer doc（教学参照 + 官方实现，官方披露）
+> 命中前缀省多少 prefill？线性项按命中率省，attention 项只按平方省。本章对照 hash 链与基数树，算清兑换，再用生产披露定条目寿命 | 前置：2.1（块表、ref_cnt、块池）、models 2.4（前缀不可变命题）、inference 1.2（prefill FLOPs 计算） | 锚点：SGLang / RadixAttention [Zheng et al., 2023] [A]（arXiv:2312.07104 + sgl-project/sglang）、vLLM [A]、CachedAttention [B]（arXiv:2403.19708，无官方 repo）、CacheBlend [A]（arXiv:2405.16444）、Preble [A]（arXiv:2407.00023）、DeepInfer doc（教学参照 + 官方实现，官方披露）
 
 ## 1. 前缀复用问题：两条实现路径
 
-多轮对话里，第 $k+1$ 轮的 prompt = 前 $k$ 轮历史 + 新消息，前缀逐字重复。重算这段前缀是纯浪费：8B 数字下 3072 token 前缀的 prefill 线性项 FLOPs 为 $2 \times 7.5 \times 10^{9} \times 3072$ ≈ 46.1 TFLOP（§4 给完整计算）。SGLang 论文报告多调用 workload 上至多 6.4× 的吞吐提升（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，摘要数字，workload 依赖），KV cache 复用（RadixAttention）是其中的核心机制之一。
+多轮对话里，第 $k+1$ 轮的 prompt = 前 $k$ 轮历史 + 新消息，前缀逐字重复。重算这段前缀是纯浪费：取 1.2 的 matmul 参数量 $N = 7.50 \times 10^{9}$（层参数 + 输出头，FLOPs 用），3072 token 前缀的 prefill 线性项为 $2 \times 7.5 \times 10^{9} \times 3072$ ≈ 46.1 TFLOP（§4 给完整计算）。SGLang 论文报告多调用 workload 上至多 6.4× 的吞吐提升（[Zheng et al., 2023](../references.md)，arXiv:2312.07104，[A]，摘要数字，workload 依赖），KV cache 复用（RadixAttention）是其中的核心机制之一。
 
 前缀缓存（prefix caching）是把已完成请求的 KV cache 按 token 前缀组织成可查找的结构保留下来，让后续同前缀请求直接复用 KV、跳过对应位置的 prefill 计算。正确性依据是前缀不可变性： $k_s, v_s$ 只依赖 $x_{\le s}$（models 2.4 §4 命题）——同一前缀在任何请求里的 KV 都相同，复用不改变输出。命中（指新请求复用了已有 KV、跳过对应 prefill）的计量用命中率 $h$ = 复用前缀 token 数 / prefill 总 token 数（token 加权，非请求数加权；请求数加权会被短请求稀释，两种算法不可混比）。
 
@@ -16,8 +16,6 @@
 | 基数树 | 压缩 trie，边标 = token 子序列 | token（page = 1）或 page | SGLang RadixAttention |
 
 复用范围则分四档：请求内（parallel sampling / beam 共享，2.1 §5 的 COW）、跨请求同机（本章 §2-§3）、跨机（§6 与 2.4 的分层存储）、非前缀复用——检索增强生成（RAG, retrieval-augmented generation）的文档拼接属此档（§6 的 CacheBlend）。四档的正确性依据都是前缀不可变或其受控近似，差别只在 KV 放在哪、查找走什么结构。
-
-**本章数值设定**（继承 2.1 的数字）：Llama-3.1-8B 几何（ $\kappa L$ = 128 KiB/token、 $L$ = 32、 $d_{\mathrm{model}}$ = 4096）， $N = 7.50 \times 10^{9}$ 用 1.2 matmul 数字（层参数 + 输出头，FLOPs 用；存储用的 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 不入本章 FLOPs 计算）， $b$ = 64（当前 vLLM 默认，2.1 §3 版本锚定）；workload 例取多轮对话、agent、RAG 三形态。attention FLOPs 系数约定：乘加计 2、causal 减半、score 与 PV 两个 GEMM（§4 固定，与 1.2 式 (1) 一致）。
 
 ## 2. hash 链：vLLM block hash 与 DeepInfer CHECK
 
@@ -39,7 +37,7 @@ def hash_block_tokens(hash_function, parent_block_hash,
         (parent_block_hash, tuple(curr_block_token_ids), extra_keys)))
 ```
 
-代入本章数字： $T_p$ = 4096 的 prompt 在 $b$ = 64 下产生 64 个块 hash；新请求前 48 块逐块命中，则复用 48 × 64 = 3072 token，其余 1024 token 走 prefill。哈希计算总量 $O(T_p)$（每块 $O(b)$），查找每块 $O(1)$（字典）。命中判定 = 从 $h_0$ 起的最长连续命中：`get_computed_blocks`（`kv_cache_manager.py` L278）经协调器 `find_longest_cache_hit` 逐组查，命中长度 = 连续命中块数 × $b$（机制级；判定与分配的完整逐行讲解见 5.2）。
+例题继承 2.1 的 Llama-3.1-8B 几何（ $\kappa L$ = 128 KiB/token、 $L$ = 32、 $d_{\mathrm{model}}$ = 4096），block size 取当前 vLLM 默认 $b$ = 64（版本锚定见 2.1 §3）。 $T_p$ = 4096 的 prompt 产生 64 个块 hash；新请求前 48 块逐块命中，则复用 48 × 64 = 3072 token，其余 1024 token 走 prefill。哈希计算总量 $O(T_p)$（每块 $O(b)$），查找每块 $O(1)$（字典）。命中判定 = 从 $h_0$ 起的最长连续命中：`get_computed_blocks`（`kv_cache_manager.py` L278）经协调器 `find_longest_cache_hit` 逐组查，命中长度 = 连续命中块数 × $b$（机制级；判定与分配的完整逐行讲解见 5.2）。
 
 块粒度有尾部损失：命中长度按 $b$ 对齐，尾部不足一块的部分即使内容相同也不命中。余数均匀假设下期望损失 $b/2$ = 32 token ≈ 4 MiB KV，对应 prefill 线性项 $2 \times 7.5 \times 10^{9} \times 32$ = 0.48 TFLOP，按 H100 bf16 dense 989.5 TFLOPS（[NVIDIA datasheet](../references.md)，[C] 官方规格披露）理想折算约 0.49 ms。SGLang 论文 page = 1 token 无此损失（page 是其 KV 分页单位，§3）；page 可配置后同样有对齐损失。
 
@@ -98,7 +96,7 @@ while num_evicted < num_tokens and eviction_heap:
 
 命中率 $h$ 省下多少 prefill 时间？线性项的答案是 $h$，attention 项的答案是 $h^{2}$——两项的节省比例不同，长上下文下差别不可忽略。推导分三步：先取 prefill FLOPs 计算（1.2 已推导），再数命中跳过的计算（线性项跳过前缀的权重 GEMM，attention 项只跳过前缀内部的 causal 对），最后求和代入。关键一步在第二步：剩余 token 仍要 attend 复用的前缀 KV，这部分 attention 不省。
 
-prefill 计算（1.2）： $\mathrm{FLOPs} \approx 2N T_p$ + attention 二次项。本章系数约定：乘加计 2、causal 减半、score 与 PV 两个 GEMM，每层 attention $\approx 2 \thinspace d_{\mathrm{model}} T_p^{2}$，全层 $2L \thinspace d_{\mathrm{model}} T_p^{2}$（与 1.2 的 $O(L T^{2} d_{\mathrm{model}})$ 同阶，系数在此固定以便算节省；MoE 把 $N$ 换 $N_{\mathrm{act}}$，1.2 的数字）。
+prefill 计算（1.2）： $\mathrm{FLOPs} \approx 2N T_p$ + attention 二次项， $N$ 即 §1 的 matmul 计数（存储用的 $N_{\mathrm{full}} = 8.03 \times 10^{9}$ 不入本章 FLOPs 计算）。本章系数约定：乘加计 2、causal 减半、score 与 PV 两个 GEMM，每层 attention $\approx 2 \thinspace d_{\mathrm{model}} T_p^{2}$，全层 $2L \thinspace d_{\mathrm{model}} T_p^{2}$（与 1.2 的 $O(L T^{2} d_{\mathrm{model}})$ 同阶，系数在此固定以便算节省；MoE 把 $N$ 换 $N_{\mathrm{act}}$，1.2 的数字）。
 
 **命题 2**（前缀命中节省）：prompt 长 $T_p$、命中前缀长 $\delta$（ $\delta \le T_p$）时，节省的 prefill FLOPs 为
 
@@ -126,7 +124,7 @@ $$
 
 DeepInfer 的生产披露：agent 流量 TTL 72 小时、chatbot 流量 7 天，「captures almost all reusable cache entries」——72 小时恰跨周末，后续工作日的请求仍能复用（[DeepInfer doc](../references.md)，教学参照 + 官方实现，官方披露，2026-11-23 核实，doc L211 原文）。TTL 取多长，是命中率与容量的权衡。
 
-TTL（time-to-live）是缓存条目的最长保留时间，到期由回收机制清除。TTL 长则命中率高、容量占用久；短则反之。边际收益由复用间隔分布决定：教学模型下，命中损失 $\approx P(\Delta t \gt \mathrm{TTL})$（ $\Delta t$ = 条目的复用间隔，即相邻两次命中的时间差；每条目的下次复用是随机事件，间隔超过 TTL 的份额即损失；分布形态由 workload 决定）。agent 的 72h 恰跨周末（doc），工作日产生的条目在后续工作日仍存活；chatbot 的命中长尾重——少量 KV 被读极多次，丢失它们损失的命中率不成比例地高（doc L187）。
+TTL（time-to-live）是缓存条目的最长保留时间，到期由回收机制清除。TTL 长则命中率高、容量占用久；短则反之。边际收益由复用间隔分布决定。教学模型下，命中损失 $\approx P(\Delta t \gt \mathrm{TTL})$，其中 $\Delta t$ 是条目的复用间隔，即相邻两次命中的时间差。每条目的下次复用是随机事件，间隔超过 TTL 的份额即损失；分布形态由 workload 决定。agent 的 72h 恰跨周末（doc），工作日产生的条目在后续工作日仍存活；chatbot 的命中长尾重——少量 KV 被读极多次，丢失它们损失的命中率不成比例地高（doc L187）。
 
 **两组数字必须分开**（官方披露，2026-11-23 核实）：
 
@@ -137,19 +135,28 @@ TTL（time-to-live）是缓存条目的最长保留时间，到期由回收机�
 
 LRU 与 TTL 是互补的两个信号：LRU 按访问新近度回答「容量不够时逐谁」（SGLang 叶优先，§3；vLLM free 队列，2.1 §4），TTL 按条目年龄回答「没有容量压力时留多久」（DeepInfer 3FS GC（garbage collection，垃圾回收）的 LRU + TTL，2.4 展开）。只有 LRU 没有 TTL，冷条目会一直占着容量直到被挤掉；只有 TTL 没有 LRU，容量压力下无法定向腾挪。
 
-多轮对话的跨请求保留之外，还有跨轮次的 KV 搬运问题。CachedAttention（[Gao et al., 2024](../references.md)，arXiv:2403.19708，[B]，无官方 repo）把 session（会话，一次多轮对话）KV 放在分层存储（cost-effective 介质），用四个机制把搬运藏进计算：layer-wise pre-loading（逐层 H2D 传输与 forward 重叠；H2D = host-to-device，内存 → 显存）、asynchronous saving（保存与计算重叠）、scheduler-aware fetching / eviction（按调度器 hint 决定取哪层、逐哪层）、位置编码解耦 + KV 截断（防 context window overflow 使旧 KV 失效）。重叠条件可以写成不等式：
+多轮对话的跨请求保留之外，还有跨轮次的 KV 搬运问题。CachedAttention（[Gao et al., 2024](../references.md)，arXiv:2403.19708，[B]，无官方 repo）把 session（会话，一次多轮对话）KV 放在分层存储（cost-effective 介质），用四个机制把搬运藏进计算：
+
+- layer-wise pre-loading：逐层 H2D 传输与 forward 重叠（H2D = host-to-device，内存 → 显存）。
+- asynchronous saving：保存与计算重叠。
+- scheduler-aware fetching / eviction：按调度器 hint 决定取哪层、逐哪层。
+- 位置编码解耦 + KV 截断：防 context window overflow 使旧 KV 失效。
+
+重叠条件可以写成不等式：
 
 $$
 \frac{\kappa \thinspace T_p}{\mathrm{BW}} \le t_{\mathrm{layer}} \qquad (4)
 $$
 
-**符号**： $\kappa T_p$ = 每层 KV 字节（ $\kappa$ 为每 token 每层字节，2.1 式 (1)）； $\mathrm{BW}$ = H2D 带宽； $t_{\mathrm{layer}}$ = 每层 forward 计算时间。代入本章数字： $\kappa T_p$ = 4096 × 4096 = 16 MiB/层，PCIe Gen5 128 GB/s（[NVIDIA datasheet](../references.md)，[C]）下 H2D 约 131 μs；每层计算 $2 \times (7.5 \times 10^{9}/32) \times 4096 / 989.5 \times 10^{12}$ ≈ 1.94 ms——131 μs ≪ 1.94 ms，重叠裕量 14.8 倍，逐层搬运完全藏得住。分层存储的正式成本计算（各层延迟 × 命中率）归 2.4。
+**符号**： $\kappa T_p$ = 每层 KV 字节（ $\kappa$ 为每 token 每层字节，2.1 式 (1)）； $\mathrm{BW}$ = H2D 带宽； $t_{\mathrm{layer}}$ = 每层 forward 计算时间。代入本章数字： $\kappa T_p$ = 4096 × 4096 = 16 MiB/层，PCIe Gen5 128 GB/s（[NVIDIA datasheet](../references.md)，[C]）下 H2D 约 131 μs。每层计算 $2 \times (7.5 \times 10^{9}/32) \times 4096 / 989.5 \times 10^{12}$ ≈ 1.94 ms——131 μs ≪ 1.94 ms，重叠裕量 14.8 倍，逐层搬运完全藏得住。分层存储的正式成本计算（各层延迟 × 命中率）归 2.4。
 
 > **说明**：本例把 PCIe Gen5 128 GB/s 当作单向 H2D 带宽代入（乐观情形）；2.4 §1 把同一 datasheet 数定为双向合计，单向 D2H / H2D 取半（~64 GB/s）。按 2.4 的算法，H2D 约 262 μs、重叠裕量约 7.4 倍——逐层搬运完全藏得住的结论不变。
 
 ## 6. 非前缀复用与分布式前缀调度
 
-RAG 把多篇检索文档拼进 prompt——文档相互独立，谁也不是谁的前缀。它们的 KV 还能复用吗？直接拼接不行：各文档的 KV 独立预计算时没见过其他文档，跨文档 attention 缺失。CacheBlend（[Yao et al., 2024](../references.md)，arXiv:2405.16444，[A]，YaoJiayi/CacheBlend）的解法是选择性重算：拼接预计算 KV 后，挑跨文档 attention 偏差大的 token 重算，把融合误差压回可接受范围（重算份额 workload 依赖，论文说法）。质量方面：论文 benchmark 上测试任务损失可忽略——不外推为普适无损。这是前缀不可变性的受控近似：复用不再精确，用选择性重算买回精度。LMCache 集成与传输计算归 2.4。
+RAG 把多篇检索文档拼进 prompt——文档相互独立，谁也不是谁的前缀。它们的 KV 还能复用吗？直接拼接不行：各文档的 KV 独立预计算时没见过其他文档，跨文档 attention 缺失。CacheBlend（[Yao et al., 2024](../references.md)，arXiv:2405.16444，[A]，YaoJiayi/CacheBlend）的解法是选择性重算：拼接预计算 KV 后，挑跨文档 attention 偏差大的 token 重算，把融合误差压回可接受范围（重算份额 workload 依赖，论文说法）。
+
+质量方面：论文 benchmark 上测试任务损失可忽略——不外推为普适无损。这是前缀不可变性的受控近似：复用不再精确，用选择性重算买回精度。LMCache 集成与传输计算归 2.4。
 
 跨机复用引出路由问题。Preble（[Srivatsa et al., 2024](../references.md)，arXiv:2407.00023，[A]，WukLab/preble）做分布式 prompt 调度，核心是 prefix affinity——把请求路由到持有其前缀 KV 的 GPU，命中率优先。冲突随之而来：热前缀的请求集中到少数机器，与负载均衡路由打架（练习 4 给量化例）。
 

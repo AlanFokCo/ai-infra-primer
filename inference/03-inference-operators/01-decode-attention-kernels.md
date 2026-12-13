@@ -1,16 +1,16 @@
 # 3.1 Decode Attention 算子族（Decode Attention Kernels）
 
-> prefill 的 FlashAttention 靠 batch × head × query 块铺满 GPU，decode 每步 query 长度只有 1——并行度从哪里补回来，补回来的代价是什么？本章依次回答：split-KV 把 KV 维变成并行维（reduction 正确性与开销）、FA2/FA3 的并行与流水策略、FlashInfer 的 BSR 统一格式与 plan/run 接口（含 cascade 两级正确性）、FlashMLA 的吸收形几何与 DSA 的稀疏选择链 | 前置：models 4.1 §5（FlashAttention 前向数学：online softmax / tiling / IO 计算，本章直接引用不重推）、models 4.1 §4（MLA 低秩与 absorption）、models 4.2 §6（DSA lightning indexer）、models 2.4（KV cache 与前缀不可变命题）；inference 1.2（κ 几何表与 decode 带宽计算）、2.1（块表式 (3) 与 block size b）、2.2（prefix caching）、1.4（batch invariance 概念） | 锚点：FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]）、FA2 / FA3（[Dao, 2023](../references.md)，arXiv:2307.08691，[A]；[Shah et al., 2024](../references.md)，arXiv:2407.08608，[A]）、FlashDecoding（[Dao et al., 2023](../references.md)，CRFM 博客，[C] 开放技术博客、非闭源，无 arXiv）、FlashMLA / DeepSelect（[DeepSeek-AI, FlashMLA](../references.md)、[DeepSeek-AI, DeepSelect](../references.md)，教学参照 + 官方实现；FlashMLA Hopper 代码锚旧 commit ba89a34）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A] + vllm-repo）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
+> decode 每步 query 只有 1，batch 1 时 attention 用不到 GPU 的 1%。本章算清从 KV 维补并行度的代价，再给各 kernel 族的策略与接口 | 前置：models 4.1 §5（FlashAttention 前向数学：online softmax / tiling / IO 计算，本章直接引用不重推）、models 4.1 §4（MLA 低秩与 absorption）、models 4.2 §6（DSA lightning indexer）、models 2.4（KV cache 与前缀不可变命题）；inference 1.2（κ 几何表与 decode 带宽计算）、2.1（块表式 (3) 与 block size b）、2.2（prefix caching）、1.4（batch invariance 概念） | 锚点：FlashInfer（[Ye et al., 2025](../references.md)，arXiv:2501.01005，[A]）、FA2 / FA3（[Dao, 2023](../references.md)，arXiv:2307.08691，[A]；[Shah et al., 2024](../references.md)，arXiv:2407.08608，[A]）、FlashDecoding（[Dao et al., 2023](../references.md)，CRFM 博客，[C] 开放技术博客、非闭源，无 arXiv）、FlashMLA / DeepSelect（[DeepSeek-AI, FlashMLA](../references.md)、[DeepSeek-AI, DeepSelect](../references.md)，教学参照 + 官方实现；FlashMLA Hopper 代码锚旧 commit ba89a34）、vLLM（[Kwon et al., 2023](../references.md)，arXiv:2309.06180，[A] + vllm-repo）、V4.1-Flash config（[DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]）、DeepInfer 官方部署 QA（[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照 + 官方披露）
 
 ## 1. decode 把 attention 的并行度问题换了方向
 
 FlashAttention 在 prefill 把 batch、head、query 块三个维度铺满 GPU；decode 每步 query 长度只有 1，第三个维度塌缩——batch 1 时整个 attention 只用得到 GPU 的不到 1%（[Dao et al., 2023](../references.md)，CRFM 博客逐字原文，[C] 开放技术博客、非闭源）。并行度从哪里补回来？这是本章全部算子族的共同出发点。
 
-先把前面讲过的三件数学工具摆出来（models 4.1 §5，本章不重推）：online softmax 把行归一化拆成 running max 与 running 指数和，每来一块换基准重缩放，换基准是恒等变换（models 4.1 式 (15)(16)）；tiling 让 Q/K/V 分块驻留 SRAM，score 矩阵从生到死不碰 HBM；IO 计算 $O(T^{2} d_{\mathrm{head}}^{2} / M)$（models 4.1 式 (17)，其 d = head 维，按本书符号约定 §4.3 译为本章 $d_{\mathrm{head}}$ ）说明长序列瓶颈是访存不是 FLOPs。本章的全部 split / merge 数学都是这条「换基准恒等式」的推广：tile 块级归约归 models（online softmax 本体），段级（split 间）归约在这里接着算。
+先把前面讲过的三件数学工具摆出来（models 4.1 §5，本章不重推）。online softmax 把行归一化拆成 running max 与 running 指数和，每来一块换基准重缩放，换基准是恒等变换（models 4.1 式 (15)(16)）。tiling 让 Q/K/V 分块驻留 SRAM，score 矩阵从生到死不碰 HBM。IO 计算 $O(T^{2} d_{\mathrm{head}}^{2} / M)$（models 4.1 式 (17)，其 d = head 维，按本书符号约定 §4.3 译为本章 $d_{\mathrm{head}}$ ）说明长序列瓶颈是访存不是 FLOPs。本章的全部 split / merge 数学都是这条「换基准恒等式」的推广：tile 块级归约归 models（online softmax 本体），段级（split 间）归约在这里接着算。
 
-decode 时的张量形状：q 为 [B, H_q, 1, d_head]，K/V cache 为 [B, H_kv, T, d_head]（GQA 设置；MLA 与 DSA 的几何分别见 §5 / §7）。FA2 的 query 块并行在 q = 1 时只剩一个块，grid（kernel 一次启动的全部 thread block 集合）退化为 B × H_kv ——FlashInfer 的 decode scheduler 里 grid y 维 `gdy = num_kv_heads`（`scheduler.cuh`，2026-11-23 main 核实）正是这个网格模型。代入本章基准参数：8B、B = 1 时 grid 只有 8 个 CTA（cooperative thread array，即 thread block），对 A100 的 108 个 SM（博客原文）覆盖率 8/108 ≈ 7.4%。博客的论断逐字：「if the batch size is smaller than the number of streaming multiprocessors (SMs) on the GPU (108 for an A100), the operation will only use a small part of the GPU」；长上下文让情况更糟，因为 KV 容量把 batch 压得更小。所谓占用率（occupancy），本章按「grid 的 CTA 数能否铺满 SM」读（博客的粗读法；warp 级占用率的精确定义与硬件来源归 gpu 1.2 / 3.4）。
+decode 时的张量形状：q 为 [B, H_q, 1, d_head]（B = batch 内请求数，H_q = query head 数，本章局部记号），K/V cache 为 [B, H_kv, T, d_head]（T = KV 长度；GQA 设置，MLA 与 DSA 的几何分别见 §5 / §7）。FA2 的 query 块并行在 q = 1 时只剩一个块，grid（kernel 一次启动的全部 thread block 集合）退化为 B × H_kv ——FlashInfer 的 decode scheduler 里 grid y 维 `gdy = num_kv_heads`（`scheduler.cuh`，2026-11-23 main 核实）正是这个网格模型。代入本章基准参数：8B、B = 1 时 grid 只有 8 个 CTA（cooperative thread array，即 thread block），对 A100 的 108 个 SM（博客原文）覆盖率 8/108 ≈ 7.4%。博客的论断逐字：「if the batch size is smaller than the number of streaming multiprocessors (SMs) on the GPU (108 for an A100), the operation will only use a small part of the GPU」；长上下文让情况更糟，因为 KV 容量把 batch 压得更小。所谓占用率（occupancy），本章按「grid 的 CTA 数能否铺满 SM」读（博客的粗读法；warp 级占用率的精确定义与硬件来源归 gpu 1.2 / 3.4）。
 
-**本章统一参数**（全章例题复用；换平台随文说明）：
+例题用到的三种配置与来源如下（换平台随文说明）：
 
 | 配置 | 几何 | 硬件与用途 | 来源 |
 | --- | --- | --- | --- |
@@ -18,9 +18,7 @@ decode 时的张量形状：q 为 [B, H_q, 1, d_head]，K/V cache 为 [B, H_kv, 
 | V3 MLA | H_q = 128、d_latent = 512、d_rope = 64、61 层 | H800 SXM5（deep-dive doc 原文：3.35 TB/s、throttled 峰值约 865 TFlops）——§5 专用，换平台的原因：FlashMLA deep-dive 的原始 benchmark 设置 | [DeepSeek-AI, 2024](../references.md)，arXiv:2412.19437，[A]；[DeepSeek-AI, FlashMLA](../references.md)，教学参照 |
 | V4.1-Flash | index_topk = 512、index_n_heads = 32、index_head_dim = 128、40 层 | §7 专用；KV 精度用 bf16 教学反事实，生产格式随文注 | [DeepSeek-AI, V4.1-Flash config.json](../references.md)，[W]（hf-mirror 传输核实，2026-11-23） |
 
-符号约定：B = batch 内请求数，T = KV 长度，b = block size（token 数，2.1），κ = 每 token 每层 KV 字节数（1.2），H_q = query head 数（本章局部记号），S = split 数；字节数写「字节」或 $\mathrm{bytes}$ ，字母 b 表示 KV block size（2.1），不作字节数用。跨维度翻译按本书符号约定 §4.3：models 的 d（hidden）译 $d_{\mathrm{model}}$ 、b（每元素字节数）译「字节」（与 1.2 一致）。
-
-本章讲到算法、tiling 策略、IO 与算力计算、引擎调用接口这一层；想往指令级实现、引擎完整代码或模型侧数学继续走的读者，章末有跳转表。下文 FA3 的 warp specialization 与 FlashMLA 的 seesaw 都按**调度策略**讲，不进指令级。本章依次回答六个问题：§2 split-KV 正确性与开销、§3 FA2/FA3 策略、§4 FlashInfer 格式与接口（含 cascade 正确性）、§5 FlashMLA 吸收形几何、§6 paged kernel 接口、§7 DSA 选择链。
+本章讲到算法、tiling 策略、IO 与算力计算、引擎调用接口这一层；FA3 的 warp specialization 与 FlashMLA 的 seesaw 都按**调度策略**讲，不进指令级。想往指令级实现、引擎完整代码或模型侧数学继续走的读者，章末有跳转表。
 
 ## 2. split-KV：把 KV 维变成并行维（FlashDecoding）
 
@@ -38,7 +36,7 @@ $$
 n_{\mathrm{CTA}} = B \cdot H_{kv} \cdot S \qquad (1)
 $$
 
-**符号**：n_CTA = grid 中 CTA 数；B = batch；H_kv = KV head 数；S = 每请求 KV 的 split 数。式 (1) 取 FlashInfer 的网格模型：每 CTA 处理一个 (请求, KV head, split) 三元组，GQA 组内 H_q/H_kv 个 query head 在 CTA 内共享 KV 读取（`scheduler.cuh` `gdy = num_kv_heads`）。代入本章基准参数：B = 1、H_kv = 8、S = 1 时 n_CTA = 8；取 S = 14 得 n_CTA = 112 ≥ 108，恰好铺满 A100。此时每段长 $\lceil 131072 / 14 \rceil$ = 9363 token。S 的上限由最小段长决定：FlashInfer 的二分搜索下界是 $\max(128 / b, 1)$ 页（`scheduler.cuh` L205，即最小段长 128 token），T = 131072 时 S 至多 1024。段长下界是启发式：段越短，归约占比 η ∝ S 越高（式 (4)），段内 tiling 效率也越差。
+**符号**：n_CTA = grid 中 CTA 数；B = batch；H_kv = KV head 数；S = 每请求 KV 的 split 数。式 (1) 取 FlashInfer 的网格模型：每 CTA 处理一个 (请求, KV head, split) 三元组，GQA 组内 H_q/H_kv 个 query head 在 CTA 内共享 KV 读取（`scheduler.cuh` `gdy = num_kv_heads`）。代入本章基准参数：B = 1、H_kv = 8、S = 1 时 n_CTA = 8；取 S = 14 得 n_CTA = 112 ≥ 108，恰好铺满 A100。此时每段长 $\lceil 131072 / 14 \rceil$ = 9363 token。S 的上限由最小段长决定：FlashInfer 的二分搜索下界是 $\max(128 / b, 1)$ 页（b = block size，token 数，2.1 定义；`scheduler.cuh` L205，即最小段长 128 token），T = 131072 时 S 至多 1024。段长下界是启发式：段越短，归约占比 η ∝ S 越高（式 (4)），段内 tiling 效率也越差。
 
 每段产出什么？设第 i 段的位置集为 $`\mathcal{I}_i`$ ，段内跑完 online softmax 后维护四个量：
 
@@ -89,7 +87,9 @@ $$
 
 **符号**：M_red = 归约额外 HBM 流量，单位字节（S 段 partial 写 + 读，最终输出写为高阶小量略去）；系数 4 = fp32 每元素字节数（字节数已含在系数里，不用再乘一个字节因子）；括号内 +4 = 每 head 一个 fp32 LSE 标量；η = 额外流量占 KV 读的比例；κ 见 1.2 式 (3)。代入本章基准参数（S = 14、H_q = 32、d_head = 128、T = 131072、κ = 4096 字节）：M_red ≈ 2 × 14 × 32 × 516 = 451.5 KiB，KV 读 Tκ = 512 MiB，η ≈ 0.086%。FLOPs 侧同理：归约约 S·H_q·d_head 量级，attention 本体 4T·H_q·d_head（1.2 式 (2) 的算法），占比 S/(4T) ≈ 0.003%。结论：归约是小头，并行度收益是主项——但收益能兑现多少，取决于 attention 在步时里的份额。
 
-收益的两级读数（博客原文 + 本章基准参数）。博客实测：CodeLlama-34B、batch 1、序列 512→64k，attention 本身至多比 FlashAttention 快 50×，e2e decode 至多快 8×；32k 以内 attention 时间近乎恒定（GPU 被铺满，序列变长只是每段变长）。e2e 远小于 attention 加速比是 Amdahl 折扣：decode 步时还有权重 GEMV（1.2 式 (4)）。用本章基准参数算这个折扣：8B、B = 1、T = 131072 时 attention KV 读每层 512 MiB，按 H100 3.35 TB/s 折合 160 μs/层、32 层合 5.13 ms；权重读 16.1 GB 折合 4.81 ms——即使 attention 降到零，e2e 上界也只有 (5.13 + 4.81)/4.81 ≈ 2.1×。博客的 8× 是 34B 模型长窗口设置（attention 份额更高），两个数不矛盾，差别全在 attention 占步时的比例。可用版本：FlashAttention ≥ 2.2、xFormers ≥ 0.0.22（博客原文）。
+收益的两级读数（博客原文 + 本章基准参数）。博客实测：CodeLlama-34B、batch 1、序列 512→64k，attention 本身至多比 FlashAttention 快 50×，e2e decode 至多快 8×；32k 以内 attention 时间近乎恒定（GPU 被铺满，序列变长只是每段变长）。e2e 远小于 attention 加速比是 Amdahl 折扣：decode 步时还有权重 GEMV（1.2 式 (4)）。
+
+用本章基准参数算这个折扣：8B、B = 1、T = 131072 时 attention KV 读每层 512 MiB，按 H100 3.35 TB/s 折合 160 μs/层、32 层合 5.13 ms。权重读 16.1 GB 折合 4.81 ms——即使 attention 降到零，e2e 上界也只有 (5.13 + 4.81)/4.81 ≈ 2.1×。博客的 8× 是 34B 模型长窗口设置（attention 份额更高），两个数不矛盾，差别全在 attention 占步时的比例。可用版本：FlashAttention ≥ 2.2、xFormers ≥ 0.0.22（博客原文）。
 
 split 决策不由人工指定 S，而按 occupancy 实测反解。FlashInfer 的机制（`include/flashinfer/attention/scheduler.cuh` L138-211，2026-11-23 main 核实，机制摘录）：
 
@@ -203,7 +203,7 @@ cascade 两级（B=4 共享前缀 P，行块=4 示意）
 
 ## 5. FlashMLA：吸收形 MLA decode 的 kernel 几何
 
-64×512 的输出矩阵要占 32,768 个 32-bit 寄存器，而每个 SM 只有 65,536 个——FA3 的 ping-pong（两份输出矩阵交替）在 MLA decode 上直接放不下。FlashMLA 的解法是把输出竖切两半、两个 KV block 做「跷跷板」（seesaw）。本节代码锚旧 commit `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`（README 自链）+ `docs/20250422-new-kernel-deep-dive.md`（仍在当前 repo）：2026.09.30 release 已移除 Hopper 架构与 V3/V3.2/V4.0 支持并改 FP8/FP4 KV 格式，当前 main 面向 V4.1（B200 + Ascend 950）的 sparse / fused kernel，详展归 7.3（[DeepSeek-AI, FlashMLA](../references.md)，教学参照，2026-11-23 核实）。
+64×512 的输出矩阵要占 32,768 个 32-bit 寄存器，而每个 SM 只有 65,536 个——FA3 的 ping-pong（两份输出矩阵交替）在 MLA decode 上直接放不下。FlashMLA 的解法是把输出竖切两半、两个 KV block 做「跷跷板」（seesaw）。本节代码锚旧 commit `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`（README 自链）+ `docs/20250422-new-kernel-deep-dive.md`（仍在当前 repo）。2026.09.30 release 已移除 Hopper 架构与 V3/V3.2/V4.0 支持并改 FP8/FP4 KV 格式，当前 main 面向 V4.1（B200 + Ascend 950）的 sparse / fused kernel，详展归 7.3（[DeepSeek-AI, FlashMLA](../references.md)，教学参照，2026-11-23 核实）。
 
 > **坑**：把 FlashMLA 当前 main 当 Hopper MLA decode 读。触发条件：2026.09.30 之后 clone main 找 V3 的 bf16 MLA decode kernel；现象：代码已移除，只剩 V4.1 FP8/FP4 sparse 与 fused norm-RoPE-attn-RoPE-cast kernel，按旧文档对代码会全部落空；规避：Hopper 机制锚 ba89a34 + deep-dive doc（本节依据），当前 main 的 V4.1 内容归 7.3。
 
@@ -245,7 +245,7 @@ $$
 
 **符号**：分子 = score + 加权和 FLOPs（2 H_q s_q T (d_k + d_v)）；分母 = KV 读字节（bf16、K/V 同源只读一遍，2 T d_k；略去 q 与输出读写，doc 近似，T ≫ H_q s_q）；I_MLA 单位 FLOP/byte。推导一步：FLOPs 与字节各按定义写出、T 对消即得。
 
-代入 V3（H_q = 128、s_q = 1）：128 × 1088/576 = 241.8 FLOP/byte。doc 取 (d_k + d_v)/d_k ≈ 2 近似，阈值 H_q s_q ≥ 128（= 865/3.35/2 ≈ 129 的取整，H800 throttled 峰值 865 TFlops、带宽 3.35 TB/s），判 compute-bound；精确读数 241.8 是 throttled ridge 258.2 的 94%（ridge 就是 roofline 拐点：峰值算力 ÷ 带宽，即 3.3 §1 的 R；这里按 H800 throttled 峰值算，865 ÷ 3.35 ≈ 258.2 FLOP/byte）——更精确的说法是 compute-bound 边缘，kernel 按 compute-bound 设计（doc 原文）。
+代入 V3（H_q = 128、s_q = 1）：128 × 1088/576 = 241.8 FLOP/byte。doc 取 (d_k + d_v)/d_k ≈ 2 近似，阈值 H_q s_q ≥ 128（= 865/3.35/2 ≈ 129 的取整，H800 throttled 峰值 865 TFlops、带宽 3.35 TB/s），判 compute-bound。精确读数 241.8 是 throttled ridge 258.2 的 94%——更精确的说法是 compute-bound 边缘，kernel 按 compute-bound 设计（doc 原文）。ridge 就是 roofline 拐点：峰值算力 ÷ 带宽，即 3.3 §1 的 R；这里按 H800 throttled 峰值算，865 ÷ 3.35 ≈ 258.2 FLOP/byte。
 
 doc 的部署前提：DeepSeek decode 实例不用 TP（deep-dive 引官方 inference system overview），H_q = 128 全量在单卡；若 TP 切 head，则 H_q 降、强度同降（TP 计算归 8.1）。对照 8B GQA decode attention：I = H_q / H_kv = 32/8 = 4（FLOPs 4T H_q d_head ÷ 字节 4T H_kv d_head），memory-bound。
 
@@ -316,7 +316,9 @@ sparse MLA decode（FlashMLA）：只 gather 512 行
 
 indexer K cache：每 token 每层 d_I = 128 元素、头间共享一份（models 4.2 §6 原文）；DeepSelect 的 indexer 场景用 bf16，DeepInfer 生产 indexer KV 用 per-32 ue8m0 MXFP4（官方披露，[DeepSeek-AI, inference_deployment_qa.md](../references.md)，教学参照；格式计算归 2.3 / 3.2）。容量小（128 对主路 512），读取却是全量 T——数字见式 (10)。打分 kernel（weighted ReLU MQA logits，fp8/fp4）属 DeepGEMM 组件（[DeepSeek-AI, DeepGEMM](../references.md)，教学参照），代码细节在 3.3。
 
-DeepSelect（[DeepSeek-AI, DeepSelect](../references.md)，教学参照，README + deep-dive 2026-11-23 核实）：DSA indexer 与 sampler 的 TopK kernel，2–20× vs torch.topk；indexer 场景 bf16 / topk ≤ 4096 / 主优化 topk = 512（与 V4.1 config 一致），sampling 场景 fp32 / vocab 约 128K；CUDA + Ascend（Ascend 仅 bf16）。性能度量 = 有效内存带宽（TopK 无浮点运算，FLOP rate 无意义——README 逐字）。算法（deep-dive 原文）：维护当前第 K 大阈值（初始 −∞），三步循环——Scan（按 b_s 块读输入，随机块序）/ Filter（只有 > 阈值的元素进候选 buffer）/ Compact（buffer 达 K + b_2 触发 shared memory 内 radix-select，压回 K 个、更新阈值）。阈值单调不降，后面的块越难通过；随机块序保证对任意输入的期望界。每个输入元素恰读一遍（带宽最优），额外空间 O(K + b_s + b_2) 驻留 shared memory。期望处理量（doc 定理，符号翻译：doc 的 k → K、B → b_s、B_2 → b_2、N → T、L → C_buf = K + b_s + b_2，避免与 batch B、层数 L、block b 冲突）：
+DeepSelect（[DeepSeek-AI, DeepSelect](../references.md)，教学参照，README + deep-dive 2026-11-23 核实）是 DSA indexer 与 sampler 的 TopK kernel，2–20× vs torch.topk。indexer 场景用 bf16、topk ≤ 4096，主优化目标 topk = 512（与 V4.1 config 一致）；sampling 场景用 fp32、vocab 约 128K。支持 CUDA + Ascend（Ascend 仅 bf16）。
+
+性能度量 = 有效内存带宽（TopK 无浮点运算，FLOP rate 无意义——README 逐字）。算法（deep-dive 原文）：维护当前第 K 大阈值（初始 −∞），三步循环——Scan（按 b_s 块读输入，随机块序）/ Filter（只有 > 阈值的元素进候选 buffer）/ Compact（buffer 达 K + b_2 触发 shared memory 内 radix-select，压回 K 个、更新阈值）。阈值单调不降，后面的块越难通过；随机块序保证对任意输入的期望界。每个输入元素恰读一遍（带宽最优），额外空间 O(K + b_s + b_2) 驻留 shared memory。期望处理量（doc 定理，符号翻译：doc 的 k → K、B → b_s、B_2 → b_2、N → T、L → C_buf = K + b_s + b_2，避免与 batch B、层数 L、block b 冲突）：
 
 $$
 E[W_{\mathrm{sel}}] \le \left( 1 + \frac{K}{b_2} \right) (K + b_s + b_2) \thinspace H_m, \qquad m = \lceil T / b_s \rceil, \quad H_m = \sum_{i=1}^{m} \frac{1}{i} \qquad (9)
@@ -324,7 +326,7 @@ $$
 
 **符号**：W_sel = 全部 radix-select 调用处理的元素总数（doc 记 W，译名避与 1.2 权重字节 W 冲突）；b_s = 扫描块长；b_2 = 压实触发增量；H_m = 调和数。路线一句（doc 证明骨架，分析设元素两两不同，doc 注明同分不恶化界）：随机块序下第 i 块新 append 的元素在已见元素中秩 ≤ C_buf，故 E[A_i] ≤ C_buf / i，对 i 求和得调和数；W_sel = A + K·R（A 为 append 总数，R 为循环内压实次数，R·b_2 ≤ A）。b_s, b_2 = Θ(K) 时额外计算 O(K log(T/K)) ≪ T。代入本章基准参数（T = 131072、K = 512、b_s = b_2 = 1024）：m = 128、H_128 ≈ 5.433，E[W_sel] ≤ 1.5 × 2560 × 5.433 ≈ 20863 个元素 ≈ T 的 16%；输入读一遍 = 256 KiB/行（bf16）。指令级优化（PTX 比较 / 位操作、浮点加法代整数加法等）归 gpu 6.4。
 
-candidate blocks（DeepInfer `deepinfer/model_executor/layers/tilelang_ops/candidate_blocks.py`，2026-11-23 tarball 核实）：两级选择——(1) `candidate_block_max` 把 token 分数按 b_c（8 或 16）池化成块分数（块内有效 token 取 max），最后一个有效块强制 +inf（当前块必选）；(2) 块级 TopK 选 K_b 块；(3) 压实选中块的 token 分数（K_b · b_c 列），第二级 token TopK 取最终 K 个；(4) `restore_candidate_indices_inplace` 把压实索引还原成序列局部索引：block_id × b_c + offset——与 2.1 式 (3) 的块表算术是同一个。行 padding 到 1024 字节对齐 DeepSelect 的 stride 要求（接口事实，README `get_stride_requirement`）。
+candidate blocks（DeepInfer `deepinfer/model_executor/layers/tilelang_ops/candidate_blocks.py`，2026-11-23 tarball 核实）把两级选择落成四步。第一步，`candidate_block_max` 把 token 分数按 b_c（8 或 16）池化成块分数（块内有效 token 取 max），最后一个有效块强制 +inf（当前块必选）。第二步，块级 TopK 选 K_b 块。第三步，压实选中块的 token 分数（K_b · b_c 列），第二级 token TopK 取最终 K 个。第四步，`restore_candidate_indices_inplace` 把压实索引还原成序列局部索引：block_id × b_c + offset——与 2.1 式 (3) 的块表算术是同一个。行 padding 到 1024 字节对齐 DeepSelect 的 stride 要求（接口事实，README `get_stride_requirement`）。
 
 **命题 4**（预选精确性条件）。考虑「块 max 池化 → 按块分数选 K_b 块 → 候选内第二级 token TopK」的两级选择（无强制名额）。设 token 分数两两不同（bf16 indexer 分数可能同分；同分时 top-K 集本身依赖 tie-breaking，结论另议），τ 为第 K 大的 token 分数。若 K_b ≥ K，则不丢失任何真实 top-K token（精确）；若 K_b < K，则落选的 top-K token 数恒 ≤ K − K_b，且存在输入使损失恰达 K − K_b。
 
