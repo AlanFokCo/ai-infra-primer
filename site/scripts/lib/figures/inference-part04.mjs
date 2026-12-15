@@ -67,15 +67,18 @@ const iterCell = (x, y, kind, { w = 48, h = 18, lit = null } = {}) => {
 };
 
 /* ============================================================
- * 4.1 §1（block 0）— static vs continuous 时间线（Orca Fig.1 结构）
- * η=960/4096≈23.4%；增益 1/η=4.27×（512 步 vs 120 步）；padding 65.6%
+ * 4.1 §1（block 0）— static vs continuous mini 时间线（Orca Fig.1 结构：R1–R4 + R5@iter3）
+ * 下方聚合示例另属章首 8 条同时到达 workload：η=960/4096≈23.4%；增益 1/η=4.27×（512 步 vs 120 步）；padding 65.6%
  * ============================================================ */
 function staticVsContinuous() {
   const UID = 'i4a';
   const body = [];
   body.push(gradDefs(UID, [['warm', '#f7edde', '#f0e1c8'], ['cool', '#eef1f4', '#e2e7ec'], ['ok', '#ecf2ec', '#dfe9df'], ['seal', '#c4503f', '#a83228']]));
 
-  body.push(cap(36, 28, '同一批请求，两种调度：static 让完成的请求占着位置空转，continuous 完成即离开、到达即补位', { size: 12, color: 'var(--ink-soft)' }));
+  body.push(cap(36, 28, '机制示意（mini 时间线）：R1–R4 与 iter3 到达的 R5 —— static 短请求完成后仍占位，continuous 完成即离开、到达即补位', { size: 12, color: 'var(--ink-soft)' }));
+
+  // 可访问分组：上 = mini 机制时间线，下 = 另一组 8 条请求的聚合示例（两套 workload 不混称）。
+  body.push('<g role="group" aria-label="机制示意：mini 时间线（R1–R4 与 iter3 到达的 R5；4×8 iteration 网格）">');
 
   const colX = (i) => 150 + i * 62; // iter 1..8
   const iters = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -108,15 +111,18 @@ function staticVsContinuous() {
   body.push(cap(52, 351, 'R5 ↓iter3 到达', { size: 9.5, color: 'var(--seal-deep)' }));
   for (let i = 2; i < 8; i++) body.push(iterCell(colX(i), 338, 'join', { lit: 0.4 + (i - 2) * 0.2 }));
   body.push(cap(colX(2) + 150, 368, '立即补位（R1 腾出的 slot）', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
+  body.push('</g>');
 
   /* ---- 底部双面板：利用率 + 吞吐增益（条按数值比例） ---- */
+  // 这是另一组 8 条同时到达请求的聚合计算，不是上方 mini 时间线（R1–R5）的统计。
+  body.push('<g role="group" aria-label="另一组 8 条请求的聚合示例：8 条同时到达，输出 7×64 + 512">');
   body.push(gradCard(UID, 'warm', 36, 388, 316, 84, '#cbb98d'));
-  body.push(cap(52, 410, 'slot 利用率 η（式 1）', { size: 11, weight: '650' }));
+  body.push(cap(52, 410, '聚合示例：slot 利用率 η（式 1）', { size: 11, weight: '650' }));
   body.push(cap(336, 410, '960 / 4096 ≈ 23.4%', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
   body.push(`<rect x="52" y="420" width="284" height="14" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
   body.push(`<rect class="sig-bar" style="--i:0" x="52" y="420" width="66.6" height="14" rx="3" fill="var(--ink)"/>`);
   body.push(cap(52, 452, '有用 960 slot-步（实）vs 空转 3136（虚）', { size: 9, color: 'var(--ink-faint)' }));
-  body.push(cap(52, 466, '教学 workload：8 条，输出 7×64 + 512', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push(cap(52, 466, '另一组 8 条请求（同时到达）：输出 7×64 + 512', { size: 8.5, color: 'var(--ink-faint)' }));
 
   body.push(gradCard(UID, 'ok', 368, 388, 316, 84, '#a9bfa9'));
   body.push(cap(384, 410, '吞吐增益 = 1/η（式 4）', { size: 11, weight: '650' }));
@@ -127,11 +133,12 @@ function staticVsContinuous() {
   body.push(`<rect class="sig-bar" style="--i:0.4" x="470" y="438" width="46.5" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
   body.push(cap(524, 448, '366 → 1561 tokens/s', { mono: true, size: 8.5 }));
   body.push(cap(384, 466, '饱和到达 + 等步时 + 纯 decode；条按时间比例', { size: 8.5, color: 'var(--ink-faint)' }));
+  body.push('</g>');
 
   body.push(sealCallout(486, 'padding 是另一项浪费（式 2）：7×512 + 1×2048 补齐到 8×2048 → 浪费 10752 token（65.6%），大半算力花在 pad 上'));
   body.push(cap(36, 530, 'Orca 实测 36.9× 是系统级对比（含 padding / 队头阻塞 / 预留压低并发），不能与 4.27× 直接画等号；FCFS 约束服务顺序而非完成顺序', { size: 9, color: 'var(--ink-faint)' }));
 
-  return scene(720, 544, body, { label: 'static batching 短请求完成后空转、新请求等整批，continuous batching 完成即离开、到达即补位；利用率 960/4096 约 23.4%，吞吐增益 4.27 倍，padding 浪费 65.6%' }).svg();
+  return scene(720, 544, body, { label: '机制示意（mini 时间线）：static batching 短请求完成后空转、新请求等整批，continuous batching 完成即离开、到达即补位；下方是另一组 8 条请求的聚合示例，利用率 960 / 4096 约 23.4%，吞吐增益 4.27 倍，padding 浪费 65.6%' }).svg();
 }
 
 /* ============================================================
