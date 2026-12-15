@@ -253,6 +253,32 @@ Explain $x + 1$.
         wrong = make_ledger(old, new, destinations, explanatory=["$x+1$"])
         self.assertViolation(old, new, wrong, "inline math multiset")
 
+    def test_explanatory_math_does_not_release_same_number_in_unrelated_prose(self):
+        old = """## 1. Demo
+
+Base $x$.
+"""
+        new = """## 1. Demo
+
+Base $x$.
+
+Explain $x + 42$.
+
+共 42 个请求
+"""
+        ledger = make_ledger(old, new, [0, 1], explanatory=["$x + 42$"])
+        self.assertViolation(old, new, ledger, "numeric tokens added")
+
+    def test_real_pilot_unit_slash_rewrite_is_not_repository_identity(self):
+        old = wf.load_original(str(ROOT / CHAPTER), BASE_SHA)
+        self.assertIn("FLOP/byte", old)
+        new = old.replace("FLOP/byte", "FLOP per byte")
+        old_blocks = wf.parse_blocks(old)
+        new_blocks = wf.parse_blocks(new)
+        self.assertEqual(len(old_blocks), len(new_blocks))
+        ledger = make_ledger(old, new, list(range(len(old_blocks))))
+        self.assertEqual(wf.validate_conservation(old, new, ledger), [])
+
     def test_missing_integer_or_unit_or_citation_text_fails(self):
         old = """## 1. Demo
 

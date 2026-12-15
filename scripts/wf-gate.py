@@ -272,11 +272,16 @@ def _repository_identities(text):
     repositories = []
     for match in re.finditer(r"(?i)github\.com[:/]([a-z0-9_.-]+/[a-z0-9_.-]+)", text):
         repositories.append(match.group(1).lower().removesuffix(".git"))
-    for match in re.finditer(r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])", text, re.I):
-        candidate = match.group(1)
-        if candidate.lower().endswith((".py", ".md", ".mjs", ".js", ".ts", ".sh", ".astro", ".css")):
-            continue
-        repositories.append(candidate.lower().removesuffix(".git"))
+    for code_span in re.finditer(r"`([^`\n]+)`", text):
+        for match in re.finditer(
+            r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])",
+            code_span.group(1),
+            re.I,
+        ):
+            candidate = match.group(1)
+            if candidate.lower().endswith((".py", ".md", ".mjs", ".js", ".ts", ".sh", ".astro", ".css")):
+                continue
+            repositories.append(candidate.lower().removesuffix(".git"))
     return Counter(repositories)
 
 
@@ -424,12 +429,12 @@ def validate_conservation(old: str, new: str, ledger: dict) -> list[str]:
         problems.append("inline math multiset does not equal original plus explanatoryMath")
 
     old_numbers = _numeric_tokens(old)
-    allowed_numbers = set(old_numbers)
-    for formula in explanatory:
-        allowed_numbers.update(_numeric_tokens(formula))
     new_numbers = _numeric_tokens(new)
     missing_numbers = sorted(old_numbers - new_numbers)
-    added_numbers = sorted(new_numbers - allowed_numbers)
+    new_without_explanatory = new
+    for formula, count in Counter(explanatory).items():
+        new_without_explanatory = new_without_explanatory.replace(formula, "", count)
+    added_numbers = sorted(_numeric_tokens(new_without_explanatory) - old_numbers)
     if missing_numbers:
         problems.append(f"numeric tokens lost: {missing_numbers}")
     if added_numbers:
