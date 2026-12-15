@@ -279,6 +279,16 @@ Explain $x + 42$.
         ledger = make_ledger(old, new, list(range(len(old_blocks))))
         self.assertEqual(wf.validate_conservation(old, new, ledger), [])
 
+    def test_real_pilot_bare_repository_tamper_fails(self):
+        old = wf.load_original(str(ROOT / CHAPTER), BASE_SHA)
+        self.assertIn("[vLLM repo](../references.md)：vllm-project/vllm，[A]", old)
+        new = old.replace("vllm-project/vllm", "evil-project/malware")
+        old_blocks = wf.parse_blocks(old)
+        new_blocks = wf.parse_blocks(new)
+        self.assertEqual(len(old_blocks), len(new_blocks))
+        ledger = make_ledger(old, new, list(range(len(old_blocks))))
+        self.assertViolation(old, new, ledger, "repository identities changed")
+
     def test_missing_integer_or_unit_or_citation_text_fails(self):
         old = """## 1. Demo
 

@@ -272,6 +272,14 @@ def _repository_identities(text):
     repositories = []
     for match in re.finditer(r"(?i)github\.com[:/]([a-z0-9_.-]+/[a-z0-9_.-]+)", text):
         repositories.append(match.group(1).lower().removesuffix(".git"))
+    # Bare owner/repo identities are accepted in bibliographic repository
+    # entries, not in arbitrary prose where slash-separated units/terms live.
+    for match in re.finditer(
+        r"\]\(\.\./references\.md\)\s*[:：]\s*(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])\s*[，,]\s*\[[ABC]\]",
+        text,
+        re.I,
+    ):
+        repositories.append(match.group(1).lower().removesuffix(".git"))
     for code_span in re.finditer(r"`([^`\n]+)`", text):
         for match in re.finditer(
             r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])",
