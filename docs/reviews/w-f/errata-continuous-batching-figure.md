@@ -45,8 +45,14 @@
 
 1. 顶注改为「机制示意（mini 时间线）：R1–R4 与 iter3 到达的 R5……」，明确上图只是机制示意。
 2. 底部利用率面板改名为「聚合示例（另一组 8 条请求）」；workload 行改为「另一组 8 条请求（同时到达）：输出 7×64 + 512」。
-3. 为 mini 时间线与聚合面板各加一个 `<g role="group">` 可访问标签，两者文本不同；外层 `scene` aria-label 同步说明「下方是另一组 8 条请求的聚合示例」。
+3. 为 mini 时间线与聚合面板各加一个 `<g role="group">` 分组标签，两者文本不同；外层 `scene` aria-label 同步说明「下方是另一组 8 条请求的聚合示例」。
 4. 生产图不写 `17/32`；不改任何数字、几何、动画、`replacesBlock:0` 或注册锚点。
+
+## 可访问性限制（必读）
+
+根 `<svg>` 带 `role="img"`，其 `aria-label` 会覆盖内部语义：两个 `<g role="group" aria-label>` 只是**标记层**分组名，屏幕阅读器实际只播报外层 `scene` aria-label。因此本 errata **不声称** per-panel 标签在 AT（辅助技术）层可达；当前两套 workload 的区分由外层 scene label 承担（「机制示意（mini 时间线）……下方是另一组 8 条请求的聚合示例」）。
+
+`site/tests/figure-workloads.test.mjs` 只证明分组标记存在且文本不同，**不证明** AT 暴露。后续 inference 试点应去掉根 `role="img"`（把 `role`/`aria-label` 下放到面板）或把图拆成两个独立 SVG；在此之前保持本限制说明。
 
 后续 inference 试点会把这幅 interim 图替换为 mini-only 设计；本 errata 不承担该重设计。
 
