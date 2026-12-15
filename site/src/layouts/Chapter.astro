@@ -2,6 +2,7 @@
 import Base from './Base.astro';
 import PartNav from '../components/PartNav.astro';
 import TocRail from '../components/TocRail.astro';
+import ChapterReference from '../components/ChapterReference.astro';
 import Icon from '../components/Icon.astro';
 import { richWithBadges } from '../lib/richtext.mjs';
 import { PULSE_GRAD_DEFS } from '../../scripts/lib/figure-kit.mjs';
@@ -54,24 +55,7 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
             </span>
           )}
         </div>
-        <dl class="dossier">
-          <div class="dossier-row">
-            <dt>定位</dt>
-            <dd set:html={rich(fm.positioning)} />
-          </div>
-          {fm.prerequisites && (
-            <div class="dossier-row">
-              <dt>前置</dt>
-              <dd set:html={rich(fm.prerequisites.replace(/^前置：/, ''))} />
-            </div>
-          )}
-          {fm.anchors && (
-            <div class="dossier-row">
-              <dt>锚点</dt>
-              <dd set:html={rich(fm.anchors.replace(/^锚点：/, ''))} />
-            </div>
-          )}
-        </dl>
+        <p class="ch-hook" set:html={rich(fm.positioning)} />
       </div>
     </header>
 
@@ -80,6 +64,7 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
     </div>
 
     <article class="prose" data-pagefind-body>
+      <ChapterReference prerequisites={fm.prerequisites} anchors={fm.anchors} />
       <slot />
     </article>
 

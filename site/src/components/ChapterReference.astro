@@ -1,0 +1,31 @@
+---
+// W-F0 查阅层（spec §5.1）：前置 / 锚点两个原生 details，默认关闭，
+// 由 Chapter.astro 放在 article.prose[data-pagefind-body] 顶部、正文 slot 之前，
+// 使其进入 Pagefind 正文索引；定位 hook 留在章头（.ch-hook）。
+// 源 Markdown 三格 metadata 与生成 frontmatter 字段不变，这里只调整呈现。
+import { richWithBadges } from '../lib/richtext.mjs';
+
+interface Props {
+  prerequisites?: string;
+  anchors?: string;
+}
+
+const { prerequisites, anchors } = Astro.props;
+const rich = richWithBadges;
+---
+{(prerequisites || anchors) && (
+  <div class="chapter-reference-layer">
+    {prerequisites && (
+      <details class="chapter-reference" data-reference="prerequisites">
+        <summary>前置知识</summary>
+        <div class="reference-body" set:html={rich(prerequisites.replace(/^前置：/, ''))} />
+      </details>
+    )}
+    {anchors && (
+      <details class="chapter-reference" data-reference="anchors">
+        <summary>锚点、版本与核实记录</summary>
+        <div class="reference-body" set:html={rich(anchors.replace(/^锚点：/, ''))} />
+      </details>
+    )}
+  </div>
+)}

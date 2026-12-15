@@ -164,34 +164,73 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 档案面板：分组 inset 卡（定位 / 前置 / 锚点） */
-.dossier {
-  border: 1px solid var(--separator-soft);
-  background: var(--bg-secondary);
-  border-radius: var(--radius-m);
+/* 章首 hook：定位格直接呈现（W-F0 §5.1），不再与前置/锚点组成等权档案卡 */
+.ch-hook {
   margin: 0 0 var(--space-8);
-  overflow: hidden;
+  font-size: var(--text-base);
+  line-height: 1.8;
+  color: var(--label-secondary);
+  line-break: strict;
 }
-.dossier-row {
-  display: grid;
-  grid-template-columns: 4.5rem 1fr;
-  gap: var(--space-4);
-  padding: var(--space-3) var(--space-4);
+.ch-hook .katex { font-size: 1em; }
+.ch-hook a { color: var(--accent-link); }
+.ch-hook a:hover { text-decoration: underline; }
+
+/* 查阅层：前置 / 锚点原生 details，默认关闭，安静入口；
+   展开内容才是分组 inset，收起时只占一行摘要 */
+.chapter-reference-layer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: 0 0 var(--space-6);
+  padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--separator-soft);
+}
+.chapter-reference {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.chapter-reference > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--label-secondary);
+  line-height: 1.6;
+  padding: 0.15rem 0;
+}
+.chapter-reference > summary::-webkit-details-marker { display: none; }
+.chapter-reference > summary::before {
+  content: '';
+  flex-shrink: 0;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.chapter-reference[open] > summary::before { transform: rotate(90deg); }
+.chapter-reference > summary:hover { color: var(--label); }
+.chapter-reference .reference-body {
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-secondary);
+  border-radius: var(--radius-s);
   font-size: var(--text-sm);
   line-height: 1.8;
+  color: var(--label-secondary);
+  line-break: strict;
 }
-.dossier-row:last-child { border-bottom: none; }
-.dossier-row dt {
-  font-size: var(--text-2xs);
-  font-weight: 600;
-  color: var(--label-tertiary);
-  padding-top: 0.35em;
+.reference-body .katex { font-size: 1em; }
+.reference-body a { color: var(--accent-link); }
+.reference-body a:hover { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) {
+  .chapter-reference > summary::before { transition: none; }
 }
-.dossier-row dd { margin: 0; color: var(--label-secondary); line-break: strict; }
-.dossier-row .katex { font-size: 1em; }
-.dossier-row a { color: var(--accent-link); }
-.dossier-row a:hover { text-decoration: underline; }
 
 /* 证据徽章（.badge 全局定义于 base.css） */
 .evidence-badges { display: inline-flex; gap: 5px; }
@@ -268,7 +307,7 @@
    否则 min-content 会把移动端网格轨顶爆 */
 .prose p .katex, .prose li .katex, .prose td .katex, .prose th .katex,
 .prose h2 .katex, .prose h3 .katex, .prose blockquote .katex,
-.dossier dd .katex {
+.ch-hook .katex, .reference-body .katex {
   display: inline-block;
   max-width: 100%;
   overflow-x: auto;
@@ -278,7 +317,8 @@
   padding-bottom: 0.15em; /* 给下伸部留位，避免被裁 */
 }
 .prose p .katex::-webkit-scrollbar, .prose li .katex::-webkit-scrollbar,
-.prose td .katex::-webkit-scrollbar, .dossier dd .katex::-webkit-scrollbar { display: none; }
+.prose td .katex::-webkit-scrollbar, .ch-hook .katex::-webkit-scrollbar,
+.reference-body .katex::-webkit-scrollbar { display: none; }
 .prose .katex-display {
   margin: 1.9em 0;
   padding: 0.2em 0;
