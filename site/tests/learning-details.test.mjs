@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
+import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkRehype from 'remark-rehype';
 import rehypeRaw from 'rehype-raw';
@@ -15,6 +16,7 @@ import { insertMarkerFigures, renderRegisteredFigure } from '../scripts/lib/figu
 function render(source) {
   const processor = unified()
     .use(remarkParse)
+    .use(remarkGfm)
     .use(remarkMath)
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(rehypeRaw)
@@ -135,6 +137,24 @@ test('a premise before a reference figure marker cannot target its generated det
 test('an inline premise comment is malformed instead of annotating an inline target', () => {
   const source = 'Before <!-- premise:inline --> <em>inline target</em>.';
   assert.throws(() => render(source), /malformed premise.*inline|block-level premise.*inline/i);
+});
+
+test('premise before display math annotates the KaTeX display and preserves its symbol table', () => {
+  const html = render([
+    '<!-- premise:formula-assumption -->',
+    '',
+    '$$',
+    'a = b \\qquad (1)',
+    '$$',
+    '',
+    '| 符号 | 含义 |',
+    '| --- | --- |',
+    '| $a$ | 左值 |',
+  ].join('\n'));
+  assert.match(html, /<span class="katex-display" data-caveat-id="formula-assumption">/);
+  assert.ok(html.includes('<annotation encoding="application/x-tex">a = b \\qquad (1)</annotation>'));
+  assert.ok(html.includes('<table>'));
+  assert.ok(html.includes('左值'));
 });
 
 test('Task 1 block parser keeps a display and its symbol table adjacent', () => {

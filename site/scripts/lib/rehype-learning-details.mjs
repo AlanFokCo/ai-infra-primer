@@ -14,7 +14,14 @@ const BLOCK_TARGETS = new Set([
 const isWhitespace = (node) => node.type === 'text' && /^\s*$/.test(node.value);
 const isElement = (node) => node.type === 'element';
 const isBlockContext = (node) => node.type === 'root' || (isElement(node) && BLOCK_CONTEXTS.has(node.tagName));
-const isBlockTarget = (node) => isElement(node) && BLOCK_TARGETS.has(node.tagName);
+function isBlockTarget(node) {
+  if (!isElement(node)) return false;
+  if (BLOCK_TARGETS.has(node.tagName)) return true;
+  if (node.tagName !== 'span') return false;
+  const classes = node.properties?.className;
+  const classList = Array.isArray(classes) ? classes : typeof classes === 'string' ? classes.split(/\s+/) : [];
+  return classList.includes('katex-display');
+}
 const caveatId = (node) => node.properties?.dataCaveatId ?? node.properties?.['data-caveat-id'];
 
 function textOf(node) {
