@@ -149,3 +149,9 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
     });
   })();
 </script>
+
+<script>
+  // W-F0 学习层唯一打包入口（T6 将在此追加 initLearningFigures，保持搜索揭示与打印处理不变）
+  import { initChapterLearning } from '../scripts/chapter-learning';
+  initChapterLearning();
+</script>

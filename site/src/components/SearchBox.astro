@@ -133,17 +133,26 @@ const base = import.meta.env.BASE_URL.replace(/\/+$/, '');
     }
     countEl.hidden = false;
     countEl.textContent = `${search.results.length} 条匹配，显示前 ${items.length} 条`;
-    resultsEl.innerHTML = items
-      .map(
-        (d) => `<li><a href="${d.url}">
-          <span class="sr-title">${d.meta?.title ?? d.url}</span>
-          <span class="sr-excerpt">${cleanExcerpt(d.excerpt)}</span>
-        </a></li>`
-      )
-      .join('');
-    resultsEl.querySelectorAll('a').forEach((a) =>
-      a.addEventListener('click', closeSearch)
-    );
+    // W-F0 Task 4：结果 URL 用 URL API 追加 ?q=<trimmed query>（保留原路径/hash），
+    // 落地页 initChapterLearning 据此揭示命中的查阅 details。
+    // 结果节点全部 DOM API 构建：查询文本只进 searchParams（百分号编码），不拼进 HTML。
+    for (const d of items) {
+      const u = new URL(d.url, window.location.href);
+      u.searchParams.set('q', q);
+      const a = document.createElement('a');
+      a.href = u.pathname + u.search + u.hash;
+      const title = document.createElement('span');
+      title.className = 'sr-title';
+      title.textContent = d.meta?.title ?? d.url;
+      const excerpt = document.createElement('span');
+      excerpt.className = 'sr-excerpt';
+      excerpt.innerHTML = cleanExcerpt(d.excerpt); // Pagefind 摘要自带 <mark>，索引侧已转义
+      a.append(title, excerpt);
+      a.addEventListener('click', closeSearch);
+      const li = document.createElement('li');
+      li.appendChild(a);
+      resultsEl.appendChild(li);
+    }
   }
   // 摘要里的裸 LaTeX 源码对读者是噪声：替换为占位（索引内容不动）
   function cleanExcerpt(html) {

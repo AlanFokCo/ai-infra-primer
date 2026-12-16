@@ -232,6 +232,23 @@
   .chapter-reference > summary::before { transition: none; }
 }
 
+/* 搜索命中揭示（W-F0 Task 4）：仅 ?q 导航后由 JS 打标/插入，默认几何不变。
+   命中标记 = 最近命中元素的浅底纹（不改 padding/margin，零布局位移）；
+   回退区独占一行，提供手动披露链接。 */
+.chapter-reference .reference-hit {
+  background: var(--accent-wash);
+  border-radius: var(--radius-s);
+}
+.reference-search-fallback {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  color: var(--label-secondary);
+}
+.reference-search-fallback a { color: var(--accent-link); }
+.reference-search-fallback a:hover { text-decoration: underline; }
+
 /* 证据徽章（.badge 全局定义于 base.css） */
 .evidence-badges { display: inline-flex; gap: 5px; }
 
@@ -499,4 +516,12 @@
   .prose, .chapter-head, .closure-line, .chapter-pager { grid-column: 1; }
   .chapter-pager { grid-template-columns: 1fr; }
   .pager-next-link { align-items: flex-start; text-align: left; }
+}
+
+/* ---------- 打印：查阅层等价（W-F0 Task 4） ----------
+   有 JS：beforeprint 全开 details、afterprint 精确还原原开/闭态（chapter-learning.ts）。
+   无 JS：关闭态 details 的内容由 UA 以 content-visibility:hidden 收起，
+   打印媒体下强制可见（::details-content，Chromium 131+），事实必须印得出来。 */
+@media print {
+  details::details-content { content-visibility: visible; }
 }
