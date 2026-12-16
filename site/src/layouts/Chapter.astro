@@ -151,7 +151,8 @@ const readMinutes = Math.max(4, Math.round(fm.cjkChars / 420));
 </script>
 
 <script>
-  // W-F0 学习层唯一打包入口（T6 将在此追加 initLearningFigures，保持搜索揭示与打印处理不变）
-  import { initChapterLearning } from '../scripts/chapter-learning';
+  // W-F0 学习层唯一打包入口：搜索揭示/打印处理与静态学习图状态切换并列初始化。
+  import { initChapterLearning, initLearningFigures } from '../scripts/chapter-learning';
   initChapterLearning();
+  initLearningFigures();
 </script>

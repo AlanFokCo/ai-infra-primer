@@ -443,3 +443,119 @@ html.js .fig-sig .sig-dashflow { stroke-opacity: 0; }
     transform: none !important;
   }
 }
+
+/* ============ 学习图：构建期双布局 + 客户端仅切换序列化状态 ============ */
+.fig-learning[data-responsive] .fig-svg {
+  min-width: 0;
+  width: 100%;
+}
+.fig-learning .fig-tag {
+  position: static;
+  display: block;
+  padding: var(--space-3) var(--space-4) 0;
+}
+.fig-learning .fig-body { padding-top: var(--space-2); }
+.fig-learning-state[data-layout="mobile"] { display: none; }
+.fig-learning-state[hidden],
+.fig-learning-controls[hidden] { display: none !important; }
+@media (max-width: 40rem) {
+  .fig-learning-state[data-layout="desktop"] { display: none; }
+  .fig-learning-state[data-layout="mobile"] { display: block; }
+}
+.fig-learning-question {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  color: var(--label-secondary);
+  font-size: var(--text-base);
+  line-height: var(--leading-ui);
+}
+.fig-learning-summary {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-ui);
+}
+.fig-learning-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  border-top: 1px solid var(--separator-soft);
+}
+.fig-learning-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.fig-learning-controls button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-s);
+  background: var(--bg-elevated);
+  color: var(--label);
+  font: 500 var(--text-sm)/1 var(--font-sans);
+  cursor: pointer;
+}
+.fig-learning-controls button:hover:not(:disabled) { background: var(--fill-secondary); }
+.fig-learning-controls button:disabled { opacity: 0.45; cursor: default; }
+.fig-learning-controls button[data-learning-action="play"] { color: var(--accent-link); }
+.fig-learning-range {
+  display: flex;
+  flex: 1 1 12rem;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+}
+.fig-learning-range input {
+  flex: 1 1 8rem;
+  min-width: 44px;
+  min-height: 44px;
+  accent-color: var(--accent);
+}
+.fig-learning-controls :focus-visible,
+.fig-learning-equivalent > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.fig-learning-controls output {
+  min-width: 4em;
+  color: var(--label);
+  font-size: var(--text-sm);
+}
+.fig-learning-equivalent {
+  margin: 0 var(--space-4) var(--space-3);
+  color: var(--label-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.7;
+}
+.fig-learning-equivalent > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--accent-link);
+}
+.fig-learning-text { padding: var(--space-2) 0; }
+.fig-learning-text section + section {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--separator-soft);
+}
+.fig-learning-text h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); color: var(--label); }
+.fig-learning-text p { margin: 0 0 var(--space-2); }
+.fig-learning-text table { width: 100%; border-collapse: collapse; }
+.fig-learning-text td { padding: var(--space-1) var(--space-2) var(--space-1) 0; text-align: left; }
+.fig-learning-text td:last-child { text-align: right; font-family: var(--font-mono); }
+@media (prefers-reduced-motion: reduce) {
+  .fig-learning-controls *, .fig-learning-equivalent * { transition: none !important; animation: none !important; }
+}
+@media (forced-colors: active) {
+  .fig-learning-controls button { border-color: ButtonText; }
+  .fig-learning-controls :focus-visible, .fig-learning-equivalent > summary:focus-visible { outline-color: Highlight; }
+}
+@media print {
+  .fig-learning-controls { display: none !important; }
+  .fig-learning-equivalent::details-content { content-visibility: visible; }
+}

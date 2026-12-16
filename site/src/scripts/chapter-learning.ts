@@ -1,4 +1,4 @@
-// W-F0 学习层运行时入口（spec §5.1；Task 4 建立，T6 将在此追加 initLearningFigures）。
+// W-F0 学习层运行时入口（spec §5.1 / §8；Task 4 搜索与打印，Task 6 静态学习图）。
 // 职责一：搜索命中揭示 —— SearchBox 用 URL API 给结果链接追加 ?q=<trimmed query>（保留路径/hash）；
 //   这里在查阅 details 内做字面匹配（先全查询，再空白分词；textContent 口径），
 //   打开最近的 details、标记并滚动到命中元素、使其可键盘聚焦；
@@ -103,5 +103,166 @@ function installPrintHandlers(details: HTMLDetailsElement[]): void {
       d.open = s[i];
     });
     snapshot = null;
+  });
+}
+
+// 学习图不在这里计算章节事实，也不生成/重排 SVG。每个 island 的状态与文字值
+// 已由 learning.states()/compute() 在构建期序列化；运行时只同步 hidden/data 属性、
+// 原生 range/output 和简短 aria-live 摘要。无学习图时早退，不安装任何委托监听。
+type LearningState = {
+  id: string;
+  label: string;
+  summary: string;
+  values: Array<[string, string]>;
+  data: Record<string, unknown>;
+};
+type LearningSpec = {
+  version: number;
+  kind: 'stepper' | 'parameters';
+  initial: string;
+  states: LearningState[];
+};
+type LearningController = {
+  figure: HTMLElement;
+  spec: LearningSpec;
+  select(index: number, stopPlayback?: boolean): void;
+  play(): void;
+  pause(): void;
+  setReduced(reduced: boolean): void;
+};
+
+const LEARNING_FIGURE = '.fig-learning[data-learning-kind]';
+const LEARNING_PLAY_MS = 1000;
+
+export function initLearningFigures(): void {
+  const figures = Array.from(document.querySelectorAll<HTMLElement>(LEARNING_FIGURE));
+  if (figures.length === 0) return;
+
+  const controllers = new Map<HTMLElement, LearningController>();
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const visibility = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) controllers.get(entry.target as HTMLElement)?.pause();
+    }
+  });
+
+  for (const figure of figures) {
+    const island = figure.querySelector<HTMLScriptElement>('script[data-learning-spec]');
+    const controls = figure.querySelector<HTMLElement>('[data-learning-controls]');
+    if (!island || !controls) continue;
+    let spec: LearningSpec;
+    try {
+      spec = JSON.parse(island.textContent ?? '') as LearningSpec;
+    } catch {
+      continue;
+    }
+    if (!['stepper', 'parameters'].includes(spec.kind) || !Array.isArray(spec.states) || spec.states.length === 0) continue;
+    const initialIndex = spec.states.findIndex((state) => state.id === spec.initial);
+    if (initialIndex < 0 || new Set(spec.states.map((state) => state.id)).size !== spec.states.length) continue;
+
+    const range = controls.querySelector<HTMLInputElement>('input[type="range"][data-learning-range]');
+    const output = controls.querySelector<HTMLOutputElement>('[data-learning-output]');
+    const summary = figure.querySelector<HTMLElement>('[data-learning-summary]');
+    const playButton = controls.querySelector<HTMLButtonElement>('[data-learning-action="play"]');
+    const previousButton = controls.querySelector<HTMLButtonElement>('[data-learning-action="previous"]');
+    const nextButton = controls.querySelector<HTMLButtonElement>('[data-learning-action="next"]');
+    const panels = Array.from(figure.querySelectorAll<HTMLElement>('.fig-learning-state'));
+    let currentIndex = initialIndex;
+    let timer: number | null = null;
+    let reduced = reducedMotion.matches;
+
+    const render = (): void => {
+      const state = spec.states[currentIndex];
+      figure.dataset.active = state.id;
+      for (const panel of panels) panel.hidden = panel.dataset.state !== state.id;
+      if (range) {
+        range.value = String(currentIndex);
+        range.setAttribute('aria-valuetext', state.label);
+      }
+      if (output) output.textContent = state.label;
+      if (summary) summary.textContent = `${state.label}：${state.summary}`;
+      if (previousButton) previousButton.disabled = currentIndex === 0;
+      if (nextButton) nextButton.disabled = currentIndex === spec.states.length - 1;
+    };
+    const pause = (): void => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+      figure.dataset.playing = 'false';
+      if (playButton) {
+        playButton.textContent = '播放';
+        playButton.setAttribute('aria-pressed', 'false');
+      }
+    };
+    const select = (index: number, stopPlayback = true): void => {
+      if (!Number.isInteger(index) || index < 0 || index >= spec.states.length) return;
+      if (stopPlayback) pause();
+      if (index === currentIndex) return;
+      currentIndex = index;
+      render();
+    };
+    const play = (): void => {
+      if (spec.kind !== 'stepper' || reduced || timer !== null) return;
+      if (currentIndex === spec.states.length - 1) select(initialIndex);
+      figure.dataset.playing = 'true';
+      if (playButton) {
+        playButton.textContent = '暂停';
+        playButton.setAttribute('aria-pressed', 'true');
+      }
+      timer = window.setInterval(() => {
+        if (currentIndex >= spec.states.length - 1) {
+          pause();
+          return;
+        }
+        select(currentIndex + 1, false);
+        if (currentIndex === spec.states.length - 1) pause();
+      }, LEARNING_PLAY_MS);
+    };
+    const setReduced = (value: boolean): void => {
+      reduced = value;
+      if (reduced) pause();
+      if (playButton) playButton.disabled = reduced;
+    };
+    const controller: LearningController = { figure, spec, select, play, pause, setReduced };
+    controllers.set(figure, controller);
+    controls.hidden = false;
+    figure.dataset.playing = 'false';
+    render();
+    setReduced(reduced);
+    visibility.observe(figure);
+  }
+
+  if (controllers.size === 0) {
+    visibility.disconnect();
+    return;
+  }
+
+  // 原生 range 自己处理 Arrow/Home/End；委托只消费它发出的离散 input 值。
+  document.addEventListener('input', (event) => {
+    const target = event.target as Element | null;
+    const range = target?.closest<HTMLInputElement>('input[type="range"][data-learning-range]');
+    const figure = range?.closest<HTMLElement>(LEARNING_FIGURE);
+    const controller = figure ? controllers.get(figure) : undefined;
+    if (!range || !controller) return;
+    controller.select(Number(range.value));
+  });
+  document.addEventListener('click', (event) => {
+    const target = event.target as Element | null;
+    const button = target?.closest<HTMLButtonElement>('button[data-learning-action]');
+    const figure = button?.closest<HTMLElement>(LEARNING_FIGURE);
+    const controller = figure ? controllers.get(figure) : undefined;
+    if (!button || !controller) return;
+    const index = controller.spec.states.findIndex((state) => state.id === controller.figure.dataset.active);
+    switch (button.dataset.learningAction) {
+      case 'previous': controller.select(index - 1); break;
+      case 'next': controller.select(index + 1); break;
+      case 'play':
+        if (controller.figure.dataset.playing === 'true') controller.pause();
+        else controller.play();
+        break;
+      case 'reset': controller.select(controller.spec.states.findIndex((state) => state.id === controller.spec.initial)); break;
+    }
+  });
+  reducedMotion.addEventListener('change', (event) => {
+    for (const controller of controllers.values()) controller.setReduced(event.matches);
   });
 }
