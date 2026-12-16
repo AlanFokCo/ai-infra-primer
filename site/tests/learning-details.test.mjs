@@ -1,0 +1,131 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import remarkMath from 'remark-math';
+import remarkRehype from 'remark-rehype';
+import rehypeRaw from 'rehype-raw';
+import rehypeKatex from 'rehype-katex';
+import rehypeStringify from 'rehype-stringify';
+import { rehypeLearningDetails } from '../scripts/lib/rehype-learning-details.mjs';
+
+function render(source) {
+  const processor = unified()
+    .use(remarkParse)
+    .use(remarkMath)
+    .use(remarkRehype, { allowDangerousHtml: true })
+    .use(rehypeRaw)
+    .use(rehypeKatex, { strict: false, throwOnError: false, trust: true })
+    .use(rehypeLearningDetails)
+    .use(rehypeStringify);
+  return String(processor.processSync(source));
+}
+
+test('premise comments attach unique data-caveat-id values to the next blocks', () => {
+  const html = render([
+    '<!-- premise:first-assumption -->',
+    '',
+    'Visible premise with $x$.',
+    '',
+    '<!-- premise:second-assumption -->',
+    '',
+    '- visible item',
+  ].join('\n'));
+  assert.match(html, /<p data-caveat-id="first-assumption">/);
+  assert.match(html, /<ul data-caveat-id="second-assumption">/);
+  assert.equal((html.match(/data-caveat-id=/g) || []).length, 2);
+  assert.ok(!html.includes('premise:'));
+});
+
+test('duplicate premise IDs fail closed', () => {
+  const source = [
+    '<!-- premise:duplicate -->',
+    '',
+    'First.',
+    '',
+    '<!-- premise:duplicate -->',
+    '',
+    'Second.',
+  ].join('\n');
+  assert.throws(() => render(source), /duplicate premise.*duplicate/i);
+});
+
+test('orphan premise comments fail closed', () => {
+  assert.throws(() => render('Text.\n\n<!-- premise:orphan -->'), /orphan premise.*orphan/i);
+});
+
+test('查证 and 深读 blockquotes become closed native details without changing math', () => {
+  const html = render([
+    '> **查证**：核对 $x + y$',
+    '>',
+    '> 第二段。',
+    '',
+    '> **深读**：扩展材料',
+  ].join('\n'));
+  assert.equal((html.match(/<details/g) || []).length, 2);
+  assert.equal((html.match(/<blockquote/g) || []).length, 0);
+  assert.ok(!html.includes('<details open'));
+  assert.ok(html.includes('<summary>查证</summary>'));
+  assert.ok(html.includes('<summary>深读</summary>'));
+  assert.ok(html.includes('第二段。'));
+  assert.ok(html.includes('<annotation encoding="application/x-tex">x + y</annotation>'));
+});
+
+test('an ordinary blockquote is not heuristically folded', () => {
+  const html = render('> **说明**：保持原样');
+  assert.ok(html.includes('<blockquote>'));
+  assert.ok(!html.includes('<details'));
+});
+
+test('a premise attached to a disclosure is a build error', () => {
+  const source = '<!-- premise:hidden -->\n\n> **查证**：不得折叠正确性前提';
+  assert.throws(() => render(source), /premise.*details|correctness premise/i);
+});
+
+test('a premise nested inside a disclosure is a build error', () => {
+  const source = '> **深读**：审计材料\n>\n> <!-- premise:hidden -->\n>\n> 不得折叠正确性前提';
+  assert.throws(() => render(source), /premise.*details|correctness premise/i);
+});
+
+test('an existing caveat ID nested inside a disclosure is a build error', () => {
+  const source = '> **查证**：审计材料\n>\n> <span data-caveat-id="hidden">不得折叠</span>';
+  assert.throws(() => render(source), /caveat.*details|correctness premise/i);
+});
+
+test('Task 1 block parser keeps a display and its symbol table adjacent', () => {
+  const gate = fileURLToPath(new URL('../../scripts/wf-gate.py', import.meta.url));
+  const source = [
+    '## 1. Fixture',
+    '',
+    '<!-- premise:formula-assumption -->',
+    '',
+    '$$',
+    'a = b \\qquad (1)',
+    '$$',
+    '',
+    '| 符号 | 含义 |',
+    '| --- | --- |',
+    '| $a$ | 左值 |',
+    '',
+    '> **查证**：邻接关系保持',
+  ].join('\n');
+  const program = [
+    'import importlib.util, json, sys',
+    'path = sys.argv[1]',
+    'spec = importlib.util.spec_from_file_location("wf_gate", path)',
+    'module = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(module)',
+    'blocks = module.parse_blocks(sys.stdin.read())',
+    'print(json.dumps([{"kind": b.kind, "body": b.body} for b in blocks]))',
+  ].join('\n');
+  const blocks = JSON.parse(execFileSync('python3', ['-I', '-c', program, gate], {
+    input: source,
+    encoding: 'utf8',
+  }));
+  const displays = blocks.filter((block) => block.kind === 'display');
+  assert.equal(displays.length, 1);
+  assert.ok(displays[0].body.includes('a = b \\qquad (1)'));
+  assert.ok(displays[0].body.includes('| $a$ | 左值 |'));
+});

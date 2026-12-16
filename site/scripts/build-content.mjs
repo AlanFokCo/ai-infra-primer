@@ -10,6 +10,12 @@ import { parseReferences } from './lib/references.mjs';
 import { renderFigure, renderGridFigure, renderAlgo, classifyBlock } from './lib/ascii-figure.mjs';
 import { SIGNATURE_FIGURES as CORE_FIVE } from './lib/figures-signature.mjs';
 import { recolor, unmapped } from './lib/figure-palette.mjs';
+import {
+  validateMarkerRegistry,
+  insertMarkerFigures,
+  renderRegisteredFigure,
+  renderAutomaticFigure,
+} from './lib/figure-routing.mjs';
 
 // 管线守卫：重映射后仍有未收编颜色即构建失败（防深色假阴复发）
 function figSvg(raw) {
@@ -141,7 +147,37 @@ const DIMENSIONS = [
   },
 ];
 
+function validateAllMarkerSources() {
+  const sourceChapters = new Set();
+  for (const dim of DIMENSIONS) {
+    for (const part of dim.parts) {
+      const partPath = path.join(REPO, dim.key, part.dir);
+      let files = [];
+      try {
+        files = readdirSync(partPath).filter((f) => /^\d{2}-[\da-z-]+\.md$/.test(f));
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        const slug = `${part.dir}/${file.replace(/\.md$/, '')}`;
+        const source = readFileSync(path.join(partPath, file), 'utf8');
+        sourceChapters.add(`${dim.key}/${slug}`);
+        insertMarkerFigures(source, {
+          dim: dim.key,
+          slug,
+          figures: SIGNATURE_FIGURES,
+          render: () => '',
+        });
+      }
+    }
+  }
+  validateMarkerRegistry(SIGNATURE_FIGURES, sourceChapters);
+}
+
 function main() {
+  // Registry and every source chapter are checked before the generated tree is touched.
+  validateMarkerRegistry(SIGNATURE_FIGURES);
+  validateAllMarkerSources();
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(path.join(OUT, 'chapters'), { recursive: true });
 
@@ -187,6 +223,17 @@ function main() {
         if (body.includes('](../references.md')) {
           throw new Error(`${relPath}: references 相对链接重写残留`);
         }
+
+        // 精确 marker → 注册图；替换前已完成全章缺失/孤儿/重复/围栏校验
+        body = insertMarkerFigures(body, {
+          dim: dim.key,
+          slug: `${part.dir}/${meta.file}`,
+          figures: SIGNATURE_FIGURES,
+          render: (figure) => renderRegisteredFigure(figure, {
+            dataFig: `${part.dir}/${meta.file}#${figure.marker}`,
+            recolor: figSvg,
+          }),
+        });
 
         // ASCII 结构图 → 矢量动图（SVG + 数据流光点）；伪代码/表格类围栏保持深色图版
         body = replaceDiagrams(body, dim.key, `${part.dir}/${meta.file}`);
@@ -317,9 +364,13 @@ function main() {
 }
 
 /** 无语言围栏 → 场景图（有注册场景时）/结构图/网格图/算法面板；带语言围栏逐字保留 */
-function replaceDiagrams(body, dim, slug) {
+export function replaceDiagrams(body, dim, slug, registry = sceneByBlock) {
   const lines = body.split('\n');
   const out = [];
+  const expected = new Set(
+    [...registry.keys()].filter((key) => key.startsWith(`${dim}/${slug}#`)),
+  );
+  const replaced = new Set();
   let i = 0;
   let figNo = 0;
   let blockIdx = 0;
@@ -345,17 +396,17 @@ function replaceDiagrams(body, dim, slug) {
       continue;
     }
     const myBlock = blockIdx++;
-    const registered = sceneByBlock.get(sceneKey(dim, slug, myBlock));
+    const key = sceneKey(dim, slug, myBlock);
+    const registered = registry.get(key);
     if (registered) {
+      replaced.add(key);
       figNo += 1;
       out.push(
         '',
-        `<figure class="fig fig-sig" data-fig="${slug}#block-${myBlock}">`,
-        `<span class="fig-tag">${registered.title}</span>`,
-        `<div class="fig-body">`,
-        figSvg(registered.svg()),
-        `</div>`,
-        `</figure>`,
+        renderRegisteredFigure(registered, {
+          dataFig: `${slug}#block-${myBlock}`,
+          recolor: figSvg,
+        }),
         ''
       );
       i = j + 1;
@@ -368,33 +419,50 @@ function replaceDiagrams(body, dim, slug) {
       const wide = /viewBox="0 0 (\d+)/.exec(svg);
       const w = wide ? Number(wide[1]) : 0;
       const wideAttrs = w > 760 ? ` data-wide style="--fig-w:${w}px"` : '';
-      out.push(
-        '',
+      const html = [
         `<figure class="fig"${wideAttrs} data-fig="${slug}#${figNo - 1}">`,
         `<span class="fig-tag">FIG ${figNo}</span>`,
         `<div class="fig-body">`,
         svg,
         `</div>`,
         `</figure>`,
-        ''
-      );
+      ].join('\n');
+      out.push('', renderAutomaticFigure({
+        dim,
+        slug,
+        blockIndex: myBlock,
+        domAlias: `#${figNo - 1}`,
+        presentation: undefined,
+        html,
+      }), '');
     } else if (kind === 'table') {
       figNo += 1;
-      out.push(
-        '',
+      const html = [
         `<figure class="fig fig-grid" data-fig="${slug}#${figNo - 1}">`,
         `<span class="fig-tag">FIG ${figNo}</span>`,
         `<div class="fig-body">`,
         figSvg(renderGridFigure(buf)),
         `</div>`,
         `</figure>`,
-        ''
-      );
+      ].join('\n');
+      out.push('', renderAutomaticFigure({
+        dim,
+        slug,
+        blockIndex: myBlock,
+        domAlias: `#${figNo - 1}`,
+        presentation: undefined,
+        html,
+      }), '');
     } else {
       algoNo += 1;
       out.push('', renderAlgo(buf), '');
     }
     i = j + 1;
+  }
+  const missing = [...expected].filter((key) => !replaced.has(key));
+  if (missing.length) {
+    const indexes = missing.map((key) => key.slice(key.lastIndexOf('#') + 1)).join(', ');
+    throw new Error(`${dim}/${slug}: replacesBlock ${indexes} out of range or mapping collision`);
   }
   return out.join('\n');
 }
@@ -413,12 +481,10 @@ function insertSignatureFigures(body, dim, slug) {
         done.add(t.title);
         out.push(
           '',
-          `<figure class="fig fig-sig" data-fig="${slug}#sig-${t.title}">`,
-          `<span class="fig-tag">${t.title}</span>`,
-          `<div class="fig-body">`,
-          figSvg(t.svg()),
-          `</div>`,
-          `</figure>`,
+          renderRegisteredFigure(t, {
+            dataFig: `${slug}#sig-${t.title}`,
+            recolor: figSvg,
+          }),
           ''
         );
       }
@@ -475,4 +541,5 @@ function toFrontmatter(obj) {
   return lines.join('\n');
 }
 
-main();
+const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) main();

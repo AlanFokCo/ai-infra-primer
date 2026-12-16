@@ -6,6 +6,7 @@ import rehypeKatex from 'rehype-katex';
 import { katexGuard, katexGuardIntegration } from './scripts/lib/katex-guard.mjs';
 import { rehypeHeadingIds } from './scripts/lib/rehype-heading-ids.mjs';
 import { rehypeKatexA11y } from './scripts/lib/rehype-katex-a11y.mjs';
+import { rehypeLearningDetails } from './scripts/lib/rehype-learning-details.mjs';
 
 // https://alanfokco.github.io/ai-infra-primer/
 export default defineConfig({
@@ -18,6 +19,7 @@ export default defineConfig({
     remarkPlugins: [remarkMath],
     rehypePlugins: [
       [rehypeKatex, { strict: false, throwOnError: false, trust: true }],
+      rehypeLearningDetails,
       rehypeKatexA11y,
       katexGuard,
       rehypeHeadingIds,
