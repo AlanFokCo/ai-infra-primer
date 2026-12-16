@@ -1,9 +1,20 @@
 // Correctness premises stay in the visible learning path. Only the two explicit
 // audit blockquote labels become native details; no prose heuristic is used.
 const PREMISE_ID = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const BLOCK_CONTEXTS = new Set([
+  'article', 'aside', 'blockquote', 'body', 'dd', 'details', 'div', 'dl', 'fieldset',
+  'figure', 'footer', 'header', 'li', 'main', 'nav', 'section',
+]);
+const BLOCK_TARGETS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'fieldset',
+  'figure', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li',
+  'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'ul',
+]);
 
 const isWhitespace = (node) => node.type === 'text' && /^\s*$/.test(node.value);
 const isElement = (node) => node.type === 'element';
+const isBlockContext = (node) => node.type === 'root' || (isElement(node) && BLOCK_CONTEXTS.has(node.tagName));
+const isBlockTarget = (node) => isElement(node) && BLOCK_TARGETS.has(node.tagName);
 const caveatId = (node) => node.properties?.dataCaveatId ?? node.properties?.['data-caveat-id'];
 
 function textOf(node) {
@@ -30,6 +41,10 @@ function disclosureLabel(node) {
   const colon = paragraph.children[strongIndex + 1];
   if (!colon || colon.type !== 'text' || !/^[：:]/.test(colon.value)) return null;
   return { label, paragraph, strongIndex };
+}
+
+function isDisclosure(node) {
+  return Boolean(disclosureLabel(node)) || (isElement(node) && node.tagName === 'details');
 }
 
 function containsCaveat(node) {
@@ -84,11 +99,14 @@ export function rehypeLearningDetails() {
     })(tree);
 
     function attachPremises(parent, insideDisclosure = false) {
-      const folded = insideDisclosure || Boolean(disclosureLabel(parent));
+      const folded = insideDisclosure || isDisclosure(parent);
       for (let index = 0; index < parent.children.length;) {
         const child = parent.children[index];
         const id = premiseComment(child);
         if (id !== null) {
+          if (!isBlockContext(parent)) {
+            throw new Error(`malformed premise ${id}: marker must be in a block-level context`);
+          }
           if (folded) throw new Error(`premise ${id} cannot be nested in details`);
           let next = index + 1;
           while (next < parent.children.length && (isWhitespace(parent.children[next]) || parent.children[next].type === 'comment')) {
@@ -97,7 +115,10 @@ export function rehypeLearningDetails() {
           }
           const target = parent.children[next];
           if (!target || !isElement(target)) throw new Error(`orphan premise marker: ${id}`);
-          if (disclosureLabel(target)) throw new Error(`premise ${id} cannot be attached to details`);
+          if (isDisclosure(target)) throw new Error(`premise ${id} cannot be attached to details`);
+          if (!isBlockTarget(target)) {
+            throw new Error(`malformed premise ${id}: next target must be a block element`);
+          }
           if (caveatId(target)) throw new Error(`duplicate premise target: ${id}`);
           if (ids.has(id)) throw new Error(`duplicate premise ID: ${id}`);
           target.properties = target.properties || {};
@@ -113,6 +134,9 @@ export function rehypeLearningDetails() {
     attachPremises(tree);
 
     (function foldTree(node) {
+      if (isElement(node) && node.tagName === 'details' && containsCaveat(node)) {
+        throw new Error('correctness premise/caveat cannot be nested in native details');
+      }
       const disclosure = disclosureLabel(node);
       if (disclosure) foldDisclosure(node, disclosure.label, disclosure.paragraph, disclosure.strongIndex);
       for (const child of node.children || []) foldTree(child);

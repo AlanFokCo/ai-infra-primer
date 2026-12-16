@@ -10,6 +10,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeKatex from 'rehype-katex';
 import rehypeStringify from 'rehype-stringify';
 import { rehypeLearningDetails } from '../scripts/lib/rehype-learning-details.mjs';
+import { insertMarkerFigures, renderRegisteredFigure } from '../scripts/lib/figure-routing.mjs';
 
 function render(source) {
   const processor = unified()
@@ -92,6 +93,48 @@ test('a premise nested inside a disclosure is a build error', () => {
 test('an existing caveat ID nested inside a disclosure is a build error', () => {
   const source = '> **查证**：审计材料\n>\n> <span data-caveat-id="hidden">不得折叠</span>';
   assert.throws(() => render(source), /caveat.*details|correctness premise/i);
+});
+
+test('a premise attached to native details is a build error', () => {
+  const source = '<!-- premise:hidden -->\n\n<details><summary>Audit</summary><p>Hidden</p></details>';
+  assert.throws(() => render(source), /premise.*details|correctness premise/i);
+});
+
+test('a premise nested inside native details is a build error', () => {
+  const source = '<details>\n<summary>Audit</summary>\n<!-- premise:hidden -->\n<p>Hidden</p>\n</details>';
+  assert.throws(() => render(source), /premise.*details|correctness premise/i);
+});
+
+test('an existing caveat ID inside native details is a build error', () => {
+  const source = '<details><summary>Audit</summary><p data-caveat-id="hidden">Hidden</p></details>';
+  assert.throws(() => render(source), /caveat.*details|correctness premise/i);
+});
+
+test('a premise before a reference figure marker cannot target its generated details', () => {
+  const figure = {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    marker: 'reference-figure',
+    title: 'Reference figure',
+    presentation: 'reference',
+    svg: () => '<svg viewBox="0 0 10 10"><text>reference</text></svg>',
+  };
+  const routed = insertMarkerFigures('<!-- premise:hidden -->\n\n<!-- fig:reference-figure -->', {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    figures: [figure],
+    render: (registered) => renderRegisteredFigure(registered, {
+      dataFig: 'part/chapter#reference-figure',
+      recolor: (svg) => svg,
+    }),
+  });
+  assert.ok(routed.includes('<details class="fig-reference"'));
+  assert.throws(() => render(routed), /premise.*details|correctness premise/i);
+});
+
+test('an inline premise comment is malformed instead of annotating an inline target', () => {
+  const source = 'Before <!-- premise:inline --> <em>inline target</em>.';
+  assert.throws(() => render(source), /malformed premise.*inline|block-level premise.*inline/i);
 });
 
 test('Task 1 block parser keeps a display and its symbol table adjacent', () => {
