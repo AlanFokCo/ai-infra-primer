@@ -1,5 +1,7 @@
 // Explicit figure anchors and presentation wrappers. Unclassified figures retain
 // the legacy HTML byte-for-byte; no presentation route restores an ASCII fence.
+import { emitLearningFigure } from './learning-figure.mjs';
+
 const MARKER_ID = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const PRESENTATIONS = new Set(['hero', 'support', 'reference']);
 
@@ -131,14 +133,16 @@ function presentFigure(html, { presentation, summary, dataFigKey }) {
 
 /** Render a registered SVG figure at its existing data-fig anchor. */
 export function renderRegisteredFigure(figure, { dataFig, recolor }) {
-  const html = [
-    `<figure class="fig fig-sig" data-fig="${dataFig}">`,
-    `<span class="fig-tag">${figure.title}</span>`,
-    '<div class="fig-body">',
-    recolor(figure.svg()),
-    '</div>',
-    '</figure>',
-  ].join('\n');
+  const html = figure.learning
+    ? emitLearningFigure({ figure, dataFig, recolor })
+    : [
+        `<figure class="fig fig-sig" data-fig="${dataFig}">`,
+        `<span class="fig-tag">${figure.title}</span>`,
+        '<div class="fig-body">',
+        recolor(figure.svg()),
+        '</div>',
+        '</figure>',
+      ].join('\n');
   return presentFigure(html, {
     presentation: figure.presentation,
     summary: figure.title,

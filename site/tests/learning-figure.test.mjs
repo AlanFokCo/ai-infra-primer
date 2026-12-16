@@ -133,6 +133,26 @@ test('duplicate state IDs and duplicate IDs within one SVG fail closed', () => {
   );
 });
 
+test('registered learning figures dispatch through the emitter with the same anchor and presentation', () => {
+  const figure = { ...dummyFigure(), presentation: 'hero' };
+  const calls = [];
+  const svg = figure.svg;
+  figure.svg = (options) => {
+    calls.push(options);
+    return svg.call(figure, options);
+  };
+  const html = renderRegisteredFigure(figure, { dataFig: 'fixture/chapter#learning', recolor: identity });
+  assert.equal(calls.length, 4);
+  assert.deepEqual(new Set(calls.map((call) => call.layout)), new Set(['desktop', 'mobile']));
+  assert.deepEqual(new Set(calls.map((call) => call.state)), new Set(['start', 'end']));
+  assert.match(html, /^<figure data-presentation="hero" class="fig fig-learning" data-fig="fixture\/chapter#learning"/);
+  assert.match(html, /data-responsive/);
+  assert.match(html, /data-learning-controls[^>]*hidden/);
+  assert.equal((html.match(/<svg\b/g) || []).length, 4);
+  assert.equal(stateTags(html, 'start', 'desktop').length, 1);
+  assert.equal(stateTags(html, 'end', 'mobile').length, 1);
+});
+
 test('legacy non-learning registered figures keep the old static path', () => {
   let options = 'not-called';
   const legacy = {
@@ -144,7 +164,14 @@ test('legacy non-learning registered figures keep the old static path', () => {
   };
   const html = renderRegisteredFigure(legacy, { dataFig: 'fixture#legacy', recolor: identity });
   assert.equal(options, undefined);
-  assert.match(html, /^<figure class="fig fig-sig" data-fig="fixture#legacy">/);
+  assert.equal(html, [
+    '<figure class="fig fig-sig" data-fig="fixture#legacy">',
+    '<span class="fig-tag">Legacy</span>',
+    '<div class="fig-body">',
+    '<svg class="fig-svg" viewBox="0 0 640 100"></svg>',
+    '</div>',
+    '</figure>',
+  ].join('\n'));
   assert.doesNotMatch(html, /fig-learning|data-learning-spec|data-responsive/);
   assert.equal((html.match(/<svg\b/g) || []).length, 1);
 });
