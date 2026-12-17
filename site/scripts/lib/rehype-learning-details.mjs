@@ -154,5 +154,15 @@ export function rehypeLearningDetails() {
       if (disclosure) foldDisclosure(node, disclosure.label, disclosure.paragraph, disclosure.strongIndex);
       for (const child of node.children || []) foldTree(child);
     })(tree);
+
+    // Raw data-caveat-id elements never pass through comment attachment. Validate
+    // the final tree in both directions: no caveat in details and no details in a caveat.
+    (function validateCaveatVisibility(node) {
+      const id = isElement(node) ? caveatId(node) : undefined;
+      if (id !== undefined && (node.children || []).some(containsDisclosure)) {
+        throw new Error(`correctness premise/caveat ${id} cannot contain details`);
+      }
+      for (const child of node.children || []) validateCaveatVisibility(child);
+    })(tree);
   };
 }

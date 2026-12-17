@@ -289,6 +289,31 @@ Explain $x + 42$.
         ledger = make_ledger(old, new, list(range(len(old_blocks))))
         self.assertViolation(old, new, ledger, "repository identities changed")
 
+    def test_real_pilot_equivalent_repository_layout_passes(self):
+        old = wf.load_original(str(ROOT / CHAPTER), BASE_SHA)
+        original = "[vLLM repo](../references.md)：vllm-project/vllm，[A]"
+        replacement = "[vLLM repo](../references.md) 的实现为 vllm-project/vllm，[A]"
+        known = wf.repository_context_from_references(
+            (ROOT / "inference/references.md").read_text(encoding="utf-8")
+        )
+        self.assertEqual(wf._repository_identities(original, known), {"vllm-project/vllm": 1})
+        self.assertEqual(wf._repository_identities(replacement, known), {"vllm-project/vllm": 1})
+        new = old.replace(original, replacement)
+        old_blocks = wf.parse_blocks(old)
+        new_blocks = wf.parse_blocks(new)
+        ledger = make_ledger(old, new, list(range(len(old_blocks))))
+        self.assertEqual(wf.validate_conservation(old, new, ledger), [])
+
+    def test_repository_occurrence_merge_preserves_genuine_repeats(self):
+        known = wf.repository_context_from_references(
+            (ROOT / "inference/references.md").read_text(encoding="utf-8")
+        )
+        identities = wf._repository_identities(
+            "`vllm-project/vllm` and `vllm-project/vllm`",
+            known,
+        )
+        self.assertEqual(identities, {"vllm-project/vllm": 2})
+
     def test_real_glm_prose_repository_tamper_fails_with_reference_context(self):
         chapter = "models/03-objectives-and-variants/01-objectives-and-masks.md"
         references = (ROOT / "models/references.md").read_text(encoding="utf-8")

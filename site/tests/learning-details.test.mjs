@@ -139,6 +139,39 @@ test('an existing caveat ID inside native details is a build error', () => {
   assert.throws(() => render(source), /caveat.*details|correctness premise/i);
 });
 
+test('a raw caveat wrapper containing native details is a post-fold build error', () => {
+  const source = '<div data-caveat-id="hidden"><details><summary>Audit</summary><p>Hidden premise</p></details></div>';
+  assert.throws(() => render(source), /caveat.*contain.*details|correctness premise/i);
+});
+
+test('a raw caveat wrapper containing generated reference details is a post-fold build error', () => {
+  const figure = {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    marker: 'raw-reference-figure',
+    title: 'Raw wrapped reference figure',
+    presentation: 'reference',
+    svg: () => '<svg viewBox="0 0 10 10"><text>reference</text></svg>',
+  };
+  const routed = insertMarkerFigures('<div data-caveat-id="hidden">\n<!-- fig:raw-reference-figure -->\n</div>', {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    figures: [figure],
+    render: (registered) => renderRegisteredFigure(registered, {
+      dataFig: 'part/chapter#raw-reference-figure',
+      recolor: (svg) => svg,
+    }),
+  });
+  assert.ok(routed.includes('data-caveat-id="hidden"'));
+  assert.ok(routed.includes('<details class="fig-reference"'));
+  assert.throws(() => render(routed), /caveat.*contain.*details|correctness premise/i);
+});
+
+test('a raw visible caveat wrapper without disclosures remains valid', () => {
+  const html = render('<div data-caveat-id="visible"><p>Visible premise</p></div>');
+  assert.match(html, /<div data-caveat-id="visible"><p>Visible premise<\/p><\/div>/);
+});
+
 test('a premise before a reference figure marker cannot target its generated details', () => {
   const figure = {
     dim: 'fixture',

@@ -118,9 +118,9 @@ The **178** errors occur on the same four `models/10-audio-speech` chapters at b
 - **WebKit: NOT VERIFIED.** Playwright executable `/Users/alanfok/Library/Caches/ms-playwright/webkit-2388/pw_run.sh` has `exists=false`.
 - No cross-browser equivalence is claimed. Per spec §5.4, **W-F1 remains blocked until Firefox/WebKit verification is available**.
 
-### Deferred Task 6 minor for final review
+### Historical Task 6 minor — closed in the final fix wave
 
-`qa-learning-figure.mjs` Phase E opens `.fig-learning-equivalent` for the no-JS screen-reachability assertion and immediately emulates print without closing it. Therefore `no-JS print exposes all textual states` passes as written but does not independently prove the closed-details CSS fallback. The separate production Chromium print test does verify closed metadata-details CSS printing, but it does not close this learning-fixture gap. Task 7 deliberately did not alter the test; the final whole-W-F0 reviewer must triage/fix this deferred minor.
+The original Task 7 finding was that `qa-learning-figure.mjs` Phase E opened `.fig-learning-equivalent` for the no-JS screen-reachability assertion and immediately emulated print without closing it, making the learning print check vacuous. This paragraph is retained as the historical finding, not the current behavior. As recorded in §7 item 4, the fixed test now opens details to prove reachability, closes them and asserts zero visible textual states on screen, then emulates print and asserts both states become visible. The final learning gate passes 38/38 checks; the separate production Chromium metadata-print gate remains 18/18.
 
 ## 6. Side effects and independent-review handoff
 
@@ -154,3 +154,13 @@ Fix base: `1166ba6`. The complete four merge blockers, three pilot blockers and 
 Focused/full results from this fix wave: Python **26/26 PASS**; Node **92/92 PASS**; all **203/203 chapter lints PASS**; both real fixed-base CLI false-positive checks `GATE OK`; search **25/25 PASS**; learning browser/build checks **38/38 PASS**; aggregator positive/negative tests **4/4 PASS** and production aggregation `PASS`; full isolated monolithic geometry **406/406 PASS with no retry**. Pre-existing Shiki warnings and the adjudicated 78 first-paragraph / 178 SVG-console debt are not suppressed or claimed as fixed.
 
 Final integrated `npm --prefix site run qa`: exit 0; content rebuild remained 203 chapters / 49 Parts; Astro built **265 pages**; Pagefind indexed **203 pages / 137744 words**; check-links covered **265 pages / 11003 internal references** and printed `OK`; all **114** screenshot checks passed with `[qa] 全部通过`. The only warnings were the same pre-existing Shiki plaintext fallbacks (`cuda` twice, `promql` once). Log: `/tmp/wf0-final-fix-site-qa.log`.
+
+## 8. Scoped residual closure — residual-task review pending
+
+Base: `771b5dc`. This is a distinct residual closure task, not a claim that W-F0 is complete and not authorization to start pilots.
+
+1. The rehype plugin now performs a post-fold traversal over every element carrying `data-caveat-id` and rejects disclosure descendants in raw caveat wrappers. Raw native-details and generated reference-details wrappers fail closed; raw visible wrappers, comment-attached visible premises and display-math premises remain valid.
+2. Repository recognizers now record source occurrence spans. Overlapping spans are merged per normalized identity before constructing the Counter, while non-overlapping genuine repeats remain distinct. The real pilot bibliographic row and its equivalent layout both count `vllm-project/vllm` once and pass conservation; two separate code-span references count twice; tamper and slash-unit tests remain red/green as required.
+3. §5's Task 6 print paragraph is now explicitly historical and points to the closed-screen/print-visible closure instead of describing the old test as current.
+
+Residual verification: Python **28/28 PASS**, Node **95/95 PASS**, all **203/203 chapter lints PASS**, and both real fixed-base CLI checks `GATE OK`. Integrated `npm --prefix site run qa` exited 0 with 265 pages, 203 Pagefind pages / 137744 words, 11003 internal links OK and 114/114 screenshot checks; only the established three Shiki warnings appeared (`/tmp/wf0-residual-site-qa.log`). The committed shard aggregator also reran `PASS` with 203/406 coverage, zero missing/final failures and exact 78/178 debt matches. A fresh full monolithic geometry run completed **203 chapters / 406 measurements / 406 attempts / 0 retries / 0 structural failures**, with the same 78/178 debt (`site/qa/wf-geometry-residual-monolithic.json`, log `/tmp/wf0-residual-geometry.log`). Independent scoped residual-task review remains with the controller; Firefox/WebKit remain NOT VERIFIED and W-F1 remains blocked.

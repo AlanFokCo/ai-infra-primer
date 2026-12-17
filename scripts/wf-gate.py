@@ -305,9 +305,14 @@ def _default_repository_context():
 
 
 def _repository_identities(text, known_repositories=None):
-    repositories = []
+    occurrences = []
+
+    def collect(match, offset=0):
+        candidate = match.group(1).lower().removesuffix(".git")
+        occurrences.append((offset + match.start(1), offset + match.end(1), candidate))
+
     for match in re.finditer(r"(?i)github\.com[:/]([a-z0-9_.-]+/[a-z0-9_.-]+)", text):
-        repositories.append(match.group(1).lower().removesuffix(".git"))
+        collect(match)
     # Bare owner/repo identities are accepted in bibliographic repository
     # entries, not in arbitrary prose where slash-separated units/terms live.
     for match in re.finditer(
@@ -315,7 +320,7 @@ def _repository_identities(text, known_repositories=None):
         text,
         re.I,
     ):
-        repositories.append(match.group(1).lower().removesuffix(".git"))
+        collect(match)
     for code_span in re.finditer(r"`([^`\n]+)`", text):
         for match in re.finditer(
             r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])",
@@ -325,7 +330,7 @@ def _repository_identities(text, known_repositories=None):
             candidate = match.group(1)
             if candidate.lower().endswith((".py", ".md", ".mjs", ".js", ".ts", ".sh", ".astro", ".css")):
                 continue
-            repositories.append(candidate.lower().removesuffix(".git"))
+            collect(match, code_span.start(1))
     if known_repositories:
         known = {candidate.lower() for candidate in known_repositories}
         for match in re.finditer(
@@ -335,7 +340,23 @@ def _repository_identities(text, known_repositories=None):
         ):
             candidate = match.group(1).lower().removesuffix(".git")
             if candidate in known:
-                repositories.append(candidate)
+                collect(match)
+
+    # Recognizers overlap on the same source text (for example a bibliographic
+    # row also matched by the known-repository scan). Merge intervals per
+    # identity, but keep non-overlapping repeats as distinct occurrences.
+    spans_by_identity = defaultdict(list)
+    for start, end, candidate in occurrences:
+        spans_by_identity[candidate].append((start, end))
+    repositories = []
+    for candidate, spans in spans_by_identity.items():
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        repositories.extend([candidate] * len(merged))
     return Counter(repositories)
 
 
