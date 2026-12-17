@@ -44,6 +44,16 @@ export function dummyFigure(kind = 'stepper') {
   };
 }
 
+export function animatedDummyFigure(animation = '<animateMotion dur="1s" path="M 0 0 L 10 10"/>') {
+  const figure = dummyFigure();
+  const staticSvg = figure.svg;
+  figure.svg = (options = {}) => staticSvg(options).replace(
+    '</svg>',
+    `<circle class="sig-flow" cx="8" cy="8" r="3">${animation}</circle></svg>`,
+  );
+  return figure;
+}
+
 function stateTags(html, state, layout) {
   return html.match(/<div\b[^>]*class="fig-learning-state"[^>]*>/g)
     ?.filter((tag) => tag.includes(`data-state="${state}"`) && tag.includes(`data-layout="${layout}"`)) ?? [];
@@ -131,6 +141,22 @@ test('duplicate state IDs and duplicate IDs within one SVG fail closed', () => {
     () => emitLearningFigure({ figure: duplicateSvgIds, dataFig: 'fixture#duplicate-svg-ids', recolor: identity }),
     /duplicate DOM id/i,
   );
+});
+
+test('animated dummy SMIL is rejected in every learning SVG output', () => {
+  const animations = [
+    '<animate attributeName="opacity" values="0;1" dur="1s"/>',
+    '<animateMotion dur="1s" path="M 0 0 L 10 10"/>',
+    '<animateTransform attributeName="transform" type="rotate" values="0;90" dur="1s"/>',
+    '<set attributeName="opacity" to="0"/>',
+  ];
+  for (const animation of animations) {
+    assert.throws(
+      () => emitLearningFigure({ figure: animatedDummyFigure(animation), dataFig: 'fixture#animated', recolor: identity }),
+      /SMIL animation.*learning SVG/i,
+      animation,
+    );
+  }
 });
 
 test('registered learning figures dispatch through the emitter with the same anchor and presentation', () => {

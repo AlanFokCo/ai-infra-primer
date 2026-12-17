@@ -52,16 +52,35 @@ function dummyFigure(kind = 'stepper') {
         `<rect width="${width}" height="120" fill="url(#shared-gradient)" opacity="0.12"/>` +
         `<text x="24" y="48" font-size="12" fill="var(--fig-ink)">${layout} ${state}: ${count}</text>` +
         `<text x="24" y="78" font-size="12" fill="var(--fig-ink-soft)">${state === 'start' ? '初始静态状态' : '手动切换后的状态'}</text>` +
+        `<circle data-signature-probe class="sig-flow sig-cell sig-cell-text sig-bar sig-rotor sig-diag sig-step sig-dashflow" cx="${width - 24}" cy="90" r="6" fill="var(--fig-pulse-b)"/>` +
         '</svg>';
     },
   };
 }
 
+function animatedDummyFigure() {
+  const figure = dummyFigure();
+  const staticSvg = figure.svg;
+  figure.svg = (options = {}) => staticSvg(options).replace(
+    '</svg>',
+    '<circle class="sig-flow" r="3"><animateMotion dur="1s" path="M 0 0 L 10 10"/></circle></svg>',
+  );
+  return figure;
+}
+
+let animatedRejected = false;
+try {
+  emitLearningFigure({ figure: animatedDummyFigure(), dataFig: 'fixture#animated', recolor: (svg) => svg });
+} catch (error) {
+  animatedRejected = /SMIL animation.*learning SVG/i.test(String(error));
+}
+check('build', 'animated dummy is rejected before browser runtime', animatedRejected);
+
 const stepperHtml = emitLearningFigure({ figure: dummyFigure(), dataFig: 'fixture#stepper', recolor: (svg) => svg });
 const parameterHtml = emitLearningFigure({ figure: dummyFigure('parameters'), dataFig: 'fixture#parameters', recolor: (svg) => svg });
 const legacyHtml = renderRegisteredFigure({
   title: 'Legacy compatibility',
-  svg: () => '<svg class="fig-svg" viewBox="0 0 640 100" role="img" aria-label="legacy"><text x="20" y="50" font-size="12">legacy</text></svg>',
+  svg: () => '<svg class="fig-svg" viewBox="0 0 640 100" role="img" aria-label="legacy"><text x="20" y="50" font-size="12">legacy</text><circle data-legacy-signature-probe class="sig-step" cx="600" cy="50" r="6"/></svg>',
 }, { dataFig: 'fixture#legacy', recolor: (svg) => svg });
 
 const bundled = await build({
@@ -125,6 +144,15 @@ try {
   await page.waitForTimeout(1150);
   check('A', 'no autoplay on load', await activeState(page) === 'start' && (await play(page).textContent()) === '播放');
   check('A', 'controls opt in only with JS', await page.locator('[data-learning-controls]').first().isVisible());
+  await page.locator('[data-learning-kind="stepper"]').evaluate((figure) => figure.classList.add('in'));
+  const signatureProbe = await page.locator('[data-learning-kind="stepper"] [data-state="start"][data-layout="desktop"] [data-signature-probe]').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { animationName: style.animationName, opacity: style.opacity };
+  });
+  check('A', 'legacy signature selectors do not animate or hide learning SVG', signatureProbe.animationName === 'none' && signatureProbe.opacity === '1', JSON.stringify(signatureProbe));
+  await page.locator('[data-fig="fixture#legacy"]').evaluate((figure) => figure.classList.add('in'));
+  const legacySignatureAnimation = await page.locator('[data-legacy-signature-probe]').evaluate((element) => getComputedStyle(element).animationName);
+  check('A', 'legacy signature figures retain their original animation path', legacySignatureAnimation === 'sig-pop', legacySignatureAnimation);
   const headingGeometry = await page.locator('[data-learning-kind="stepper"]').evaluate((figure) => {
     const tag = figure.querySelector('.fig-tag').getBoundingClientRect();
     const question = figure.querySelector('.fig-learning-question').getBoundingClientRect();
@@ -249,7 +277,17 @@ try {
   });
   check('E', 'no-JS shows initial mobile state and hides later SVG', nojsState.active === 'start' && nojsState.mobileVisible && nojsState.laterHidden, JSON.stringify(nojsState));
   check('E', 'no-JS controls stay hidden and all text remains reachable', nojsState.controlsHidden && nojsState.textStates === 2, JSON.stringify(nojsState));
+  const closedScreen = await nojsPage.evaluate(() => {
+    const details = document.querySelector('[data-learning-kind="stepper"] .fig-learning-equivalent');
+    details.open = false;
+    return {
+      open: details.open,
+      visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
+    };
+  });
+  check('E', 'no-JS screen hides textual states after details closes', closedScreen.open === false && closedScreen.visibleText === 0, JSON.stringify(closedScreen));
   await nojsPage.emulateMedia({ media: 'print' });
+  await nojsPage.waitForFunction(() => [...document.querySelectorAll('[data-learning-kind="stepper"] [data-text-state]')].filter((node) => node.checkVisibility()).length === 2, null, { timeout: 3000 });
   const printText = await nojsPage.evaluate(() => [...document.querySelectorAll('[data-learning-kind="stepper"] [data-text-state]')].filter((node) => node.checkVisibility()).length);
   check('E', 'no-JS print exposes all textual states', printText === 2, `visible=${printText}`);
   await nojsPage.emulateMedia({ media: 'screen' });

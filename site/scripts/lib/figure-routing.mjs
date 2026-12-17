@@ -51,7 +51,7 @@ export function validateMarkerRegistry(figures, sourceChapters) {
     if (suffix === null) continue;
     const anchor = `${chapterOf(figure)}#${suffix}`;
     const previous = domAnchors.get(anchor);
-    if (previous && (marked || previous.marker !== undefined)) {
+    if (previous) {
       throw new Error(`duplicate DOM anchor: ${anchor}`);
     }
     domAnchors.set(anchor, figure);

@@ -54,6 +54,11 @@ function isDisclosure(node) {
   return Boolean(disclosureLabel(node)) || (isElement(node) && node.tagName === 'details');
 }
 
+function containsDisclosure(node) {
+  if (isDisclosure(node)) return true;
+  return (node.children || []).some(containsDisclosure);
+}
+
 function containsCaveat(node) {
   if (caveatId(node) || premiseComment(node)) return true;
   return (node.children || []).some(containsCaveat);
@@ -123,6 +128,7 @@ export function rehypeLearningDetails() {
           const target = parent.children[next];
           if (!target || !isElement(target)) throw new Error(`orphan premise marker: ${id}`);
           if (isDisclosure(target)) throw new Error(`premise ${id} cannot be attached to details`);
+          if (containsDisclosure(target)) throw new Error(`premise ${id} cannot annotate an element containing details`);
           if (!isBlockTarget(target)) {
             throw new Error(`malformed premise ${id}: next target must be a block element`);
           }

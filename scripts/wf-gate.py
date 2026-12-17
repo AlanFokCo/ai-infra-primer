@@ -11,6 +11,7 @@ import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
+from functools import lru_cache
 from pathlib import Path
 import re
 import subprocess
@@ -234,9 +235,12 @@ def _display_source(body):
     return match.group(0) if match else ""
 
 
-def _has_symbol_attachment(body):
+def _symbol_attachment(body):
     match = re.search(r"\$\$[\s\S]*?\$\$", body)
-    return bool(match and body[match.end():].strip())
+    if not match:
+        return None
+    attachment = body[match.end():]
+    return attachment if attachment.strip() else None
 
 
 def _without_fences_and_displays(text):
@@ -268,7 +272,39 @@ def _arxiv_identities(text):
     return Counter(identities)
 
 
-def _repository_identities(text):
+def repository_context_from_references(text):
+    """Derive known bare owner/repo identities from repository bibliography rows.
+
+    A row with a GitHub URL is an explicit repository context. Other bare names
+    on that row (including renamed or deliberately rejected repositories) are
+    known identities too; arbitrary slash units elsewhere are not admitted.
+    """
+    known = set()
+    candidate_pattern = r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])"
+    for line in text.splitlines():
+        if not re.search(r"(?i)github\.com[:/][a-z0-9_.-]+/[a-z0-9_.-]+", line):
+            continue
+        for match in re.finditer(candidate_pattern, line, re.I):
+            candidate = match.group(1).lower().removesuffix(".git")
+            if candidate.endswith((".py", ".md", ".mjs", ".js", ".ts", ".sh", ".astro", ".css")):
+                continue
+            known.add(candidate)
+    return known
+
+
+@lru_cache(maxsize=1)
+def _default_repository_context():
+    """Load dimension reference context for direct validate_conservation callers."""
+    root = Path(__file__).resolve().parent.parent
+    reference_texts = []
+    for dimension in ("models", "training", "inference", "gpu", "cluster"):
+        references = root / dimension / "references.md"
+        if references.is_file():
+            reference_texts.append(references.read_text(encoding="utf-8"))
+    return frozenset(repository_context_from_references("\n".join(reference_texts)))
+
+
+def _repository_identities(text, known_repositories=None):
     repositories = []
     for match in re.finditer(r"(?i)github\.com[:/]([a-z0-9_.-]+/[a-z0-9_.-]+)", text):
         repositories.append(match.group(1).lower().removesuffix(".git"))
@@ -290,6 +326,16 @@ def _repository_identities(text):
             if candidate.lower().endswith((".py", ".md", ".mjs", ".js", ".ts", ".sh", ".astro", ".css")):
                 continue
             repositories.append(candidate.lower().removesuffix(".git"))
+    if known_repositories:
+        known = {candidate.lower() for candidate in known_repositories}
+        for match in re.finditer(
+            r"(?<![\w./-])([a-z][\w.-]*/[a-z0-9_.-]+)(?![\w./-])",
+            text,
+            re.I,
+        ):
+            candidate = match.group(1).lower().removesuffix(".git")
+            if candidate in known:
+                repositories.append(candidate)
     return Counter(repositories)
 
 
@@ -347,13 +393,13 @@ def _is_subsequence(old, new):
     return position == len(old)
 
 
-def _pure_duplicate_prose(block):
+def _pure_duplicate_prose(block, known_repositories=None):
     return (
         block.kind == "prose"
         and not _inline_math(block.body)
         and not _citations(block.body)
         and not _arxiv_identities(block.body)
-        and not _repository_identities(block.body)
+        and not _repository_identities(block.body, known_repositories)
         and not _evidence_grades(block.body)
         and "```" not in block.body
         and "http://" not in block.body
@@ -400,10 +446,12 @@ def _ledger_schema(ledger):
     return problems, moves, explanatory
 
 
-def validate_conservation(old: str, new: str, ledger: dict) -> list[str]:
+def validate_conservation(old: str, new: str, ledger: dict, known_repositories=None) -> list[str]:
     """Return conservation violations; an empty list means the fixed gate passed."""
     if old == new and not ledger:
         return []
+    if known_repositories is None:
+        known_repositories = _default_repository_context()
 
     problems = []
     old_blocks = parse_blocks(old)
@@ -452,7 +500,7 @@ def validate_conservation(old: str, new: str, ledger: dict) -> list[str]:
         problems.append("citation link text/targets changed")
     if _arxiv_identities(old) != _arxiv_identities(new):
         problems.append("arXiv identities changed")
-    if _repository_identities(old) != _repository_identities(new):
+    if _repository_identities(old, known_repositories) != _repository_identities(new, known_repositories):
         problems.append("repository identities changed")
     if _commit_identities(old) != _commit_identities(new):
         problems.append("commit identities changed")
@@ -484,7 +532,7 @@ def validate_conservation(old: str, new: str, ledger: dict) -> list[str]:
 
         if kind == "duplicate-of":
             duplicate_targets.append((old_block, new_block, entry))
-            if not _pure_duplicate_prose(old_block):
+            if not _pure_duplicate_prose(old_block, known_repositories):
                 problems.append(f"duplicate-of requires pure prose without math, citations, evidence, or fences: {old_id}")
             if not isinstance(entry.get("claim"), str) or not entry.get("claim"):
                 problems.append(f"duplicate-of requires a retained claim ID: {old_id}")
@@ -514,8 +562,13 @@ def validate_conservation(old: str, new: str, ledger: dict) -> list[str]:
 
         if not _is_subsequence(_inline_math(old_block.body), _inline_math(new_block.body)):
             problems.append(f"inline math order changed in block {old_id}")
-        if old_block.kind == "display" and _has_symbol_attachment(old_block.body) != _has_symbol_attachment(new_block.body):
-            problems.append(f"display and symbol table separated: {old_id}")
+        if old_block.kind == "display":
+            old_attachment = _symbol_attachment(old_block.body)
+            new_attachment = _symbol_attachment(new_block.body)
+            if (old_attachment is None) != (new_attachment is None):
+                problems.append(f"display and symbol table separated: {old_id}")
+            elif old_attachment != new_attachment:
+                problems.append(f"display symbol-table attachment changed: {old_id}")
 
     for old_block in old_blocks:
         if seen_old[old_block.id] != 1:
@@ -545,12 +598,19 @@ def main(argv=None):
         new = chapter_path.read_text(encoding="utf-8")
         old = load_original(args.chapter, args.base)
         ledger = load_ledger(args.ledger) if args.ledger else {}
-        _, relative = _repository_path(args.chapter)
+        root, relative = _repository_path(args.chapter)
         if ledger and Path(ledger.get("chapter", "")).as_posix() != relative:
             raise ValueError(
                 f"ledger chapter {ledger.get('chapter')!r} does not match {relative!r}"
             )
-        problems = validate_conservation(old, new, ledger)
+        known_repositories = set()
+        parts = Path(relative).parts
+        if len(parts) > 1:
+            references = root / parts[0] / "references.md"
+            if references.is_file():
+                reference_text = load_original(str(references), args.base) + "\n" + references.read_text(encoding="utf-8")
+                known_repositories = repository_context_from_references(reference_text)
+        problems = validate_conservation(old, new, ledger, known_repositories)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         detail = exc.stderr.strip() if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc)
         print(f"FAIL: {detail}")

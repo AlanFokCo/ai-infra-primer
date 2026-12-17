@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "expectedChapters": 203,
+  "routeManifest": {
+    "path": "../site/src/generated/manifest.json",
+    "sha256": "828c288314c7292de5c063cc0b01a96173e546a0b690c27ae8366701051d2244"
+  },
+  "sources": [
+    {
+      "path": "../site/qa/wf-geometry-final-models.json",
+      "sha256": "806956bb0324e660995ba779759e876491c3fb01e739c099a34f97f33ffa61af",
+      "role": "shard"
+    },
+    {
+      "path": "../site/qa/wf-geometry-retry-models-interpretability.json",
+      "sha256": "ea819ae4cfb576dd83cba26791833d12b7093aea3e247baf1bd37456f33a7209",
+      "role": "retry",
+      "retryOf": "../site/qa/wf-geometry-final-models.json"
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-training.json",
+      "sha256": "9f1d43088f56b190bb427e971296fefb4e1a5331a114d8b8c252ebedcf26d64d",
+      "role": "shard"
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-inference.json",
+      "sha256": "7d208d040bad8d8ab48cfeb0b2e8787c0cee53563e3bd61cacedc0f4b8dae763",
+      "role": "shard"
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-gpu.json",
+      "sha256": "93043501cffcc6ed6c28c0c5e0f193d352cc0dabdf4758bca912f5f71854893d",
+      "role": "shard"
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-cluster.json",
+      "sha256": "afa1e271f48b87aedc4668db40471ec0ae0b99fc6b1aaf769b7dd6939b7c0b61",
+      "role": "shard"
+    }
+  ],
+  "debtReference": {
+    "path": "../site/qa/wf-geometry-final.json",
+    "sha256": "c3cceb5f093ef2461b547dd2e681a384abe3cc6a05d758897caad02f19f50ecd"
+  }
+}

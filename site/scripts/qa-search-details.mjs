@@ -203,7 +203,41 @@ try {
   check('D', '流程完成', false, e.message.split('\n')[0]);
 }
 
-check('E', '全程无未捕获 JS 异常', pageErrors.length === 0, pageErrors.join(' | '));
+// ---- E：折叠块中的原生链接仍是 Tab 顺序的一部分 ----
+try {
+  const query = 'NVIDIA, PTX ISA';
+  await page.goto(`${BASE_URL}${TARGET}?q=${encodeURIComponent(query)}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => {
+    const hit = document.querySelector('[data-search-hit]');
+    return hit?.matches('a[href]') && hit.checkVisibility();
+  }, null, { timeout: 5000 });
+  const link = await page.evaluate(() => {
+    const hit = document.querySelector('[data-search-hit]');
+    return {
+      isLink: hit?.matches('a[href]') ?? false,
+      tabIndex: hit?.tabIndex ?? null,
+      focused: document.activeElement === hit,
+    };
+  });
+  check('E', '匹配链接保留原生可聚焦性', link.isLink && link.tabIndex === 0 && link.focused, JSON.stringify(link));
+  await page.locator('details[data-reference="anchors"] > summary').focus();
+  let reachedByTab = false;
+  const tabStops = [];
+  for (let index = 0; index < 16 && !reachedByTab; index += 1) {
+    await page.keyboard.press('Tab');
+    const stop = await page.evaluate(() => ({
+      hit: document.activeElement?.hasAttribute('data-search-hit') ?? false,
+      text: document.activeElement?.textContent?.trim().slice(0, 40) ?? '',
+    }));
+    tabStops.push(stop.text);
+    reachedByTab = stop.hit;
+  }
+  check('E', 'Tab 键盘导航可到达折叠块匹配链接', reachedByTab, tabStops.join(' → '));
+} catch (e) {
+  check('E', '折叠链接键盘流程完成', false, e.message.split('\n')[0]);
+}
+
+check('F', '全程无未捕获 JS 异常', pageErrors.length === 0, pageErrors.join(' | '));
 
 await ctx.close();
 await browser.close();

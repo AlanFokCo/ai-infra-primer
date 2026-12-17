@@ -89,6 +89,26 @@ test('a marker cannot duplicate another registered figure DOM anchor', () => {
   );
 });
 
+test('duplicate legacy afterHeading DOM anchors fail closed', () => {
+  const legacy = makeFigure({
+    marker: undefined,
+    title: 'Shared legacy heading',
+    afterHeading: /^## Shared/,
+  });
+  assert.throws(
+    () => validateMarkerRegistry([legacy, { ...legacy }]),
+    /duplicate DOM anchor.*sig-Shared legacy heading/i,
+  );
+});
+
+test('duplicate legacy replacesBlock DOM anchors fail closed', () => {
+  const legacy = makeFigure({ marker: undefined, replacesBlock: 0 });
+  assert.throws(
+    () => validateMarkerRegistry([legacy, { ...legacy }]),
+    /duplicate DOM anchor.*block-0/i,
+  );
+});
+
 test('reference presentation wraps a registered figure without changing data-fig', () => {
   const html = renderRegisteredFigure(makeFigure({ presentation: 'reference' }), {
     dataFig: 'part/chapter#exact-anchor',

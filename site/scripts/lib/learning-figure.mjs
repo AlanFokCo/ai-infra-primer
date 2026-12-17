@@ -2,6 +2,7 @@
 // Every state is rendered for desktop and mobile; the client only toggles this HTML.
 const KINDS = new Set(['stepper', 'parameters']);
 const LAYOUTS = ['desktop', 'mobile'];
+const SMIL_ELEMENT = /<\s*(animate|animateMotion|animateTransform|set)(?=[\s/>])/i;
 
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -133,6 +134,8 @@ export function emitLearningFigure({ figure, dataFig, recolor }) {
       const prefix = `lf-${domToken(dataFig)}-${domToken(state.id)}-${layout}`;
       const raw = recolor(figure.svg({ layout, state: state.id }));
       if (typeof raw !== 'string' || !raw.includes('<svg')) throw new Error(`learning figure ${state.id}/${layout} did not return SVG`);
+      const smil = raw.match(SMIL_ELEMENT);
+      if (smil) throw new Error(`SMIL animation <${smil[1]}> is not allowed in learning SVG (${dataFig}, ${state.id}/${layout})`);
       const svg = namespaceSvgIds(raw, prefix);
       panels.push(
         `<div class="fig-learning-state" data-state="${escapeHtml(state.id)}" data-layout="${layout}"${state.id === initial.id ? '' : ' hidden'}>${svg}</div>`,

@@ -50,8 +50,8 @@ def make_ledger(old, new, destinations, *, moved=(), duplicates=(), explanatory=
 
 
 class WFGate(unittest.TestCase):
-    def assertViolation(self, old, new, ledger, text):
-        problems = wf.validate_conservation(old, new, ledger)
+    def assertViolation(self, old, new, ledger, text, **kwargs):
+        problems = wf.validate_conservation(old, new, ledger, **kwargs)
         self.assertTrue(any(text in problem for problem in problems), problems)
 
     def test_real_fixed_baseline_loading(self):
@@ -289,6 +289,61 @@ Explain $x + 42$.
         ledger = make_ledger(old, new, list(range(len(old_blocks))))
         self.assertViolation(old, new, ledger, "repository identities changed")
 
+    def test_real_glm_prose_repository_tamper_fails_with_reference_context(self):
+        chapter = "models/03-objectives-and-variants/01-objectives-and-masks.md"
+        references = (ROOT / "models/references.md").read_text(encoding="utf-8")
+        known = wf.repository_context_from_references(references)
+        self.assertIn("thudm/glm", known)
+        self.assertIn("zai-org/glm", known)
+        old = wf.load_original(str(ROOT / chapter), BASE_SHA)
+        cases = [
+            "GLM 的官方实现在 THUDM/GLM",
+            "zai-org/GLM 不是 2021 论文代码",
+        ]
+        for original in cases:
+            with self.subTest(original=original):
+                self.assertIn(original, old)
+                new = old.replace(original, original.replace("THUDM/GLM", "evil-project/malware").replace("zai-org/GLM", "evil-project/malware"))
+                old_blocks = wf.parse_blocks(old)
+                new_blocks = wf.parse_blocks(new)
+                self.assertEqual(len(old_blocks), len(new_blocks))
+                ledger = make_ledger(old, new, list(range(len(old_blocks))))
+                self.assertViolation(
+                    old,
+                    new,
+                    ledger,
+                    "repository identities changed",
+                    known_repositories=known,
+                )
+
+    def test_real_glm_body_tamper_fails_with_default_dimension_context(self):
+        chapter = "models/03-objectives-and-variants/01-objectives-and-masks.md"
+        old = wf.load_original(str(ROOT / chapter), BASE_SHA)
+        original = "GLM 的官方实现在 THUDM/GLM"
+        new = old.replace(original, "GLM 的官方实现在 evil-project/malware")
+        old_blocks = wf.parse_blocks(old)
+        new_blocks = wf.parse_blocks(new)
+        ledger = make_ledger(old, new, list(range(len(old_blocks))))
+        self.assertViolation(old, new, ledger, "repository identities changed")
+
+    def test_reference_context_preserves_real_prose_without_recapturing_units(self):
+        chapter = "models/03-objectives-and-variants/01-objectives-and-masks.md"
+        known = wf.repository_context_from_references(
+            (ROOT / "models/references.md").read_text(encoding="utf-8")
+        )
+        old = wf.load_original(str(ROOT / chapter), BASE_SHA)
+        original = "GLM 的官方实现在 THUDM/GLM"
+        new = old.replace(original, "GLM 官方实现位于 THUDM/GLM")
+        old_blocks = wf.parse_blocks(old)
+        new_blocks = wf.parse_blocks(new)
+        ledger = make_ledger(old, new, list(range(len(old_blocks))))
+        self.assertEqual(
+            wf.validate_conservation(old, new, ledger, known_repositories=known),
+            [],
+        )
+        identities = wf._repository_identities("FLOP/byte; THUDM/GLM", known)
+        self.assertEqual(identities, {"thudm/glm": 1})
+
     def test_missing_integer_or_unit_or_citation_text_fails(self):
         old = """## 1. Demo
 
@@ -385,6 +440,46 @@ timeline
 """
         ledger = make_ledger(old, separated, [0, 2, 3], moved={1, 2})
         self.assertViolation(old, separated, ledger, "display and symbol table separated")
+
+    def test_display_symbol_table_swap_fails_even_with_unchanged_displays(self):
+        old = """## 1. Demo
+
+$$
+a \\qquad (1)
+$$
+
+| Symbol | Meaning |
+| --- | --- |
+| alpha | first value |
+
+$$
+b \\qquad (2)
+$$
+
+| Symbol | Meaning |
+| --- | --- |
+| beta | second value |
+"""
+        new = """## 1. Demo
+
+$$
+a \\qquad (1)
+$$
+
+| Symbol | Meaning |
+| --- | --- |
+| beta | second value |
+
+$$
+b \\qquad (2)
+$$
+
+| Symbol | Meaning |
+| --- | --- |
+| alpha | first value |
+"""
+        ledger = make_ledger(old, new, [0, 1, 2])
+        self.assertViolation(old, new, ledger, "display symbol-table attachment changed")
 
     def test_fence_content_or_language_change_fails(self):
         old = """## 1. Demo

@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "routeManifest": {
+    "path": "../site/src/generated/manifest.json",
+    "sha256": "828c288314c7292de5c063cc0b01a96173e546a0b690c27ae8366701051d2244"
+  },
+  "sourceReports": [
+    {
+      "path": "../site/qa/wf-geometry-final-models.json",
+      "sha256": "806956bb0324e660995ba779759e876491c3fb01e739c099a34f97f33ffa61af",
+      "role": "shard",
+      "chapterCount": 51,
+      "measured": 102,
+      "structuralFailures": 1
+    },
+    {
+      "path": "../site/qa/wf-geometry-retry-models-interpretability.json",
+      "sha256": "ea819ae4cfb576dd83cba26791833d12b7093aea3e247baf1bd37456f33a7209",
+      "role": "retry",
+      "retryOf": "../site/qa/wf-geometry-final-models.json",
+      "chapterCount": 1,
+      "measured": 2,
+      "structuralFailures": 0
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-training.json",
+      "sha256": "9f1d43088f56b190bb427e971296fefb4e1a5331a114d8b8c252ebedcf26d64d",
+      "role": "shard",
+      "chapterCount": 39,
+      "measured": 78,
+      "structuralFailures": 0
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-inference.json",
+      "sha256": "7d208d040bad8d8ab48cfeb0b2e8787c0cee53563e3bd61cacedc0f4b8dae763",
+      "role": "shard",
+      "chapterCount": 37,
+      "measured": 74,
+      "structuralFailures": 0
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-gpu.json",
+      "sha256": "93043501cffcc6ed6c28c0c5e0f193d352cc0dabdf4758bca912f5f71854893d",
+      "role": "shard",
+      "chapterCount": 41,
+      "measured": 82,
+      "structuralFailures": 0
+    },
+    {
+      "path": "../site/qa/wf-geometry-final-cluster.json",
+      "sha256": "afa1e271f48b87aedc4668db40471ec0ae0b99fc6b1aaf769b7dd6939b7c0b61",
+      "role": "shard",
+      "chapterCount": 35,
+      "measured": 70,
+      "structuralFailures": 0
+    }
+  ],
+  "chapterCount": 203,
+  "measured": 406,
+  "uniqueRouteViewports": 406,
+  "missingRouteViewports": [],
+  "structuralFailures": 0,
+  "failedResults": [],
+  "recoveredResults": [
+    {
+      "route": "models/04-modern-architectures/07-interpretability-primer",
+      "viewport": "desktop",
+      "source": "../site/qa/wf-geometry-retry-models-interpretability.json",
+      "recoveredFailures": [
+        "details[prerequisites] 键盘 Enter 开/关失败"
+      ]
+    }
+  ],
+  "firstParagraphFalseCount": 78,
+  "consoleErrorCount": 178,
+  "debtReference": {
+    "path": "../site/qa/wf-geometry-final.json",
+    "sha256": "c3cceb5f093ef2461b547dd2e681a384abe3cc6a05d758897caad02f19f50ecd",
+    "firstParagraphFalseCount": 78,
+    "consoleErrorCount": 178,
+    "firstParagraphExceptionSetMatches": true,
+    "consoleErrorMultisetMatches": true
+  }
+}

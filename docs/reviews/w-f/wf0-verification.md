@@ -50,7 +50,16 @@ Representative images were opened and inspected: `site/qa/desktop-ch-attention.p
 
 ### Coverage used for the gate
 
-Five fresh-browser dimension shards plus one explicitly disclosed focused retry produced `site/qa/wf-geometry-final-coverage.json`. Independent aggregation/validation of that file found:
+Five fresh-browser dimension shards plus one explicitly disclosed focused retry produced `site/qa/wf-geometry-final-coverage.json`. The final-fix wave committed the previously uncommitted aggregation process as `site/scripts/aggregate-chapter-geometry.mjs`, with exact source hashes in `qa/wf-geometry-sources.json` and a deterministic compact summary in `qa/wf-geometry-coverage-summary.json`. Reproduce it from the repository root:
+
+```bash
+node site/scripts/aggregate-chapter-geometry.mjs \
+  --config=qa/wf-geometry-sources.json \
+  --out=site/qa/wf-geometry-final-coverage.json \
+  --summary=qa/wf-geometry-coverage-summary.json
+```
+
+Result: exit 0 / `PASS`.
 
 ```text
 chapterCount=203
@@ -58,12 +67,14 @@ measured=406
 uniqueRouteViewports=406
 missing=0
 structuralFailures=0 (selected passing results)
+recoveredRetries=1 (models interpretability desktop; source failure retained)
 firstParagraphFalseCount=78
 consoleErrorCount=178
-exceptionSetMatchesTask3Adjudication=true
+firstParagraphExceptionSetMatches=true
+consoleErrorMultisetMatches=true
 ```
 
-The file explicitly says it is derived evidence, **not a monolithic runner result**. Every manifest route has a passing result at both 1440×900 and 390×844; no route/viewport is omitted.
+The validator fails closed on missing or hash-changed inputs, malformed report/count structure, duplicate shard coverage, unknown or missing route/viewports, unrecovered structural failures, and changes to the adjudicated 78/178 debt. `site/tests/geometry-aggregation.test.mjs` exercises the positive recovered-retry path and the missing-input, changed-hash, missing-viewport and unrecovered-failure negative paths. The full output explicitly says it is derived evidence, **not a monolithic runner result**. Every manifest route has a passing result at both 1440×900 and 390×844; no route/viewport is omitted.
 
 | Shard/retry | Result |
 | --- | --- |
@@ -118,3 +129,28 @@ The **178** errors occur on the same four `models/10-audio-speech` chapters at b
 - No textbook content, production source or QA source was changed by Task 7. This verification record is the only tracked file in the commit.
 - Evidence explicitly covers moving-HEAD false-pass resistance, workload labels, metadata indexing, search reveal, marker/orphan fail-closed behavior, source-fallback absence, mobile/no-JS/reduced-motion and Chromium print.
 - No subagent/reviewer was dispatched. Independent whole-W-F0 review remains with the controller; this record is not independent approval. No push was performed.
+
+## 7. Final-review fix wave — implementation evidence, scoped re-review pending
+
+Fix base: `1166ba6`. The complete four merge blockers, three pilot blockers and two compatible minor findings were implemented by one fix implementer without chapter-content migration, new runtime dependencies or subagents. This section is implementation/self-review evidence, not independent closure approval; W-F1 remains blocked and Firefox/WebKit remain NOT VERIFIED.
+
+1. Repository conservation now derives a known bare-repository context from dimension reference rows containing GitHub repository identities. Real prose `THUDM/GLM` and `zai-org/GLM` tampering fails, a real prose-preserving edit passes, and `FLOP/byte` is not recaptured.
+2. Mapped displays compare their exact post-display symbol-table attachment. A plain-text table swap fails; move-together and separation tests still pass. No attachment-edit ledger exception was needed.
+3. Premise attachment rejects disclosure descendants inside wrappers as well as direct details targets/ancestors. Wrapped native-details and generated reference-details negative tests fail closed.
+4. The learning no-JS check now closes textual details after proving screen reachability, asserts zero visible text states on screen, then emulates print and waits for/asserts both states visible.
+5. Learning SVG emission rejects SMIL `animate`, `animateMotion`, `animateTransform` and `set`. Animated dummy unit/build-browser fixtures prove rejection. Signature animation/opacity selectors are scoped to `.fig-sig`, with a browser probe showing no learning animation and a positive control preserving legacy `sig-pop` animation.
+6. Geometry navigation uses `domcontentloaded` plus required-DOM/font waits, each route/viewport/attempt has a fresh browser context, keyboard toggles wait for open/closed states, and retries are bounded to `--retries=0..3` (default 1). Every attempt, recovered retry and final failure is reported. A forced unreachable-server negative run retained all four failed attempts and exited 1; excessive retries exit 2. The repaired full monolithic command below completed 203 chapters / 406 measurements with **406 attempts, 0 retries, 0 structural failures**, while retaining the exact 78/178 adjudicated debt:
+
+   ```bash
+   node site/scripts/qa-chapter-geometry.mjs --expect=new --retries=1 \
+     --out=site/qa/wf-geometry-fixed-monolithic.json
+   ```
+
+   Log: `/tmp/wf0-geometry-fixed-monolithic.log`. The previous four monolithic accounts above are unchanged, and the prior failed `site/qa/wf-geometry-final.json` remains SHA-256 `c3cceb5f093ef2461b547dd2e681a384abe3cc6a05d758897caad02f19f50ecd`.
+7. Any duplicate DOM anchor now fails, including legacy/legacy `afterHeading` and `replacesBlock` registrations.
+8. Search reveal adds programmatic `tabIndex=-1` only to noninteractive targets. Native links keep natural focusability; the real folded `NVIDIA, PTX ISA` link has `tabIndex=0`, receives reveal focus and is reachable by sequential Tab navigation.
+9. The reproducible aggregator, hash-pinned source manifest and deterministic compact summary are documented in §3 and committed as `site/scripts/aggregate-chapter-geometry.mjs`, `qa/wf-geometry-sources.json` and `qa/wf-geometry-coverage-summary.json`.
+
+Focused/full results from this fix wave: Python **26/26 PASS**; Node **92/92 PASS**; all **203/203 chapter lints PASS**; both real fixed-base CLI false-positive checks `GATE OK`; search **25/25 PASS**; learning browser/build checks **38/38 PASS**; aggregator positive/negative tests **4/4 PASS** and production aggregation `PASS`; full isolated monolithic geometry **406/406 PASS with no retry**. Pre-existing Shiki warnings and the adjudicated 78 first-paragraph / 178 SVG-console debt are not suppressed or claimed as fixed.
+
+Final integrated `npm --prefix site run qa`: exit 0; content rebuild remained 203 chapters / 49 Parts; Astro built **265 pages**; Pagefind indexed **203 pages / 137744 words**; check-links covered **265 pages / 11003 internal references** and printed `OK`; all **114** screenshot checks passed with `[qa] 全部通过`. The only warnings were the same pre-existing Shiki plaintext fallbacks (`cuda` twice, `promql` once). Log: `/tmp/wf0-final-fix-site-qa.log`.

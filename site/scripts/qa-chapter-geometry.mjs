@@ -1,5 +1,5 @@
 // W-F0 Task 3：203 章首屏几何闸门（真实 Chrome / Playwright）。
-// 用法：node scripts/qa-chapter-geometry.mjs --expect=legacy|new [--chapters=<dim/slug,…>] [--out=<path>]
+// 用法：node scripts/qa-chapter-geometry.mjs --expect=legacy|new [--chapters=<dim/slug,…>] [--out=<path>] [--retries=0..3]
 // 结构失败（HTTP / 横向溢出 / 主轨宽度与左缘 / 栏间交叠 / 布局断言）即 exit 1；
 // firstParagraphVisible=false 不致命，但逐条写入输出供显式裁定，不许藏进平均数。
 // 宽度/左缘/溢出容忍度沿用 qa-shots.mjs 的既有回归口径。
@@ -19,7 +19,7 @@ const argVal = (name) => {
 
 const expect = argVal('expect');
 if (expect !== 'legacy' && expect !== 'new') {
-  console.error('[geo] 用法：--expect=legacy|new [--chapters=<dim/slug,…>] [--out=<path>]');
+  console.error('[geo] 用法：--expect=legacy|new [--chapters=<dim/slug,…>] [--out=<path>] [--retries=0..3]');
   process.exit(2);
 }
 
@@ -142,75 +142,155 @@ function structuralFailures(vp, m, mode) {
     if (!m.detailsBeforeContent) bad.push('details 不在生成正文之前');
     if (!m.detailsClosedByDefault) bad.push('details 默认未关闭');
     for (const key of ['prerequisites', 'anchors']) {
-      if (!m.keyboardOperable?.[key]) bad.push(`details[${key}] 键盘 Enter 开/关失败`);
+      if (!m.keyboardOperable?.[key]) {
+        const detail = m.keyboardErrors?.[key] ? `：${m.keyboardErrors[key]}` : '';
+        bad.push(`details[${key}] 键盘 Enter 开/关失败${detail}`);
+      }
     }
   }
   return bad;
 }
 
 // new 模式：原生 details 必须可键盘开合（focus summary → Enter 开 → Enter 关）。
-// 在首屏几何测量之后执行，避免开合改变首屏布局污染测量。
+// 每次按键后等待预期状态，而不是立即读取事件尚未 settling 的 DOM。
 async function keyboardCheck(page, m) {
   m.keyboardOperable = { prerequisites: false, anchors: false };
+  m.keyboardErrors = {};
   for (const key of ['prerequisites', 'anchors']) {
-    const exists = await page.evaluate(
-      (k) => !!document.querySelector(`details[data-reference="${k}"] > summary`), key);
-    if (!exists) continue;
+    const selector = `details[data-reference="${key}"]`;
+    const summary = page.locator(`${selector} > summary`);
     try {
-      await page.locator(`details[data-reference="${key}"] > summary`).focus({ timeout: 3000 });
+      await summary.waitFor({ state: 'attached', timeout: 3000 });
+      await summary.focus({ timeout: 3000 });
       await page.keyboard.press('Enter');
-      const opened = await page.evaluate(
-        (k) => document.querySelector(`details[data-reference="${k}"]`).open, key);
+      await page.waitForFunction(
+        (k) => document.querySelector(`details[data-reference="${k}"]`)?.open === true,
+        key,
+        { timeout: 3000 },
+      );
       await page.keyboard.press('Enter');
-      const reclosed = await page.evaluate(
-        (k) => !document.querySelector(`details[data-reference="${k}"]`).open, key);
-      m.keyboardOperable[key] = opened && reclosed;
-    } catch {
+      await page.waitForFunction(
+        (k) => document.querySelector(`details[data-reference="${k}"]`)?.open === false,
+        key,
+        { timeout: 3000 },
+      );
+      m.keyboardOperable[key] = true;
+    } catch (error) {
       m.keyboardOperable[key] = false;
+      m.keyboardErrors[key] = String(error?.message ?? error).split('\n')[0];
     }
   }
 }
 
 const outPath = argVal('out');
+const retriesValue = argVal('retries') ?? '1';
+if (!/^[0-3]$/.test(retriesValue)) {
+  console.error('[geo] --retries 必须是有界整数 0..3（默认 1；每次失败均有完整记录）');
+  process.exit(2);
+}
+const maxAttempts = Number(retriesValue) + 1;
 const results = [];
-let structuralFailureCount = 0;
-let consoleErrorCount = 0;
+const attempts = [];
 
-const browser = await chromium.launch({ channel: 'chrome' });
-for (const vp of VIEWPORTS) {
-  const ctx = await browser.newContext({
-    viewport: { width: vp.width, height: vp.height },
-    reducedMotion: 'reduce', // 几何取静态终态，与 qa-shots 口径一致
-  });
-  const page = await ctx.newPage();
-  let currentErrors = [];
-  page.on('console', (msg) => { if (msg.type() === 'error') currentErrors.push(msg.text()); });
-  page.on('pageerror', (e) => currentErrors.push(String(e)));
+function emptyMetrics() {
+  return {
+    scrollY: 0,
+    viewportHeight: 0,
+    hOverflow: 0,
+    dossierCount: 0,
+    articlePresent: false,
+    headPresent: false,
+    articleWidth: null,
+    headDX: null,
+    railOverlap: [],
+    hookInHead: false,
+    referenceKeys: [],
+    detailsInProse: false,
+    detailsBeforeContent: false,
+    detailsClosedByDefault: false,
+    keyboardOperable: null,
+    firstParagraphVisible: false,
+    firstParagraphTop: null,
+    firstParagraphText: null,
+    firstHeadingVisible: false,
+  };
+}
 
-  for (const route of selected) {
-    currentErrors = [];
-    const url = `${BASE_URL}/${route}/`;
-    const resp = await page.goto(url, { waitUntil: 'networkidle' });
-    const failures = [];
-    if (!resp || resp.status() !== 200) {
-      failures.push(`HTTP ${resp?.status()}`);
-    }
-    await page.evaluate(() => document.fonts.ready);
-    const m = await page.evaluate(measure);
+// 每个 route/viewport/attempt 使用全新 context+page，避免长会话状态累积。
+// 不等待 networkidle；静态文档、必需 DOM 与字体状态各有独立有界等待。
+async function measureRoute(browser, vp, route, attempt) {
+  const m = emptyMetrics();
+  const failures = [];
+  const consoleErrors = [];
+  let context;
+  try {
+    context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      reducedMotion: 'reduce',
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+    page.on('pageerror', (error) => consoleErrors.push(String(error)));
+    const resp = await page.goto(`${BASE_URL}/${route}/`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 20000,
+    });
+    if (!resp || resp.status() !== 200) failures.push(`HTTP ${resp?.status()}`);
+    await page.waitForFunction((mode) => {
+      if (scrollY !== 0 || !document.querySelector('article.prose') || !document.querySelector('.chapter-head .head-inner')) return false;
+      if (mode === 'legacy') return Boolean(document.querySelector('dl.dossier'));
+      const details = [...document.querySelectorAll('details[data-reference]')];
+      return details.map((d) => d.getAttribute('data-reference')).join(',') === 'prerequisites,anchors';
+    }, expect, { timeout: 10000 });
+    await page.waitForFunction(() => document.fonts.status === 'loaded', null, { timeout: 10000 });
+    Object.assign(m, await page.evaluate(measure));
     if (expect === 'new') await keyboardCheck(page, m);
-    failures.push(...structuralFailures(vp, m, expect));
-    structuralFailureCount += failures.length;
-    consoleErrorCount += currentErrors.length;
-    results.push({ route, viewport: vp.name, metrics: m, structuralFailures: failures, consoleErrors: [...currentErrors] });
-    if (failures.length) {
-      console.error(`[geo] FAIL ${vp.name} ${route}: ${failures.join(' | ')}`);
-    } else {
-      console.log(`[geo] ${vp.name} ${route} ok${m.firstParagraphVisible ? '' : ' (firstParagraphVisible=false)'}`);
+  } catch (error) {
+    failures.push(`harness: ${String(error?.message ?? error).split('\n')[0]}`);
+  } finally {
+    if (context) {
+      try { await context.close(); } catch (error) {
+        failures.push(`context close: ${String(error?.message ?? error).split('\n')[0]}`);
+      }
     }
   }
-  await ctx.close();
+  failures.push(...structuralFailures(vp, m, expect));
+  return { route, viewport: vp.name, attempt, metrics: m, structuralFailures: failures, consoleErrors };
 }
-await browser.close();
+
+const browser = await chromium.launch({ channel: 'chrome' });
+try {
+  for (const vp of VIEWPORTS) {
+    for (const route of selected) {
+      const history = [];
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const result = await measureRoute(browser, vp, route, attempt);
+        history.push(result);
+        attempts.push(result);
+        if (result.structuralFailures.length === 0) {
+          console.log(`[geo] ${vp.name} ${route} attempt=${attempt}/${maxAttempts} ok${result.metrics.firstParagraphVisible ? '' : ' (firstParagraphVisible=false)'}`);
+          break;
+        }
+        console.error(`[geo] FAIL ${vp.name} ${route} attempt=${attempt}/${maxAttempts}: ${result.structuralFailures.join(' | ')}`);
+      }
+      const final = history[history.length - 1];
+      const initialFailures = history[0].structuralFailures;
+      const recovered = initialFailures.length > 0 && final.structuralFailures.length === 0;
+      results.push({
+        ...final,
+        attempts: history.length,
+        initialStructuralFailures: initialFailures,
+        recoveredByRetry: recovered,
+      });
+      if (recovered) {
+        console.error(`[geo] RETRY-RECOVERED ${vp.name} ${route}: attempts=${history.length}; initial=${initialFailures.join(' | ')}`);
+      }
+    }
+  }
+} finally {
+  await browser.close();
+}
 
 const firstParagraphExceptions = results
   .filter((r) => r.metrics.articlePresent && !r.metrics.firstParagraphVisible)
@@ -222,6 +302,14 @@ const firstParagraphExceptions = results
     firstHeadingVisible: r.metrics.firstHeadingVisible,
     firstParagraphText: r.metrics.firstParagraphText,
   }));
+const structuralFailureCount = results.reduce((sum, result) => sum + result.structuralFailures.length, 0);
+const consoleErrorCount = results.reduce((sum, result) => sum + result.consoleErrors.length, 0);
+const recoveredResults = results.filter((result) => result.recoveredByRetry).map((result) => ({
+  route: result.route,
+  viewport: result.viewport,
+  attempts: result.attempts,
+  initialStructuralFailures: result.initialStructuralFailures,
+}));
 
 const report = {
   tool: 'qa-chapter-geometry',
@@ -232,12 +320,18 @@ const report = {
   chapterCount: selected.length,
   measured: results.length,
   results,
+  attempts,
   summary: {
     structuralFailures: structuralFailureCount,
     failedResults: results.filter((r) => r.structuralFailures.length).map((r) => `${r.viewport} ${r.route}`),
     firstParagraphFalseCount: firstParagraphExceptions.length,
     firstParagraphExceptions,
     consoleErrorCount,
+    retryPolicy: { retries: maxAttempts - 1, maxAttempts, isolatedContextPerAttempt: true, waitUntil: 'domcontentloaded+required-dom+fonts' },
+    attemptCount: attempts.length,
+    retryCount: attempts.length - results.length,
+    recoveredResults,
+    attemptConsoleErrorCount: attempts.reduce((sum, result) => sum + result.consoleErrors.length, 0),
   },
 };
 if (outPath) {
@@ -246,7 +340,7 @@ if (outPath) {
   writeFileSync(abs, JSON.stringify(report, null, 2) + '\n');
   console.log(`[geo] 输出 → ${abs}`);
 }
-console.log(`[geo] expect=${expect} 章=${selected.length} 测量=${results.length} 结构失败=${structuralFailureCount} firstParagraphVisible=false=${firstParagraphExceptions.length} 控制台错误=${consoleErrorCount}`);
+console.log(`[geo] expect=${expect} 章=${selected.length} 测量=${results.length} 尝试=${attempts.length} 重试=${attempts.length - results.length} 恢复=${recoveredResults.length} 最终结构失败=${structuralFailureCount} firstParagraphVisible=false=${firstParagraphExceptions.length} 控制台错误=${consoleErrorCount}`);
 for (const e of firstParagraphExceptions) {
   console.log(`[geo] 首段不可见待裁定：${e.viewport} ${e.route} top=${e.firstParagraphTop} vh=${e.viewportHeight} h2可见=${e.firstHeadingVisible}`);
 }

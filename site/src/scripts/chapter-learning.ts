@@ -37,7 +37,10 @@ function revealQuery(q: string, details: HTMLDetailsElement[], layer: Element | 
       d.open = true;
       hit.classList.add(HIT_CLASS);
       hit.setAttribute(HIT_ATTR, '');
-      hit.tabIndex = -1; // 键盘焦点可落在命中上；Tab 继续走向 details 内链接
+      // 非交互文本容器补程序化焦点；原生链接/控件不得退出自然 Tab 顺序。
+      if (!hit.matches('a[href], area[href], button, input, select, textarea, summary, iframe, [contenteditable="true"], [tabindex]')) {
+        hit.tabIndex = -1;
+      }
       hit.focus({ preventScroll: true });
       hit.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
       return;

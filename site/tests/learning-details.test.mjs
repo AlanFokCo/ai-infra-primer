@@ -107,6 +107,33 @@ test('a premise nested inside native details is a build error', () => {
   assert.throws(() => render(source), /premise.*details|correctness premise/i);
 });
 
+test('a premise attached to a wrapper containing native details is a build error', () => {
+  const source = '<!-- premise:hidden -->\n\n<div><details><summary>Audit</summary><p>Hidden premise</p></details></div>';
+  assert.throws(() => render(source), /premise.*details|correctness premise/i);
+});
+
+test('a premise attached to a wrapper containing reference details is a build error', () => {
+  const figure = {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    marker: 'wrapped-reference-figure',
+    title: 'Wrapped reference figure',
+    presentation: 'reference',
+    svg: () => '<svg viewBox="0 0 10 10"><text>reference</text></svg>',
+  };
+  const routed = insertMarkerFigures('<!-- premise:hidden -->\n\n<div>\n<!-- fig:wrapped-reference-figure -->\n</div>', {
+    dim: 'fixture',
+    slug: 'part/chapter',
+    figures: [figure],
+    render: (registered) => renderRegisteredFigure(registered, {
+      dataFig: 'part/chapter#wrapped-reference-figure',
+      recolor: (svg) => svg,
+    }),
+  });
+  assert.ok(routed.includes('<div>\n<details class="fig-reference"'));
+  assert.throws(() => render(routed), /premise.*details|correctness premise/i);
+});
+
 test('an existing caveat ID inside native details is a build error', () => {
   const source = '<details><summary>Audit</summary><p data-caveat-id="hidden">Hidden</p></details>';
   assert.throws(() => render(source), /caveat.*details|correctness premise/i);
