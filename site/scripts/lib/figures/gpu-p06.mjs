@@ -1012,6 +1012,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 3\. /,
     title: 'tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128',
+    presentation: 'hero',
     svg: faTileBudget,
   },
   {
@@ -1019,6 +1020,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     replacesBlock: 0,
     title: 'FA2 mainloop：Q outer / KV inner 逆序 + 两 GEMM 夹 online rescale',
+    presentation: 'support',
     svg: fa2Mainloop,
   },
   {
@@ -1026,6 +1028,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 5\. /,
     title: 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%',
+    presentation: 'hero',
     svg: fa3Pingpong,
   },
   {
@@ -1033,6 +1036,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 6\. /,
     title: '精确 HBM 流量：GQA 共享 344.46 MB 翻 compute-bound，省 naive 6.62×；定理常数 14.2×',
+    presentation: 'support',
     svg: faTraffic,
   },
   {
@@ -1040,6 +1044,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 7\. /,
     title: 'FA4 非对称缩放：SFU/TC 50%→113.7% 反超 → TMEM 大 tile + 软件 exp + 条件 rescale',
+    presentation: 'reference',
     svg: fa4Asym,
   },
   {

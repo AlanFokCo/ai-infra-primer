@@ -4,17 +4,27 @@
 
 ## 1. 定理给阶，预算给常数：本章基准与两层分工
 
-同一个 $T$ = 4096、 $d_{\mathrm{head}}$ = 128 的 causal attention，IO 定理说流量阶是 $O(T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}})$，代入 H100 的 227 KB shared 得 $M_{\mathrm{SRAM}}$ = 116224 元素、 $T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}} \approx 2.37 \times 10^{6}$ 元素。可 FA2 kernel 精确计数的 KV 流量（单头、非 causal）是 $2 T^{2} d_{\mathrm{head}} / T_M = 3.36 \times 10^{7}$ 元素，差 14.2 倍。定理并没有错：它假设 tile 受 SRAM 容量限制（ $B_c = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$），而 GPU 上累加器必须驻寄存器， $T_M$ = 128 先被 255 regs/thread 卡住，只有 $M_{\mathrm{SRAM}}/d_{\mathrm{head}}$ = 908 的 1/7.1。**定理给阶，预算给可达 tile，两者合起来才给实际流量**——这条接缝就是本章的全部增量。下面先推 tile 几何被 shared 与 register 两个预算怎样约束、上界是多少（命题 1），再看 FA2/FA3 把 online softmax 的每一步映射到哪些指令与同步原语（§4/§5 模块级逐行讲解），最后算 GPU 侧精确 HBM 流量、causal/GQA/split-KV 各修正哪一项、与 IO 定理怎么核对（命题 2）。
+先看冲突本身：IO 定理按 shared 容量给出「最优 tile」，可 GPU 实现里累加器必须驻寄存器、先撞 255 regs/thread——两者比较的是两种不同的资源上限，不是定理算错。定理只给阶，预算才给可达 tile。 同一个 $T$ = 4096、 $d_{\mathrm{head}}$ = 128 的 causal attention，IO 定理说流量阶是 $O(T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}})$，代入 H100 的 227 KB shared 得 $M_{\mathrm{SRAM}}$ = 116224 元素、 $T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}} \approx 2.37 \times 10^{6}$ 元素。可 FA2 kernel 精确计数的 KV 流量（单头、非 causal）是 $2 T^{2} d_{\mathrm{head}} / T_M = 3.36 \times 10^{7}$ 元素，差 14.2 倍。定理并没有错：它假设 tile 受 SRAM 容量限制（ $B_c = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$），而 GPU 上累加器必须驻寄存器， $T_M$ = 128 先被 255 regs/thread 卡住，只有 $M_{\mathrm{SRAM}}/d_{\mathrm{head}}$ = 908 的 1/7.1。**定理给阶，预算给可达 tile，两者合起来才给实际流量**——这条接缝就是本章的全部增量。下面先推 tile 几何被 shared 与 register 两个预算怎样约束、上界是多少（命题 1），再看 FA2/FA3 把 online softmax 的每一步映射到哪些指令与同步原语（§4/§5 模块级逐行讲解），最后算 GPU 侧精确 HBM 流量、causal/GQA/split-KV 各修正哪一项、与 IO 定理怎么核对（命题 2）。
 
-本章主基准 **H100 SXM，Compute Capability 9.0（sm_90a），bf16 输入、fp32 累加**： $n_{\mathrm{SM}} = 132$、 $\mathrm{BW} = 3352$ GB/s、 $F_{\mathrm{peak}} = 989.5$ TFLOPS（BF16 dense）、ridge $R \approx 295$、每 SM 份额 $F_{\mathrm{SM}} = 7.496$ TFLOPS（2.4 已给出）；每 SM shared 228 KB（233472 B）、单 block opt-in 上限 227 KB（232448 B）、register file 65536 个 32-bit 寄存器、255 regs/thread（2.3/3.4 已介绍）。running example：**$T$ = 4096、 $d_{\mathrm{head}}$ = 128、 $H_q$ = 32、 $H_{kv}$ = 8（GQA-4， $g = H_q/H_{kv} = 4$）、 $B$ = 1、causal**（Llama-3.1-8B 形态的 attention 几何，模型侧计算归 models 4.1）。
+> **查证**：本章硬件库存与 H100 基准。
+>
+> 本章主基准 **H100 SXM，Compute Capability 9.0（sm_90a），bf16 输入、fp32 累加**： $n_{\mathrm{SM}} = 132$、 $\mathrm{BW} = 3352$ GB/s、 $F_{\mathrm{peak}} = 989.5$ TFLOPS（BF16 dense）、ridge $R \approx 295$、每 SM 份额 $F_{\mathrm{SM}} = 7.496$ TFLOPS（2.4 已给出）；每 SM shared 228 KB（233472 B）、单 block opt-in 上限 227 KB（232448 B）、register file 65536 个 32-bit 寄存器、255 regs/thread（2.3/3.4 已介绍）。running example：**$T$ = 4096、 $d_{\mathrm{head}}$ = 128、 $H_q$ = 32、 $H_{kv}$ = 8（GQA-4， $g = H_q/H_{kv} = 4$）、 $B$ = 1、causal**（Llama-3.1-8B 形态的 attention 几何，模型侧计算归 models 4.1）。
 
-FA2 讲解配置取 repo 的 hdim128 默认 tile： $T_M$ = 128、 $T_N$ = 64、4 warps（`flash_fwd_launch_template.h` 注释逐字「1st ones are good for H100, A100」——sm80 代码路径，A100/H100 通用；A100 shared 164 KB 更小，64 KB 配置两代都装得下，预算代入统一用 H100 库存）。FA3 讲解配置取 hdim128 causal： $T_M = T_N$ = 128、 $n_{\mathrm{stage}}$ = 2、2 个 MMA warpgroup + 1 个 load warpgroup（`tile_size.h` L31-33）。两处换基准：§5 的 SFU/TC 比值计算与 §7 的 FA4 对照用芯片级峰值比（B200 BF16 dense 2250 TFLOPS 对 H100 989.5，datasheet 值；B200 SM 数官方未披露，不做每 SM 分解）；§6 split-KV 修正按 inference 3.1 的 decode 设定但 $T$ 取本章 4096。片上 KB = 1024 B，GB/s 按 $10^{9}$ B/s。
+> **查证**：FA2/FA3 讲解配置与换算基准。
+>
+> FA2 讲解配置取 repo 的 hdim128 默认 tile： $T_M$ = 128、 $T_N$ = 64、4 warps（`flash_fwd_launch_template.h` 注释逐字「1st ones are good for H100, A100」——sm80 代码路径，A100/H100 通用；A100 shared 164 KB 更小，64 KB 配置两代都装得下，预算代入统一用 H100 库存）。FA3 讲解配置取 hdim128 causal： $T_M = T_N$ = 128、 $n_{\mathrm{stage}}$ = 2、2 个 MMA warpgroup + 1 个 load warpgroup（`tile_size.h` L31-33）。两处换基准：§5 的 SFU/TC 比值计算与 §7 的 FA4 对照用芯片级峰值比（B200 BF16 dense 2250 TFLOPS 对 H100 989.5，datasheet 值；B200 SM 数官方未披露，不做每 SM 分解）；§6 split-KV 修正按 inference 3.1 的 decode 设定但 $T$ 取本章 4096。片上 KB = 1024 B，GB/s 按 $10^{9}$ B/s。
 
-记号按 models 4.1 与 inference 3.1 翻译（本书符号约定 §4.3）： $T$ = 序列长；**tile 维一律写作 $T_M/T_N$（Q tile 行数 / KV tile 行数），非序列长 $T$**，models 4.1 的 $B_r/B_c$ 译为本章 $T_M/T_N$； $d_{\mathrm{head}}$ = head 维（models 4.1 FA 的 $d$ 翻译）； $B$ = batch， $H_q, H_{kv}$ = query/KV head 数， $g = H_q/H_{kv}$；**$M_{\mathrm{SRAM}}$ = 可用 SRAM 元素计（单缓冲设定 $= S_{\mathrm{sh}}/\mathrm{bytes}$），非消息字节 $M$**。符号区分： $R$ = ridge、 $R_{\mathrm{th}}$ = registers/thread（ $R_{\mathrm{file}}$ = 65536）；split-KV 段数记 $S$（按 inference 3.1），pipeline stage 数记 $n_{\mathrm{stage}}$（4.3/4.4 约定），两者不同对象。其余符号（ $S_{\mathrm{sh}}$、running max/指数和 $m, \ell$、log-sum-exp 记 $\mathrm{LSE}$、block 内线程数 $n_{\mathrm{th}}$ 等）在首次用到时就地定义；bytes 不占字母，B/KB/MB 是单位符号。
+> **深读**：符号翻译与本节记号约定。
+>
+> 记号按 models 4.1 与 inference 3.1 翻译（本书符号约定 §4.3）： $T$ = 序列长；**tile 维一律写作 $T_M/T_N$（Q tile 行数 / KV tile 行数），非序列长 $T$**，models 4.1 的 $B_r/B_c$ 译为本章 $T_M/T_N$； $d_{\mathrm{head}}$ = head 维（models 4.1 FA 的 $d$ 翻译）； $B$ = batch， $H_q, H_{kv}$ = query/KV head 数， $g = H_q/H_{kv}$；**$M_{\mathrm{SRAM}}$ = 可用 SRAM 元素计（单缓冲设定 $= S_{\mathrm{sh}}/\mathrm{bytes}$），非消息字节 $M$**。符号区分： $R$ = ridge、 $R_{\mathrm{th}}$ = registers/thread（ $R_{\mathrm{file}}$ = 65536）；split-KV 段数记 $S$（按 inference 3.1），pipeline stage 数记 $n_{\mathrm{stage}}$（4.3/4.4 约定），两者不同对象。其余符号（ $S_{\mathrm{sh}}$、running max/指数和 $m, \ell$、log-sum-exp 记 $\mathrm{LSE}$、block 内线程数 $n_{\mathrm{th}}$ 等）在首次用到时就地定义；bytes 不占字母，B/KB/MB 是单位符号。
 
-回顾范围（本书约定 §4.2，不重新推导）：online softmax 正确性（running max/sum 增量更新 + 换基准恒等，models 4.1 §5.2 式 (15)(16) 的归纳证明）与 IO 复杂度定理（models 4.1 §5.4 式 (17)）本章只回顾 + 翻译；split-KV/cascade 的段级归约正确性（inference 3.1 命题 1/2）与 FA2/FA3 并行策略（inference 3.1 §3）只用结论与指针；standalone softmax 的访存计算与 exp2 trick 机制（5.3 §2）已介绍；warp specialization 角色分离与 pipeline 同步骨架（5.2 §4/§5、4.4）回顾作同构原型。**本章增量 = tile 预算约束推导 + 指令级逐行讲解 + GPU 侧精确流量核对**。
+> **查证**：回顾范围与本章增量清单。
+>
+> 回顾范围（本书约定 §4.2，不重新推导）：online softmax 正确性（running max/sum 增量更新 + 换基准恒等，models 4.1 §5.2 式 (15)(16) 的归纳证明）与 IO 复杂度定理（models 4.1 §5.4 式 (17)）本章只回顾 + 翻译；split-KV/cascade 的段级归约正确性（inference 3.1 命题 1/2）与 FA2/FA3 并行策略（inference 3.1 §3）只用结论与指针；standalone softmax 的访存计算与 exp2 trick 机制（5.3 §2）已介绍；warp specialization 角色分离与 pipeline 同步骨架（5.2 §4/§5、4.4）回顾作同构原型。**本章增量 = tile 预算约束推导 + 指令级逐行讲解 + GPU 侧精确流量核对**。
 
-版本锚：Dao-AILab/flash-attention commit **b038b4974f26**（main，2026-11-23），全部 file:line 按该版本 fresh tarball 核实（2026-11-25）。repo 含三代实现：FA2 在 `csrc/flash_attn/src/`（sm80 路径）、FA3 在 `hopper/`（sm90）、FA4 在 `flash_attn/cute/`（CuTeDSL，Hopper+Blackwell）。代码到模块逐行讲解级（本书约定 §4.2 四个逐行讲解主章之一）：FA2 前向 mainloop 全量 + FA3 mainloop/kernel 骨架；反向 kernel、dropout/softcap/alibi 分支、varlen 细节不在逐行讲解范围。FlashMLA/FlashInfer/vLLM 的变体 kernel 片段逐行讲解归 6.4，本章只在 §7 作对照；GEMM 模块全量逐行讲解归 5.2，本章重访其片段一律指引。
+> **查证**：代码版本锚与 fresh tarball 核实记录。
+>
+> 版本锚：Dao-AILab/flash-attention commit **b038b4974f26**（main，2026-11-23），全部 file:line 按该版本 fresh tarball 核实（2026-11-25）。repo 含三代实现：FA2 在 `csrc/flash_attn/src/`（sm80 路径）、FA3 在 `hopper/`（sm90）、FA4 在 `flash_attn/cute/`（CuTeDSL，Hopper+Blackwell）。代码到模块逐行讲解级（本书约定 §4.2 四个逐行讲解主章之一）：FA2 前向 mainloop 全量 + FA3 mainloop/kernel 骨架；反向 kernel、dropout/softcap/alibi 分支、varlen 细节不在逐行讲解范围。FlashMLA/FlashInfer/vLLM 的变体 kernel 片段逐行讲解归 6.4，本章只在 §7 作对照；GEMM 模块全量逐行讲解归 5.2，本章重访其片段一律指引。
 
 ## 2. 回顾：FA 数学、IO 定理与并行策略
 
@@ -28,6 +38,8 @@ $$
 O^{(j)} = e^{m^{(j-1)} - m^{(j)}} O^{(j-1)} + \sum_{s \in B_j} e^{x_s - m^{(j)}} v_s \qquad (2)
 $$
 
+<!-- premise:fa-online-softmax-exact -->
+
 **符号与翻译注**：式 (1)(2) 即 models 4.1 式 (15)(16)， $B_j$ = 第 $j$ 块 logit， $x_s$ = score， $v_s$ = value 向量；该章已证不变量「 $m^{(j)}$ 是已见 logit 全局 max、 $\ell^{(j)}$ 与 $O^{(j)}$ 是以它为基准的指数和/加权和」，换基准因子 $e^{m_{\mathrm{old}} - m_{\mathrm{new}}} \le 1$ 是恒等变换——**FlashAttention 精确等价而非近似**，归纳证明见 models 4.1 §5.2，本章不复述。kernel 侧读法：式 (2) 的第一项就是 FA2 `softmax_rescale_o` 里 `acc_o *= scores_scale` 那一行（§4），第二项就是 PV GEMM 的累加——**一条数学恒等式拆成「一次逐元素乘 + 一次矩阵乘加」**，这是全部逐行讲解的对照基准。
 
 IO 定理回顾（models 4.1 §5.4 式 (17)，不重新推导）：FA1 循环序（KV 外循环、Q 内循环）下 K/V 各读一遍、Q/O 每趟外循环重读/重写，代入 SRAM 绑定 tile 假设 $B_c = \Theta(M/d)$（翻译： $T_N = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$）得
@@ -36,13 +48,21 @@ $$
 \mathrm{HBM\ traffic}_{\mathrm{FA}} = O\left( \frac{T^{2} d_{\mathrm{head}}^{2}}{M_{\mathrm{SRAM}}} \right) \qquad (3)
 $$
 
+<!-- premise:fa-theorem-translation -->
+
 **翻译注**：models 的 $d$（head 维）译 $d_{\mathrm{head}}$； $M$（可用 SRAM、元素计）译 $M_{\mathrm{SRAM}}$，章首单缓冲设定 $= S_{\mathrm{sh}}/\mathrm{bytes}$，禁混消息字节 $M$。代入本章基准： $M_{\mathrm{SRAM}} = 232448/2 = 116224$ 元素， $d_{\mathrm{head}}^{2}/M_{\mathrm{SRAM}} \approx 0.141$——定理说流量随 $T^{2}$ 涨、系数被 SRAM 容量压。但注意定理的两个假设：tile 只受 SRAM 限制、循环序是 KV outer。GPU 实现两条都改了（§3 寄存器绑定、§4 Q outer），核对留到 §6。
 
 策略侧回顾（inference 3.1，不重新推导）：FA2 三技术——减 non-matmul FLOPs、seq 维跨 thread block 并行、warp 间 work partitioning（A100 50–73% 峰值）；FA3 三技术——warp specialization 异步重叠、pingpong 交错、FP8 block quant + incoherent processing（H100 FP16 740 TFLOPs/s、75% util，FP8 近 1.2 PFLOPs/s）；decode 侧 split-KV 把 KV 维变成并行维、cascade 把共享前缀的读取跨请求摊薄，正确性由段级归约命题保证（inference 3.1 命题 1/2）。本章把其中四条落到指令：non-matmul 削减 → §4 的延后归约与倒数乘；warp partitioning → §4 的 Q 行切分与 quad 归约；warp specialization/pingpong → §5 的角色分配与 named barrier 环；split-KV 的流量代价 → §6 的 $\eta$ 修正。策略到指令的映射就是「同一数学，改谁算哪块、何时算」。
 
 ## 3. tile 预算：shared 三份与 register 上限（命题 1）
 
+先把物理对象摆清。一个 CTA 的 shared 里同时驻留三块：Q tile（行数 T_M、宽 d_head）、K tile 与 V tile（各 T_N 行、宽 d_head）——K 与 V 是两份独立 tile，虽然逻辑上成对出现。累加器走寄存器：acc_s 是 S = Q·Kᵀ 的 score 累加器（T_M × T_N 个 fp32），acc_o 是 O = PV 的输出累加器（T_M × d_head 个 fp32）；P 是 acc_s 转 bf16 后喂第二个 GEMM 的 A 操作数。下面先数 shared 的三份 tile，再数每个线程的 register 上限。
+
+<!-- premise:fa-kv-separate -->
+
 一个 FA threadblock 要同时驻留 Q tile（ $T_M \times d_{\mathrm{head}}$）、K tile（ $T_N \times d_{\mathrm{head}}$）、V tile（ $T_N \times d_{\mathrm{head}}$）——**K 与 V 是两份独立 tile**，虽然逻辑上成对出现，物理上各占各的 shared。单缓冲设定的 shared 预算：
+
+<!-- premise:fa-svt-view -->
 
 $$
 (T_M + 2 T_N) \cdot d_{\mathrm{head}} \cdot \mathrm{bytes} \le S_{\mathrm{sh}} \qquad (4)
@@ -56,15 +76,21 @@ $$
 (T_M + 2 \cdot n_{\mathrm{stage}} \cdot T_N) \cdot d_{\mathrm{head}} \cdot \mathrm{bytes} \le S_{\mathrm{sh}} \qquad (5)
 $$
 
+<!-- premise:fa-fa3-smem-limit -->
+
 FA3 讲解配置代入： $(128 + 2 \times 2 \times 128) \times 128 \times 2 = 163840$ B = 160 KB，落在 227 KB 内、只剩 1 block/SM 的余量——`tile_size.h` L35 注释逐字「128 x 192 hits the limit of smem if MmaPV_is_RS」，说的就是式 (5) 触顶。FA3 的 SmemLayoutK/V 用 `tile_to_shape(..., Int<kStages>)` 把 stage 维铺进 layout（mainloop L135-166）， $n_{\mathrm{stage}}$ = 2 由 launch template 钉住（`flash_fwd_launch_template.h` L47）。
 
 shared 松、register 紧。累加器必须驻寄存器（mma.sync/wgmma 的 D 操作数语义，1.3 已介绍），FA2 每线程的寄存器主项：
+
+<!-- premise:fa-raux -->
 
 $$
 R_{\mathrm{th}} \approx \underbrace{\frac{T_M (d_{\mathrm{head}} + T_N)}{n_{\mathrm{th}}}}_{\text{O + S accum, fp32}} + \underbrace{\frac{T_M T_N}{2 \cdot n_{\mathrm{th}}}}_{\text{P, bf16}} + R_{\mathrm{aux}} \le 255 \qquad (6)
 $$
 
 **符号**： $n_{\mathrm{th}}$ = block 线程数（FA2 讲解配置 128）；acc_o 是 $T_M \times d_{\mathrm{head}}$ 的 fp32 输出累加器、acc_s 是 $T_M \times T_N$ 的 fp32 score 累加器，各元素摊到线程（每 fp32 占 1 寄存器）；P 是 acc_s 转 bf16 后的第二 GEMM A 操作数（每 2 元素占 1 寄存器）； $R_{\mathrm{aux}}$ = 行统计量与地址/谓词/循环变量（教学假设：row_max/row_sum 8 个 + 其余约 20 个，合计 28）。代入： $128 \times (128+64)/128 = 192$，P 项 $128 \times 64/(2 \times 128) = 32$，合计 $192 + 32 + 28 = 252$——**距 255 上限只剩 3 个寄存器**。
+
+<!-- premise:fa-prop1-assumptions -->
 
 **命题 1**（tile 上界）。单缓冲、累加器驻寄存器的 FA kernel，可行 tile 区域由式 (4)(6) 与 occupancy 层约束（block 寄存器总量 × blocks/SM $\le R_{\mathrm{file}}$，3.4 式 (1) 已介绍）共同决定；固定 $T_N$ 时 $T_M$ 的上界为
 
@@ -80,7 +106,11 @@ occupancy 层（3.4 式 (1) 代入）：每 warp 寄存器按 256 粒度取整�
 
 > **坑**：把 shared 预算写成 $(T_M + T_N) \cdot d_{\mathrm{head}} \cdot \mathrm{bytes}$。触发条件：K/V 当成一份 tile 计；现象：预算低估一半， $T_N$ 选型偏大，编译期 shared 超限或运行期 launch 失败；规避：K、V 各一份（式 (4) 的系数 2，`kSmemKVSize` 的 `* 2` 逐字），multi-stage 再乘 $n_{\mathrm{stage}}$（式 (5)）。反向的坑：把 V 转置视图当第二份 V 计——`sVt` 与 `sV` 同址（L175），转置是 layout 不是数据。
 
+<!-- premise:fa-fa3-register-budget -->
+
 FA3 的寄存器计算换一种解法。2 个 MMA warpgroup 按 M 方向切分 tile（AtomLayoutQK = `Shape<kBlockM/64,1,1>`，mainloop L89），每 WG 持 64 行：acc_o $64 \times 128/128 = 64$ regs、acc_s $64 \times 128/128 = 64$ regs、P 32 regs，合计 160。这比 FA2 的 224 松，因为 tile 的 M 维被两个 WG 分摊。但 block 总量仍紧：producer WG 让出寄存器、consumer WG 多占（`flash_fwd_kernel_sm90.h` L82-83：`LoadRegisterRequirement` = 24、`MmaRegisterRequirement` = 240，2 WG + TMA 配置）， $128 \times 24 + 256 \times 240 = 64512 \le 65536$，**1 block/SM，寄存器与 shared 双双绑定**。寄存器再分配指令是 `setmaxnreg`（warpgroup 级 dealloc/alloc，5.2 §4 cooperative 变体同构）：producer 只发 TMA 不需要累加器，把寄存器让给 consumer 的 acc_o/acc_s。这是角色分离（§5）在寄存器预算上的兑现。
+
+<!-- premise:fa-mla-output-budget -->
 
 对照预告：MLA decode 的输出矩阵 64×512 fp32 = 32768 寄存器，恰为 $R_{\mathrm{file}}$ 的一半——两份输出（FA3 pingpong 的前提）放不下，FlashMLA 被迫单输出 seesaw（§7 对照、6.4 逐行讲解）。式 (6) 的约束在 $d_{\mathrm{head}}$ = 512 时从「紧」变「死」，这是变体 kernel 分岔的预算根源。
 
@@ -137,6 +167,8 @@ FA2 在 H100 只跑到 35% util（inference 3.1 已回顾）——异步硬件�
 
 **角色分离**（`flash_fwd_kernel_sm90.h`）：`operator()`（L179）按 `canonical_warp_group_idx()`（L208）分角色——`pipeline_params_k.role = warp_group_idx == 0 ? Producer : Consumer`（L220-222）：WG0 是 TMA producer，WG1/WG2 是 MMA consumer。producer 线程数可以少到一个 warp：`NumProducerThreads = NumThreadsPerWarp`（TMA 单线程发射语义，mainloop L121；4.4 §3 已介绍）。寄存器再分配（L82-83）：`LoadRegisterRequirement` = 24 / `MmaRegisterRequirement` = 240——§3 已算，producer 让寄存器给 consumer 累加器。与 5.2 §4 CUTLASS base kernel 的同构关系：角色枚举、pipeline 参数注入、寄存器 dealloc/alloc 三件套一致；差异在 FA3 的 consumer 是 2 个 WG（GEMM 切 M）且 mainloop 里夹着 softmax。
 
+<!-- premise:fa-pipeline-type -->
+
 **流水交接**：`PipelineTmaAsync = PipelineTmaAsyncNoCluster<kStages>`（cluster = 1 时）或 `PipelineTmaAsync<kStages>`（mainloop L283）——**是 cutlass::PipelineTmaAsync 系，不是 PipelineTmaUmmaAsync**（后者在 sm100_pipeline.hpp L538，Blackwell UMMA 专用，5.2 版本漂移注）。K/V 各一条 pipeline（L284-286），transaction bytes 按 tile 字节注入（L278-281：K tile $128 \times 128 \times 2 = 32768$ B，mbarrier expect_tx 按字节计数，4.4 已介绍）。producer 的 load_K lambda（L749-760）：`producer_acquire`（L750，等 empty barrier）→ `tma_load_K.with(barrier, mcast_mask_kv, TMA::CacheHintSm90::EVICT_LAST)`（L753）→ 硬件 complete_tx 计数。**EVICT_LAST 是 L2 逐出优先级提示**：K/V tile 会被同 KV head 的其他 Q 块 CTA 重读（§6），标「最后逐出」让 L2 尽量留住——2.2 缓存策略的 kernel 侧旋钮；对照 FlashMLA decode 用 EVICT_FIRST（每 KV block 只被一个 CTA 消费，流式数据先逐出，6.4 §2）。cluster 大于 1 时 KV 走 TMA multicast（`GmemTiledCopyKV = sm90_cluster_shape_to_tma_atom`，L209；一次 global 读落多个 CTA 的 shared，5.2 §5 同构）。
 
 **warpgroup 内重叠（IntraWGOverlap）**：先钉一个容易读错的锚——**IntraWGOverlap 是 bool 模板参数**（mainloop L33），值由 `tile_size_fwd_sm90` 派生（`tile_size.h` L9-54，返回 tuple 第 4 元素；`flash_fwd_launch_template.h` L40 调用、L45 `std::get<3>` 提取后传入）。FP16 hdim128 取 true；FP8 headdim 大于 192 时取 `!paged_kv_non_TMA`（L51 注释逐字「PagedKV uses more registers so we disabled IntraWGOverlap」——paged gather 的地址状态吃寄存器，重叠窗口被迫关闭）。它启用的是 mainloop 的软件流水 `fwd_step`，注释逐字（L1199）：「Each step does gemm0 for iter n_block, gemm1 for iter n_block + 1, and softmax for iter n_block.」——每步发射 S-GEMM(n) 与 PV-GEMM(n+1) 两条 wgmma（`wg_wait=-1` 不等完成），然后做 block n 的 softmax；`warpgroup_wait<1>`（L1214）保证 S-GEMM(n) 完成后才读 acc_s，`warpgroup_wait<0>` 后才释放 V 缓冲（wgmma 异步读 shared，提前 release 会覆写在读 tile，5.2 §5 时序同构）。**Tensor Core 嚼 block n+1 的矩阵乘时，CUDA core/SFU 在做 block n 的 softmax**——式 (2) 两项的管线重叠在单 WG 内先做一层。
@@ -152,9 +184,15 @@ static constexpr bool UseSchedulerBarrier = (IntraWGOverlap
     && !LargeHeadDimV;
 ```
 
+<!-- premise:fa-intrawg-vs-scheduler -->
+
 **这是 UseSchedulerBarrier 的条件，不是 IntraWGOverlap 的定义**（后者是模板参数，见上）——两个名字管两件事：IntraWGOverlap 管 WG 内 GEMM-softmax 流水，UseSchedulerBarrier 管 WG 间调度环是否启用。注释「tuned for speed, don't affect correctness」明确性质：调度只改执行顺序，不改数学对象（式 (1)(2) 的恒等性与顺序无关）。PFull/PEmpty 是另一条 pipeline：MmaPV 走 SS（P 经 shared 传给另一个 WG，LargeHeadDimV 路径）时，写 P 的 WG arrive PFull、读 P 的 WG sync PFull 后 arrive PEmpty——P tile 的生产消费同步；讲解配置 MmaPV_is_RS = true，P 驻寄存器，这条 pipeline 不启用。paper 的「ping-pong scheduling」在代码里没有字面 pingpong 命名，实化就是这个 named barrier 环 + 2 WG 交错（CUTLASS 侧的 pingpong 命名变体归 5.2 §4）。
 
+<!-- premise:fa-sfu-tc-teaching -->
+
 **为什么必须重叠：SFU/TC 比值计算**。每 KV tile 迭代（ $T_M = T_N$ = 128）：exp2 次数 $T_M T_N = 16384$，SFU 吞吐 16 results/cycle/SM（1.2 Table 5 已介绍）→ 1024 cycles = 559.6 ns @1.83 GHz；S GEMM FLOPs $2 \times 128 \times 128 \times 128 = 4.19$ MFLOP，每 SM 7.496 TFLOPS → 559.5 ns，PV 同值，TC 合计 1119 ns。**SFU 时间 = TC 时间的 50%**（rescale 乘、max/sum 归约、P 转换等 CUDA core 项为低阶，教学设定略）。若串行执行，利用率上限 $1119/(1119+559.6) \approx 0.667$（66.7%）——低于 FA3 报告的 74.8%（740/989.5，inference 3.1 已回顾）。差额只能来自重叠：pingpong 把 WG1 的 SFU 相位藏进 WG2 的 TC 相位，IntraWGOverlap 再藏一层。这是「调度收益」的定量下界：**不重叠，H100 上 FA 的 util 天花板就是 2/3**。
+
+<!-- premise:fa-fp8-rs -->
 
 **FP8 路径**（算法级回顾 inference 3.1：block quant + incoherent processing；指令级增量如下）：`Is_FP8 = float_e4m3_t || float_e5m2_t`（mainloop L44）；FP8 wgmma 的 B 操作数只支持 K-major，而 V 自然布局对 PV 是 MN-major，所以 `Transpose_V = Is_FP8 && !V_colmajor`（L55）触发 kernel 内转置（STSM 路径），且 `static_assert`「MmaPV must be RS if FP8」（L83）——P 必须寄存器源，省掉 P 的 shared 往返给转置腾带宽。descale 指针 q/k/v 各一份（L386），反量化乘在 score 上（格式位布局与 scale 粒度计算归 6.1）。FP8 的 exp2 结果转 FP8 前还要 `permute_Cregs_fp8` / `permute_Aregs_fp8`（L1185/L1189）——FP8 MMA fragment 的寄存器序与 FP16 不同，转换时顺手重排。QK 侧 `MmaQK_is_RS = false` 钉住（L81），注释逐字「Register bandwidth is actually a bottleneck so we don't want Q to be in registers」——寄存器带宽也是预算（1.2 §3），Q 走 shared 描述符直喂。
 
@@ -162,7 +200,11 @@ static constexpr bool UseSchedulerBarrier = (IntraWGOverlap
 
 ## 6. GPU 侧精确 HBM 流量（命题 2）与定理核对
 
+<!-- premise:fa-traffic-no-l2 -->
+
 KV 到底被读了几遍，定理给阶、精确计算给常数。FA2 前向的 HBM 流量按对象计数（无 L2 复用设定，按 4.3 式 (3) 假设）：Q 读一遍、O 写一遍、LSE 写一遍，K/V 被每个 Q 块 CTA 重读——causal 下第 $i$ 个 Q 块读 $\lceil (i+1) T_M / T_N \rceil$ 个 KV 块（§4 的 n_block_max 公式）。
+
+<!-- premise:fa-prop2-conditions -->
 
 **命题 2**（FA2 前向精确流量）。设 $n_m = T/T_M$ 个 Q 块、causal、 $T$ 被 tile 整除，单个 query head 列的 KV 块装载次数为 $n_{\mathrm{load}} = \sum_{i=0}^{n_m-1} \lceil (i+1) T_M/T_N \rceil$；设 KV 读共享因子 $\sigma \in [1, g]$（ $\sigma = 1$ 无共享， $\sigma = g$ 完美共享），则全 kernel HBM 流量为
 
@@ -174,15 +216,23 @@ $$
 
 全数字代入（本章基准， $n_m$ = 32、 $T_M/T_N$ = 2）： $n_{\mathrm{load}} = \sum_{i=0}^{31} 2(i+1) = 1056$；每列 KV = $1056 \times 2 \times 64 \times 128 \times 2 = 34.60$ MB。
 
+<!-- premise:fa-sigma-ideal-sharing -->
+
 | 设定 | KV 读 | Q 读 + O 写 + LSE | 合计 | 强度 $I$（FLOP/byte） | bound（ridge 295） |
 | --- | --- | --- | --- | --- | --- |
 | 无共享（ $\sigma = 1$） | 1107.30 MB | 67.63 MB | 1174.93 MB | 117 | memory-bound |
 | GQA 完美共享（ $\sigma = g = 4$） | 276.82 MB | 67.63 MB | 344.46 MB | 399 | compute-bound |
 | naive（S/P 物化，causal） | — | — | 2281.70 MB | 60 | memory-bound |
 
+<!-- premise:fa-naive-storage-form -->
+
 FLOPs 侧：causal attention $4 \times (T^{2}/2) \times d_{\mathrm{head}} \times H_q = 137.44$ GFLOP（两个 GEMM 各 $2 \times T^{2}/2 \times d_{\mathrm{head}} \times H_q$），算力地板 $137.44/989.5 \times 10^{3} = 138.9$ μs。带宽侧：共享 102.8 μs、无共享 350.5 μs——**GQA 共享一项就把 bound 从 memory 翻到 compute**（5.2 的 L2 翻转同构：流量假设换一档，roofline 位置换一区）。naive 对照：S/P 各一写一读 $4 \times (T^{2}/2) \times H_q \times 2$ B = 2147.48 MB，加 QKV/O 读写 134.22 MB（**K/V 按展开形 $H_q$ = 32 计**，非 $H_{kv}$ = 8 存储形；存储形设定 QKV/O 为 83.89 MB、naive 合 2231.37 MB、省 6.48 倍，结论稳健），合 2281.70 MB——FA（共享设定）省 6.62 倍，且 FLOPs 一分未省（models 4.1 已回顾）。
 
+<!-- premise:fa-packgqa-prefill -->
+
 $\sigma$ 的两个机制，各有代码实体。其一，**L2 共享**：同一 KV head 的 $g$ 个 query head 列读同一份 KV，tile scheduler 的 L2 swizzle 把它们排进相邻波前（`hopper/tile_scheduler.hpp` L261：swizzle 因子乘 `qhead_per_khead`；L693-699 显式计算 `nheads_in_l2`）——KV tile 在 L2 命中，HBM 只读一次（5.2 命题 1 的波前计数同法，FA 的波前是「同 KV head 的 $g$ 列 × 若干 m_block」）。其二，**PackGQA**：把 $g$ 个 query head 打包进 Q tile 的 M 维（`tile_scheduler.hpp` L108/L605：`seqlen *= qhead_per_khead`），一个 CTA 读一次 KV 服务 $g$ 个头——decode（每头 $q$ = 1）下从 $H_q$ 个 CTA 各读全量 KV 变成 $H_{kv}$ 个 CTA， $\sigma = g$ 精确成立（6.4 §3 逐行讲解）。causal prefill 下打包把 token 粒度变细（ $T_M/g$），KV 重读次数近似守恒（练习 3(d) 计数），收益主要在 decode 侧；prefill 的 $\sigma$ 介于 1 与 $g$ 之间，取决于 L2 命中率（实测归 11.2）。**式 (8) 的 $\sigma = g$ 是理想化上界设定**（教学假设：完美共享），无共享是下界设定，实测落在两者之间。
+
+<!-- premise:fa-split-kv-eta -->
 
 split-KV 修正（decode 侧，inference 3.1 式 (4) 已给出，不重新推导）： $S$ 段 partial state 写+读额外 $M_{\mathrm{red}} \approx 2 S H_q (4 d_{\mathrm{head}} + 4)$ 字节（fp32 partial O + LSE），占 KV 读的比例 $\eta = M_{\mathrm{red}}/(T \kappa)$。代入本章基准（ $S$ = 14、 $T$ = 4096、 $\kappa$ = 4096 B/token/层）： $M_{\mathrm{red}}$ = 451.5 KiB，KV 读 16 MiB， $\eta \approx 0.0276$（2.76%）——比 inference 3.1 满窗口设定（ $T$ = 131072，0.086%）大 32 倍，因为 $\eta$ 反比于 $T$：**短 KV 切 split 的归约占比不可忽略**，这正是 scheduler 短序列不切的计算侧理由（inference 3.1 §2 已回顾）。reduction kernel 的指令逐行讲解归 6.4。
 
@@ -192,7 +242,11 @@ split-KV 修正（decode 侧，inference 3.1 式 (4) 已给出，不重新推导
 
 ## 7. FA4 Blackwell：asymmetric scaling 与 tcgen05
 
+<!-- premise:fa-b200-parity -->
+
 H100 上 SFU 时间 = TC 时间的 50%（§5），Blackwell 把这个比值再翻倍——FA4 的出发点是一句硬件事实（[Zadouri et al., 2026](../references.md)，arXiv:2603.05451，[A]，摘要逐字）：「tensor core throughput doubles while other functional units (shared memory bandwidth, exponential units) scale more slowly or remain unchanged」——**非对称缩放**：TC 吞吐翻倍，shared 带宽与指数单元慢涨或不涨。数字代入（芯片级峰值比，B200 BF16 dense 2250 对 H100 989.5 = 2.274×，datasheet 值；B200 SM 数未披露，不做每 SM 分解）：SFU/TC 比值从 50% 涨到 $0.5 \times 2.274 \approx 1.137$（113.7%）——**softmax 仅 exp 一项就超过 TC 时间**，§5 的 pingpong 也藏不住（两条管线一样长，交错无空档可填）。（说明：2.274× 是芯片级峰值比，混入 SM 数与时钟差异，把它乘到每 SM 的 SFU/TC 比值上隐含 SM 数 parity 假设；论文「doubles」是每 SM TC 吞吐值、约 2×，对应比值约 100%——两种设定结论相同：SFU 时间追平或反超 TC，重叠无空档可填。）FA3 的调度在 B200 上结构性失效，这是 FA4 存在的理由。
+
+<!-- premise:fa-fa4-exp-estimate -->
 
 FA4 的两条对策（论文摘要值）：(1) 全异步 MMA + 更大 tile——tcgen05 的累加器驻 TMEM（1.3 §6 已介绍：512 列 × 128 行 × 32-bit = 256 KB/CTA），**命题 1 的寄存器约束在 Blackwell 上解除**， $T_M$ 不再被 255 regs/thread 卡住，大 tile 抬 shared 侧复用（4.3 强度式同法）对冲 shared 带宽慢涨；(2) 软件仿真 exp（摘要逐字「software-emulated exponential」）+ 条件 rescale——把 exp 从 SFU 搬到 FP32 管线用多项式算。教学估算（设定：FP32 管线 128 results/cycle/SM 对 SFU 16，8× 吞吐差）：**收益必须来自「更便宜」，不是「等成本搬运」**——每元素 8 条 FFMA 的多项式占 $8/128 = 0.0625$ cycle，恰与 SFU 路径 $1/16 = 0.0625$ cycle 持平，8× 吞吐差被 8 条指令吃掉，净收益为零；要把 exp 压到 TC 时间之下，得多项式更便宜（如 4 条 FFMA 占 $4/128 = 0.03125$ cycle，SFU 的一半）+ 条件 rescale 在 max 未变（scale = 1）时跳过 acc_o 的乘法 + 与全异步 MMA 重叠，三者合力才解比值超过 100% 的瓶颈（多项式次数/精度权衡与条件判定的实现细节以论文为准，此处为量级估算）。
 
@@ -217,6 +271,9 @@ FA4 的两条对策（论文摘要值）：(1) 全异步 MMA + 更大 tile——
 ## 总结
 
 本章的心智模型：IO 定理给阶，预算给可达 tile，两者合起来才给实际流量——定理假设 tile 只受 SRAM 限制，GPU 上累加器却必须驻寄存器，T_M = 128 先被 255 regs/thread 上限卡住，只有定理假设 908 的 1/7.1，14.2 倍的常数差由此而来。FA2 把 online softmax 映射到指令：Q 外循环让 seq 维成为并行维，逆序 KV 把 masking 集中在循环开头，P 从寄存器直喂第二个 GEMM，exp2 对齐 SFU 原生指令，跨线程 sum 归约延后到 epilogue、终除变倒数乘——一条恒等式拆给两条管线执行，数学精确等价。FA3 的调度由 SFU/TC 比值决定：exp 占 TC 时间的 50%，串行利用率天花板 66.7%，低于报告的 74.8%，所以 warp specialization + pingpong named barrier 环把 softmax 相位藏进另一个 WG 的 TC 相位——重叠是必需，不是打磨。精确流量计数显示 GQA 共享一项就把 bound 从 memory 翻到 compute（344.46 对 1174.93 MB），对 naive 物化 S/P 省 6.62 倍且 FLOPs 一分未省；Blackwell 上 TC 吞吐翻倍而 SFU 慢涨，比值升到 113.7%，FA3 的交错无空档可填，FA4 用 TMEM 解除寄存器约束、把 exp 搬进 FP32 管线用多项式算。下表汇总本章论断与公式数值，供查阅。
+<details class="learning-details" data-learning-details="查证">
+<summary>查证</summary>
+<p>本章论断与公式索引</p>
 
 | 论断 | 公式 / 数值 | 回指 |
 | --- | --- | --- |
@@ -232,6 +289,8 @@ FA4 的两条对策（论文摘要值）：(1) 全异步 MMA + 更大 tile——
 | 核对三句： $T_M = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$ 恢复定理阶；register 绑定使常数 14.2×；FA2 免 O 读改写。split-KV $\eta$ = 2.76%（ $T$ = 4096，反比 $T$） | §6 核对段 | §6、练习 3 |
 | FA4：TC 2.274× 而 SFU 慢涨 → 比值 113.7% → 软件 exp + 条件 rescale；tcgen05/TMEM 解除寄存器约束 → 大 tile；CuTeDSL 跨代（flash_attn/cute/） | §7 | §7 |
 | 三代 overlap 三解：FA3 双输出 pingpong / FlashMLA 单输出 seesaw（32768 regs = $R_{\mathrm{file}}$/2）/ FA4 TMEM；正确性同锚式 (1)(2) | §7 收尾 | §7、6.4 |
+
+</details>
 
 ## 练习
 
