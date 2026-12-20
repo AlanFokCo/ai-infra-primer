@@ -4,6 +4,10 @@
 // back from the implementation. SVG/text/spec values must equal a fresh compute call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import {
   computeFaTileBudget,
   computeFaTileBudgetState,
@@ -276,6 +280,99 @@ test('serialized spec island equals fresh compute for every state (client toggle
   // Emitter standalone works with the same contract (no duplicate DOM ids across 8 panels).
   const standalone = emitLearningFigure({ figure: pilot, dataFig: 'fixture#gpu-pilot', recolor: identity });
   assert.equal((standalone.match(/<svg\b/g) || []).length, 8);
+});
+
+/* ---- fix round 1: tick-anchored limit label, headers, wording, wrapping ---- */
+
+test('the 255 limit label sits on the 255 tick; the 0–400 axis end label stays separate', () => {
+  const desktop = pilot.svg({ layout: 'desktop', state: 'tm192-tn64' });
+  const mobile = pilot.svg({ layout: 'mobile', state: 'tm192-tn64' });
+  // tick x = 384 + 255/400*284 = 565.05 (desktop), 16 + 255/400*288 = 199.6 (mobile)
+  assert.match(desktop, /x="565\.05"[^>]*>255<\/text>/);
+  assert.match(mobile, /x="199\.6"[^>]*>255<\/text>/);
+  for (const out of [desktop, mobile]) {
+    assert.ok(out.includes('刻度 0–400'), 'axis end label retained');
+    assert.doesNotMatch(out, /上限 255/, 'detached top-right limit label removed');
+  }
+});
+
+test('headers distinguish fp32 accumulators from bf16 P on both layouts', () => {
+  assert.ok(pilot.svg({ layout: 'desktop', state: 'tm128-tn64' }).includes('acc_o/acc_s 为 fp32，P 为 bf16'));
+  assert.ok(pilot.svg({ layout: 'mobile', state: 'tm128-tn64' }).includes('O/S fp32 · P bf16'));
+});
+
+test('binding wording is the unambiguous 绑定, not 紧（绑定）', () => {
+  const out = pilot.svg({ layout: 'desktop', state: 'tm128-tn64' });
+  assert.ok(out.includes('—— 绑定'));
+  assert.doesNotMatch(out, /紧（绑定）/);
+});
+
+test('parameters textual-equivalent disclosure uses a kind-specific summary', () => {
+  const html = renderRegisteredFigure(pilot, { dataFig: DATA_FIG, recolor: identity });
+  assert.ok(html.includes('<summary>文字档位与数值</summary>'));
+  assert.doesNotMatch(html, /文字步骤与数值/);
+});
+
+test('mobile verdict wraps at spaces without splitting numbers from their units', () => {
+  for (const g of GOLDEN) {
+    const out = pilot.svg({ layout: 'mobile', state: g.id });
+    const lines = [...out.matchAll(/<text[^>]*y="(?:498|512|526)"[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+    assert.ok(lines.length >= 1, `${g.id} verdict lines`);
+    for (let i = 1; i < lines.length; i += 1) {
+      assert.ok(!/\d$/.test(lines[i - 1]) || !/^(KiB|regs|%|B)/.test(lines[i]),
+        `${g.id} split number/unit across lines: ${lines[i - 1]} | ${lines[i]}`);
+    }
+  }
+  // number+unit glue survives wrapping as one token (nbsp inside the token).
+  assert.ok(pilot.svg({ layout: 'mobile', state: 'tm192-tn64' }).includes('80 KiB'));
+});
+
+/* ---- fix round 1: freshness-guard root cause + regressions ---- */
+
+const SITE = fileURLToPath(new URL('..', import.meta.url));
+const GEN = path.join(SITE, 'src/generated/chapters/gpu/06-low-precision-attention-kernels/03-flashattention-kernel.md');
+const DIST_ENTRY = path.join(SITE, 'dist/gpu/06-low-precision-attention-kernels/03-flashattention-kernel/index.html');
+const GPU_ROUTE = '/ai-infra-primer/gpu/06-low-precision-attention-kernels/03-flashattention-kernel/';
+const runBuildContent = () => execFileSync(process.execPath, [path.join(SITE, 'scripts/build-content.mjs')], { cwd: SITE, stdio: 'pipe' });
+const runGpuQa = () => spawnSync(process.execPath, [path.join(SITE, 'scripts/qa-learning-figure.mjs'), `--route=${GPU_ROUTE}`], { cwd: SITE, encoding: 'utf8', timeout: 240000 });
+
+test('freshness guard still fails closed on newer generated mtime or genuinely newer content', (t) => {
+  if (!existsSync(DIST_ENTRY) || !existsSync(GEN)) return t.skip('dist or generated chapter missing');
+  const origMtime = statSync(GEN).mtimeMs;
+  const origBody = readFileSync(GEN, 'utf8');
+  const distMtime = statSync(DIST_ENTRY).mtimeMs;
+  try {
+    // mtime newer than the built page → guard must refuse (before any browser work).
+    utimesSync(GEN, new Date(distMtime + 5000), new Date(distMtime + 5000));
+    let r = runGpuQa();
+    assert.equal(r.status, 2, 'mtime-newer must exit 2');
+    assert.match(r.stderr, /STALE DIST/);
+    utimesSync(GEN, new Date(origMtime), new Date(origMtime));
+    // genuinely newer content → still stale after a build-content run, until astro rebuild.
+    writeFileSync(GEN, `${origBody}\n<!-- freshness-regression-probe -->\n`);
+    r = runGpuQa();
+    assert.equal(r.status, 2, 'content-newer must exit 2');
+    assert.match(r.stderr, /STALE DIST/);
+    runBuildContent();
+    assert.equal(readFileSync(GEN, 'utf8'), origBody, 'build-content restores canonical bytes');
+    r = runGpuQa();
+    assert.equal(r.status, 2, 'rebuilt generated content newer than dist must still exit 2');
+    assert.match(r.stderr, /STALE DIST/);
+  } finally {
+    writeFileSync(GEN, origBody);
+    utimesSync(GEN, new Date(origMtime), new Date(origMtime));
+  }
+});
+
+test('repeated build-content runs preserve mtimes and do not false-positive STALE DIST', (t) => {
+  if (!existsSync(DIST_ENTRY) || !existsSync(GEN)) return t.skip('dist or generated chapter missing');
+  const before = statSync(GEN).mtimeMs;
+  runBuildContent();
+  runBuildContent();
+  assert.equal(statSync(GEN).mtimeMs, before, 'byte-identical rebuilds must preserve mtime');
+  const r = runGpuQa();
+  if (r.status === 2 && /Chrome unavailable/.test(r.stderr)) return t.skip('Chrome unavailable');
+  assert.equal(r.status, 0, `repeated build/test cycle must not report STALE DIST: ${r.stderr.slice(-600)}`);
 });
 
 test('invalid presets are marked 不可行 with a non-color secondary encoding', () => {

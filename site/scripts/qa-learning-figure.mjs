@@ -422,6 +422,37 @@ async function runRouteChecks(route) {
       await darkPage.locator(`${FIG} .fig-body`).screenshot({ path: shot('dark-tm192-tn64') });
     }
     await dark.close();
+
+    // G: intermediate desktop widths. Above the 40rem mobile breakpoint the 720 viewBox
+    // is squeezed by the prose rail (641–~697px); the figure-scoped 14px desktop floor
+    // must keep effective text ≥11px there without introducing horizontal overflow.
+    if (!isStepper) {
+      for (const width of [641, 660, 667, 680, 700, 720]) {
+        const mid = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'no-preference' });
+        const midPage = await mid.newPage();
+        observe(midPage);
+        await midPage.goto(url, { waitUntil: 'load' });
+        const m = await midPage.evaluate((sel) => {
+          const figure = document.querySelector(sel);
+          const svg = figure.querySelector(`[data-state="${figure.dataset.active}"][data-layout="desktop"] .fig-svg`);
+          const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+          const body = figure.querySelector('.fig-body');
+          return {
+            desktopVisible: svg.checkVisibility(),
+            minFont: Math.min(...[...svg.querySelectorAll('text')].map((n) => parseFloat(getComputedStyle(n).fontSize) * scale)),
+            figureOverflow: body.scrollWidth - body.clientWidth,
+            documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        }, FIG);
+        check('G', `${width}px desktop effective font is at least 11px`, m.desktopVisible && m.minFont >= 11, `min=${m.minFont}`);
+        check('G', `${width}px has no horizontal overflow`, m.figureOverflow <= 1 && m.documentOverflow <= 1, JSON.stringify(m));
+        if (width === 667) {
+          await midPage.locator(FIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+          await midPage.locator(`${FIG} .fig-body`).screenshot({ path: shot('desktop-667') });
+        }
+        await mid.close();
+      }
+    }
   } catch (error) {
     check('Z', 'browser flow completes', false, error.stack?.split('\n').slice(0, 3).join(' | ') ?? String(error));
   } finally {

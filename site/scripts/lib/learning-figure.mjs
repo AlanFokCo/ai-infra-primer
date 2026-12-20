@@ -101,10 +101,12 @@ function controls(kind, states, initialIndex) {
   ].join('\n');
 }
 
-function textualEquivalents(states) {
+function textualEquivalents(states, kind) {
+  // parameters 是离散档位而非步骤：披露标题按 kind 区分，stepper 文案保持不变。
+  const title = kind === 'parameters' ? '文字档位与数值' : '文字步骤与数值';
   return [
     '<details class="fig-learning-equivalent">',
-    '<summary>文字步骤与数值</summary>',
+    `<summary>${title}</summary>`,
     '<div class="fig-learning-text">',
     ...states.map((state) => [
       `<section data-text-state="${escapeHtml(state.id)}">`,
@@ -151,7 +153,7 @@ export function emitLearningFigure({ figure, dataFig, recolor }) {
     '</div>',
     `<p class="fig-learning-summary" data-learning-summary aria-live="polite" aria-atomic="true">${escapeHtml(initial.label)}：${escapeHtml(initial.summary)}</p>`,
     controls(figure.learning.kind, states, initialIndex),
-    textualEquivalents(states),
+    textualEquivalents(states, figure.learning.kind),
     `<script type="application/json" data-learning-spec>${serializedSpec(figure, states)}</script>`,
     '</figure>',
   ].filter(Boolean).join('\n');

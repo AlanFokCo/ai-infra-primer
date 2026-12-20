@@ -544,15 +544,33 @@ function faTileBudget(options = {}) {
   const mobile = layout === 'mobile';
   const body = [];
 
-  // 估宽换行（CJK/全角=1em，ASCII=0.62em，空格 0.32em；破折号/圈码按全角保守计）。
+  // 估宽换行（CJK/全角=1em，ASCII=0.62em，空格/nbsp 0.32em；破折号/圈码按全角保守计）。
+  // 断行机会只在空格与 CJK 字间：ASCII token（含 glue 后的「80 KiB」「35%」）整体不拆。
+  const CJK = /[⺀-鿿-﫿＀-￯—①-⑳]/;
   const wrap = (text, size, budget) => {
+    const glued = text.replace(/(\d)\s+(KiB|regs\/thread|regs|B|%)/g, '$1 $2');
+    const widthOf = (s) => [...s].reduce((w, ch) => w + (CJK.test(ch) ? size : ch === ' ' || ch === ' ' ? size * 0.32 : size * 0.62), 0);
+    const units = [];
+    glued.split(' ').forEach((token, ti) => {
+      const sep = ti === 0 ? '' : ' ';
+      if (!CJK.test(token)) { units.push({ text: token, sep }); return; }
+      let run = '';
+      let first = true;
+      for (const ch of token) {
+        if (CJK.test(ch)) {
+          if (run) { units.push({ text: run, sep: first ? sep : '' }); run = ''; first = false; }
+          units.push({ text: ch, sep: first ? sep : '' });
+          first = false;
+        } else run += ch;
+      }
+      if (run) units.push({ text: run, sep: first ? sep : '' });
+    });
     const lines = [];
     let line = '';
-    let w = 0;
-    for (const ch of text) {
-      const cw = /[⺀-鿿豈-﫿＀-￯—①-⑳]/.test(ch) ? size : ch === ' ' ? size * 0.32 : size * 0.62;
-      if (w + cw > budget && line) { lines.push(line); line = ''; w = 0; }
-      line += ch; w += cw;
+    for (const u of units) {
+      const candidate = line ? line + u.sep + u.text : u.text;
+      if (line && widthOf(candidate) > budget) { lines.push(line); line = u.text; }
+      else line = candidate;
     }
     if (line) lines.push(line);
     return lines;
@@ -563,7 +581,8 @@ function faTileBudget(options = {}) {
     '<line x1="0" y1="0" x2="0" y2="6" stroke="var(--fig-seal)" stroke-width="2.5"/></pattern></defs>';
   body.push(hatchDefs);
 
-  // register meter：刻度 0–400，255 上限刻线；超出部分斜纹。
+  // register meter：刻度 0–400，255 上限刻线 + 刻线正下方的「255」直标；超出部分斜纹。
+  // 轴端「刻度 0–400」另置，不与 255 直标混位。
   const regMeter = (x, y, w, size) => {
     const scale = w / 400;
     const limitX = x + 255 * scale;
@@ -572,17 +591,20 @@ function faTileBudget(options = {}) {
     if (d.totalRegs > 255) {
       body.push(`<rect x="${limitX.toFixed(1)}" y="${y}" width="${((d.totalRegs - 255) * scale).toFixed(1)}" height="${mobile ? 14 : 16}" fill="url(#g6h-hatch)" stroke="var(--fig-seal)" stroke-width="1" stroke-dasharray="3 2"/>`);
     }
-    body.push(`<line x1="${limitX.toFixed(1)}" y1="${y - 4}" x2="${limitX.toFixed(1)}" y2="${y + (mobile ? 18 : 20)}" stroke="var(--seal)" stroke-width="1.5"/>`);
+    body.push(`<line x1="${limitX.toFixed(1)}" y1="${y - 4}" x2="${limitX.toFixed(1)}" y2="${y + (mobile ? 16 : 18)}" stroke="var(--seal)" stroke-width="1.5"/>`);
+    body.push(cap(limitX, y + (mobile ? 30 : 34), '255', { mono: true, size, anchor: 'middle', color: 'var(--seal-deep)', weight: '650' }));
   };
 
   if (!mobile) {
-    /* ---- desktop 720×512 ---- */
-    body.push(cap(36, 26, '增大 tile 先撞哪条上限？先看物理对象，再看两条预算', { size: 13, color: 'var(--ink-soft)' }));
-    body.push(cap(684, 26, `T_M=${d.tm} · T_N=${d.tn}`, { mono: true, size: 12.5, anchor: 'end', color: 'var(--seal-deep)', weight: '650' }));
+    /* ---- desktop 720×512 ----
+     * 字号下限 14px：641–697px 视口下 prose 轨把 720 viewBox 压到 ~0.816×，
+     * 14×0.816≈11.4px 仍守住 ≥11px 有效字号（figure-scoped，不动共享学习图 CSS）。 */
+    body.push(cap(36, 26, '增大 tile 先撞哪条上限？先看物理对象，再看两条预算', { size: 14, color: 'var(--ink-soft)' }));
+    body.push(cap(684, 26, `T_M=${d.tm} · T_N=${d.tn}`, { mono: true, size: 14, anchor: 'end', color: 'var(--seal-deep)', weight: '650' }));
 
-    // ① shared 物理对象：Q/K/V 三份 tile（宽度按行数比例，K/V 各一份）。
+    // ① shared 物理对象：Q/K/V 三份 tile（宽度严格按行数比例，K/V 各一份）。
     body.push(`<rect x="36" y="42" width="648" height="126" rx="14" fill="var(--fig-cache-fill)" stroke="var(--fig-cache-stroke)" stroke-width="1.1"/>`);
-    body.push(cap(52, 64, '① shared memory：三份 tile 各占各的（行×d_head，bf16）', { size: 12.5, color: 'var(--ink-soft)', weight: '650' }));
+    body.push(cap(52, 64, '① shared memory：三份 tile 各占各的（行×d_head，bf16）', { size: 14, color: 'var(--ink-soft)', weight: '650' }));
     const ts = 1.05;
     const tiles = [
       ['Q tile', d.tm, 'var(--fig-proj-fill-strong)', 'var(--fig-proj-stroke)'],
@@ -593,15 +615,16 @@ function faTileBudget(options = {}) {
     for (const [name, rows, fill, stroke] of tiles) {
       const tw = rows * ts;
       body.push(`<rect x="${tx.toFixed(1)}" y="80" width="${tw.toFixed(1)}" height="52" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
-      body.push(cap(tx + tw / 2, 102, name, { size: 12.5, anchor: 'middle', color: 'var(--ink)', weight: '650' }));
-      body.push(cap(tx + tw / 2, 120, `${rows}×128`, { mono: true, size: 12.5, anchor: 'middle', color: 'var(--ink-soft)' }));
+      body.push(cap(tx + tw / 2, 102, name, { size: 14, anchor: 'middle', color: 'var(--ink)', weight: '650' }));
+      body.push(cap(tx + tw / 2, 120, `${rows}×128`, { mono: true, size: 14, anchor: 'middle', color: 'var(--ink-soft)' }));
       tx += tw + 16;
     }
-    body.push(cap(52, 152, 'K/V 各一份（式 4 系数 2）；sVt 同址视图不复制 V；O 复用 Q 缓冲不加项', { size: 12.5, color: 'var(--ink-faint)' }));
+    body.push(cap(52, 152, 'K/V 各一份（式 4 系数 2）；sVt 同址视图不复制 V；O 复用 Q 缓冲不加项', { size: 14, color: 'var(--ink-faint)' }));
 
-    // ② register 物理对象：acc_o+acc_s / P / R_aux 驻寄存器（宽度按 regs 比例）。
+    // ② register 物理对象：acc_o+acc_s（fp32）/ P（bf16）/ R_aux 驻寄存器。
+    // 块宽按 regs 比例示意，但窄档设最小宽保标签可读——非严格比例，不作比例声称。
     body.push(`<rect x="36" y="180" width="648" height="128" rx="14" fill="var(--fig-attn-fill)" stroke="var(--fig-attn-stroke)" stroke-width="1.1"/>`);
-    body.push(cap(52, 202, '② registers：累加器与 P 驻寄存器（每线程，fp32）', { size: 12.5, color: 'var(--ink-soft)', weight: '650' }));
+    body.push(cap(52, 202, '② registers：acc_o/acc_s 为 fp32，P 为 bf16（每线程）', { size: 14, color: 'var(--ink-soft)', weight: '650' }));
     const blocks = [
       ['acc_o + acc_s', `${d.accumRegs} regs`, Math.max(d.accumRegs * 1.3, 125), 'var(--fig-attn-fill-strong)', 'var(--fig-attn-stroke-strong)', 'O+S 累加器 fp32'],
       ['P', `${d.pRegs} regs`, Math.max(d.pRegs * 1.3, 70), 'var(--fig-proj-fill-strong)', 'var(--fig-proj-stroke)', 'P（bf16）'],
@@ -610,33 +633,32 @@ function faTileBudget(options = {}) {
     let bx = 52;
     for (const [title, num, bw, fill, stroke, label] of blocks) {
       body.push(`<rect x="${bx.toFixed(1)}" y="214" width="${bw.toFixed(1)}" height="52" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
-      body.push(cap(bx + bw / 2, 234, title, { size: 12.5, anchor: 'middle', color: 'var(--ink)', weight: '650' }));
-      body.push(cap(bx + bw / 2, 252, num, { mono: true, size: 12.5, anchor: 'middle', color: 'var(--ink-soft)' }));
-      body.push(cap(bx, 284, label, { size: 12.5, color: 'var(--ink-faint)' }));
+      body.push(cap(bx + bw / 2, 234, title, { size: 14, anchor: 'middle', color: 'var(--ink)', weight: '650' }));
+      body.push(cap(bx + bw / 2, 252, num, { mono: true, size: 14, anchor: 'middle', color: 'var(--ink-soft)' }));
+      body.push(cap(bx, 284, label, { size: 14, color: 'var(--ink-faint)' }));
       bx += bw + 12;
     }
-    body.push(cap(52, 302, 'acc_o：T_M×d_head · acc_s：T_M×T_N（fp32）；P 每 2 元素 1 reg', { size: 12.5, color: 'var(--ink-faint)' }));
+    body.push(cap(52, 302, 'acc_o：T_M×d_head · acc_s：T_M×T_N；P 每 2 元素 1 reg', { size: 14, color: 'var(--ink-faint)' }));
 
     // ③④ 两条资源 meter（在物理对象之后）。
     body.push(`<rect x="36" y="324" width="316" height="112" rx="10" fill="var(--fig-norm-fill)" stroke="var(--fig-norm-stroke)" stroke-width="1.1"/>`);
-    body.push(cap(52, 346, '③ shared 预算（式 4）', { size: 12.5, color: 'var(--ink-soft)', weight: '650' }));
+    body.push(cap(52, 346, '③ shared 预算（式 4）', { size: 14, color: 'var(--ink-soft)', weight: '650' }));
     body.push(`<rect x="52" y="358" width="284" height="16" rx="4" fill="none" stroke="var(--rule)" stroke-width="1.2"/>`);
     body.push(`<rect x="52" y="358" width="${(d.sharedBytes / 232448 * 284).toFixed(1)}" height="16" rx="4" fill="var(--fig-norm-stroke-strong)"/>`);
-    body.push(cap(52, 394, d.sharedLabel, { size: 12.5, color: 'var(--ink)' }));
-    body.push(cap(52, 414, '(T_M+2T_N)·d_head·bytes', { mono: true, size: 12.5, color: 'var(--ink-faint)' }));
+    body.push(cap(52, 394, d.sharedLabel, { size: 14, color: 'var(--ink)' }));
+    body.push(cap(52, 414, '(T_M+2T_N)·d_head·bytes', { mono: true, size: 14, color: 'var(--ink-faint)' }));
 
     body.push(`<rect x="368" y="324" width="316" height="112" rx="10" fill="var(--fig-attn-fill)" stroke="var(--fig-attn-stroke)" stroke-width="1.1"/>`);
-    body.push(cap(384, 346, '④ register 预算（式 6）', { size: 12.5, color: 'var(--seal-deep)', weight: '650' }));
-    body.push(cap(668, 346, '上限 255', { size: 12.5, anchor: 'end', color: 'var(--seal-deep)' }));
-    regMeter(384, 358, 284, 12.5);
-    body.push(cap(668, 388, '刻度 0–400', { mono: true, size: 12.5, anchor: 'end', color: 'var(--ink-faint)' }));
-    body.push(cap(384, 402, d.regLabel, { size: 12.5, color: d.valid ? 'var(--ink)' : 'var(--seal-deep)' }));
-    body.push(cap(384, 420, 'T_M(d+1.5T_N)/n_th + R_aux ≤ 255', { mono: true, size: 12.5, color: 'var(--ink-faint)' }));
+    body.push(cap(384, 346, '④ register 预算（式 6）', { size: 14, color: 'var(--seal-deep)', weight: '650' }));
+    regMeter(384, 358, 284, 14);
+    body.push(cap(668, 392, '刻度 0–400', { mono: true, size: 14, anchor: 'end', color: 'var(--ink-faint)' }));
+    body.push(cap(384, 408, d.regLabel, { size: 14, color: d.valid ? 'var(--ink)' : 'var(--seal-deep)' }));
+    body.push(cap(384, 426, 'T_M(d+1.5T_N)/n_th + R_aux ≤ 255', { mono: true, size: 14, color: 'var(--ink-faint)' }));
 
     // 结论带（binding + 可行性，全部来自共享 compute）。
     body.push(`<rect x="36" y="448" width="648" height="52" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
-    wrap(d.verdict, 12.5, 624).forEach((line, i) => {
-      body.push(cap(48, 470 + i * 18, line, { size: 12.5, color: verdictColor, weight: '650' }));
+    wrap(d.verdict, 14, 624).forEach((line, i) => {
+      body.push(cap(48, 470 + i * 18, line, { size: 14, color: verdictColor, weight: '650' }));
     });
 
     return scene(720, 512, body, {
@@ -664,9 +686,9 @@ function faTileBudget(options = {}) {
   body.push(cap(16, 128, `V tile ${d.tn}×128（K/V 各一份，系数 2）`, { size: 11, color: 'var(--ink-soft)' }));
   body.push(cap(16, 146, 'sVt 同址视图；O 复用 Q 缓冲不加项', { size: 11, color: 'var(--ink-faint)' }));
 
-  // ② register 物理对象
+  // ② register 物理对象（块宽按 regs 比例示意，窄档设最小宽保标签可读——非严格比例）。
   body.push(`<rect x="8" y="168" width="304" height="124" rx="12" fill="var(--fig-attn-fill)" stroke="var(--fig-attn-stroke)" stroke-width="1.1"/>`);
-  body.push(cap(16, 186, '② registers：累加器驻寄存器', { size: 11, color: 'var(--ink-soft)', weight: '650' }));
+  body.push(cap(16, 186, '② registers：O/S fp32 · P bf16', { size: 11, color: 'var(--ink-soft)', weight: '650' }));
   const mblocks = [
     ['O+S', String(d.accumRegs), Math.max(d.accumRegs * 0.62, 86), 'var(--fig-attn-fill-strong)', 'var(--fig-attn-stroke-strong)', 'O+S fp32'],
     ['P', String(d.pRegs), Math.max(d.pRegs * 0.62, 44), 'var(--fig-proj-fill-strong)', 'var(--fig-proj-stroke)', 'P bf16'],
@@ -692,10 +714,9 @@ function faTileBudget(options = {}) {
 
   body.push(`<rect x="8" y="382" width="304" height="90" rx="10" fill="var(--fig-attn-fill)" stroke="var(--fig-attn-stroke)" stroke-width="1.1"/>`);
   body.push(cap(16, 400, '④ register 预算（式 6）', { size: 11, color: 'var(--seal-deep)', weight: '650' }));
-  body.push(cap(304, 400, '上限 255', { size: 11, anchor: 'end', color: 'var(--seal-deep)' }));
   regMeter(16, 408, 288, 11);
-  body.push(cap(16, 440, d.regLabel, { size: 11, color: d.valid ? 'var(--ink)' : 'var(--seal-deep)' }));
-  body.push(cap(304, 440, '刻度 0–400', { mono: true, size: 11, anchor: 'end', color: 'var(--ink-faint)' }));
+  body.push(cap(16, 452, d.regLabel, { size: 11, color: d.valid ? 'var(--ink)' : 'var(--seal-deep)' }));
+  body.push(cap(304, 438, '刻度 0–400', { mono: true, size: 11, anchor: 'end', color: 'var(--ink-faint)' }));
 
   // 结论带
   body.push(`<rect x="8" y="480" width="304" height="64" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);

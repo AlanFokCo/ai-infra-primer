@@ -70,7 +70,7 @@ export function computeFaTileBudgetState(stateId) {
   const regPct = Math.round((totalRegs / REG_LIMIT) * 100);
   const remainder = remainingRegs >= 0 ? `余 ${remainingRegs}` : `超限 ${-remainingRegs}`;
   const sharedLabel = `${sharedKiB} KiB / ${SHARED_KIB} KiB（${sharedPct}%）${binding === 'shared' ? ' —— 绑定' : ' —— 松'}`;
-  const regLabel = `${totalRegs} / ${REG_LIMIT}（${remainder}）${valid ? (binding === 'register' ? ' —— 紧（绑定）' : ' —— 松') : ' —— 不可行'}`;
+  const regLabel = `${totalRegs} / ${REG_LIMIT}（${remainder}）${valid ? (binding === 'register' ? ' —— 绑定' : ' —— 松') : ' —— 不可行'}`;
 
   const overs = [];
   if (totalRegs > REG_LIMIT) overs.push(`register ${totalRegs}/${REG_LIMIT} 超限 ${-remainingRegs}`);

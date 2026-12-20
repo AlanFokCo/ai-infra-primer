@@ -178,8 +178,12 @@ function main() {
   // Registry and every source chapter are checked before the generated tree is touched.
   validateMarkerRegistry(SIGNATURE_FIGURES);
   validateAllMarkerSources();
-  rmSync(OUT, { recursive: true, force: true });
+  // No blanket rmSync(OUT): deleting the tree every run rewrote byte-identical chapters
+  // and bumped their mtimes, which made downstream freshness guards (qa-learning-figure
+  // stale-dist check) false-positive after test runs. Writes are now byte-compare skipped
+  // (writeIfChanged) and only chapters no longer produced are pruned below.
   mkdirSync(path.join(OUT, 'chapters'), { recursive: true });
+  const expectedChapters = new Set();
 
   const manifest = { generatedAt: new Date().toISOString().slice(0, 10), dimensions: {} };
   const references = {};
@@ -266,7 +270,9 @@ function main() {
         });
         const outDir = path.join(OUT, 'chapters', dim.key, part.dir);
         mkdirSync(outDir, { recursive: true });
-        writeFileSync(path.join(outDir, f), frontmatter + bodyStripped);
+        const outFile = path.join(outDir, f);
+        expectedChapters.add(outFile);
+        writeIfChanged(outFile, frontmatter + bodyStripped);
 
         chapters.push({
           num: meta.num,
@@ -329,9 +335,11 @@ function main() {
     );
   }
 
+  pruneGeneratedChapters(path.join(OUT, 'chapters'), expectedChapters);
+
   manifest.stats = grand;
-  writeFileSync(path.join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2));
-  writeFileSync(path.join(OUT, 'references.json'), JSON.stringify(references, null, 2));
+  writeIfChanged(path.join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  writeIfChanged(path.join(OUT, 'references.json'), JSON.stringify(references, null, 2));
 
   // KaTeX CSS 补丁版：注入 font-display: swap（原 css 未声明，公式字体 FOIT 会阻塞首屏 LCP），
   // 字体只收 woff2（现代浏览器全覆盖），重写到同目录 fonts/ 供 Vite 打包
@@ -357,10 +365,44 @@ function main() {
     const fontsOut = path.join(OUT, 'fonts');
     mkdirSync(fontsOut, { recursive: true });
     for (const f of readdirSync(path.join(katexDir, 'fonts'))) {
-      if (f.endsWith('.woff2')) copyFileSync(path.join(katexDir, 'fonts', f), path.join(fontsOut, f));
+      if (!f.endsWith('.woff2')) continue;
+      const from = path.join(katexDir, 'fonts', f);
+      const to = path.join(fontsOut, f);
+      try {
+        if (readFileSync(to).equals(readFileSync(from))) continue;
+      } catch { /* missing → copy */ }
+      copyFileSync(from, to);
     }
-    writeFileSync(path.join(OUT, 'katex.min.css'), css);
+    writeIfChanged(path.join(OUT, 'katex.min.css'), css);
   }
+}
+
+// Byte-identical rewrites preserve mtime: downstream freshness guards (qa-learning-figure
+// stale-dist check) compare generated-chapter mtime against the built page, and test runs
+// re-invoke build-content after `astro build`. Skipping no-op writes keeps repeated
+// build/test cycles from falsely reporting STALE DIST; real content changes still write.
+function writeIfChanged(file, content) {
+  try {
+    if (readFileSync(file, 'utf8') === content) return;
+  } catch { /* missing file → write */ }
+  writeFileSync(file, content);
+}
+
+// Drop generated chapter files (and emptied dirs) that this run no longer produces,
+// so removing a source chapter cannot leave a stale generated page behind.
+function pruneGeneratedChapters(root, expected) {
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(p);
+        if (readdirSync(p).length === 0) rmSync(p, { recursive: true, force: true });
+      } else if (!expected.has(p)) {
+        rmSync(p, { force: true });
+      }
+    }
+  };
+  walk(root);
 }
 
 /** 无语言围栏 → 场景图（有注册场景时）/结构图/网格图/算法面板；带语言围栏逐字保留 */
