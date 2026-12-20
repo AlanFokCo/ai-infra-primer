@@ -88,7 +88,7 @@ function controls(kind, states, initialIndex) {
         '<button type="button" data-learning-action="play" aria-pressed="false">播放</button>',
       ]
     : [];
-  buttons.push('<button type="button" data-learning-action="reset">重置</button>');
+  buttons.push('<button type="button" data-learning-action="reset">回到默认</button>');
   const rangeLabel = kind === 'stepper' ? '学习步骤' : '离散参数档位';
   return [
     '<div class="fig-learning-controls" data-learning-controls hidden>',

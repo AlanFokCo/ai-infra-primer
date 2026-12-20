@@ -76,6 +76,55 @@ test('iteration 8 static R1–R4 counts independently: useful=17 idle=15 ratio=1
   assert.ok(!data.staticRows.some((r) => r.id === 'R5'));
 });
 
+test('intermediate ratios are revealed-window scoped; 17/32 remains final-only', () => {
+  const ratioOf = (n) => {
+    const pair = computeContinuousMini(n).values.find(([name]) => /static 利用率/.test(name));
+    assert.ok(pair, `missing utilization at iter ${n}`);
+    return pair;
+  };
+  const [it3Label, it3] = ratioOf(3);
+  assert.equal(it3, '11/12');
+  assert.match(it3Label, /截至当前已揭示窗口/);
+  const [it5Label, it5] = ratioOf(5);
+  assert.equal(it5, '14/20');
+  assert.match(it5Label, /截至当前已揭示窗口/);
+  const [it8Label, it8] = ratioOf(8);
+  assert.equal(it8, '17/32');
+  assert.match(it8Label, /R1–R4 全程/);
+  for (let n = 0; n < 8; n += 1) assert.notEqual(ratioOf(n)[1], '17/32');
+  // The rendered SVG carries the same qualifier on both layouts.
+  for (const layout of ['desktop', 'mobile']) {
+    assert.match(pilot.svg({ layout, state: 'iter-3' }), /截至当前已揭示窗口/);
+    assert.match(pilot.svg({ layout, state: 'iter-8' }), /R1–R4 全程/);
+  }
+});
+
+test('occupied-idle has a non-color secondary encoding, future stays faint, counts are window-scoped', () => {
+  const svg = pilot.svg({ layout: 'desktop', state: 'iter-3' });
+  // occupied-idle: muted fill + diagonal hatch (not color alone)
+  assert.match(svg, /fill="var\(--fig-data-fill-strong\)"/);
+  assert.match(svg, /stroke="var\(--ink-faint\)" stroke-width="1" opacity="0.7"/);
+  assert.match(svg, /空转（占用）/);
+  // future: no fill, very faint dashed outline, distinct from occupied-idle
+  assert.match(svg, /fill="none" stroke="var\(--rule-soft\)" stroke-dasharray="2 3" opacity="0.32"/);
+  const valuesAt = (n) => computeContinuousMini(n).values;
+  const pick = (n, re) => valuesAt(n).find(([name]) => re.test(name));
+  const useful3 = pick(3, /static 有用/);
+  const idle3 = pick(3, /static 空转/);
+  const ratio3 = pick(3, /static 利用率/);
+  for (const pair of [useful3, idle3, ratio3]) assert.match(pair[0], /截至当前已揭示窗口/);
+  assert.equal(useful3[1], '11');
+  assert.equal(idle3[1], '1');
+  assert.match(idle3[0], /空转（占用）/);
+  const useful8 = pick(8, /static 有用/);
+  const idle8 = pick(8, /static 空转/);
+  const ratio8 = pick(8, /static 利用率/);
+  for (const pair of [useful8, idle8, ratio8]) assert.match(pair[0], /R1–R4 全程/);
+  assert.equal(useful8[1], '17');
+  assert.equal(idle8[1], '15');
+  assert.equal(ratio8[1], '17/32');
+});
+
 test('continuous finished cells become done, never idle, and no continuous utilization is computed', () => {
   for (let n = 0; n <= 8; n += 1) {
     const data = computeContinuousMini(n);

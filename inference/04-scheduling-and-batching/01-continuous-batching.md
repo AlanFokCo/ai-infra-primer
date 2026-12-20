@@ -28,7 +28,7 @@ R4(8tok) ■    ■    ■    ■    ■    ■    ■    ■
 R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补位
 ```
 
-三种浪费的时间线对照如上（ASCII 重绘自 Orca Fig.1 的示意结构，[Yu et al., 2022](../references.md)，[B]；x 轴 = iteration，R1–R4 为四条请求，■ = 有用计算，□ = 空转，↓ = 到达）：
+空转与队头阻塞的时间线对照如上（示意结构重绘自 Orca Fig.1，[Yu et al., 2022](../references.md)，[B]；x 轴 = iteration，R1–R4 为四条请求；图例见 SVG：深色 = 有用计算，带斜线的灰块 = 空转（仍占用），淡虚线 = 未揭示，红色 = 补位，文字注记 = R5 到达/等待）：
 
 所谓 static batching（静态批处理），是指以请求为粒度的 run-to-completion 调度：batch 一旦组成就连续执行，直到批内**所有**请求完成；期间既不允许新请求加入，也不允许已完成请求离开。三种浪费都由这条「同进同出」约束产生：
 
@@ -127,7 +127,7 @@ attention 则逐序列私有——KV 与 causal mask 按序列定义，必须拆
 
 <!-- premise:cb-selective-position-wise -->
 
-**命题 2**（selective batching 等价性）：设算子 $F$ 是 position-wise 的（输出每行只依赖输入对应行），则对输入行的任意划分，分块计算再拼接的结果与整批计算逐行相等；attention 不是 position-wise 的，跨序列合并计算会改变输出。
+**命题 2**（selective batching 等价性）：设算子 $F$ 是 position-wise 的（输出每行只依赖输入对应行），则对输入行的任意划分，分块计算再拼接的结果与整批计算逐行相等；attention 不是 position-wise 的，跨序列合并且不加隔离 mask 时会改变输出；若显式使用 block-diagonal（或 varlen）mask 保持每条序列的可见集与 softmax 归一化域不变，则合批 attention 可与逐序列计算等价——attention 并非绝对不能合批。
 
 **证明**（要点）：position-wise 情形由行独立性直接得——每行的计算不读其他行，划分不改变任何行的输入；attention 情形，合并后 token 的可见集扩到另一序列的 KV，softmax 归一化域改变，输出随之改变（前缀不可变命题保证逐序列计算本身正确，models 2.4）。完整证明留作练习 2。
 
@@ -141,7 +141,7 @@ attention 则逐序列私有——KV 与 causal mask 按序列定义，必须拆
 
 ## 4. continuous batching：吞吐提升怎么算
 
-迭代级调度 + paged 按需分配，到底换来多少吞吐？先给结论：饱和到达、只算 decode 时，增益是 static 利用率的倒数 $1/\eta$——这是结构结论，不是拟合值。
+迭代级调度 + paged 按需分配，到底换来多少吞吐？先给结论：同一有用 token 产出量、同一 batch 内请求数、饱和到达、等步时近似、只算 decode 时，增益是 static 利用率的倒数 $1/\eta$——这是结构结论，不是拟合值。
 
 continuous batching（连续批处理）指 batch 组成每个 iteration 更新、请求随时加入与离开的 serving 形态（术语对应：Orca 的 iteration-level scheduling 是机制源头，continuous batching 是引擎文档的通用名）。它比 Orca 原始形态多一件武器：slot 不再按 max_tokens 预留，而是 paged 按需分配（2.1），准入失败的请求排队或被抢占，而不是把池占死。
 
@@ -191,9 +191,11 @@ $$
 
 **符号**：同式 (1)。这是同一 workload、同一 $B$、饱和到达、等步时近似、纯 decode（两边同略新请求 prefill 步，计数方式对齐；prefill 混入时增益低于 $1/\eta$）下的结构结论，不是实测拟合值。
 
+比较的是**同一有用 token 产出量与同一 batch 内请求数 B**，不是「同一批请求原样跑完」；饱和到达意味着等待队列由后续请求保持非空，完成的 slot 立即补位。
+
 <!-- premise:cb-aggregate-gain-example -->
 
-代入 §1 aggregate workload：static 512 步 × 5.13 ms ≈ 2.62 s，吞吐 960 / 2.62 ≈ 366 tokens/s；continuous 120 步 × 5.13 ms ≈ 0.62 s，吞吐 ≈ 1561 tokens/s；增益 4.27 = 1 / 0.234。输出长度越长尾（ $\eta$ 越低），增益越大——这解释了为什么 agent / 推理类长输出 workload 上 continuous batching 的收益比短问答更可观。
+代入 §1 aggregate workload：static 512 步 × 5.13 ms ≈ 2.62 s，吞吐 960 / 2.62 ≈ 366 tokens/s；continuous 120 步 × 5.13 ms ≈ 0.62 s，吞吐 ≈ 1561 tokens/s；增益 4.27 = 1 / 0.234。这里的 120 步是等待队列持续非空、完成的 slot 由后续请求补位时，为产出 960 个有用 token 的稳态步数；它不是这 8 条请求全部完成的延迟——512-token 请求本身仍需 512 个 decode 步（若只有这 8 条请求，continuous 也要 512 步）。输出长度越长尾（ $\eta$ 越低），增益越大——这解释了为什么 agent / 推理类长输出 workload 上 continuous batching 的收益比短问答更可观。
 
 实测校准：Orca 在 GPT-3 175B 上报告同延迟水平下 36.9× 吞吐提升，对照 NVIDIA FasterTransformer（[Yu et al., 2022](../references.md)，[B]，摘要数字）。
 
@@ -307,7 +309,7 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 
 ## 总结
 
-本章的心智模型：把调度粒度从「一条请求的一生」缩小到「一次前向」——迭代级调度每步重选 batch，selective batching 让 position-wise 算子摊平合批、attention 逐序列各算，paged 按需分配让 slot 完成即回收。static batching 的三种浪费（早 finish 空转、队头阻塞、padding）都来自「同进同出」约束，slot 利用率 η = ΣT_o,i/(B·max T_o,i) 是它的定量读数；饱和到达、等步时、纯 decode 前提下 continuous batching 的吞吐增益恰为 1/η，这是结构结论而非拟合值。合批能等价的机制是行独立性：position-wise 算子第 t 行输出只依赖第 t 行输入，摊平合批不改输出；attention 的 KV 与 causal mask 逐序列私有，跨序列合批会改变 softmax 归一化域。迭代级调度也有边界：长 prefill 独占一步、每步 CPU 调度开销、prefill 与 decode 的结构性资源竞争，分别留给 chunked prefill、overlap 调度与 PD 分离。下表汇总本章论断与命题，供查阅。
+本章的心智模型：把调度粒度从「一条请求的一生」缩小到「一次前向」——迭代级调度每步重选 batch，selective batching 让 position-wise 算子摊平合批、attention 逐序列各算，paged 按需分配让 slot 完成即回收。static batching 的三种浪费（早 finish 空转、队头阻塞、padding）都来自「同进同出」约束，slot 利用率 η = ΣT_o,i/(B·max T_o,i) 是它的定量读数；饱和到达、等步时、纯 decode 前提下 continuous batching 的吞吐增益恰为 1/η，这是结构结论而非拟合值。合批能等价的机制是行独立性：position-wise 算子第 t 行输出只依赖第 t 行输入，摊平合批不改输出；attention 的 KV 与 causal mask 逐序列私有，不加隔离 mask 的跨序列合批会改变可见集与 softmax 归一化域，显式 block-diagonal / varlen mask 保持逐序列可见集时仍可等价合批。迭代级调度也有边界：长 prefill 独占一步、每步 CPU 调度开销、prefill 与 decode 的结构性资源竞争，分别留给 chunked prefill、overlap 调度与 PD 分离。下表汇总本章论断与命题，供查阅。
 <details class="learning-details" data-learning-details="查证">
 <summary>查证</summary>
 <p>本章论断与公式索引</p>
@@ -317,7 +319,7 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 | static batching 三浪费：早 finish 空转、队头阻塞、padding；利用率 $\eta = \sum T_{o,i} / (B \max T_{o,i}) \le 1$，等号当且仅当输出等长 | 式 (1)(2)、命题 1、§1 |
 | 迭代级调度 = 每 iteration 重选 batch；iteration-level FCFS 约束服务顺序而非完成顺序 | §2、练习 4 |
 | Orca 准入按 max_tokens 预留 slot 防死锁，代价是 reservation 浪费回归；paged 按需 + 抢占是另一条路线 | §2、2.1 命题 1 |
-| selective batching：position-wise 算子摊平合批、attention 逐序列；等价性由行独立性保证，跨序列 attention 改变输出 | 命题 2、§3、练习 2 |
+| selective batching：position-wise 算子摊平合批、attention 逐序列；等价性由行独立性保证，不加隔离 mask 的跨序列 attention 改变输出，显式隔离 mask 下可等价合批 | 命题 2、§3、练习 2 |
 | 合批不减 FLOPs，减权重流量：7 token 合批强度 7 FLOP/byte，逐请求 2–3 | §3、1.2 式 (4) |
 | 饱和到达 + 等步时近似 + 纯 decode 前提下吞吐增益 = $1/\eta$（结构结论）；教学 workload 4.27×；Orca 实测 36.9× 是系统级对比 | 式 (3)(4)、命题 3、§4 |
 | vLLM V1：统一 token 视图（无 phase 标签），running 先 waiting 后，无抢占才准入 | §5、练习 4 |

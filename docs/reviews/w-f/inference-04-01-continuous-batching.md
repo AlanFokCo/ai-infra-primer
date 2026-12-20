@@ -2,7 +2,7 @@
 
 - Task BASE: `2760cb41f325df9b5cce919541483f520ebc9e8d`.
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`.
-- Scope: only inference 4.1 static source order, four existing figure presentation fields, tests, and this ledger. No interaction or automatic figure was added.
+- Scope: only inference 4.1 static source order, four existing figure presentation fields, tests, and this ledger. Task 1 added no interaction or automatic figure; Task 2 then upgraded the existing `staticVsContinuous` hero in place to a build-time-pre-rendered mini stepper (single registration, no automatic figure; see Figure map and Task 2 ruling).
 
 ## Figure map
 
@@ -71,10 +71,17 @@ The machine-readable inventory below is complete for all correctness premises, s
 ## Rulings and explanatory additions
 
 - Ruling: the summary table uses native `<details><summary>查证</summary>` rather than a literal `> **查证**` blockquote. The fixed gate allows kind changes only between prose and callout; converting a table to a blockquote would fail `block kind changed`. Native details preserve the table block, rendered disclosure behavior, and collapsed default. Cost if wrong: literal source form differs from the brief and requires reviewer acceptance.
-- Load-bearing blank lines in 总结: there must be **no** blank line between the closing 总结 prose (`…供查阅。`) and `<details>`; that adjacency keeps the native wrapper in conserved block `总结:2`. There **must** be a blank line between `<p>本章论断与公式索引</p>` and the `| 论断 | 回指 |` header so Markdown parses the table while the raw `<details>` is open. A formatter that inserts a line before `<details>` splits `总结:2` into new prose/table blocks and fails the fixed gate; one that removes the line before the table renders literal pipes. This dependency is protected by `site/tests/wf-inference-pilot.test.mjs`.
+- Load-bearing blank lines in 总结: there must be **no** blank line between the closing 总结 prose (`…供查阅。`) and `<details>`; that adjacency keeps the summary table itself at conserved block `总结:2`. There **must** be a blank line between `<p>本章论断与公式索引</p>` and the `| 论断 | 回指 |` header so Markdown parses the table while the raw `<details>` is open. A formatter that inserts a line before `<details>` splits `总结:2` into new prose/table blocks and fails the fixed gate; one that removes the line before the table renders literal pipes. This dependency is protected by `site/tests/wf-inference-pilot.test.mjs`.
 - Ruling: opening mini prose and premise comments are new prose blocks allowed by the gate. All 94 old blocks are mapped exactly once; no `duplicate-of` is used.
 - Explanatory inline addition: `$7×64+512$` restates the existing aggregate output configuration in the static example; it is registered exactly in `explanatoryMath`.
 - Ruling (W-F1 Task 2): the hero is upgraded in place (same `replacesBlock:0` anchor, single registration) to a mini-only stepper consuming the shared compute. Mini static accounting is `17/32` over R1–R4 only (R5 excluded, no reported R5 output length, no continuous utilization); the aggregate `960/4096≈23.4%`, `1/η` gain and padding figures never appear in the figure or its serialized spec. Per the ARIA debt ruling, the outer `role="img"` scene label carries the mini distinction per state; no per-panel AT label is claimed, and the native-details textual equivalents carry all nine states.
+
+## Task 3 factual errata (independent-review round 1)
+
+- **Attention condition (S2-1).** 命题 2, 总结, the summary table, and the `selectiveBatching` support callout now condition the changed-output claim on **不加隔离 mask**, and state that an explicit block-diagonal / varlen mask preserving each sequence's visible set lets batched attention match per-sequence computation. Formulas, citations, and numeric identities are unchanged.
+- **`1/η` premise (S2-3).** The “先给结论” sentence now names 等步时近似 alongside 同一有用 token 产出量、同一 batch 内请求数、饱和到达 and 纯 decode.
+- **120-step scope (S2-6).** The §4 example now says 120 steps is the saturated steady-state equivalent step count for producing 960 useful tokens with later arrivals refilling freed slots; it is not the completion latency of the same eight requests (512-token request alone needs 512 decode steps). The gate-pinned symbol paragraph after display (4) is byte-unchanged; the comparison-scope clarification is a new prose block immediately after it (`4:14`), so old blocks `4:14–4:17` shift to new `4:19/4:20/4:22/4:24`.
+- **Rendered wording / counts.** The stale “ASCII 重绘 / 三种浪费” sentence is replaced with rendered-SVG legend wording; useful/idle counts are labelled as revealed-window values alongside the ratio; the generic reset control is renamed `回到默认` without changing the approved `iter-3` default.
 
 ## Machine-readable conservation ledger
 
@@ -383,25 +390,25 @@ The machine-readable inventory below is complete for all correctness premises, s
     },
     {
       "old": "4:14",
-      "new": "4:18",
-      "type": "move-within-section",
-      "defaultVisibility": "visible"
-    },
-    {
-      "old": "4:15",
       "new": "4:19",
       "type": "move-within-section",
       "defaultVisibility": "visible"
     },
     {
+      "old": "4:15",
+      "new": "4:20",
+      "type": "move-within-section",
+      "defaultVisibility": "visible"
+    },
+    {
       "old": "4:16",
-      "new": "4:21",
+      "new": "4:22",
       "type": "move-within-section",
       "defaultVisibility": "visible"
     },
     {
       "old": "4:17",
-      "new": "4:23",
+      "new": "4:24",
       "type": "move-within-section",
       "defaultVisibility": "visible"
     },

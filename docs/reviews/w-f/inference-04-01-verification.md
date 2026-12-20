@@ -1,0 +1,191 @@
+# inference 4.1 continuous batching — W-F1 Task 3 verification evidence
+
+- Status: Task 3 + independent-review fix round 1 implemented. **Independent re-review has NOT run and is pending.** No push.
+- Branch: `wf/learning-experience`
+- Task 3 BASE: `c90848e5b05708b8b2ccb6b7bfc46e27aa3214ee`
+- Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
+- Verification date: 2026-12-20
+- Scope: inference `04-scheduling-and-batching/01-continuous-batching` pilot only. No other chapter, new dependency, rollout, or push.
+
+This document records actual commands and limitations. It does not authorize W-F2/W-F3.
+
+## Figure map
+
+| Figure | Anchor | Presentation | Workload / role |
+| --- | --- | --- | --- |
+| `staticVsContinuous` | `replacesBlock:0` | `hero` | Mini-only interactive stepper. Shared compute `site/scripts/lib/figures/learning/continuous-batching.mjs`; states `iter-0…iter-8`; default `iter-3`; desktop + mobile SVGs and all nine textual states pre-rendered at build time. R1–R4 = 2/4/3/8 token; R5 arrives at iter3. `17/32` is iter-8-only static accounting over R1–R4 (R5 excluded). |
+| `orcaIteration` | `afterHeading /^## 2\. /` | `reference` | Orca loop, FCFS service order, max-token reservation. |
+| `selectiveBatching` | `replacesBlock:1` | `support` | 7-token Split/Attention/Merge, weight-traffic comparison, conditional attention equivalence. |
+| `stepLoop` | `replacesBlock:2` | `support` | waiting/running set and schedule → execute → update loop. |
+
+Automatic figures: **0**. `source-only`: **0**. Duplicate registrations: **0**. The pilot page contains exactly one `.fig-learning[data-learning-kind="stepper"]`.
+
+## Cold-reader logs (initial Task 3)
+
+Two fresh-context readers ran before this fix round. Full logs: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pilot/cold-reader-1.md` (full page) and `cold-reader-2.md` (figure-only).
+
+| Reader | Q1 R5 at iter3 vs static | Q2 why mini cannot total 23.4% / named workload | Q3 three assumptions for 1/η | Q4 attention/KV normalization | Confusions recorded |
+| --- | --- | --- | --- | --- | --- |
+| Reader 1 (full page) | Correct | Correct: mini 17/32; aggregate 8× (7×64+512) gives 960/4096≈23.4% | Correct three assumptions; noted the opening “先给结论” named only two | Correct, including the “不加隔离 mask” condition | `重置` returned to iter3; `空转` vs `未揭示` both dashed; Proposition 2 wording broader than its counterexample |
+| Reader 2 (figure-only) | Correct | Not derivable from hero: it points to §1 静态例 but does not name the aggregate workload | Not derivable from hero | Not derivable from hero | Same reset and idle/future confusions; later noted KVs are absent from the hero |
+
+Figure-only adjudication: Q2–Q4 are legitimate scope boundaries, not wrong answers. The hero stays scoped to R5/static-vs-continuous; aggregate/gain/attention teaching remains in §1/§3/§4 prose. The normal-page reader answered all four correctly.
+
+## Independent-review initial findings and implemented fixes
+
+Full reports: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pilot/{teaching,factual,engineering}-review.md`; consolidated: `task-3-review.md`. No S1. Seven S2 and the listed S3 were addressed below. **Re-review is pending.**
+
+| ID | Finding | Implemented fix | Verification |
+| --- | --- | --- | --- |
+| S2-1 | Unconditional attention-merge claim was false | 命题 2, 总结, summary table, and the `selectiveBatching` callout now condition changed output on **不加隔离 mask** and state that an explicit block-diagonal/varlen mask preserving each sequence's visible set makes batched attention equivalent. | Gate + focused tests; rendered support figure inspected (`site/qa/figs-inference-part04/fig-2.png`). |
+| S2-2 | Occupied-idle and future cells shared a misleading dashed encoding | `iterCell('idle')` now uses a muted `--fig-data-fill-strong` fill plus a diagonal hatch (non-color secondary cue); future is a very faint outline (`opacity 0.32`); legend and textual equivalents say `空转（占用）`. | New focused test; palette light/dark PASS; desktop + mobile renders inspected. |
+| S2-3 | `1/η` conclusion omitted 等步时近似 | The “先给结论” sentence now names 同一有用 token 产出量、同一 batch 内请求数、饱和到达、等步时近似、只算 decode. | Gate/lint; prose read. |
+| S2-4 | `重置` returned to iter-3, not iter-0 | Generic control renamed `回到默认`; default remains `iter-3`; no second timeline. | Emitter test, route QA label check, capture screenshot. |
+| S2-5 | Mobile 390×844 cut the second prose sentence at the fold | Narrow-phone (`max-width: 30rem`) chapter-head spacing tightened: head/breadcrumb/subtitle/ledger margins, hook margin, reference-layer padding, and h2 bottom margin. Desktop rules untouched. | Committed capture asserts the first **two prose blocks are fully inside** 390×844; geometry still passes. |
+| S2-6 | 120-step example could read as eight-request completion latency | The §4 example now states 120 steps is the saturated steady-state equivalent step count for 960 useful tokens with later arrivals refilling freed slots, not the completion latency of the same eight requests; a new prose block after display (4) states the comparison is same useful-token output and same B with a non-empty waiting queue. | Gate/lint. **Constraint:** the symbol paragraph after display (4) is byte-pinned by the fixed gate (`display symbol-table attachment changed` on any edit), so the clarification is immediately after it rather than inside it. Formulas/numbers unchanged. |
+| S2-7 | Verification falsely claimed no baseline artifact existed | Corrected: `site/qa/fig-review-inference/t027-norm-t3500.png` (+ `index.json` i:27) is the 2026-11-23 pre-pilot interim mixed-workload crop; `site/qa/figs-inference-part04/fig-0.png` was the pre-Task-3 mini render (11/12 with `仅 R1–R4`, old idle encoding). Only a matched pre-W-F1 **full-page** capture is absent. | `site/qa/wf1-pilot-before-fig0-c90848e.png` regenerated from HEAD `c90848e` after this round's `fig-check` overwrote `fig-0.png`; byte size 175239 matches the review-era artifact. |
+
+Small S3 closures:
+
+- Stale “ASCII 重绘 / 三种浪费” sentence replaced with rendered-SVG wording (“空转与队头阻塞的时间线对照如上…图例见 SVG”).
+- Intermediate useful/idle counts now carry the same revealed-window qualifier as the ratio, and the figure accounting line groups `static（…窗口）：有用 … · 空转（占用）… · 利用率 …`.
+- The previously vacuous `check(..., true)` after print wait now measures `open` and `visibleText === 9` and asserts them.
+- Capture moved from `/tmp/wf1/capture.mjs` to committed `site/scripts/qa-wf1-pilot-capture.mjs` with deterministic paths and a JSON report.
+- Leakage wording narrowed to **no aggregate numeric values** (`23.4`, `960/4096`, `4.27`); the intentional scope pointer `聚合利用率属另一组 workload（§1 静态例）` is disclosed, not denied.
+- Task report and this document now record initial findings/fixes without claiming re-review closure.
+
+Deferred S3 observations (final whole-branch review): persistent completion outlines; static R5 row column alignment; pre-arrival annotations; optional aggregate workload naming in the figure-only pointer; desktop/mobile ARIA duplication; `1561` tokens/s rounding from displayed `0.62 s`.
+
+## Step 1 — fixed-base gate, lint, tests, build, figure/browser QA
+
+All commands from `/Users/alanfok/ai-infra-primer`:
+
+```bash
+python3 scripts/wf-gate.py inference/04-scheduling-and-batching/01-continuous-batching.md \
+  --base 7aadeb7a0d811a236cf440fa2574dd157828721a \
+  --ledger docs/reviews/w-f/inference-04-01-continuous-batching.md
+# GATE OK (fixed base 7aadeb7a…), exit 0
+
+bash scripts/lint-chapter.sh inference/04-scheduling-and-batching/01-continuous-batching.md
+# LINT OK, exit 0
+
+npm --prefix site test
+# tests 120 / pass 120 / fail 0
+
+cd site && node --test tests/continuous-batching-learning.test.mjs tests/learning-figure.test.mjs \
+  tests/figure-workloads.test.mjs tests/learning-details.test.mjs tests/wf-inference-pilot.test.mjs
+# tests 58 / pass 58 / fail 0
+
+python3 -m pytest scripts/test_wf_gate.py -q
+# 28 passed
+
+npm --prefix site run build:content
+# 203 chapters / 49 Parts (inference 37/9)
+
+npm --prefix site run build
+# 265 pages, Complete
+
+node site/scripts/fig-overflow-census.mjs
+# figures 1091 | violating texts 50 | figures 43; pilot figure absent from violations
+
+cd site && node scripts/qa-figure-palette.mjs --mode light   # PASS
+cd site && node scripts/qa-figure-palette.mjs --mode dark    # PASS
+
+cd site && node scripts/fig-check.mjs inference-part04
+# 25 figures rendered; selective-batching callout inspected for overflow/clipping
+
+node site/scripts/check-links.mjs
+# 265 pages / 11003 internal references; OK
+
+cd site && npx pagefind --site dist
+# 203 pages / 137793 words
+
+node site/scripts/qa-chapter-geometry.mjs --expect=new \
+  --chapters=inference/04-scheduling-and-batching/01-continuous-batching --retries=0 \
+  --out=site/qa/wf1-pilot-geometry.json
+# desktop 1440×900 ok; mobile 390×844 ok; 2 measurements / 0 retries / 0 structural failures / 0 console errors
+
+cd site && node scripts/qa-search-details.mjs --out=qa/wf1-search-details.json
+# 25 checks / 0 failures / 0 uncaught / 0 console errors
+
+cd site && node scripts/qa-learning-figure.mjs \
+  --route=/ai-infra-primer/inference/04-scheduling-and-batching/01-continuous-batching/ \
+  --out=qa/wf1-pilot-learning.json
+# checks=38 failures=0; includes closed-details print checks and 回到默认 label check
+
+cd site && node scripts/qa-learning-figure.mjs --out=qa/wf1-pilot-learning-dummy.json
+# dummy regression preserved: checks=38 failures=0 runtimeBytes=9291
+
+cd site && node scripts/qa-print-details.mjs --browser=chromium --out=qa/wf1-print-chromium.json
+# Chrome 159.0.8154.112: 18 checks / 0 failures
+cd site && node scripts/qa-print-details.mjs --browser=firefox --out=qa/wf1-print-firefox.json
+# Firefox 159.0: 15 checks / 0 failures
+```
+
+Geometry transparency: the first geometry invocation failed the desktop attempt with a 20 s `page.goto` harness timeout while two preview servers were live on 4321/4322. Both were killed and one clean preview restarted on 4321; the rerun passed both viewports with 0 retries. The failure was environmental, but it is recorded rather than hidden.
+
+## Step 2 — rendered before/after evidence
+
+### Baseline artifacts (corrected)
+
+- `site/qa/fig-review-inference/t027-norm-t3500.png` and `index.json` entry `i:27`: 2026-11-23 audit crop of `04-scheduling-and-batching/01-continuous-batching#block0` showing the **interim mixed-workload** pre-pilot figure. This is the pre-pilot before-state.
+- `site/qa/figs-inference-part04/fig-0.png`: pre-Task-3 mini render (ratio `11/12（仅 R1–R4）`, old empty-outline idle encoding), cited by the engineering review at 20:21. This round's `fig-check` overwrote it at 20:57 with the after render. A byte-size-matching pre-Task-3 render was regenerated from committed HEAD `c90848e` in an isolated temp worktree and preserved as `site/qa/wf1-pilot-before-fig0-c90848e.png`.
+- Only a matched **pre-W-F1 full-page** before/after capture is absent; none was fabricated.
+
+### Committed reproducible capture
+
+```bash
+node site/scripts/qa-wf1-pilot-capture.mjs --out=site/qa/wf1-pilot-capture.json
+# checks=32 failures=0 (Chrome 159.0.8154.112)
+```
+
+It serves `site/dist` under `/ai-infra-primer` and asserts, at 1440×900 and 390×844:
+
+- First section heading visible; the **first two prose blocks are fully inside the viewport** (mobile fix).
+- Default stepper state `iter-3`; no horizontal overflow.
+- Exactly 20 `[data-caveat-id]` premises CSS-visible, 0 inside `<details>`.
+- Stepper contains no aggregate numeric values (`23.4`, `960/4096`, `4.27`); textual equivalents closed by default.
+- Aggregate static example contains `960`, `4096`, `23.4%` and has no `.fig-learning` ancestor.
+- Reduced motion: play disabled, manual switching works, 9 text states, no SMIL.
+- No-JS: iter-3, controls hidden, closed details show 0 text states; print media shows all 9 with `details.open === false`.
+
+Evidence paths (all `site/qa/`, gitignored):
+
+| Evidence | Path |
+| --- | --- |
+| Pre-pilot interim figure crop (2026-11-23) | `site/qa/fig-review-inference/t027-norm-t3500.png` |
+| Regenerated pre-Task-3 mini render | `site/qa/wf1-pilot-before-fig0-c90848e.png` |
+| Current part04 figure renders | `site/qa/figs-inference-part04/fig-0.png` … `fig-24.png` |
+| Desktop/mobile first screen | `site/qa/wf1-pilot-{desktop,mobile}-first-screen.png` |
+| Desktop/mobile default iter-3 | `site/qa/wf1-pilot-{desktop,mobile}-iter3.png` |
+| Aggregate static example (view + element) | `site/qa/wf1-pilot-{desktop,mobile}-aggregate{,-view}.png` |
+| Reduced motion | `site/qa/wf1-pilot-{desktop,mobile}-reduced.png` |
+| No-JS closed screen | `site/qa/wf1-pilot-{desktop,mobile}-nojs-screen.png` |
+| Print from closed details | `site/qa/wf1-pilot-{desktop,mobile}-print-closed.png` |
+| Capture JSON | `site/qa/wf1-pilot-capture.json` |
+| Geometry / route / search / print JSON | `site/qa/wf1-pilot-geometry.json`, `wf1-pilot-learning.json`, `wf1-search-details.json`, `wf1-print-{chromium,firefox}.json` |
+
+Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible).
+
+## Ratio and encoding evidence
+
+- iter-3 `11/12`, iter-5 `14/20` labels carry `截至当前已揭示窗口，R1–R4`; useful/idle counts carry the same scope.
+- iter-8 `17/32` is labelled `R1–R4 全程`; no earlier state reports `17/32`.
+- Occupied-idle: muted fill + diagonal hatch; future: very faint empty outline. Legend and text equivalents state `空转（占用）`. Palette validator passes light/dark; desktop/mobile renders inspected.
+- Reset control text is `回到默认`; default state remains `iter-3`.
+
+## Browser / environment status
+
+- **Chrome** (`channel: 'chrome'`, 159.0.8154.112): geometry, route interaction, no-JS, reduced-motion, print, capture, palette, search all pass.
+- **Firefox** (Playwright 159.0): generic W-F0 print/details gate passes 15/15. The pilot route itself was **not** exercised in Firefox; pilot-route Firefox behavior is **NOT VERIFIED**.
+- **WebKit/Safari**: not run; **NOT VERIFIED**.
+
+## Step 3 / Step 4 status
+
+- Cold readers: **RUN** (two readers; logs summarized above). The normal-page reader answered all four; the figure-only reader correctly reported Q2–Q4 as not derivable from the isolated hero. Figure-only scope adjudication accepted; no topic was added to the hero.
+- Independent teaching/factual/engineering reviews: **initial round RUN**; all seven S2 and listed S3 fixes implemented above. **Re-review of this fix round is PENDING — NOT CLAIMED.**
+- All S1/S2 must be closed in re-review before the joint W-F1 user gate.
+
+## Working tree at checkpoint (uncommitted at time of writing)
+
+Modified: chapter, ledger, figure compute/renderer, learning-figure emitter, route QA, chapter CSS, focused tests. Created: `site/scripts/qa-wf1-pilot-capture.mjs`, this verification document. Gitignored: `task-1-report.md` (host-count correction), `task-3-report.md`.

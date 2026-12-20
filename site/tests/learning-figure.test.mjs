@@ -106,6 +106,7 @@ test('stepper and parameters use native discrete controls', () => {
   for (const action of ['previous', 'next', 'play', 'reset']) {
     assert.match(stepper, new RegExp(`<button type="button" data-learning-action="${action}"`));
   }
+  assert.match(stepper, /<button type="button" data-learning-action="reset">回到默认<\/button>/);
   assert.match(stepper, /<input type="range"[^>]*min="0"[^>]*max="1"[^>]*step="1"/);
 
   const parameters = emitLearningFigure({ figure: dummyFigure('parameters'), dataFig: 'fixture#parameters', recolor: identity });

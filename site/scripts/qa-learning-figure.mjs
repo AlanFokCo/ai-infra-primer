@@ -108,8 +108,9 @@ async function runRouteChecks(route) {
     check('A', 'next advances to iter-4', await active(page) === 'iter-4');
     await click(page, 'previous');
     check('A', 'previous returns to iter-3', await active(page) === 'iter-3');
+    check('A', 'reset control is labelled 回到默认', (await page.locator(`${FIG} [data-learning-action="reset"]`).textContent()).trim() === '回到默认');
     await click(page, 'reset');
-    check('A', 'reset restores iter-3', await active(page) === 'iter-3');
+    check('A', 'reset restores iter-3 default', await active(page) === 'iter-3');
     await range(page).focus();
     await page.keyboard.press('End');
     check('A', 'End selects iter-8', await active(page) === 'iter-8');
@@ -194,6 +195,27 @@ async function runRouteChecks(route) {
     const nojs = await browser.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false });
     const nojsPage = await nojs.newPage();
     await nojsPage.goto(url, { waitUntil: 'load' });
+    // Print-from-closed-details on the real pilot route: screen hides the textual states,
+    // print media exposes them while the <details> element itself stays closed (CSS-only).
+    const closedScreen = await nojsPage.evaluate((sel) => {
+      const details = document.querySelector(`${sel} .fig-learning-equivalent`);
+      return {
+        open: details.open,
+        visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
+      };
+    }, FIG);
+    check('E', 'real-route closed details hides textual states on screen', closedScreen.open === false && closedScreen.visibleText === 0, JSON.stringify(closedScreen));
+    await nojsPage.emulateMedia({ media: 'print' });
+    const printClosed = await nojsPage.evaluate((sel) => {
+      const details = document.querySelector(`${sel} .fig-learning-equivalent`);
+      return {
+        open: details.open,
+        visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
+        activeSvgVisible: document.querySelector(`${sel} [data-state="iter-3"][data-layout="mobile"]`).checkVisibility(),
+      };
+    }, FIG);
+    check('E', 'real-route print from closed details exposes all 9 textual states', printClosed.open === false && printClosed.visibleText === 9 && printClosed.activeSvgVisible, JSON.stringify(printClosed));
+    await nojsPage.emulateMedia({ media: 'screen' });
     const nojsState = await nojsPage.evaluate((sel) => {
       const figure = document.querySelector(sel);
       const details = figure.querySelector('.fig-learning-equivalent');
@@ -210,7 +232,11 @@ async function runRouteChecks(route) {
     check('E', 'no-JS controls hidden and all 9 text states reachable', nojsState.controlsHidden && nojsState.textStates === 9, JSON.stringify(nojsState));
     await nojsPage.emulateMedia({ media: 'print' });
     await nojsPage.waitForFunction((sel) => [...document.querySelectorAll(`${sel} [data-text-state]`)].filter((node) => node.checkVisibility()).length === 9, FIG, { timeout: 3000 });
-    check('E', 'no-JS print exposes all 9 textual states', true);
+    const openedPrint = await nojsPage.evaluate((sel) => {
+      const details = document.querySelector(`${sel} .fig-learning-equivalent`);
+      return { open: details.open, visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length };
+    }, FIG);
+    check('E', 'no-JS print exposes all 9 textual states (details opened)', openedPrint.open === true && openedPrint.visibleText === 9, JSON.stringify(openedPrint));
     await nojsPage.emulateMedia({ media: 'screen' });
     await nojsPage.setViewportSize({ width: 1440, height: 900 });
     const nojsDesktop = await nojsPage.evaluate((sel) => {

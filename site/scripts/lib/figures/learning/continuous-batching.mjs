@@ -77,12 +77,19 @@ export function computeContinuousMini(iteration) {
   }
   const revealed = n * IDS.length;
   const ratio = n === 0 ? '—' : `${useful}/${revealed}`;
+  // Intermediate counts and ratios are explicitly revealed-window values; only
+  // iteration 8 is the final R1–R4 total (17/32). Numbers and semantics unchanged.
+  const windowScope = n === ITERATIONS
+    ? 'R1–R4 全程'
+    : n === 0
+      ? '尚无已揭示窗口'
+      : '截至当前已揭示窗口，R1–R4';
 
   const values = [
     ['当前 iteration', `${n} / 8`],
-    ['static 有用 slot-步（R1–R4）', String(useful)],
-    ['static 空转 slot-步（R1–R4）', String(idle)],
-    ['static 利用率（R1–R4）', ratio],
+    [`static 有用 slot-步（${windowScope}）`, String(useful)],
+    [`static 空转（占用）slot-步（${windowScope}）`, String(idle)],
+    [`static 利用率（${windowScope}）`, ratio],
     ['R5 · static', r5Static === 'not-arrived' ? '未到达' : '等待整批（队头阻塞）'],
     ['R5 · continuous', r5Continuous === 'not-arrived' ? '未到达' : '补位运行中'],
   ];

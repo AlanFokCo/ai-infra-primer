@@ -65,8 +65,14 @@ const iterCell = (x, y, kind, { w = 48, h = 18 } = {}) => {
   if (kind === 'useful') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--ink)"/>`;
   if (kind === 'join') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--seal)"/>`;
   if (kind === 'done') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--fig-norm-fill)" stroke="var(--fig-norm-stroke)" stroke-width="1"/>`;
-  if (kind === 'idle') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`;
-  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="none" stroke="var(--rule-soft)" stroke-dasharray="2 3" opacity="0.55"/>`;
+  // occupied-idle: muted fill + diagonal hatch (secondary, non-color cue) so a finished
+  // slot cannot be mistaken for the empty future outline.
+  if (kind === 'idle') {
+    const hatch = `M${x + 5} ${y + h - 4} L${x + w - 5} ${y + 4} M${x + Math.round(w * 0.45)} ${y + h - 4} L${x + w - 5} ${y + 4}`;
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--fig-data-fill-strong)" stroke="var(--rule)" stroke-dasharray="3 3"/>` +
+      `<path d="${hatch}" fill="none" stroke="var(--ink-faint)" stroke-width="1" opacity="0.7"/>`;
+  }
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="none" stroke="var(--rule-soft)" stroke-dasharray="2 3" opacity="0.32"/>`;
 };
 
 /* ============================================================
@@ -86,6 +92,10 @@ function staticVsContinuous(options = {}) {
   const useful = val(/有用/);
   const idle = val(/空转/);
   const ratio = val(/利用率/);
+  // Intermediate counts and ratios are revealed-window values; only iter-8 is the final total.
+  const ratioScope = n === 8 ? 'R1–R4 全程' : n === 0 ? '尚无已揭示窗口' : '截至当前已揭示窗口，仅 R1–R4';
+  const scopeShort = n === 8 ? 'R1–R4 全程' : n === 0 ? '尚无已揭示窗口' : 'R1–R4 · 截至当前已揭示窗口';
+  const scopeMobile = n === 8 ? '全程' : n === 0 ? '尚无已揭示' : '已揭示窗口';
   const r5StaticText = data.r5Static === 'not-arrived' ? '尚未到达' : '等待整批（队头阻塞）';
   const r5ContinuousText = data.r5Continuous === 'not-arrived' ? '尚未到达' : '补位运行中';
 
@@ -149,17 +159,17 @@ function staticVsContinuous(options = {}) {
 
   /* ---- static 计数（仅 R1–R4）+ 边界说明 ---- */
   if (mobile) {
-    t(G.zoneX, G.acctY, `static 有用 ${useful} · 空转 ${idle}`, { color: 'var(--ink-soft)' });
-    t(G.zoneX, G.acctY + 16, `利用率 ${ratio}（仅 R1–R4）`, { color: 'var(--ink-soft)' });
+    t(G.zoneX, G.acctY, `static ${scopeMobile}（R1–R4）：有用 ${useful} · 空转（占用）${idle}`, { color: 'var(--ink-soft)' });
+    t(G.zoneX, G.acctY + 16, `利用率 ${ratio}（${ratioScope}）`, { color: 'var(--ink-soft)' });
     t(G.zoneX, G.noteY, 'R5 长度未给出，不算 continuous 利用率', { color: 'var(--ink-faint)' });
     t(G.zoneX, G.noteY + 16, '聚合利用率属另一组 workload（§1 静态例）', { color: 'var(--ink-faint)' });
   } else {
-    t(G.zoneX, G.acctY, `static（R1–R4）：有用 ${useful} · 空转 ${idle} · 利用率 ${ratio}`, { size: 10, color: 'var(--ink-soft)' });
+    t(G.zoneX, G.acctY, `static（${scopeShort}）：有用 ${useful} · 空转（占用）${idle} · 利用率 ${ratio}`, { size: 10, color: 'var(--ink-soft)' });
     t(G.zoneX, G.noteY, 'R5 输出长度未给出，continuous 利用率不计算；聚合利用率属另一组 workload（§1 静态例），不在本图。', { size: 9, color: 'var(--ink-faint)' });
   }
 
   /* ---- 图例 ---- */
-  const legend = [['useful', '有用计算'], ['idle', '空转'], ['done', '完成离开'], ['join', '补位'], ['future', '未揭示']];
+  const legend = [['useful', '有用计算'], ['idle', '空转（占用）'], ['done', '完成离开'], ['join', '补位'], ['future', '未揭示']];
   if (mobile) {
     let x = G.zoneX;
     legend.forEach(([kind, lab], i) => {
@@ -180,7 +190,7 @@ function staticVsContinuous(options = {}) {
 
   // 外层 scene aria-label 承担 mini 区分（根 role="img" 下不做 per-panel AT 声称）；
   // 文字等价态在原生 details 中完整可达。
-  const label = `机制示意 mini 时间线（iteration ${n}/8）：R1–R4 输出 2/4/3/8 token。static batching 完成后 slot 仍占着（空转 ${idle}），R5 ${r5StaticText}；continuous batching 完成即离开、到达即补位，R5 ${r5ContinuousText}。static 有用 ${useful}、利用率 ${ratio}（仅 R1–R4，R5 不计）。聚合利用率属另一组 workload，不在本图。`;
+  const label = `机制示意 mini 时间线（iteration ${n}/8）：R1–R4 输出 2/4/3/8 token。static batching 完成后 slot 仍占着（占用空转 ${idle}），R5 ${r5StaticText}；continuous batching 完成即离开、到达即补位，R5 ${r5ContinuousText}。static 有用 ${useful}、占用空转 ${idle}、利用率 ${ratio}（${ratioScope}）。聚合利用率属另一组 workload，不在本图。`;
   return scene(G.W, G.H, body, { label }).svg();
 }
 
@@ -299,8 +309,11 @@ function selectiveBatching() {
   body.push(cap(518, 319, '读 3 遍 · I 只有 2–3', { mono: true, size: 8.5, color: 'var(--seal-deep)' }));
   body.push(cap(52, 334, '两者离 ridge ≈ 295 同样远，但访存流量差 3 倍；kernel launch 次数也省了（条按字节比例）', { size: 8.5, color: 'var(--ink-faint)' }));
 
-  body.push(sealCallout(354, '命题 2：position-wise 算子输出行只依赖输入行，任意划分「分块算再拼接 = 整批算」；attention 跨序列合并会改变输出，还泄漏另一请求内容'));
-  body.push(cap(36, 398, '反例：两序列 token 合进同一 attention 不加隔离 mask → 可见集扩到另一序列 KV、softmax 归一化域改变（前缀不可变命题保证逐序列计算正确，models 2.4）', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(sealCallout(354, [
+    '命题 2：position-wise 算子任意划分「分块算再拼接 = 整批算」；attention 不加隔离 mask 时跨序列合并会改变输出并泄漏内容',
+    '显式 block-diagonal / varlen mask 保持逐序列可见集时，attention 合批可与逐序列计算等价',
+  ]));
+  body.push(cap(36, 404, '反例：两序列 token 合进同一 attention 不加隔离 mask → 可见集扩到另一序列 KV、softmax 归一化域改变（前缀不可变命题保证逐序列计算正确，models 2.4）', { size: 9, color: 'var(--ink-faint)' }));
 
   return scene(720, 412, body, { label: 'selective batching：三条请求摊平成 7 行大张量合批跑投影与 FFN，attention 前 Split 逐序列私有 KV 计算，再 Merge 回整批；权重读一遍对三遍，强度 7 对 2 到 3' }).svg();
 }

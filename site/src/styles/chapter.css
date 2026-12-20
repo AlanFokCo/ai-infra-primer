@@ -517,6 +517,17 @@
   .chapter-pager { grid-template-columns: 1fr; }
   .pager-next-link { align-items: flex-start; text-align: left; }
 }
+/* Narrow phones: compact the chapter head so §1's heading and both opening prose
+   blocks fit above the 844px fold; desktop/tablet spacing is unchanged. */
+@media (max-width: 30rem) {
+  .chapter-head { padding-top: var(--space-3); }
+  .chapter-head .breadcrumb { margin-bottom: var(--space-3); }
+  .chapter-title-en { margin-bottom: var(--space-3); }
+  .ch-ledger { margin-bottom: var(--space-3); }
+  .ch-hook { margin-bottom: var(--space-4); }
+  .chapter-reference-layer { margin-bottom: var(--space-3); padding-bottom: var(--space-2); }
+  .prose h2 { margin-bottom: 0.7em; }
+}
 
 /* ---------- 打印：查阅层等价（W-F0 Task 4） ----------
    有 JS：beforeprint 全开 details、afterprint 精确还原原开/闭态（chapter-learning.ts）。
