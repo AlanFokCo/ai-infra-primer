@@ -1504,6 +1504,7 @@ export const FIGURES = [
     slug: '04-scheduling-and-batching/01-continuous-batching',
     replacesBlock: 0,
     title: 'static vs continuous 时间线：空转/队头阻塞 vs 完成即离开、到达即补位（η=23.4% → 增益 4.27×）',
+    presentation: 'hero',
     svg: staticVsContinuous,
   },
   {
@@ -1511,6 +1512,7 @@ export const FIGURES = [
     slug: '04-scheduling-and-batching/01-continuous-batching',
     afterHeading: /^## 2\. /,
     title: 'Orca 迭代级调度：三步循环 × 预留式准入（2048 预留 vs 64 实用）× FCFS 服务顺序',
+    presentation: 'reference',
     svg: orcaIteration,
   },
   {
@@ -1518,6 +1520,7 @@ export const FIGURES = [
     slug: '04-scheduling-and-batching/01-continuous-batching',
     replacesBlock: 1,
     title: 'selective batching：Flatten 合批 × Split 逐序列 attention × Merge（权重一遍 vs 三遍）',
+    presentation: 'support',
     svg: selectiveBatching,
   },
   {
@@ -1525,6 +1528,7 @@ export const FIGURES = [
     slug: '04-scheduling-and-batching/01-continuous-batching',
     replacesBlock: 2,
     title: '每步循环：waiting/running 双预算准入 × 抢占回路 × schedule→execute→update',
+    presentation: 'support',
     svg: stepLoop,
   },
   {

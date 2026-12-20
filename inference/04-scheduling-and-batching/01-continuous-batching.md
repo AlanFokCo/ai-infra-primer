@@ -4,39 +4,11 @@
 
 ## 1. static batching 的三种浪费：近八成算力在空转
 
-8 条请求同时进 batch，输出长度是 7 条 64 token 加 1 条 512 token（教学 workload，全章例题复用）。第 64 步之后，7 个 slot 的请求已经完成，但 batch 不能散——GPU 继续按 8 条的满批跑剩下的 448 步，其中 7/8 的算力花在已完成的请求上。这不是病态构造，而是 static batching 的常态。
+先看 mini timeline：R1、R2、R3、R4 分别只需要 2、4、3、8 个输出 token，四条请求同时进入 static batch；短请求完成后，空槽仍被整批占住。
 
-所谓 static batching（静态批处理），是指以请求为粒度的 run-to-completion 调度：batch 一旦组成就连续执行，直到批内**所有**请求完成；期间既不允许新请求加入，也不允许已完成请求离开。三种浪费都由这条「同进同出」约束产生：
+<!-- premise:cb-mini-workload-scope -->
 
-- **早 finish 空转**：短请求完成后，它的 slot 仍被占用并参与每步前向，直到最长请求结束。
-- **head-of-line blocking（队头阻塞）**：新到达的请求必须等当前 batch 整体完成才能进批；最坏等待 = 当前 batch 的剩余步数。
-- **padding 浪费**：同批请求 prompt 长度不齐时，prefill 按最长 prompt 补齐（pad）成等长 tensor，补出来的 token 是纯计算浪费。
-
-先量化空转。设 batch 内 $B$ 条请求的输出长度为 $T_{o,i}$（本章 $B$ = batch 内请求数； $T_o$ = 输出 token 数，prompt 长记 $T_p$），每步每 slot 至多产出 1 个有用 token，则 slot 利用率：
-
-$$
-\eta = \frac{\sum_{i=1}^{B} T_{o,i}}{B \cdot \max_i T_{o,i}} \qquad (1)
-$$
-
-**符号**： $\eta$ = slot 利用率（有用 token 产出占「slot × 步数」总容量的比例，不是 1.3 的排队利用率 $\rho$）； $T_{o,i}$ = 第 $i$ 条请求的输出长度；分母 = batch 占用的总 slot-步数。
-
-**命题 1**（static 利用率上界）： $\eta \le 1$，等号成立当且仅当所有 $T_{o,i}$ 相等。**证明**：分子是 $B$ 个非负项之和，每项 $T_{o,i} \le \max_j T_{o,j}$，故分子 $\le B \max_j T_{o,j}$ = 分母；等号要求每项都取到最大值，即所有输出长度相等。证毕。正例：8 条全 64 token， $\eta$ = 1。边界反例：只要有一条输出长度不同， $\eta$ 严格小于 1——输出长度分布越长尾，空转越重。
-
-代入开场 workload： $\sum T_{o,i}$ = 7 × 64 + 512 = 960， $B \max T_{o,i}$ = 8 × 512 = 4096， $\eta$ = 960 / 4096 ≈ 23.4%。近八成的 slot-步容量被空转吃掉。
-
-padding 是另一项独立的浪费。设同批 prompt 长度为 $T_{p,i}$，prefill 补齐到 $\max_i T_{p,i}$，浪费的 token 数与相对浪费：
-
-$$
-\mathrm{waste}_{\mathrm{pad}} = B \cdot \max_i T_{p,i} - \sum_{i=1}^{B} T_{p,i}, \qquad \frac{\mathrm{waste}_{\mathrm{pad}}}{B \cdot \max_i T_{p,i}} \qquad (2)
-$$
-
-**符号**： $T_{p,i}$ = 第 $i$ 条请求的 prompt 长度；浪费按 token 数计，FLOPs 浪费 ≈ $`2N \cdot \mathrm{waste}_{\mathrm{pad}}`$（按 1.2 式 (1) 的 prefill 线性项计，attention 二次项另计）。
-
-代入教学 workload：7 条 prompt 512 token 加 1 条 2048 token，补齐后算 8 × 2048 = 16384 token，有用仅 5632，浪费 10752 token（65.6%）。按 8B 的 matmul 参数量 $N = 7.50 \times 10^{9}$（只计层参数 + 输出头，1.2）折 FLOPs ≈ $1.61 \times 10^{14}$，以 50% 峰值算力（494.75 TFLOPS，2.4 的教学假设；H100 bf16 dense 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）折合约 0.33 s——一次 prefill 的大半算力花在 pad 上。
-
-队头阻塞的代价最直白：新请求最坏要等当前 batch 跑完全部剩余步数。开场 workload 里，batch 刚起步时到达的请求要等 512 步；按 §4 式 (3) 的步时（5.13 ms/步）折合约 2.6 s 的纯排队，且这段等待与它自身的 prompt 长短无关。
-
-三种浪费的时间线对照如下（ASCII 重绘自 Orca Fig.1 的示意结构，[Yu et al., 2022](../references.md)，[B]；x 轴 = iteration，R1–R4 为四条请求，■ = 有用计算，□ = 空转，↓ = 到达）：
+R5 在 iter3 到达：static batch 让它等到整批结束，continuous batching 则在 iteration 边界让它补位；这张图只观察完成、空转与到达，不计算另一组请求的聚合利用率。
 
 ```
 static batching（run-to-completion）
@@ -56,6 +28,52 @@ R4(8tok) ■    ■    ■    ■    ■    ■    ■    ■
 R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补位
 ```
 
+三种浪费的时间线对照如上（ASCII 重绘自 Orca Fig.1 的示意结构，[Yu et al., 2022](../references.md)，[B]；x 轴 = iteration，R1–R4 为四条请求，■ = 有用计算，□ = 空转，↓ = 到达）：
+
+所谓 static batching（静态批处理），是指以请求为粒度的 run-to-completion 调度：batch 一旦组成就连续执行，直到批内**所有**请求完成；期间既不允许新请求加入，也不允许已完成请求离开。三种浪费都由这条「同进同出」约束产生：
+
+- **早 finish 空转**：短请求完成后，它的 slot 仍被占用并参与每步前向，直到最长请求结束。
+- **head-of-line blocking（队头阻塞）**：新到达的请求必须等当前 batch 整体完成才能进批；最坏等待 = 当前 batch 的剩余步数。
+- **padding 浪费**：同批请求 prompt 长度不齐时，prefill 按最长 prompt 补齐（pad）成等长 tensor，补出来的 token 是纯计算浪费。
+
+<!-- premise:cb-aggregate-workload-scope -->
+
+**aggregate workload（与 mini timeline 分开）**：8 条请求同时进 batch，输出长度是 7 条 64 token 加 1 条 512 token（教学 workload，全章例题复用）。第 64 步之后，7 个 slot 的请求已经完成，但 batch 不能散——GPU 继续按 8 条的满批跑剩下的 448 步，其中 7/8 的算力花在已完成的请求上。这不是病态构造，而是 static batching 的常态。
+
+<!-- premise:cb-eta-slot-accounting -->
+
+先量化空转。设 batch 内 $B$ 条请求的输出长度为 $T_{o,i}$（本章 $B$ = batch 内请求数； $T_o$ = 输出 token 数，prompt 长记 $T_p$），每步每 slot 至多产出 1 个有用 token，则 slot 利用率：
+
+$$
+\eta = \frac{\sum_{i=1}^{B} T_{o,i}}{B \cdot \max_i T_{o,i}} \qquad (1)
+$$
+
+**符号**： $\eta$ = slot 利用率（有用 token 产出占「slot × 步数」总容量的比例，不是 1.3 的排队利用率 $\rho$）； $T_{o,i}$ = 第 $i$ 条请求的输出长度；分母 = batch 占用的总 slot-步数。
+
+**aggregate 静态例（8 simultaneous；输出 $7×64+512$）**：代入这组 aggregate workload： $\sum T_{o,i}$ = 7 × 64 + 512 = 960， $B \max T_{o,i}$ = 8 × 512 = 4096， $\eta$ = 960 / 4096 ≈ 23.4%。近八成的 slot-步容量被空转吃掉。
+
+**命题 1**（static 利用率上界）： $\eta \le 1$，等号成立当且仅当所有 $T_{o,i}$ 相等。**证明**：分子是 $B$ 个非负项之和，每项 $T_{o,i} \le \max_j T_{o,j}$，故分子 $\le B \max_j T_{o,j}$ = 分母；等号要求每项都取到最大值，即所有输出长度相等。证毕。正例：8 条全 64 token， $\eta$ = 1。边界反例：只要有一条输出长度不同， $\eta$ 严格小于 1——输出长度分布越长尾，空转越重。
+
+<!-- premise:cb-padding-workload-scope -->
+
+**padding prompt configuration（独立配置，既不是 mini timeline，也不是 aggregate workload）**：padding 是另一项独立的浪费。设这组 prompt 长度为 $T_{p,i}$，prefill 补齐到 $\max_i T_{p,i}$，浪费的 token 数与相对浪费：
+
+<!-- premise:cb-padding-flops-approximation -->
+
+$$
+\mathrm{waste}_{\mathrm{pad}} = B \cdot \max_i T_{p,i} - \sum_{i=1}^{B} T_{p,i}, \qquad \frac{\mathrm{waste}_{\mathrm{pad}}}{B \cdot \max_i T_{p,i}} \qquad (2)
+$$
+
+**符号**： $T_{p,i}$ = 第 $i$ 条请求的 prompt 长度；浪费按 token 数计，FLOPs 浪费 ≈ $`2N \cdot \mathrm{waste}_{\mathrm{pad}}`$（按 1.2 式 (1) 的 prefill 线性项计，attention 二次项另计）。
+
+<!-- premise:cb-padding-hardware-example -->
+
+代入这组 padding prompt configuration：7 条 prompt 512 token 加 1 条 2048 token，补齐后算 8 × 2048 = 16384 token，有用仅 5632，浪费 10752 token（65.6%）。按 8B 的 matmul 参数量 $N = 7.50 \times 10^{9}$（只计层参数 + 输出头，1.2）折 FLOPs ≈ $1.61 \times 10^{14}$，以 50% 峰值算力（494.75 TFLOPS，2.4 的教学假设；H100 bf16 dense 峰值 989.5 TFLOPS，[NVIDIA datasheet](../references.md)，[C] 官方规格披露，完整表见 1.3）折合约 0.33 s——一次 prefill 的大半算力花在 pad 上。
+
+<!-- premise:cb-hol-aggregate-step-time -->
+
+队头阻塞的代价最直白：新请求最坏要等当前 batch 跑完全部剩余步数。aggregate workload 里，batch 刚起步时到达的请求要等 512 步；按 §4 式 (3) 的步时（5.13 ms/步）折合约 2.6 s 的纯排队，且这段等待与它自身的 prompt 长短无关。
+
 ## 2. Orca：每个 iteration 重选一次 batch
 
 能不能把调度粒度从「一条请求的一生」缩小到「一次前向」？Orca 的答案是 iteration-level scheduling（迭代级调度），摘要原文：「schedules execution at the granularity of iteration (instead of request) where the scheduler invokes the execution engine to run only a single iteration of the model on the batch」（[Yu et al., 2022](../references.md)，[B]，USENIX OSDI'22，无 arXiv）。
@@ -70,11 +88,15 @@ R5 ↓iter3 到达      ■    ■    ■    ■    ■    ■   ← 立即补�
 
 调度自由度变大后，公平性需要重新定义。Orca 给出 iteration-level FCFS（first-come-first-served，先到先服务）性质（论文 §4.2 原文定义）：对任意两条请求，若 $x_i$ 比 $x_j$ 早到，则 $x_i$ 已执行的 iteration 数不少于 $x_j$。
 
+<!-- premise:cb-orca-fcfs-service-order -->
+
 注意这不保证早到的先返回——晚到的短请求可能先完成（§1 时间线里 R5 若只有 2 token，会在 R4 之前返回）。FCFS 约束的是**获得服务的顺序**，不是完成顺序。
 
 Orca 的准入算法（Algorithm 1）有两个旋钮：max batch size（max_bs，批内请求数上限）与 KV slot 总数（n_slots）。关键细节是 slot 预留：initiation 阶段（从未跑过）的请求按 `max_tokens` 属性**一次性预留**全部未来 slot，预留不下就不准入（论文 §4.2，lines 23-26）。
 
 预留避开了一个死锁：若不留预留，池满时调度器可能发不出任何 iteration——所有在批请求都差一个 token 的 KV 空间，而谁也无法先完成。
+
+<!-- premise:cb-orca-reservation -->
 
 > **坑**：预留式准入把 2.1 式 (2) 的 reservation 浪费请了回来——按 `max_tokens` = 2048 预留而实际只生成 64 token 的请求，占着 2048 slot 不放。触发条件 = 输出长度远小于 max_tokens 的长尾 workload；后果 = 并发 batch 被预留压小、吞吐受损。Orca 用预留换无死锁，vLLM 用 paged 按需分配 + 抢占换低浪费（2.1 命题 1：每请求浪费 ≤ 1 块；抢占机制见 4.2）——两条路线的取舍是「预留保安全」对「按需 + 抢占保利用率」。
 
@@ -103,9 +125,13 @@ attention 则逐序列私有——KV 与 causal mask 按序列定义，必须拆
                    （权重只读一遍）     （逐序列，KV 私有）
 ```
 
+<!-- premise:cb-selective-position-wise -->
+
 **命题 2**（selective batching 等价性）：设算子 $F$ 是 position-wise 的（输出每行只依赖输入对应行），则对输入行的任意划分，分块计算再拼接的结果与整批计算逐行相等；attention 不是 position-wise 的，跨序列合并计算会改变输出。
 
 **证明**（要点）：position-wise 情形由行独立性直接得——每行的计算不读其他行，划分不改变任何行的输入；attention 情形，合并后 token 的可见集扩到另一序列的 KV，softmax 归一化域改变，输出随之改变（前缀不可变命题保证逐序列计算本身正确，models 2.4）。完整证明留作练习 2。
+
+<!-- premise:cb-selective-kv-isolation -->
 
 正例：LayerNorm 逐行归一化、GEMM 逐行乘同一权重矩阵，均满足行独立。边界反例：把两条序列的 token 合进同一个 attention 而不加隔离 mask，序列 A 的 token 会 attend 到序列 B 的 KV——输出与独立计算不同，且泄漏了另一请求的内容。
 
@@ -141,11 +167,15 @@ prefill 请求一步吃掉的 token 数 = prompt 长（或 chunk 长，4.3），
 
 吞吐提升现在可以算了。步时直接用 1.2 的带宽下界结论（memory-bound decode，1.2 式 (4) 分母 ÷ 带宽；不重复推导）：
 
+<!-- premise:cb-step-bandwidth-bound -->
+
 $$
 t_{\mathrm{step}}(B, \bar{T}) \approx \frac{W + B \thinspace \kappa L \thinspace \bar{T}}{\beta_{\mathrm{HBM}}} \qquad (3)
 $$
 
 **符号**： $W$ = 权重字节（全批共享、每步读一遍）； $\kappa L$ = 每 token 全层 KV 字节； $\bar{T}$ = 批内平均序列长（prompt + 已生成）； $\beta_{\mathrm{HBM}}$ = 显存带宽。这是带宽下界，忽略 attention 计算与 kernel 开销；「等步时近似」指 $t_{\mathrm{step}}$ 不随 batch 组成变化—— $\bar{T}$ 漂移时该近似失效（下方坑注）。
+
+<!-- premise:cb-step-geometry-example -->
 
 代入 Llama-3.1-8B 几何（ $L$ = 32、 $H_{kv}$ = 8、 $d_{\mathrm{head}}$ = 128、 $d_{\mathrm{model}}$ = 4096、bf16，与 1.2 / 2.1 一致）：权重字节 $W = 1.61 \times 10^{10}$ B， $\kappa L$ = 128 KiB/token = 131072 B，H100 HBM 3.35 TB/s。 $B$ = 8、 $\bar{T}$ = 1024（教学设定：平均在批序列长）， $t_{\mathrm{step}}$ = (1.61 × 10^10 + 8 × 131072 × 1024) B ÷ (3.35 × 10^12 B/s) ≈ 5.13 ms。
 
@@ -153,17 +183,25 @@ $$
 
 **证明**（路线：两边各数「步数 × 每步有用 token」，关键一步是饱和到达下 continuous 每步产出 $B$ 个有用 token）：static 批组成固定，跑 $\max T_{o,i}$ 步、产出 $\sum T_{o,i}$ 个有用 token；continuous 每步都有 $B$ 条未完成请求在跑（完成即补位），每步产出 $B$ 个有用 token，故 $\sum T_{o,i} / B$ 步完成。步时相同，时间比 = 步数比 = $B \max T_{o,i} / \sum T_{o,i} = 1/\eta$（式 (1)）。证毕。
 
+<!-- premise:cb-eta-assumptions -->
+
 $$
 \frac{\mathrm{throughput}_{\mathrm{continuous}}}{\mathrm{throughput}_{\mathrm{static}}} = \frac{1}{\eta} = \frac{B \cdot \max_i T_{o,i}}{\sum_i T_{o,i}} \qquad (4)
 $$
 
 **符号**：同式 (1)。这是同一 workload、同一 $B$、饱和到达、等步时近似、纯 decode（两边同略新请求 prefill 步，计数方式对齐；prefill 混入时增益低于 $1/\eta$）下的结构结论，不是实测拟合值。
 
-代入 §1 workload：static 512 步 × 5.13 ms ≈ 2.62 s，吞吐 960 / 2.62 ≈ 366 tokens/s；continuous 120 步 × 5.13 ms ≈ 0.62 s，吞吐 ≈ 1561 tokens/s；增益 4.27 = 1 / 0.234。输出长度越长尾（ $\eta$ 越低），增益越大——这解释了为什么 agent / 推理类长输出 workload 上 continuous batching 的收益比短问答更可观。
+<!-- premise:cb-aggregate-gain-example -->
+
+代入 §1 aggregate workload：static 512 步 × 5.13 ms ≈ 2.62 s，吞吐 960 / 2.62 ≈ 366 tokens/s；continuous 120 步 × 5.13 ms ≈ 0.62 s，吞吐 ≈ 1561 tokens/s；增益 4.27 = 1 / 0.234。输出长度越长尾（ $\eta$ 越低），增益越大——这解释了为什么 agent / 推理类长输出 workload 上 continuous batching 的收益比短问答更可观。
 
 实测校准：Orca 在 GPT-3 175B 上报告同延迟水平下 36.9× 吞吐提升，对照 NVIDIA FasterTransformer（[Yu et al., 2022](../references.md)，[B]，摘要数字）。
 
+<!-- premise:cb-orca-system-comparison -->
+
 注意：36.9× 是**系统级**对比——baseline 的浪费不止空转（还有 padding、队头阻塞、预留显存压低并发），Orca 侧还含分布式执行引擎与 selective batching 的贡献。式 (4) 只计空转一项，不能直接与 36.9× 画等号，但方向一致：baseline 浪费越多，迭代级调度的增益越大。
+
+<!-- premise:cb-equal-step -->
 
 > **坑**：等步时近似在序列长方差大时失效——式 (3) 的 KV 读项正比于 $\bar{T}$，长请求进出 batch 会逐步改变步时，式 (4) 的增益随之偏差。触发条件 = 长短请求混跑（如 128K 长文与短问答同池）；后果 = 按式 (4) 估的吞吐偏乐观或偏悲观。规避 = 精确计算按逐步模拟（步时随组成更新），容量规划见 1.3 排队论与 9.1。
 
@@ -231,6 +269,8 @@ def event_loop_normal(self):
 
 `get_next_batch_to_run`（L4386）做三件事：
 
+<!-- premise:cb-sglang-chunked-merge -->
+
 1. 把上一步的 prefill（extend）批合并进 `running_batch`——prefill 完成的请求从此转入 decode，未完成的 chunked 请求（`chunked_req`）除外（4.3）。
 2. 过滤已完成请求。
 3. 二选一：尝试组新 prefill 批（`get_new_batch_prefill`，L4553，从 waiting 按 `SchedulePolicy.calc_priority` 排序准入——策略全集见 4.2），否则更新 decode 批（`update_running_batch`，L5262）。
@@ -240,6 +280,8 @@ decode 批每步先查 `check_decode_mem`（`schedule_batch.py` L3007）：下�
 数据结构在 `schedule_batch.py`：`Req`（L442）持单请求状态（input / output token、prefix 匹配节点），`ScheduleBatch`（L2009）持批状态与 `forward_mode`（EXTEND = prefill 形态、DECODE = 逐 token 形态）。
 
 与 vLLM 的统一 token 视图对照：SGLang 在批级区分两种 forward mode，vLLM 在请求级只记 computed / total 差值——两种组织都能表达 chunked prefill 与混合批（4.3），差别在状态机的粒度。
+
+<!-- premise:cb-overlap-semantics -->
 
 `event_loop_overlap`（L2266）是重叠变体：CPU 调度与 GPU 前向重叠执行，本步 launch 后才处理上一步结果（`result_queue` 缓存）。机制细节与 bubble 消除的计算归 6.2，这里只交代一句：重叠改的是循环时序，不改「每步重选 batch」的迭代级语义。
 
@@ -255,6 +297,8 @@ decode 批每步先查 `check_decode_mem`（`schedule_batch.py` L3007）：下�
 
 batch 组成每步更新，调度就没有问题了吗？三个问题仍在，各有专章：
 
+<!-- premise:cb-iteration-limits -->
+
 - **长 prefill 独占一步**：迭代级调度只在步边界换组成，不能打断正在执行的前向——一条 32K prompt 的 prefill 会让同批 decode 请求的 TPOT 尖刺，解法是把 prefill 切成 chunk 与 decode 混批（chunked prefill，4.3）。
 - **每步 CPU 调度开销**：schedule 与 update 是 CPU 工作，步时越短占比越高，解法是 overlap / async 调度（6.2 / 5.1）与算子层流水（3.4 NanoFlow）。
 - **prefill 与 decode 的资源竞争是结构性的**：同一张卡上两类负载的 SLO 互相牵制，迭代级调度只能缓解不能消除，彻底解法是把两阶段拆到不同实例（PD 分离，8.2）。
@@ -264,6 +308,9 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 ## 总结
 
 本章的心智模型：把调度粒度从「一条请求的一生」缩小到「一次前向」——迭代级调度每步重选 batch，selective batching 让 position-wise 算子摊平合批、attention 逐序列各算，paged 按需分配让 slot 完成即回收。static batching 的三种浪费（早 finish 空转、队头阻塞、padding）都来自「同进同出」约束，slot 利用率 η = ΣT_o,i/(B·max T_o,i) 是它的定量读数；饱和到达、等步时、纯 decode 前提下 continuous batching 的吞吐增益恰为 1/η，这是结构结论而非拟合值。合批能等价的机制是行独立性：position-wise 算子第 t 行输出只依赖第 t 行输入，摊平合批不改输出；attention 的 KV 与 causal mask 逐序列私有，跨序列合批会改变 softmax 归一化域。迭代级调度也有边界：长 prefill 独占一步、每步 CPU 调度开销、prefill 与 decode 的结构性资源竞争，分别留给 chunked prefill、overlap 调度与 PD 分离。下表汇总本章论断与命题，供查阅。
+<details class="learning-details" data-learning-details="查证">
+<summary>查证</summary>
+<p>本章论断与公式索引</p>
 
 | 论断 | 回指 |
 | --- | --- |
@@ -276,6 +323,8 @@ batch 组成每步更新，调度就没有问题了吗？三个问题仍在，�
 | vLLM V1：统一 token 视图（无 phase 标签），running 先 waiting 后，无抢占才准入 | §5、练习 4 |
 | SGLang：prefill / decode 两批对象步边界合并；overlap 变体改时序不改迭代级语义 | §6 |
 | 迭代级调度不解决长 prefill stall（4.3）、CPU 调度开销（6.2）、P/D 结构竞争（8.2） | §7 |
+
+</details>
 
 ## 练习
 
