@@ -33,10 +33,14 @@ test('section 1 opens with two mini-scenario prose blocks followed by fence 0', 
   const contentBlocks = sectionOne.filter((block) => !/^<!-- premise:[A-Za-z][A-Za-z0-9_-]* -->$/.test(block.body));
   assert.deepEqual(contentBlocks.slice(1, 4).map((block) => block.kind), ['prose', 'prose', 'fence']);
   const opening = contentBlocks.slice(1, 3).map((block) => block.body).join('\n');
-  for (const token of ['R1', 'R2', 'R3', 'R4', 'R5', '2', '4', '3', '8', 'iter3']) {
-    assert.ok(opening.includes(token), `opening is missing ${token}`);
-  }
+  assert.match(opening, /R1、R2、R3、R4 分别只需要 2、4、3、8 个输出 token/);
+  assert.match(opening, /R5 在 iter3 到达/);
   assert.equal(contentBlocks[3].fenceOrdinal, 0);
+  for (const [request, tokens] of [['R1', 2], ['R2', 4], ['R3', 3], ['R4', 8]]) {
+    const label = new RegExp(`${request}\\(${tokens}tok\\)`, 'g');
+    assert.equal((contentBlocks[3].body.match(label) || []).length, 2,
+      `${request} must be bound to ${tokens} token in both timeline panels`);
+  }
 });
 
 test('display and fence ordinals are stable and the aggregate follows display 1', () => {
@@ -129,6 +133,15 @@ test('only the summary lookup table is placed in an audit disclosure', () => {
   assert.ok(summary.includes('本章论断与公式索引'));
   assert.equal((summary.match(/<details\b/g) || []).length, 1);
   assert.equal((summary.match(/<\/details>/g) || []).length, 1);
+  const detailsOpen = summary.indexOf('<details');
+  const tableHeader = summary.indexOf('| 论断 | 回指 |');
+  const detailsClose = summary.indexOf('</details>');
+  assert.ok(detailsOpen >= 0 && detailsOpen < tableHeader && tableHeader < detailsClose,
+    'the summary table must be inside the native details block');
+  assert.ok(summary.slice(detailsOpen, detailsClose).includes('<p>本章论断与公式索引</p>'));
+  // Load-bearing: no blank line before <details>, so the table keeps its
+  // conserved block identity; a formatter must not split the summary block.
+  assert.ok(summary.includes('供查阅。\n<details'), 'blank line before native details would change block identity');
   const exercises = chapter.slice(chapter.indexOf('## 练习'));
   assert.ok(!exercises.includes('<details'));
   assert.ok(!exercises.includes('> **查证**'));

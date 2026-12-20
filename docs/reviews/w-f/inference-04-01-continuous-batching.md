@@ -8,7 +8,7 @@
 
 | Figure | Anchor | Presentation | Workload / role |
 | --- | --- | --- | --- |
-| `staticVsContinuous` | `replacesBlock:0` | `hero` | mini timeline only; observe idle slots and R5 admission |
+| `staticVsContinuous` | `replacesBlock:0` | `hero` | interim figure also contains separate aggregate/gain/padding/system-comparison panels; Task 2 will replace it with the mini-only learning figure |
 | `orcaIteration` | `afterHeading /^## 2\. /` | `reference` | Orca loop, FCFS, reservation lookup |
 | `selectiveBatching` | `replacesBlock:1` | `support` | 7-token Split/Attention/Merge mechanism |
 | `stepLoop` | `replacesBlock:2` | `support` | waiting/running and schedule→execute→update |
@@ -71,6 +71,7 @@ The machine-readable inventory below is complete for all correctness premises, s
 ## Rulings and explanatory additions
 
 - Ruling: the summary table uses native `<details><summary>查证</summary>` rather than a literal `> **查证**` blockquote. The fixed gate allows kind changes only between prose and callout; converting a table to a blockquote would fail `block kind changed`. Native details preserve the table block, rendered disclosure behavior, and collapsed default. Cost if wrong: literal source form differs from the brief and requires reviewer acceptance.
+- Load-bearing blank lines in 总结: there must be **no** blank line between the closing 总结 prose (`…供查阅。`) and `<details>`; that adjacency keeps the native wrapper in conserved block `总结:2`. There **must** be a blank line between `<p>本章论断与公式索引</p>` and the `| 论断 | 回指 |` header so Markdown parses the table while the raw `<details>` is open. A formatter that inserts a line before `<details>` splits `总结:2` into new prose/table blocks and fails the fixed gate; one that removes the line before the table renders literal pipes. This dependency is protected by `site/tests/wf-inference-pilot.test.mjs`.
 - Ruling: opening mini prose and premise comments are new prose blocks allowed by the gate. All 94 old blocks are mapped exactly once; no `duplicate-of` is used.
 - Explanatory inline addition: `$7×64+512$` restates the existing aggregate output configuration in the static example; it is registered exactly in `explanatoryMath`.
 

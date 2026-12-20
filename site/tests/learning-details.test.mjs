@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createMarkdownProcessor } from '@astrojs/markdown-remark';
+import astroConfig from '../astro.config.mjs';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -251,4 +254,59 @@ test('Task 1 block parser keeps a display and its symbol table adjacent', () => 
   assert.equal(displays.length, 1);
   assert.ok(displays[0].body.includes('a = b \\qquad (1)'));
   assert.ok(displays[0].body.includes('| $a$ | 左值 |'));
+});
+
+// Production-order regression: @astrojs/markdown-remark appends its own
+// rehypeRaw after user rehype plugins. These tests use the real processor and
+// the project's actual astro.config.mjs, not a hand-built raw-first pipeline.
+const chapterPath = fileURLToPath(new URL('../../inference/04-scheduling-and-batching/01-continuous-batching.md', import.meta.url));
+let productionProcessor;
+function productionMarkdown() {
+  productionProcessor ??= createMarkdownProcessor(astroConfig.markdown);
+  return productionProcessor;
+}
+
+test('the real Astro pipeline attaches every chapter premise as a unique visible caveat ID', async () => {
+  const source = readFileSync(chapterPath, 'utf8');
+  const processor = await productionMarkdown();
+  const html = String((await processor.render(source, { fileURL: new URL('file:///chapter.md') })).code);
+  const expected = [...source.matchAll(/<!-- premise:([A-Za-z][A-Za-z0-9_-]*) -->/g)].map((match) => match[1]);
+  const actual = [...html.matchAll(/data-caveat-id="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(expected.length, 20);
+  assert.deepEqual([...actual].sort(), [...expected].sort());
+  assert.equal(new Set(actual).size, actual.length);
+  assert.ok(!html.includes('premise:'));
+  const disclosure = html.match(/<details class="learning-details"[\s\S]*?<\/details>/);
+  assert.ok(disclosure, 'learning-details disclosure must render');
+  assert.ok(disclosure[0].includes('<table>'));
+  assert.ok(disclosure[0].includes('<summary>查证</summary>'));
+  assert.ok(!disclosure[0].includes('data-caveat-id='));
+});
+
+test('the real Astro pipeline folds 查证 blockquotes after raw parsing', async () => {
+  const processor = await productionMarkdown();
+  const html = String((await processor.render('> **查证**：核对 $x + y$', { fileURL: new URL('file:///fold.md') })).code);
+  assert.equal((html.match(/<details/g) || []).length, 1);
+  assert.ok(!html.includes('<blockquote'));
+  assert.ok(!html.includes('<details open'));
+  assert.ok(html.includes('<summary>查证</summary>'));
+  assert.ok(html.includes('<annotation encoding="application/x-tex">x + y</annotation>'));
+});
+
+test('the real Astro plugin order fails closed around native details', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const processor = await productionMarkdown();
+  const render = (source) => processor.render(source, { fileURL: new URL('file:///fixture.md') });
+  await assert.rejects(
+    () => render('<!-- premise:hidden -->\n\n<details><summary>Audit</summary><p>Hidden</p></details>'),
+    /premise hidden cannot be attached to details/,
+  );
+  await assert.rejects(
+    () => render('<details><summary>Audit</summary>\n<!-- premise:hidden -->\n<p>Hidden</p>\n</details>'),
+    /premise hidden cannot be nested in details/,
+  );
+  await assert.rejects(
+    () => render('<!-- premise:dup -->\n\nOne.\n\n<!-- premise:dup -->\n\nTwo.'),
+    /duplicate premise ID: dup/,
+  );
 });
