@@ -20,7 +20,7 @@ Automatic figures: **0**. `source-only` entries: **0**. Duplicate same-anchor re
 
 | Claim | Content | old → new | Source | Figure / workload / default | Caveats | Check |
 | --- | --- | --- | --- | --- | --- | --- |
-| C1 | IO 定理与 GPU 预算的 14.2× 接缝；开场先说两种资源上限不同 | 1:1 → 1:1（前置两句解释） | 原式与数值、H100 基准 | 静态 prose；首张图在 §3 | — | 14.2×、7.1×、255 regs 均在原文数值 multiset 内；无 S/P/O |
+| C1 | IO 定理与 GPU 预算的 14.2× 接缝；开场先说两种资源上限不同 | 1:1 → 1:1（前置一句解释） | 原式与数值、H100 基准 | 静态 prose；首张图在 §3 | fa-14x-workload-scope | 14.2×、7.1×、255 regs 均在原文数值 multiset 内；无 S/P/O |
 | C2 | H100 硬件库存、FA2/FA3 配置、符号翻译、回顾范围、版本锚 | 1:2–1:6 → 1:2–1:6 | 原 prose、repo 版本锚 | `faTileBudget` 的预算来源；全部折叠为查证/深读 | fa-hardware-inventory; fa-config-baseline; fa-symbol-translation; fa-review-scope; fa-source-version | 五块原位 wrap-in-place；内容逐字保留 |
 | C3 | online softmax 式 (1)(2) 与精确等价 | 2:1–2:4 → 2:1–2:5 | models 4.1 §5.2 [A] | §2 定义先于首张物理图 | fa-online-softmax-exact | display (1)(2) 原文/编号/顺序不变；符号单元未拆 |
 | C4 | IO 定理式 (3)、翻译注、策略回顾 | 2:5–2:8 → 2:6–2:10 | models 4.1 §5.4、inference 3.1 | 静态 prose/display | fa-theorem-translation | display (3) 原文；d→d_head、M→M_SRAM 翻译保留 |
@@ -40,6 +40,7 @@ The machine-readable inventory below is complete for all correctness premises, s
 
 | ID | Classification | Inventory text (old/new, visibility, claim, meaning) |
 | --- | --- | --- |
+| `fa-14x-workload-scope` | correctness-premise | old=1:1; new=1:0; visible; claim=C1. 14.2× 比较只对「单头、非 causal」的 KV 流量设定成立；causal/GQA/multi-head 修正见 §6，不能把这个常数外推到别的 workload。 |
 | `fa-online-softmax-exact` | correctness-premise | old=2:4; new=2:5; visible; claim=C3. 式 (1)(2) 是精确恒等而非近似：换基准因子 ≤1，归纳证明在 models 4.1 §5.2，本章不复述。 |
 | `fa-theorem-translation` | correctness-premise | old=2:7; new=2:9; visible; claim=C4. d→d_head、M→M_SRAM=S_sh/bytes；定理假设 tile 仅受 SRAM 限制且循环序 KV outer，GPU 实现两条都改。 |
 | `fa-kv-separate` | correctness-premise | old=3:1; new=3:3; visible; claim=C5. K/V 是两份独立 shared tile（式 (4) 系数 2）；multi-stage 再乘 n_stage。 |
@@ -81,11 +82,11 @@ The machine-readable inventory below is complete for all correctness premises, s
 
 ## Rulings and explanatory additions
 
-- Opening: the two-sentence framing prepended to old `1:1` states that IO theory and the GPU implementation are comparing different resource limits. It introduces no new inline math and no new numeric token; every number it uses (`4096`, `128`, `255`, `7.1`, `14.2`) already exists in the baseline.
+- Opening: a single framing sentence prepended to old `1:1` states that IO theory and the GPU implementation compare different resource limits; the repeated thesis sentence and stray space were removed. A `<!-- premise:fa-14x-workload-scope -->` marker sits before the §1 heading, so the opening 14.2× comparison carries one visible `data-caveat-id` for its 单头、非 causal workload scope without shifting the folded §1 blocks. It introduces no new inline math and no new numeric token; every number it uses (`4096`, `128`, `255`, `7.1`, `14.2`) already exists in the baseline.
 - §1 folding is in place: `1:2–1:6` become `查证/深读` blockquotes at the same ordinals (`wrap-in-place`, collapsed). Keeping them in place avoids a cross-section move and keeps the opening conflict first. The audit labels are the only explicit disclosure labels; no correctness premise is folded.
-- §3 physical objects: a new prose block (`3:1`) introduces the Q/K/V shared tiles and the `acc_s`/`acc_o`/P register accumulators before display (4). It deliberately uses plain-text symbols (`T_M`, `T_N`, `d_head`, `acc_s`, `acc_o`) rather than new `$...$` inline math, so `explanatoryMath` is empty. The first registered figure remains `afterHeading §3`, i.e. after §2 and before display (4).
-- Premise markers are new prose blocks. They shift later block ordinals within the same section; every shifted old block is recorded as `move-within-section` with `defaultVisibility: visible`. No block moves across an H2/H3.
-- `duplicate-of` is not used. There are no deleted blocks: 37 `keep`, 42 `move-within-section`, 6 `wrap-in-place` (five §1 disclosures plus the summary table), 84 old blocks covered exactly once.
+- §3 physical objects: the new prose block (`3:1`) is trimmed to the O/S/P register accumulators and their physical location, avoiding the Q/K/V false start that duplicated the next conserved paragraph. The following conserved paragraph keeps the three-tile residency list and now begins `单缓冲设定下`. The new symbols use the chapter-consistent `$...$` delimiters, so the exact new inline tokens are registered in `explanatoryMath` (`$acc_s$` twice plus seven distinct tokens). The first registered figure remains `afterHeading §3`, i.e. after §2 and before display (4).
+- Premise markers are new prose blocks. They shift later block ordinals within the same section; every shifted old block is recorded as `move-within-section` with `defaultVisibility: visible`. No block moves across an H2/H3. The `fa-14x-workload-scope` marker sits in section 0 before the §1 heading, so it attaches to the visible H2 and does not shift the §1 block map.
+- `duplicate-of` is not used. There are no deleted blocks: 36 `keep`, 42 `move-within-section`, 6 `wrap-in-place` (five §1 disclosures plus the summary table), 84 old blocks covered exactly once. Caveats: 22 `correctness-premise` + 17 `audit` = 39 entries.
 - Summary table: native `<details class="learning-details" data-learning-details="查证">` preserves the table block. Two formatting dependencies are load-bearing and pinned by `site/tests/wf-gpu-pilot.test.mjs`: **no blank line** between the closing summary prose (`…供查阅。`) and `<details>` (otherwise the table's conserved ordinal changes), and **one blank line** between `<p>本章论断与公式索引</p>` and the `| 论断 | …` header (otherwise Markdown renders literal pipes inside the open raw details).
 - No formula, code walkthrough, citation, exercise answer, cross-reference, or correctness premise was removed or reworded in substance. Displays (1)–(8), their numbering and relative order, and all three fences are byte-identical to the baseline.
 - Figure dispositions are exactly the five fixed in the task brief; zero automatic figures, zero `source-only`, zero duplicate anchors.
@@ -182,8 +183,18 @@ The machine-readable inventory below is complete for all correctness premises, s
     {"old": "参考:0", "new": "参考:0", "type": "keep"},
     {"old": "参考:1", "new": "参考:1", "type": "keep"}
   ],
-  "explanatoryMath": [],
+  "explanatoryMath": [
+    "$acc_s$",
+    "$acc_s$",
+    "$S = Q \\cdot K^{\\top}$",
+    "$T_M \\times T_N$",
+    "$acc_o$",
+    "$O = PV$",
+    "$T_M \\times d_{\\mathrm{head}}$",
+    "$P$"
+  ],
   "caveats": [
+    {"id": "fa-14x-workload-scope", "classification": "correctness-premise", "text": "old=1:1; new=1:0; visible; claim=C1. 14.2× 比较只对「单头、非 causal」的 KV 流量设定成立；causal/GQA/multi-head 修正见 §6，不能把这个常数外推到别的 workload。"},
     {"id": "fa-online-softmax-exact", "classification": "correctness-premise", "text": "old=2:4; new=2:5; visible; claim=C3. 式 (1)(2) 是精确恒等而非近似：换基准因子 ≤1，归纳证明在 models 4.1 §5.2，本章不复述。"},
     {"id": "fa-theorem-translation", "classification": "correctness-premise", "text": "old=2:7; new=2:9; visible; claim=C4. d→d_head、M→M_SRAM=S_sh/bytes；定理假设 tile 仅受 SRAM 限制且循环序 KV outer，GPU 实现两条都改。"},
     {"id": "fa-kv-separate", "classification": "correctness-premise", "text": "old=3:1; new=3:3; visible; claim=C5. K/V 是两份独立 shared tile（式 (4) 系数 2）；multi-stage 再乘 n_stage。"},

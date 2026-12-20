@@ -2,9 +2,11 @@
 
 > IO 定理说 SRAM 越大流量越小，可 128×128 的 FA tile 在 H100 上先撞的不是 shared 容量而是 255 寄存器上限；定理的循环序还与真实 kernel 相反。本章推出 tile 预算约束，把 GPU 侧精确流量与 IO 定理核对上。 | 前置：models 4.1 §5（FA 数学与 IO 定理回顾源）、inference 3.1（split-KV/cascade/FA2/FA3 策略回顾源）、5.3（online softmax 访存计算与 exp2 锚）、5.2（warp specialization 与 pipeline 同构原型）、4.3（tiling 三预算）、4.4（cp.async/TMA/multi-stage）、1.3（mma.sync/wgmma/tcgen05 几何与累加器）、3.4（occupancy 四约束）、2.4（roofline 与带宽库存）；下游 6.4（MLA/GQA/paged/split-KV reduction 变体 kernel） | 锚点：FlashAttention（[Dao et al., 2022](../references.md)，arXiv:2205.14135，[A]）、FA2（[Dao, 2023](../references.md)，arXiv:2307.08691，[A]）、FA3（[Shah et al., 2024](../references.md)，arXiv:2407.08608，[A]）、FA4（[Zadouri et al., 2026](../references.md)，arXiv:2603.05451，[A]）、Dao-AILab/flash-attention repo b038b4974f26（FA2 csrc/flash_attn/src/ + FA3 hopper/ + FA4 flash_attn/cute/）、FlashMLA（[DeepSeek-AI, FlashMLA](../references.md)，教学参照 + 官方实现，双版本锚）、PTX ISA 9.5（[NVIDIA, PTX ISA](../references.md)，[C] 官方规格披露·一手权威）——代码锚 2026-11-25 fresh tarball 一手核实
 
+<!-- premise:fa-14x-workload-scope -->
+
 ## 1. 定理给阶，预算给常数：本章基准与两层分工
 
-先看冲突本身：IO 定理按 shared 容量给出「最优 tile」，可 GPU 实现里累加器必须驻寄存器、先撞 255 regs/thread——两者比较的是两种不同的资源上限，不是定理算错。定理只给阶，预算才给可达 tile。 同一个 $T$ = 4096、 $d_{\mathrm{head}}$ = 128 的 causal attention，IO 定理说流量阶是 $O(T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}})$，代入 H100 的 227 KB shared 得 $M_{\mathrm{SRAM}}$ = 116224 元素、 $T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}} \approx 2.37 \times 10^{6}$ 元素。可 FA2 kernel 精确计数的 KV 流量（单头、非 causal）是 $2 T^{2} d_{\mathrm{head}} / T_M = 3.36 \times 10^{7}$ 元素，差 14.2 倍。定理并没有错：它假设 tile 受 SRAM 容量限制（ $B_c = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$），而 GPU 上累加器必须驻寄存器， $T_M$ = 128 先被 255 regs/thread 卡住，只有 $M_{\mathrm{SRAM}}/d_{\mathrm{head}}$ = 908 的 1/7.1。**定理给阶，预算给可达 tile，两者合起来才给实际流量**——这条接缝就是本章的全部增量。下面先推 tile 几何被 shared 与 register 两个预算怎样约束、上界是多少（命题 1），再看 FA2/FA3 把 online softmax 的每一步映射到哪些指令与同步原语（§4/§5 模块级逐行讲解），最后算 GPU 侧精确 HBM 流量、causal/GQA/split-KV 各修正哪一项、与 IO 定理怎么核对（命题 2）。
+先看冲突本身：IO 定理按 shared 容量给出「最优 tile」，可 GPU 实现里累加器必须驻寄存器、先撞 255 regs/thread——两者比较的是两种不同的资源上限，不是定理算错。同一个 $T$ = 4096、 $d_{\mathrm{head}}$ = 128 的 causal attention，IO 定理说流量阶是 $O(T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}})$，代入 H100 的 227 KB shared 得 $M_{\mathrm{SRAM}}$ = 116224 元素、 $T^{2} d_{\mathrm{head}}^{2} / M_{\mathrm{SRAM}} \approx 2.37 \times 10^{6}$ 元素。可 FA2 kernel 精确计数的 KV 流量（单头、非 causal）是 $2 T^{2} d_{\mathrm{head}} / T_M = 3.36 \times 10^{7}$ 元素，差 14.2 倍。定理并没有错：它假设 tile 受 SRAM 容量限制（ $B_c = \Theta(M_{\mathrm{SRAM}}/d_{\mathrm{head}})$），而 GPU 上累加器必须驻寄存器， $T_M$ = 128 先被 255 regs/thread 卡住，只有 $M_{\mathrm{SRAM}}/d_{\mathrm{head}}$ = 908 的 1/7.1。**定理给阶，预算给可达 tile，两者合起来才给实际流量**——这条接缝就是本章的全部增量。下面先推 tile 几何被 shared 与 register 两个预算怎样约束、上界是多少（命题 1），再看 FA2/FA3 把 online softmax 的每一步映射到哪些指令与同步原语（§4/§5 模块级逐行讲解），最后算 GPU 侧精确 HBM 流量、causal/GQA/split-KV 各修正哪一项、与 IO 定理怎么核对（命题 2）。
 
 > **查证**：本章硬件库存与 H100 基准。
 >
@@ -56,11 +58,11 @@ $$
 
 ## 3. tile 预算：shared 三份与 register 上限（命题 1）
 
-先把物理对象摆清。一个 CTA 的 shared 里同时驻留三块：Q tile（行数 T_M、宽 d_head）、K tile 与 V tile（各 T_N 行、宽 d_head）——K 与 V 是两份独立 tile，虽然逻辑上成对出现。累加器走寄存器：acc_s 是 S = Q·Kᵀ 的 score 累加器（T_M × T_N 个 fp32），acc_o 是 O = PV 的输出累加器（T_M × d_head 个 fp32）；P 是 acc_s 转 bf16 后喂第二个 GEMM 的 A 操作数。下面先数 shared 的三份 tile，再数每个线程的 register 上限。
+累加器走寄存器： $acc_s$ 是 $S = Q \cdot K^{\top}$ 的 score 累加器（ $T_M \times T_N$ 个 fp32）， $acc_o$ 是 $O = PV$ 的输出累加器（ $T_M \times d_{\mathrm{head}}$ 个 fp32）； $P$ 是 $acc_s$ 转 bf16 后喂第二个 GEMM 的 A 操作数，与两个累加器同驻寄存器。下面先数 shared 三份 tile，再数每个线程的 register 上限。
 
 <!-- premise:fa-kv-separate -->
 
-一个 FA threadblock 要同时驻留 Q tile（ $T_M \times d_{\mathrm{head}}$）、K tile（ $T_N \times d_{\mathrm{head}}$）、V tile（ $T_N \times d_{\mathrm{head}}$）——**K 与 V 是两份独立 tile**，虽然逻辑上成对出现，物理上各占各的 shared。单缓冲设定的 shared 预算：
+单缓冲设定下，一个 FA threadblock 要同时驻留 Q tile（ $T_M \times d_{\mathrm{head}}$）、K tile（ $T_N \times d_{\mathrm{head}}$）、V tile（ $T_N \times d_{\mathrm{head}}$）——**K 与 V 是两份独立 tile**，虽然逻辑上成对出现，物理上各占各的 shared。单缓冲设定的 shared 预算：
 
 <!-- premise:fa-svt-view -->
 

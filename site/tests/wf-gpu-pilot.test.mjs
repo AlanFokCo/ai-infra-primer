@@ -40,6 +40,15 @@ function loadLedger() {
   return JSON.parse(fences[0][1]);
 }
 
+let chapterHtml;
+async function renderChapter() {
+  if (!chapterHtml) {
+    const processor = await createMarkdownProcessor(astroConfig.markdown);
+    chapterHtml = String((await processor.render(chapter, { fileURL: new URL('file:///chapter.md') })).code);
+  }
+  return chapterHtml;
+}
+
 const blocks = parseBlocks(chapter);
 const figures = FIGURES.filter((figure) => figure.dim === 'gpu' && figure.slug === SLUG);
 const byName = Object.fromEntries(figures.map((figure) => [figure.svg.name, figure]));
@@ -164,6 +173,21 @@ test('§1 opens with the 14.2x conflict and folds long audit material in place',
   }
 });
 
+test('opening 14.2x comparison keeps its single-head, non-causal workload scope premise', async () => {
+  const marker = '<!-- premise:fa-14x-workload-scope -->';
+  const markerAt = chapter.indexOf(marker);
+  assert.ok(markerAt >= 0, 'missing 14.2x workload-scope premise marker');
+  assert.ok(markerAt < chapter.indexOf('## 1.'), 'scope marker must precede the §1 opening');
+
+  const sectionOne = blocks.filter((block) => block.section === '1');
+  const content = sectionOne.filter((block) => !/^<!-- premise:[A-Za-z][A-Za-z0-9_-]* -->$/.test(block.body));
+  assert.match(content[1].body, /14\.2 倍/);
+  assert.match(content[1].body, /单头、非 causal/, 'the 14.2x scope qualifier must stay in the opening');
+
+  const html = await renderChapter();
+  assert.match(html, /<h2[^>]*data-caveat-id="fa-14x-workload-scope"/);
+});
+
 test('only the summary lookup table is folded with the native details pattern', () => {
   const summary = chapter.slice(chapter.indexOf('## 总结'), chapter.indexOf('## 练习'));
   assert.ok(summary.includes('<details class="learning-details" data-learning-details="查证">'));
@@ -196,10 +220,13 @@ test('every correctness premise has one unique visible data-caveat-id', async ()
   const correctness = ledger.caveats
     .filter((caveat) => caveat.classification === 'correctness-premise')
     .map((caveat) => caveat.id);
+  const audits = ledger.caveats.filter((caveat) => caveat.classification === 'audit');
+  assert.equal(correctness.length, 22, '22 correctness premises');
+  assert.equal(audits.length, 17, '17 audit entries');
+  assert.equal(ledger.caveats.length, 39, '39 total caveat entries');
   assert.deepEqual([...correctness].sort(), [...expected].sort(), 'ledger correctness premises must equal source markers');
 
-  const processor = await createMarkdownProcessor(astroConfig.markdown);
-  const html = String((await processor.render(chapter, { fileURL: new URL('file:///chapter.md') })).code);
+  const html = await renderChapter();
   const actual = [...html.matchAll(/data-caveat-id="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual([...actual].sort(), [...expected].sort());
   assert.equal(new Set(actual).size, actual.length, 'duplicate data-caveat-id');
@@ -211,6 +238,12 @@ test('every correctness premise has one unique visible data-caveat-id', async ()
     else if (event[0] === '</details>') depth -= 1;
     else assert.equal(depth, 0, `correctness premise ${event[1]} is inside a disclosure`);
   }
+
+  const learningDetails = [...html.matchAll(/<details class="learning-details"[^>]*>[\s\S]*?<\/details>/g)].map((match) => match[0]);
+  assert.ok(
+    learningDetails.some((details) => details.includes('<summary>查证</summary>') && details.includes('<table>')),
+    'the summary table must render inside its native details block',
+  );
 });
 
 test('ledger is a complete fixed-baseline map without duplicate-of', () => {
@@ -218,7 +251,16 @@ test('ledger is a complete fixed-baseline map without duplicate-of', () => {
   assert.ok(ledger, 'ledger must exist');
   assert.equal(ledger.version, 1);
   assert.equal(ledger.chapter, CHAPTER_REL);
-  assert.deepEqual(ledger.explanatoryMath, []);
+  assert.deepEqual([...ledger.explanatoryMath].sort(), [
+    '$P$',
+    '$T_M \\times T_N$',
+    '$T_M \\times d_{\\mathrm{head}}$',
+    '$O = PV$',
+    '$S = Q \\cdot K^{\\top}$',
+    '$acc_o$',
+    '$acc_s$',
+    '$acc_s$',
+  ].sort());
   assert.ok(Array.isArray(ledger.moves) && ledger.moves.length > 0);
   assert.ok(ledger.moves.every((move) => move.type !== 'duplicate-of'), 'duplicate-of is forbidden');
   assert.ok(ledger.moves.every((move) => ['keep', 'wrap-in-place', 'move-within-section'].includes(move.type)));
