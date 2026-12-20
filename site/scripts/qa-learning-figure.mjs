@@ -9,6 +9,7 @@ import path from 'node:path';
 import { emitLearningFigure } from './lib/learning-figure.mjs';
 import { renderRegisteredFigure } from './lib/figure-routing.mjs';
 import { computeFaTileBudgetState } from './lib/figures/learning/fa-tile-budget.mjs';
+import { computeFa3Phase } from './lib/figures/learning/fa3-pingpong.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '');
 const args = process.argv.slice(2);
@@ -45,6 +46,14 @@ const PILOT_ROUTES = {
     states: ['tm64-tn64', 'tm128-tn64', 'tm192-tn64', 'tm128-tn128'],
     shotPrefix: 'wf1-gpu-pilot',
     caveatCount: 22,
+    // Task 3: the same route now also carries the FA3 phase stepper (second learning
+    // figure). Its checks run in the dedicated block below; the parameters flow above
+    // is unchanged except the legacy figure census (4 static → 3 static + 2 learning).
+    stepper: {
+      initial: 'wg1-softmax',
+      states: ['serial', 'wg1-softmax', 'wg2-softmax', 'next-tile', 'summary'],
+      shotPrefix: 'wf1-gpu-fa3',
+    },
   },
 };
 
@@ -264,8 +273,10 @@ async function runRouteChecks(route) {
         reference: document.querySelectorAll('details.fig-reference figure.fig').length,
         learning: document.querySelectorAll('figure.fig-learning').length,
       }));
-      check('A', 'legacy figures intact: 4 static + 1 reference disclosure + 1 learning',
-        legacy.sig === 4 && legacy.reference === 1 && legacy.learning === 1, JSON.stringify(legacy));
+      const expectLearning = config.stepper ? 2 : 1;
+      const expectSig = config.stepper ? 3 : 4;
+      check('A', `legacy figures intact: ${expectSig} static + 1 reference disclosure + ${expectLearning} learning`,
+        legacy.sig === expectSig && legacy.reference === 1 && legacy.learning === expectLearning, JSON.stringify(legacy));
       // Per-state desktop evidence (all four presets, real route). Center the figure
       // and shoot the SVG body so the sticky site header cannot cover the panel titles.
       for (let i = 0; i < STATES.length; i += 1) {
@@ -451,6 +462,263 @@ async function runRouteChecks(route) {
           await midPage.locator(`${FIG} .fig-body`).screenshot({ path: shot('desktop-667') });
         }
         await mid.close();
+      }
+    }
+
+    // H–M: FA3 phase stepper (Task 3, second learning figure on the GPU route).
+    if (config.stepper) {
+      const SC = config.stepper;
+      const SFIG = '.fig-learning[data-learning-kind="stepper"]';
+      const SSTATES = SC.states;
+      const SINIT = SC.initial;
+      const SFIRST = SSTATES[0];
+      const SLAST = SSTATES[SSTATES.length - 1];
+      const sActive = (page) => page.locator(SFIG).getAttribute('data-active');
+      const sPlay = (page) => page.locator(`${SFIG} [data-learning-action="play"]`);
+      const sRange = (page) => page.locator(`${SFIG} input[type="range"]`);
+      const sClick = (page, action) => page.locator(`${SFIG} [data-learning-action="${action}"]`).click();
+      const sShot = (name) => path.join(SITE, `qa/${SC.shotPrefix}-${name}.png`);
+      const sPanelText = (page, state, layout = 'desktop') => page.locator(`${SFIG} [data-state="${state}"][data-layout="${layout}"]`).textContent();
+
+      // H: desktop default, controls, keyboard, boundaries, playback, spec/text agreement.
+      const sctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
+      const spage = await sctx.newPage();
+      observe(spage);
+      await spage.goto(url, { waitUntil: 'load' });
+      await spage.waitForTimeout(600);
+      check('H', 'exactly one FA3 learning stepper on the route', await spage.locator(SFIG).count() === 1);
+      check('H', 'no duplicate FA3 figure (one stepper + one parameters)',
+        await spage.locator('.fig-learning').count() === 2
+        && await spage.locator('.fig-learning[data-learning-kind="parameters"]').count() === 1);
+      check('H', 'stepper controls opt in only with JS', await spage.locator(`${SFIG} [data-learning-controls]`).isVisible());
+      check('H', '5 states × 2 layouts pre-rendered', await spage.locator(`${SFIG} .fig-learning-state`).count() === SSTATES.length * 2);
+      check('H', 'initial desktop wg1-softmax visible, summary hidden',
+        await spage.locator(`${SFIG} [data-state="${SINIT}"][data-layout="desktop"]`).isVisible()
+        && !(await spage.locator(`${SFIG} [data-state="${SLAST}"][data-layout="desktop"]`).isVisible()));
+      check('H', 'default is wg1-softmax with no autoplay', await sActive(spage) === SINIT && (await sPlay(spage).textContent()) === '播放');
+      await sClick(spage, 'next');
+      check('H', 'next advances to wg2-softmax', await sActive(spage) === 'wg2-softmax');
+      await sClick(spage, 'previous');
+      check('H', 'previous returns to wg1-softmax', await sActive(spage) === SINIT);
+      await sClick(spage, 'reset');
+      check('H', 'reset restores wg1-softmax default', await sActive(spage) === SINIT);
+      await sRange(spage).focus();
+      await spage.keyboard.press('End');
+      check('H', 'End selects summary', await sActive(spage) === SLAST);
+      check('H', 'summary next disabled (upper boundary)', await spage.locator(`${SFIG} [data-learning-action="next"]`).isDisabled());
+      await spage.keyboard.press('Home');
+      check('H', 'Home selects serial', await sActive(spage) === SFIRST);
+      check('H', 'serial previous disabled (lower boundary)', await spage.locator(`${SFIG} [data-learning-action="previous"]`).isDisabled());
+      await spage.keyboard.press('ArrowRight');
+      check('H', 'ArrowRight selects wg1-softmax', await sActive(spage) === SINIT);
+      await spage.keyboard.press('ArrowLeft');
+      check('H', 'ArrowLeft selects serial', await sActive(spage) === SFIRST);
+      await sClick(spage, 'reset');
+      await sPlay(spage).click();
+      await spage.waitForTimeout(100);
+      await sPlay(spage).click();
+      const sPaused = await sActive(spage);
+      await spage.waitForTimeout(1150);
+      check('H', 'play then pause stops advancement', sPaused === SINIT && await sActive(spage) === SINIT && (await sPlay(spage).textContent()) === '播放');
+      await sPlay(spage).click();
+      await spage.waitForFunction((sel) => document.querySelector(sel).dataset.active === 'summary', SFIG, { timeout: 8000 });
+      await spage.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', SFIG, { timeout: 3000 });
+      check('H', 'play advances and stops at summary', await sActive(spage) === SLAST);
+      // Serialized spec + textual equivalents must equal a fresh shared-compute call.
+      const sAgreement = await spage.locator(SFIG).evaluate((figure) => {
+        const spec = JSON.parse(figure.querySelector('script[data-learning-spec]').textContent);
+        const rows = {};
+        for (const section of figure.querySelectorAll('[data-text-state]')) {
+          rows[section.dataset.textState] = [...section.querySelectorAll('tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent));
+        }
+        return { spec, rows };
+      });
+      let sSpecOk = sAgreement.spec.kind === 'stepper' && sAgreement.spec.initial === SINIT && sAgreement.spec.states.length === SSTATES.length;
+      let sTextOk = true;
+      let sPhaseOk = true;
+      for (const stateId of SSTATES) {
+        const fresh = computeFa3Phase(stateId);
+        const entry = sAgreement.spec.states.find((s) => s.id === stateId);
+        if (!entry || JSON.stringify(entry.data) !== JSON.stringify(fresh)) sSpecOk = false;
+        if (JSON.stringify(sAgreement.rows[stateId]) !== JSON.stringify(fresh.values)) sTextOk = false;
+        // Complementarity from the serialized lanes: never both MMA WGs on one TC lane;
+        // pingpong states fully complementary (one SFU + one TC per column).
+        const lanes = entry?.data?.lanes ?? [];
+        const mma = lanes.filter((l) => l.role === 'mma');
+        const cols = mma[0]?.cells.length ?? 0;
+        for (let c = 0; c < cols; c += 1) {
+          const units = mma.map((l) => l.cells[c].unit);
+          if (units.filter((u) => u === 'tc').length > 1) sPhaseOk = false;
+          if (stateId !== 'serial' && [...units].sort().join(',') !== 'sfu,tc') sPhaseOk = false;
+        }
+      }
+      check('H', 'serialized spec equals fresh shared compute for all 5 states', sSpecOk);
+      check('H', 'textual equivalent tables equal fresh shared compute for all 5 states', sTextOk);
+      check('H', 'serialized lanes keep complementary TC/SFU phases (no shared TC lane)', sPhaseOk);
+      const sFigText = await spage.locator(SFIG).textContent();
+      check('H', 'IntraWGOverlap vs UseSchedulerBarrier distinction preserved', sFigText.includes('IntraWGOverlap') && sFigText.includes('UseSchedulerBarrier'));
+      check('H', 'no SMIL in the stepper', await spage.locator(`${SFIG} animate, ${SFIG} animateMotion, ${SFIG} animateTransform, ${SFIG} set`).count() === 0);
+      const sDesktopFont = await spage.locator(SFIG).evaluate((figure) => {
+        const svg = figure.querySelector(`[data-state="${figure.dataset.active}"][data-layout="desktop"] .fig-svg`);
+        const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+        return Math.min(...[...svg.querySelectorAll('text')].map((n) => parseFloat(getComputedStyle(n).fontSize) * scale));
+      });
+      check('H', 'desktop effective rendered font is at least 11px', sDesktopFont >= 11, `min=${sDesktopFont}`);
+      // Per-state desktop evidence (all five states, real route).
+      for (let i = 0; i < SSTATES.length; i += 1) {
+        await sRange(spage).fill(String(i));
+        await spage.waitForTimeout(120);
+        await spage.locator(SFIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await spage.locator(`${SFIG} .fig-body`).screenshot({ path: sShot(`desktop-${SSTATES[i]}`) });
+      }
+      await sClick(spage, 'reset');
+      // Offscreen playback pauses.
+      await sPlay(spage).click();
+      await spage.evaluate(() => scrollTo(0, document.body.scrollHeight));
+      await spage.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', SFIG, { timeout: 2500 });
+      const sOffscreen = await sActive(spage);
+      await spage.waitForTimeout(1150);
+      check('H', 'offscreen playback pauses without hidden advancement', await sActive(spage) === sOffscreen && (await sPlay(spage).textContent()) === '播放');
+      await spage.screenshot({ path: sShot('desktop'), fullPage: false });
+      await sctx.close();
+
+      // I: reduced motion disables play but keeps manual states and all text.
+      const sReduced = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+      const sReducedPage = await sReduced.newPage();
+      observe(sReducedPage);
+      await sReducedPage.goto(url, { waitUntil: 'load' });
+      check('I', 'reduced-motion disables play', await sPlay(sReducedPage).isDisabled());
+      await sClick(sReducedPage, 'next');
+      check('I', 'reduced-motion keeps manual switching', await sActive(sReducedPage) === 'wg2-softmax');
+      await sReducedPage.locator(`${SFIG} .fig-learning-equivalent > summary`).click();
+      check('I', 'reduced-motion retains all 5 textual states', await sReducedPage.locator(`${SFIG} [data-text-state]`).count() === SSTATES.length);
+      await sReduced.close();
+
+      // J: 390px mobile pre-render, font floor, overflow, duplicate IDs.
+      const sMobile = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference' });
+      const sMobilePage = await sMobile.newPage();
+      observe(sMobilePage);
+      await sMobilePage.goto(url, { waitUntil: 'load' });
+      const sLayout = await sMobilePage.evaluate(({ sel, initial }) => {
+        const figure = document.querySelector(sel);
+        const body = figure.querySelector('.fig-body');
+        const visibleSvg = figure.querySelector(`[data-state="${initial}"][data-layout="mobile"] .fig-svg`);
+        const text = [...visibleSvg.querySelectorAll('text')];
+        const scale = visibleSvg.getBoundingClientRect().width / visibleSvg.viewBox.baseVal.width;
+        const ids = [...document.querySelectorAll('[id]')].map((element) => element.id);
+        return {
+          mobileVisible: visibleSvg.checkVisibility(),
+          desktopHidden: !figure.querySelector(`[data-state="${initial}"][data-layout="desktop"]`).checkVisibility(),
+          figureOverflow: body.scrollWidth - body.clientWidth,
+          documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          minEffectiveFont: Math.min(...text.map((n) => parseFloat(getComputedStyle(n).fontSize) * scale)),
+          compressedText: figure.querySelectorAll('[textLength],[lengthAdjust]').length,
+          duplicateIds: ids.length - new Set(ids).size,
+        };
+      }, { sel: SFIG, initial: SINIT });
+      check('J', '390px selects pre-rendered mobile SVG', sLayout.mobileVisible && sLayout.desktopHidden, JSON.stringify(sLayout));
+      check('J', '390px stepper has no horizontal scroll', sLayout.figureOverflow <= 1 && sLayout.documentOverflow <= 1, JSON.stringify(sLayout));
+      check('J', '390px effective rendered font is at least 11px', sLayout.minEffectiveFont >= 11, `min=${sLayout.minEffectiveFont}`);
+      check('J', 'no secondary horizontal compression', sLayout.compressedText === 0);
+      check('J', 'dual pre-render creates no duplicate DOM IDs', sLayout.duplicateIds === 0);
+      const sMobileText = await sPanelText(sMobilePage, SINIT, 'mobile');
+      check('J', '390px default mobile panel shows 559.6 / 1119.0 / 66.7 / 74.8',
+        sMobileText.includes('559.6') && sMobileText.includes('1119.0') && sMobileText.includes('66.7') && sMobileText.includes('74.8'));
+      for (let i = 0; i < SSTATES.length; i += 1) {
+        await sRange(sMobilePage).fill(String(i));
+        await sMobilePage.waitForTimeout(120);
+        await sMobilePage.locator(SFIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await sMobilePage.locator(`${SFIG} .fig-body`).screenshot({ path: sShot(`mobile-${SSTATES[i]}`) });
+      }
+      await sClick(sMobilePage, 'reset');
+      await sMobilePage.screenshot({ path: sShot('mobile-390'), fullPage: false });
+      await sMobile.close();
+
+      // K: no-JS initial state, details, print equivalence.
+      const sNojs = await browser.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false });
+      const sNojsPage = await sNojs.newPage();
+      await sNojsPage.goto(url, { waitUntil: 'load' });
+      const sClosedScreen = await sNojsPage.evaluate((sel) => {
+        const details = document.querySelector(`${sel} .fig-learning-equivalent`);
+        return { open: details.open, visibleText: [...details.querySelectorAll('[data-text-state]')].filter((n) => n.checkVisibility()).length };
+      }, SFIG);
+      check('K', 'no-JS closed details hides textual states on screen', sClosedScreen.open === false && sClosedScreen.visibleText === 0, JSON.stringify(sClosedScreen));
+      await sNojsPage.emulateMedia({ media: 'print' });
+      const sPrintClosed = await sNojsPage.evaluate(({ sel, initial }) => {
+        const details = document.querySelector(`${sel} .fig-learning-equivalent`);
+        return {
+          open: details.open,
+          visibleText: [...details.querySelectorAll('[data-text-state]')].filter((n) => n.checkVisibility()).length,
+          activeSvgVisible: document.querySelector(`${sel} [data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
+        };
+      }, { sel: SFIG, initial: SINIT });
+      check('K', 'no-JS print from closed details exposes all 5 textual states', sPrintClosed.open === false && sPrintClosed.visibleText === SSTATES.length && sPrintClosed.activeSvgVisible, JSON.stringify(sPrintClosed));
+      await sNojsPage.emulateMedia({ media: 'screen' });
+      const sNojsState = await sNojsPage.evaluate(({ sel, initial, last }) => {
+        const figure = document.querySelector(sel);
+        const details = figure.querySelector('.fig-learning-equivalent');
+        details.open = true;
+        return {
+          active: figure.dataset.active,
+          mobileVisible: figure.querySelector(`[data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
+          laterHidden: !figure.querySelector(`[data-state="${last}"][data-layout="mobile"]`).checkVisibility(),
+          controlsHidden: !figure.querySelector('[data-learning-controls]').checkVisibility(),
+          textStates: [...details.querySelectorAll('[data-text-state]')].filter((n) => n.checkVisibility()).length,
+        };
+      }, { sel: SFIG, initial: SINIT, last: SLAST });
+      check('K', 'no-JS shows initial mobile wg1-softmax and hides later SVG', sNojsState.active === SINIT && sNojsState.mobileVisible && sNojsState.laterHidden, JSON.stringify(sNojsState));
+      check('K', 'no-JS controls hidden and all 5 text states reachable', sNojsState.controlsHidden && sNojsState.textStates === SSTATES.length, JSON.stringify(sNojsState));
+      await sNojsPage.emulateMedia({ media: 'screen' });
+      await sNojsPage.setViewportSize({ width: 1440, height: 900 });
+      const sNojsDesktop = await sNojsPage.evaluate(({ sel, initial }) => {
+        const figure = document.querySelector(sel);
+        return {
+          desktopVisible: figure.querySelector(`[data-state="${initial}"][data-layout="desktop"]`).checkVisibility(),
+          mobileHidden: !figure.querySelector(`[data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
+        };
+      }, { sel: SFIG, initial: SINIT });
+      check('K', 'no-JS desktop selects the desktop pre-render', sNojsDesktop.desktopVisible && sNojsDesktop.mobileHidden, JSON.stringify(sNojsDesktop));
+      await sNojs.close();
+
+      // L: dark semantic tokens + evidence.
+      const sDark = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' });
+      const sDarkPage = await sDark.newPage();
+      observe(sDarkPage);
+      await sDarkPage.goto(url, { waitUntil: 'load' });
+      const sDarkInk = await sDarkPage.evaluate((sel) => getComputedStyle(document.querySelector(sel)).getPropertyValue('--fig-ink').trim(), SFIG);
+      check('L', 'dark mode inherits independently selected figure tokens', sDarkInk === '#f5f5f7', sDarkInk);
+      await sDarkPage.locator(SFIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await sDarkPage.locator(`${SFIG} .fig-body`).screenshot({ path: sShot('dark-default') });
+      await sRange(sDarkPage).fill('4');
+      await sDarkPage.waitForTimeout(120);
+      await sDarkPage.locator(`${SFIG} .fig-body`).screenshot({ path: sShot('dark-summary') });
+      await sDark.close();
+
+      // M: intermediate desktop widths keep effective text ≥11px without overflow.
+      for (const width of [641, 660, 667, 680, 700, 720]) {
+        const sMid = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'no-preference' });
+        const sMidPage = await sMid.newPage();
+        observe(sMidPage);
+        await sMidPage.goto(url, { waitUntil: 'load' });
+        const sm = await sMidPage.evaluate((sel) => {
+          const figure = document.querySelector(sel);
+          const svg = figure.querySelector(`[data-state="${figure.dataset.active}"][data-layout="desktop"] .fig-svg`);
+          const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+          const body = figure.querySelector('.fig-body');
+          return {
+            desktopVisible: svg.checkVisibility(),
+            minFont: Math.min(...[...svg.querySelectorAll('text')].map((n) => parseFloat(getComputedStyle(n).fontSize) * scale)),
+            figureOverflow: body.scrollWidth - body.clientWidth,
+            documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          };
+        }, SFIG);
+        check('M', `${width}px stepper desktop effective font is at least 11px`, sm.desktopVisible && sm.minFont >= 11, `min=${sm.minFont}`);
+        check('M', `${width}px stepper has no horizontal overflow`, sm.figureOverflow <= 1 && sm.documentOverflow <= 1, JSON.stringify(sm));
+        if (width === 667) {
+          await sMidPage.locator(SFIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+          await sMidPage.locator(`${SFIG} .fig-body`).screenshot({ path: sShot('desktop-667') });
+        }
+        await sMid.close();
       }
     }
   } catch (error) {

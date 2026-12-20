@@ -7,6 +7,7 @@
 
 import { scene, node, edge, zone, cap as kitCap, matrix, bars, timeline, PULSE_GRAD_ID } from '../figure-kit.mjs';
 import { computeFaTileBudgetState, faTileBudgetStates } from './learning/fa-tile-budget.mjs';
+import { computeFa3Phase, fa3PhaseStates } from './learning/fa3-pingpong.mjs';
 
 // CSS .dia-cap 的 fill 会覆盖 cap() 的 fill 属性——显式传 color 时补 inline style 提权（沿试点先例）。
 const cap = (x, y, t, o = {}) => {
@@ -788,45 +789,163 @@ function fa2Mainloop() {
 /* ============================================================
  * 6.3 §5（afterHeading）— FA3 warp specialization + pingpong + SFU/TC
  * ============================================================ */
-function fa3Pingpong() {
-  const UID = 'g6i';
+function fa3Pingpong(options = {}) {
+  const layout = options.layout ?? 'desktop';
+  const stateId = options.state ?? 'wg1-softmax';
+  const d = computeFa3Phase(stateId);
+  const mobile = layout === 'mobile';
   const body = [];
-  const nodes = [];
-  body.push(gradDefs(UID, [['tc', '#f8ebe6', '#f1d8cf'], ['sfu', '#ecf2ec', '#dfe9df'], ['load', '#eef1f4', '#e2e7ec'], ['seal', '#c4503f', '#a83228']]));
 
-  body.push(cap(36, 26, 'FA3：WG0 专做 TMA 装载 + WG1/WG2 专做 MMA —— named barrier token 环强制 TC 相位交替（pingpong）', { size: 12, color: 'var(--ink-soft)' }));
+  // 估宽换行（CJK/全角=1em，ASCII=0.62em，空格 0.32em）；数字+单位 glue 成整体不拆。
+  const CJK = /[⺀-鿿-﫿＀-￯—①-⑳]/;
+  const wrap = (text, size, budget) => {
+    const glued = text.replace(/(\d)\s+(KiB|regs\/thread|regs|ns|B|%)/g, '$1 $2');
+    const widthOf = (s) => [...s].reduce((w, ch) => w + (CJK.test(ch) ? size : ch === ' ' || ch === ' ' ? size * 0.32 : size * 0.62), 0);
+    const units = [];
+    glued.split(' ').forEach((token, ti) => {
+      const sep = ti === 0 ? '' : ' ';
+      if (!CJK.test(token)) { units.push({ text: token, sep }); return; }
+      let run = ''; let first = true;
+      for (const ch of token) {
+        if (CJK.test(ch)) {
+          if (run) { units.push({ text: run, sep: first ? sep : '' }); run = ''; first = false; }
+          units.push({ text: ch, sep: first ? sep : '' }); first = false;
+        } else run += ch;
+      }
+      if (run) units.push({ text: run, sep: first ? sep : '' });
+    });
+    const lines = []; let line = '';
+    for (const u of units) {
+      const candidate = line ? line + u.sep + u.text : u.text;
+      // 闭标点不独行（CJK 行首禁则）：超宽也挂在上行末。
+      const hanging = /^[。，、；：？！）》」』%]$/.test(u.text);
+      if (line && widthOf(candidate) > budget && !hanging) { lines.push(line); line = u.text; } else line = candidate;
+    }
+    if (line) lines.push(line);
+    return lines;
+  };
 
-  // producer 泳道
-  body.push(cap(140, 82, 'WG0 装载', { size: 9, anchor: 'end' }));
-  for (let c = 0; c < 4; c++) {
-    body.push(gradCard(UID, 'load', 150 + c * 128, 66, 120, 26, '#aebcd2', 6));
-    body.push(cap(150 + c * 128 + 60, 83, `TMA K/V k${c}`, { mono: true, size: 9, anchor: 'middle' }));
+  // 字号下限：desktop 14px（641–697px 视口 720 viewBox 压到 ~0.816×，14×0.816≈11.4≥11）；
+  // mobile 11px（390px 视口 ~1.0×）。figure-scoped，不动共享学习图 CSS。
+  const S = mobile ? 11 : 14;
+  const lineH = mobile ? 16 : 20;
+  const W = mobile ? 320 : 720;
+  const mx = mobile ? 8 : 36;
+  const usable = W - mx * 2;
+  const labelW = mobile ? 44 : 104;
+  const cellX = mx + labelW;
+  const cellW = usable - labelW - (mobile ? 4 : 8);
+  const gap = mobile ? 6 : 8;
+  const rowH = mobile ? 46 : 54;
+
+  // 空闲段斜纹（secondary encoding，非仅颜色）；id 由 emitter 按 state/layout 命名空间化。
+  body.push('<defs><pattern id="g6i-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">' +
+    '<line x1="0" y1="0" x2="0" y2="6" stroke="var(--fig-plain-stroke)" stroke-width="2.5"/></pattern></defs>');
+
+  const unitStyle = {
+    tc: ['var(--fig-attn-fill-strong)', 'var(--fig-attn-stroke-strong)'],
+    sfu: ['var(--fig-norm-fill-strong)', 'var(--fig-norm-stroke-strong)'],
+    tma: ['var(--fig-proj-fill-strong)', 'var(--fig-proj-stroke)'],
+    idle: ['var(--fig-plain-fill)', 'var(--fig-plain-stroke)'],
+  };
+  const unitDisp = { tc: 'TC', sfu: 'SFU', tma: 'TMA', idle: '空闲' };
+  const operand = (cell) => cell.unit === 'idle' ? (cell.detail ?? '') : cell.label.replace(/^(TC|SFU|TMA)\s*/, '');
+
+  let y = mobile ? 20 : 26;
+  body.push(cap(mx, y, mobile ? 'FA3 pingpong：TC/SFU 相位交错' : 'FA3 pingpong：同一时刻一个 MMA WG 做 SFU，另一个占 TC（单份 TC）', { size: S, color: 'var(--ink-soft)', weight: '650' }));
+
+  // ---- 对齐泳道网格 ----
+  const gridTop = y + (mobile ? 16 : 18);
+  const headerY = gridTop + (mobile ? 14 : 18);
+  const rowStart = gridTop + (mobile ? 24 : 28);
+  const n = d.columns.length;
+  const proportional = d.id === 'serial';
+  const sumNs = d.columns.reduce((s, c) => s + (c.ns ?? 0), 0);
+  const colW = [];
+  for (let i = 0; i < n; i += 1) {
+    colW.push(proportional ? (cellW - (n - 1) * gap) * (d.columns[i].ns / sumNs) : (cellW - (n - 1) * gap) / n);
   }
-  // WG1 / WG2 交错泳道
-  body.push(cap(140, 122, 'WG1 MMA', { size: 9, anchor: 'end' }));
-  body.push(cap(140, 162, 'WG2 MMA', { size: 9, anchor: 'end' }));
-  const w1 = [['TC', 'tc'], ['SFU', 'sfu'], ['TC', 'tc'], ['SFU', 'sfu']];
-  const w2 = [['SFU', 'sfu'], ['TC', 'tc'], ['SFU', 'sfu'], ['TC', 'tc']];
-  w1.forEach(([t, g], c) => {
-    body.push(gradCard(UID, g, 150 + c * 128, 106, 120, 26, g === 'tc' ? '#cf9d92' : '#a9bfa9', 6));
-    body.push(cap(150 + c * 128 + 60, 123, `${t}(n${c >> 1})`, { mono: true, size: 9, anchor: 'middle' }));
-  });
-  w2.forEach(([t, g], c) => {
-    body.push(gradCard(UID, g, 150 + c * 128, 146, 120, 26, g === 'tc' ? '#cf9d92' : '#a9bfa9', 6));
-    body.push(cap(150 + c * 128 + 60, 163, `${t}(n${c >> 1})`, { mono: true, size: 9, anchor: 'middle' }));
-  });
-  body.push(cap(360, 190, '同列 = 同时刻：WG1 做 SFU(softmax) 时 WG2 占 TC，反之亦然 —— token 环 warp_scheduler_barrier_sync/arrive', { size: 9, anchor: 'middle' }));
-  body.push(cap(360, 206, 'IntraWGOverlap：fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n) —— WG 内再藏一层', { size: 9, anchor: 'middle' }));
+  const colX = []; let cx = cellX;
+  for (let i = 0; i < n; i += 1) { colX.push(cx); cx += colW[i] + gap; }
 
-  body.push(cap(36, 232, '每 KV tile（T_M=T_N=128）：SFU 559.6 ns（16384 exp2 ÷16/cycle）对 TC 1119 ns（S+PV）= 50%', { size: 10 }));
-  body.push(`<rect class="sig-bar" style="--i:0" x="36" y="242" width="${559.6 * 0.4}" height="14" rx="3" fill="#a9bfa9"/>`);
-  body.push(cap(36 + 559.6 * 0.4 + 8, 253, 'SFU 559.6 ns', { mono: true, size: 9 }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="36" y="260" width="${1119 * 0.4}" height="14" rx="3" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(36 + 1119 * 0.4 + 8, 271, 'TC 1119 ns', { mono: true, size: 9 }));
-  body.push(sealCallout(36, 284, 648, 26, ['串行天花板 1119/(1119+559.6) = 66.7% < 报告 74.8%（740/989.5）→ 重叠是必需不是打磨；不重叠 util 天花板就是 2/3']));
-  body.push(cap(36, 328, 'TMA EVICT_LAST（KV 跨 CTA 重读）对照 FlashMLA EVICT_FIRST（无复用流式）—— cache hint 跟复用结构走，不是固定配方', { size: 9, color: 'var(--ink-faint)' }));
+  body.push(`<rect x="${mx}" y="${gridTop}" width="${usable}" height="${rowStart + 3 * rowH - gridTop}" rx="${mobile ? 10 : 14}" fill="var(--fig-paper-raised)" stroke="var(--rule)" stroke-width="1.1"/>`);
+  d.columns.forEach((col, i) => {
+    // mobile 窄列（serial 按 ns 比例）表头只放相位名，ns 在计时条直标，避免贴边溢出。
+    const head = (!mobile && col.ns) ? `${col.label} · ${col.ns.toFixed(1)} ns` : col.label;
+    body.push(cap(colX[i] + colW[i] / 2, headerY, head, { size: S, anchor: 'middle', color: 'var(--ink-faint)', weight: '650' }));
+  });
+  d.lanes.forEach((lane, r) => {
+    const rowTop = rowStart + r * rowH;
+    const lab = mobile ? lane.wg : `${lane.wg} ${lane.role === 'load' ? '装载' : 'MMA'}`;
+    body.push(cap(mx + (mobile ? 6 : 12), rowTop + (rowH - 8) / 2 + 5, lab, { size: S, color: 'var(--ink-soft)', weight: '650' }));
+    lane.cells.forEach((cell, i) => {
+      const [fill, stroke] = unitStyle[cell.unit];
+      const h = rowH - 8;
+      if (cell.unit === 'idle') {
+        body.push(`<rect x="${colX[i].toFixed(1)}" y="${rowTop}" width="${colW[i].toFixed(1)}" height="${h}" rx="6" fill="url(#g6i-hatch)" stroke="${stroke}" stroke-width="1.2" stroke-dasharray="4 3"/>`);
+      } else {
+        body.push(`<rect x="${colX[i].toFixed(1)}" y="${rowTop}" width="${colW[i].toFixed(1)}" height="${h}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`);
+      }
+      const line1 = mobile ? unitDisp[cell.unit] : cell.label;
+      const line2 = mobile ? operand(cell) : (cell.ns ? `${cell.ns.toFixed(1)} ns` : (cell.detail ?? ''));
+      body.push(cap(colX[i] + colW[i] / 2, rowTop + (mobile ? 18 : 21), line1, { size: S, anchor: 'middle', color: 'var(--ink)', weight: '650' }));
+      // 子标用 --ink（非 ink-soft）：dark 下 ink-soft 对 norm/attn strong 填充不足 4.5:1。
+      if (line2) body.push(cap(colX[i] + colW[i] / 2, rowTop + (mobile ? 34 : 41), line2, { mono: !!cell.ns, size: S, anchor: 'middle', color: 'var(--ink)' }));
+    });
+  });
+  y = rowStart + 3 * rowH;
 
-  return scene(720, 342, body, { label: 'FA3 pingpong：WG0 TMA producer，WG1 WG2 两 consumer 泳道 TC 与 SFU 相位交错，named barrier token 环；SFU 559.6 ns 对 TC 1119 ns 串行天花板 66.7 低于报告 74.8' }).svg();
+  // ---- TC（单份）占用条：每列标明哪个 WG 占 TC，杜绝两 WG 同占一条 TC ----
+  const stripY = y + (mobile ? 16 : 18);
+  body.push(cap(mx, stripY, 'TC（单份）占用', { size: S, color: 'var(--ink-faint)' }));
+  d.columns.forEach((col, i) => {
+    const holder = d.lanes.find((l) => l.role === 'mma' && l.cells[i].unit === 'tc');
+    const badge = holder ? `${holder.wg} 占 TC` : 'TC 空闲';
+    body.push(cap(colX[i] + colW[i] / 2, stripY, badge, { size: S, anchor: 'middle', color: holder ? 'var(--seal-deep)' : 'var(--ink-faint)', weight: '650' }));
+  });
+  y = stripY;
+
+  // ---- SFU/TC 计时条（宽度按 ns 比例，直标）----
+  const barY = y + (mobile ? 22 : 24);
+  const maxBarW = mobile ? 176 : 380;
+  const sfuW = maxBarW * d.sfuNs / d.tcNs;
+  body.push(`<rect x="${mx}" y="${barY}" width="${sfuW.toFixed(1)}" height="${mobile ? 14 : 16}" rx="3" fill="var(--fig-norm-stroke-strong)"/>`);
+  body.push(cap(mx + sfuW + 8, barY + (mobile ? 11 : 12), `SFU ${d.sfuNs.toFixed(1)} ns`, { mono: true, size: S, color: 'var(--ink-soft)' }));
+  body.push(`<rect x="${mx}" y="${barY + (mobile ? 22 : 24)}" width="${maxBarW}" height="${mobile ? 14 : 16}" rx="3" fill="var(--fig-attn-stroke-strong)"/>`);
+  body.push(cap(mx + maxBarW + 8, barY + (mobile ? 33 : 36), `TC ${d.tcNs.toFixed(1)} ns`, { mono: true, size: S, color: 'var(--ink-soft)' }));
+  y = barY + (mobile ? 36 : 40);
+
+  // ---- 串行天花板 vs 报告（对照，非新测量）----
+  const compText = `串行天花板 ${d.serialCeiling}% < 报告 ${d.reportedUtil}%（740/989.5，对照非新测量）—— 重叠是必需，不是打磨。`;
+  const compLines = wrap(compText, S, usable - 24);
+  const compY = y + (mobile ? 14 : 16);
+  const compH = compLines.length * lineH + (mobile ? 12 : 14);
+  body.push(`<rect x="${mx}" y="${compY}" width="${usable}" height="${compH}" rx="6" fill="var(--paper-sunk)" stroke="var(--rule)"/>`);
+  compLines.forEach((line, i) => body.push(cap(mx + 12, compY + (mobile ? 17 : 20) + i * lineH, line, { size: S, color: 'var(--seal-deep)', weight: '650' })));
+  y = compY + compH;
+
+  // ---- IntraWGOverlap vs UseSchedulerBarrier：两个名字管两件事，勿混 ----
+  const notes = [
+    'IntraWGOverlap（bool 模板参数）：WG 内 fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n) —— WG 内再藏一层',
+    'UseSchedulerBarrier（门控式 L352-355）：管 WG 间 named barrier token 环（warp_scheduler_barrier_sync/arrive）是否启用 —— 与 IntraWGOverlap 两件事',
+  ];
+  y += mobile ? 14 : 16;
+  for (const note of notes) {
+    const lines = wrap(note, S, usable);
+    lines.forEach((line, i) => body.push(cap(mx, y + (mobile ? 12 : 14) + i * lineH, line, { size: S, color: 'var(--ink-faint)' })));
+    y += lines.length * lineH + (mobile ? 6 : 8);
+  }
+
+  // ---- 本态文字等价（来自共享 compute 的 summary）----
+  y += mobile ? 6 : 8;
+  const sumLines = wrap(d.summary, S, usable);
+  sumLines.forEach((line, i) => body.push(cap(mx, y + (mobile ? 12 : 14) + i * lineH, line, { size: S, color: 'var(--ink-soft)' })));
+  y += sumLines.length * lineH + (mobile ? 16 : 20);
+
+  const laneDesc = d.lanes.map((l) => `${l.wg} ${l.cells.map((c) => unitDisp[c.unit]).join('/')}`).join('，');
+  return scene(W, Math.ceil(y), body, {
+    label: `FA3 相位步进（${d.id}）：${laneDesc}。SFU ${d.sfuNs.toFixed(1)} ns 对 TC ${d.tcNs.toFixed(1)} ns（SFU/TC ${d.sfuTcPct}%），串行天花板 ${d.serialCeiling}% 低于报告 ${d.reportedUtil}%（740/989.5，对照）。IntraWGOverlap 管 WG 内流水，UseSchedulerBarrier 管 WG 间 token 环。`,
+  }).svg();
 }
 
 /* ============================================================
@@ -1198,6 +1317,13 @@ export const FIGURES = [
     title: 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%',
     presentation: 'hero',
     svg: fa3Pingpong,
+    learning: {
+      kind: 'stepper',
+      initial: 'wg1-softmax',
+      states: fa3PhaseStates,
+      compute: computeFa3Phase,
+      question: '为什么串行执行到不了报告的 74.8%？',
+    },
   },
   {
     dim: 'gpu',

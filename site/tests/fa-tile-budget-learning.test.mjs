@@ -164,10 +164,12 @@ test('faTileBudget is upgraded in place with the exact learning contract', () =>
   assert.equal(pilot.learning.states, faTileBudgetStates);
   assert.equal(pilot.learning.compute, computeFaTileBudgetState);
   assert.equal(pilot.learning.question, '增大 tile 会先撞哪条资源上限？');
-  // The other four GPU 6.3 figures stay static (no second learning figure in this chapter).
+  // GPU 6.3 now carries two learning figures: this tile-budget parameters figure and
+  // the FA3 phase stepper (Task 3). The other three figures stay static.
   const chapterFigures = FIGURES.filter((fig) => fig.dim === 'gpu' && fig.slug === SLUG);
   assert.equal(chapterFigures.length, 5);
-  assert.equal(chapterFigures.filter((fig) => fig.learning).length, 1);
+  assert.equal(chapterFigures.filter((fig) => fig.learning).length, 2);
+  assert.equal(chapterFigures.filter((fig) => fig.learning?.kind === 'parameters').length, 1);
 });
 
 test('svg defaults to desktop tm128-tn64 and consumes the shared compute per state', () => {
