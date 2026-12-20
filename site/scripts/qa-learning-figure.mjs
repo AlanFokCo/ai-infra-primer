@@ -3,7 +3,7 @@
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { emitLearningFigure } from './lib/learning-figure.mjs';
@@ -21,6 +21,238 @@ function check(phase, name, ok, detail = '') {
     failures.push({ phase, name, detail });
     console.error(`[learning] FAIL ${phase}/${name}${detail ? `: ${detail}` : ''}`);
   }
+}
+
+// ---- W-F1 Task 2: real-route gate for the inference continuous-batching pilot ----
+// Serves the built site (site/dist) under its GitHub-Pages base and exercises the
+// upgraded mini-only learning figure on the actual chapter route. The dummy fixture
+// flow below remains the default when --route is absent.
+const routeArg = args.find((arg) => arg.startsWith('--route='));
+
+async function runRouteChecks(route) {
+  const BASE = '/ai-infra-primer';
+  const dist = path.join(SITE, 'dist');
+  if (!route.startsWith(BASE)) {
+    console.error(`[learning] --route must start with ${BASE}; got ${route}`);
+    process.exit(2);
+  }
+  const rel = route.slice(BASE.length);
+  const entry = path.join(dist, rel, 'index.html');
+  if (!existsSync(entry)) {
+    console.error(`[learning] NOT VERIFIED: built route missing (${entry}). Run \`npm --prefix site run build:content && npm --prefix site run build\` first.`);
+    process.exit(2);
+  }
+  const MIME = {
+    '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+    '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.ico': 'image/x-icon', '.webp': 'image/webp',
+    '.txt': 'text/plain; charset=utf-8', '.xml': 'application/xml', '.wasm': 'application/wasm',
+  };
+  const server = createServer((request, response) => {
+    let p = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
+    if (p.startsWith(BASE)) p = p.slice(BASE.length);
+    if (p.endsWith('/')) p += 'index.html';
+    const file = path.normalize(path.join(dist, p));
+    if (!file.startsWith(dist)) { response.writeHead(403); response.end(); return; }
+    let body;
+    try { body = readFileSync(file); } catch { response.writeHead(404); response.end('not found'); return; }
+    response.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' });
+    response.end(body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}${route}`;
+
+  let browser;
+  try {
+    browser = await chromium.launch({ channel: 'chrome' });
+  } catch (error) {
+    console.error(`[learning] NOT VERIFIED: Chrome unavailable — ${error.message.split('\n')[0]}`);
+    server.close();
+    process.exit(2);
+  }
+  const pageErrors = [];
+  const consoleErrors = [];
+  const observe = (page) => {
+    page.on('pageerror', (error) => pageErrors.push(String(error)));
+    page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+  };
+  const FIG = '.fig-learning[data-learning-kind="stepper"]';
+  const active = (page) => page.locator(FIG).getAttribute('data-active');
+  const playBtn = (page) => page.locator(`${FIG} [data-learning-action="play"]`);
+  const range = (page) => page.locator(`${FIG} input[type="range"]`);
+  const click = (page, action) => page.locator(`${FIG} [data-learning-action="${action}"]`).click();
+  const STATES = ['iter-0', 'iter-1', 'iter-2', 'iter-3', 'iter-4', 'iter-5', 'iter-6', 'iter-7', 'iter-8'];
+
+  mkdirSync(path.join(SITE, 'qa'), { recursive: true });
+  try {
+    // A: desktop default, controls, keyboard, boundaries, playback, no aggregate leakage.
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference' });
+    const page = await context.newPage();
+    observe(page);
+    await page.goto(url, { waitUntil: 'load' });
+    await page.waitForTimeout(600);
+    check('A', 'exactly one learning stepper on the pilot route', await page.locator(FIG).count() === 1);
+    check('A', 'default is iteration 3 with no autoplay', await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
+    check('A', 'controls opt in only with JS', await page.locator(`${FIG} [data-learning-controls]`).isVisible());
+    check('A', '9 states × 2 layouts pre-rendered', await page.locator(`${FIG} .fig-learning-state`).count() === 18);
+    check('A', 'initial desktop panel visible, later hidden',
+      await page.locator(`${FIG} [data-state="iter-3"][data-layout="desktop"]`).isVisible()
+      && !(await page.locator(`${FIG} [data-state="iter-8"][data-layout="desktop"]`).isVisible()));
+    const heading = await page.locator(FIG).evaluate((figure) => {
+      const tag = figure.querySelector('.fig-tag').getBoundingClientRect();
+      const question = figure.querySelector('.fig-learning-question').getBoundingClientRect();
+      return { tagBottom: tag.bottom, questionTop: question.top };
+    });
+    check('A', 'figure tag and question do not overlap', heading.tagBottom <= heading.questionTop, JSON.stringify(heading));
+    await click(page, 'next');
+    check('A', 'next advances to iter-4', await active(page) === 'iter-4');
+    await click(page, 'previous');
+    check('A', 'previous returns to iter-3', await active(page) === 'iter-3');
+    await click(page, 'reset');
+    check('A', 'reset restores iter-3', await active(page) === 'iter-3');
+    await range(page).focus();
+    await page.keyboard.press('End');
+    check('A', 'End selects iter-8', await active(page) === 'iter-8');
+    check('A', 'iter-8 next disabled (upper boundary)', await page.locator(`${FIG} [data-learning-action="next"]`).isDisabled());
+    check('A', 'iter-8 shows mini static accounting 17/32',
+      (await page.locator(`${FIG} [data-state="iter-8"][data-layout="desktop"]`).textContent()).includes('17/32'));
+    await page.keyboard.press('Home');
+    check('A', 'Home selects iter-0', await active(page) === 'iter-0');
+    check('A', 'iter-0 previous disabled (lower boundary)', await page.locator(`${FIG} [data-learning-action="previous"]`).isDisabled());
+    await page.keyboard.press('ArrowRight');
+    check('A', 'ArrowRight selects iter-1', await active(page) === 'iter-1');
+    await page.keyboard.press('ArrowLeft');
+    check('A', 'ArrowLeft selects iter-0', await active(page) === 'iter-0');
+    await click(page, 'reset');
+    await playBtn(page).click();
+    await page.waitForTimeout(100);
+    await playBtn(page).click();
+    const paused = await active(page);
+    await page.waitForTimeout(1150);
+    check('A', 'play then pause stops advancement', paused === 'iter-3' && await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
+    await playBtn(page).click();
+    await page.waitForFunction((sel) => document.querySelector(sel).dataset.active === 'iter-8', FIG, { timeout: 8000 });
+    await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 3000 });
+    check('A', 'play advances and stops at iter-8', await active(page) === 'iter-8');
+    const figText = await page.locator(FIG).textContent();
+    check('A', 'no visible aggregate 23.4 / 960 / 4096 in the stepper', !/23\.4|960\s*\/\s*4096/.test(figText));
+    await page.screenshot({ path: path.join(SITE, 'qa/wf1-pilot-desktop.png'), fullPage: false });
+
+    // B: offscreen playback pauses.
+    await click(page, 'reset');
+    await playBtn(page).click();
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 2500 });
+    const offscreen = await active(page);
+    await page.waitForTimeout(1150);
+    check('B', 'offscreen playback pauses without hidden advancement', await active(page) === offscreen && (await playBtn(page).textContent()) === '播放');
+    await context.close();
+
+    // C: reduced motion disables play but keeps manual states and all text.
+    const reduced = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+    const reducedPage = await reduced.newPage();
+    observe(reducedPage);
+    await reducedPage.goto(url, { waitUntil: 'load' });
+    check('C', 'reduced-motion disables play', await playBtn(reducedPage).isDisabled());
+    await click(reducedPage, 'next');
+    check('C', 'reduced-motion keeps manual switching', await active(reducedPage) === 'iter-4');
+    await reducedPage.locator(`${FIG} .fig-learning-equivalent > summary`).click();
+    check('C', 'reduced-motion retains all 9 textual states', await reducedPage.locator(`${FIG} [data-text-state]`).count() === 9);
+    await reduced.close();
+
+    // D: 390px mobile pre-render, font floor, overflow, duplicate IDs.
+    const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference' });
+    const mobilePage = await mobile.newPage();
+    observe(mobilePage);
+    await mobilePage.goto(url, { waitUntil: 'load' });
+    const layout = await mobilePage.evaluate((sel) => {
+      const figure = document.querySelector(sel);
+      const body = figure.querySelector('.fig-body');
+      const visibleSvg = figure.querySelector('[data-state="iter-3"][data-layout="mobile"] .fig-svg');
+      const text = [...visibleSvg.querySelectorAll('text')];
+      const scale = visibleSvg.getBoundingClientRect().width / visibleSvg.viewBox.baseVal.width;
+      const ids = [...document.querySelectorAll('[id]')].map((element) => element.id);
+      return {
+        mobileVisible: visibleSvg.checkVisibility(),
+        desktopHidden: !figure.querySelector('[data-state="iter-3"][data-layout="desktop"]').checkVisibility(),
+        figureOverflow: body.scrollWidth - body.clientWidth,
+        documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        minEffectiveFont: Math.min(...text.map((node) => parseFloat(getComputedStyle(node).fontSize) * scale)),
+        compressedText: figure.querySelectorAll('[textLength],[lengthAdjust]').length,
+        duplicateIds: ids.length - new Set(ids).size,
+      };
+    }, FIG);
+    check('D', '390px selects pre-rendered mobile SVG', layout.mobileVisible && layout.desktopHidden, JSON.stringify(layout));
+    check('D', '390px learning figure has no horizontal scroll', layout.figureOverflow <= 1 && layout.documentOverflow <= 1, JSON.stringify(layout));
+    check('D', 'effective rendered font is at least 11px', layout.minEffectiveFont >= 11, `min=${layout.minEffectiveFont}`);
+    check('D', 'no secondary horizontal compression', layout.compressedText === 0);
+    check('D', 'dual pre-render creates no duplicate DOM IDs', layout.duplicateIds === 0);
+    await mobilePage.screenshot({ path: path.join(SITE, 'qa/wf1-pilot-mobile-390.png'), fullPage: false });
+    await mobile.close();
+
+    // E: no-JS initial state, details, print equivalence.
+    const nojs = await browser.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false });
+    const nojsPage = await nojs.newPage();
+    await nojsPage.goto(url, { waitUntil: 'load' });
+    const nojsState = await nojsPage.evaluate((sel) => {
+      const figure = document.querySelector(sel);
+      const details = figure.querySelector('.fig-learning-equivalent');
+      details.open = true;
+      return {
+        active: figure.dataset.active,
+        mobileVisible: figure.querySelector('[data-state="iter-3"][data-layout="mobile"]').checkVisibility(),
+        laterHidden: !figure.querySelector('[data-state="iter-8"][data-layout="mobile"]').checkVisibility(),
+        controlsHidden: !figure.querySelector('[data-learning-controls]').checkVisibility(),
+        textStates: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
+      };
+    }, FIG);
+    check('E', 'no-JS shows initial mobile iter-3 and hides later SVG', nojsState.active === 'iter-3' && nojsState.mobileVisible && nojsState.laterHidden, JSON.stringify(nojsState));
+    check('E', 'no-JS controls hidden and all 9 text states reachable', nojsState.controlsHidden && nojsState.textStates === 9, JSON.stringify(nojsState));
+    await nojsPage.emulateMedia({ media: 'print' });
+    await nojsPage.waitForFunction((sel) => [...document.querySelectorAll(`${sel} [data-text-state]`)].filter((node) => node.checkVisibility()).length === 9, FIG, { timeout: 3000 });
+    check('E', 'no-JS print exposes all 9 textual states', true);
+    await nojsPage.emulateMedia({ media: 'screen' });
+    await nojsPage.setViewportSize({ width: 1440, height: 900 });
+    const nojsDesktop = await nojsPage.evaluate((sel) => {
+      const figure = document.querySelector(sel);
+      return {
+        desktopVisible: figure.querySelector('[data-state="iter-3"][data-layout="desktop"]').checkVisibility(),
+        mobileHidden: !figure.querySelector('[data-state="iter-3"][data-layout="mobile"]').checkVisibility(),
+      };
+    }, FIG);
+    check('E', 'no-JS desktop selects the desktop pre-render', nojsDesktop.desktopVisible && nojsDesktop.mobileHidden, JSON.stringify(nojsDesktop));
+    await nojs.close();
+
+    // F: dark semantic tokens.
+    const dark = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce' });
+    const darkPage = await dark.newPage();
+    observe(darkPage);
+    await darkPage.goto(url, { waitUntil: 'load' });
+    const darkInk = await darkPage.evaluate((sel) => getComputedStyle(document.querySelector(sel)).getPropertyValue('--fig-ink').trim(), FIG);
+    check('F', 'dark mode inherits independently selected figure tokens', darkInk === '#f5f5f7', darkInk);
+    await dark.close();
+  } catch (error) {
+    check('Z', 'browser flow completes', false, error.stack?.split('\n').slice(0, 3).join(' | ') ?? String(error));
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  check('Z', 'no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
+  check('Z', 'no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
+  const report = { tool: 'qa-learning-figure', fixture: 'real-route', route, url, checks, failures, pageErrors, consoleErrors };
+  if (outArg) {
+    const out = path.resolve(process.cwd(), outArg.slice('--out='.length));
+    mkdirSync(path.dirname(out), { recursive: true });
+    writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
+    console.log(`[learning] output → ${out}`);
+  }
+  console.log(`[learning] checks=${checks} failures=${failures.length} route=${route}`);
+  process.exit(failures.length ? 1 : 0);
+}
+
+if (routeArg) {
+  await runRouteChecks(routeArg.slice('--route='.length));
 }
 
 function dummyFigure(kind = 'stepper') {

@@ -5,6 +5,7 @@
 // R2：12 张既有图升级 + 13 张无图主要节补图（4.1 §2；4.2 §4/§5；4.3 §3/§6；4.4 §2/§3/§4/§6；4.5 §2/§3/§4/§6）。
 
 import { scene, node, edge, zone, cap as kitCap, PULSE_GRAD_ID } from '../figure-kit.mjs';
+import { computeContinuousMini, continuousMiniStates } from './learning/continuous-batching.mjs';
 
 // CSS .dia-cap 的 fill 会覆盖 cap() 的 fill 属性（类选择器 > 表现属性）——
 // 显式传 color 时补 inline style 提权，保证朱砂强调 / 深底白字真正生效（不改 kit API）。
@@ -58,87 +59,129 @@ const dualCard = (UID, g, x, y, w, h, stroke, name, sub, right, rsub, hot = fals
   return s;
 };
 
-// iteration 格（时间线用）：useful = 有用计算（ink），idle = 空转（虚线），join = 补位点亮（seal）
-const iterCell = (x, y, kind, { w = 48, h = 18, lit = null } = {}) => {
-  const fill = kind === 'useful' ? 'var(--ink)' : kind === 'join' ? 'var(--seal)' : 'none';
-  const stroke = kind === 'idle' ? ' stroke="var(--rule)" stroke-dasharray="3 3"' : '';
-  const inner = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="${fill}"${stroke}/>`;
-  return lit !== null ? `<g class="sig-cell" style="--i:${lit}">${inner}</g>` : inner;
+// iteration 格（mini 时间线用）：useful=有用计算(ink) idle=空转(虚线) done=完成离开(norm)
+// join=补位(seal) future=未揭示(淡虚线)。学习图构建期双布局预渲染、不做签名动画（无 sig-cell/SMIL）。
+const iterCell = (x, y, kind, { w = 48, h = 18 } = {}) => {
+  if (kind === 'useful') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--ink)"/>`;
+  if (kind === 'join') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--seal)"/>`;
+  if (kind === 'done') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="var(--fig-norm-fill)" stroke="var(--fig-norm-stroke)" stroke-width="1"/>`;
+  if (kind === 'idle') return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="none" stroke="var(--rule-soft)" stroke-dasharray="2 3" opacity="0.55"/>`;
 };
 
 /* ============================================================
  * 4.1 §1（block 0）— static vs continuous mini 时间线（Orca Fig.1 结构：R1–R4 + R5@iter3）
- * 下方聚合示例另属章首 8 条同时到达 workload：η=960/4096≈23.4%；增益 1/η=4.27×（512 步 vs 120 步）；padding 65.6%
+ * W-F1：mini-only 交互学习图。共享 compute 在 learning/continuous-batching.mjs；
+ * 聚合（960/4096≈23.4%）/增益/padding 事实保留在章 §1 的静态 Markdown 例，不在本图。
+ * 构建期把 iter-0…iter-8 × desktop/mobile 全部预渲染，客户端只切换序列化状态。
  * ============================================================ */
-function staticVsContinuous() {
-  const UID = 'i4a';
+function staticVsContinuous(options = {}) {
+  const layout = options.layout ?? 'desktop';
+  const state = options.state ?? 'iter-3';
+  const data = computeContinuousMini(Number(state.split('-')[1]));
+  const n = Number(data.id.split('-')[1]);
+  const mobile = layout === 'mobile';
+
+  const val = (re) => data.values.find(([k]) => re.test(k))[1];
+  const useful = val(/有用/);
+  const idle = val(/空转/);
+  const ratio = val(/利用率/);
+  const r5StaticText = data.r5Static === 'not-arrived' ? '尚未到达' : '等待整批（队头阻塞）';
+  const r5ContinuousText = data.r5Continuous === 'not-arrived' ? '尚未到达' : '补位运行中';
+
+  const G = mobile
+    ? { W: 320, H: 482, zoneX: 4, zoneW: 312, labelX: 8, colX: (i) => 52 + i * 33, cellW: 29, cellH: 16,
+        titleSize: 12, textSize: 11, headSize: 11, rowH: 22,
+        sZoneY: 46, sZoneH: 150, sHeadY: 78, sRowY: 88, sR5Y: 182,
+        cZoneY: 206, cZoneH: 158, cHeadY: 238, cRowY: 248, cR5Y: 344,
+        acctY: 382, noteY: 416, legendY: 452 }
+    : { W: 720, H: 452, zoneX: 36, zoneW: 648, labelX: 52, colX: (i) => 150 + i * 62, cellW: 48, cellH: 18,
+        titleSize: 12, textSize: 9.5, headSize: 8.5, rowH: 24,
+        sZoneY: 42, sZoneH: 158, sHeadY: 76, sRowY: 86, sR5Y: 182,
+        cZoneY: 212, cZoneH: 168, cHeadY: 246, cRowY: 256, cR5Y: 360,
+        acctY: 400, noteY: 420, legendY: 438 };
+
   const body = [];
-  body.push(gradDefs(UID, [['warm', '#f7edde', '#f0e1c8'], ['cool', '#eef1f4', '#e2e7ec'], ['ok', '#ecf2ec', '#dfe9df'], ['seal', '#c4503f', '#a83228']]));
+  const t = (x, y, text, o = {}) => body.push(cap(x, y, text, { size: G.textSize, ...o }));
 
-  body.push(cap(36, 28, '机制示意（mini 时间线）：R1–R4 与 iter3 到达的 R5 —— static 短请求完成后仍占位，continuous 完成即离开、到达即补位', { size: 12, color: 'var(--ink-soft)' }));
+  // 标题 + 当前 iteration 徽标
+  body.push(cap(G.zoneX, mobile ? 20 : 26,
+    mobile ? 'mini 时间线：static vs continuous' : '机制示意（mini 时间线）：R1–R4 输出 2/4/3/8 token，R5 在 iter3 到达',
+    { size: G.titleSize, color: 'var(--ink-soft)' }));
+  if (mobile) body.push(cap(G.zoneX, 36, 'R1–R4 = 2/4/3/8 tok · R5 在 iter3 到达', { size: G.textSize, color: 'var(--ink-faint)' }));
+  body.push(cap(G.W - (mobile ? 8 : 36), mobile ? 20 : 26, `iter ${n} / 8`,
+    { mono: true, size: G.textSize, anchor: 'end', color: 'var(--seal-deep)', weight: '650' }));
 
-  // 可访问分组：上 = mini 机制时间线，下 = 另一组 8 条请求的聚合示例（两套 workload 不混称）。
-  body.push('<g role="group" aria-label="机制示意：mini 时间线（R1–R4 与 iter3 到达的 R5；4×8 iteration 网格）">');
-
-  const colX = (i) => 150 + i * 62; // iter 1..8
-  const iters = [1, 2, 3, 4, 5, 6, 7, 8];
-  const rows = [['R1 (2 tok)', 2], ['R2 (4 tok)', 4], ['R3 (3 tok)', 3], ['R4 (8 tok)', 8]];
+  const headers = (headY) => {
+    body.push(cap(G.colX(0) - (mobile ? 8 : 12), headY, 'iter', { mono: true, size: G.headSize, anchor: 'end', color: 'var(--ink-faint)' }));
+    for (let i = 0; i < 8; i++) {
+      const current = i === n - 1;
+      body.push(cap(G.colX(i) + G.cellW / 2, headY, String(i + 1),
+        { mono: true, size: G.headSize, anchor: 'middle', color: current ? 'var(--seal-deep)' : 'var(--ink-faint)', weight: current ? '700' : undefined }));
+    }
+  };
+  const rows = (rowY, rowsData) => {
+    rowsData.forEach((row, r) => {
+      const y = rowY + r * G.rowH;
+      body.push(cap(G.labelX, y + G.cellH - 4, mobile ? row.id : `${row.id} (${row.length} tok)`, { size: G.textSize }));
+      for (let i = 0; i < 8; i++) body.push(iterCell(G.colX(i), y, row.cells[i], { w: G.cellW, h: G.cellH }));
+    });
+  };
 
   /* ---- static ---- */
-  body.push(zone({ x: 36, y: 44, w: 648, h: 154, label: 'static batching：同进同出 —— 短请求做完后 slot 仍占着，新请求等整批' }));
-  iters.forEach((n, i) => body.push(cap(colX(i) + 24, 74, `iter ${n}`, { mono: true, size: 8.5, anchor: 'middle' })));
-  rows.forEach(([lab, len], r) => {
-    const y = 84 + r * 24;
-    body.push(cap(52, y + 13, lab, { size: 9.5 }));
-    for (let i = 0; i < 8; i++) body.push(iterCell(colX(i), y, i < len ? 'useful' : 'idle'));
-  });
-  body.push(cap(52, 185, 'R5 ↓iter3 到达', { size: 9.5, color: 'var(--seal-deep)' }));
-  body.push(`<line class="dia-edge dash" x1="${colX(2)}" y1="180" x2="${colX(7) + 48}" y2="180"/>`);
-  body.push(arrowHead(colX(7) + 52, 180, 1, 0));
-  body.push(cap(colX(4), 192, '等待整批结束（队头阻塞）→ iter9 才进批', { size: 8.5, anchor: 'middle' }));
+  body.push(zone({ x: G.zoneX, y: G.sZoneY, w: G.zoneW, h: G.sZoneH,
+    label: mobile ? 'static：完成后仍占位（空转），新请求等整批' : 'static batching：同进同出 —— 完成后 slot 仍占着（空转），新请求等整批' }));
+  headers(G.sHeadY);
+  rows(G.sRowY, data.staticRows);
+  body.push(cap(G.labelX, G.sR5Y + G.cellH - 4, 'R5', { size: G.textSize, color: 'var(--seal-deep)' }));
+  body.push(cap(G.labelX + (mobile ? 26 : 34), G.sR5Y + G.cellH - 4,
+    mobile ? (data.r5Static === 'not-arrived' ? '尚未到达' : 'iter3 到 · 等整批 → iter9 进批') : `↓iter3 到达 · ${r5StaticText} → iter9 才进批`,
+    { size: mobile ? G.textSize : 9, color: 'var(--ink-soft)' }));
 
   /* ---- continuous ---- */
-  body.push(zone({ x: 36, y: 204, w: 648, h: 168, tone: 'seal', label: 'continuous batching：每个 iteration 重选 batch —— 完成即离开、到达即补位' }));
-  iters.forEach((n, i) => body.push(cap(colX(i) + 24, 234, `iter ${n}`, { mono: true, size: 8.5, anchor: 'middle' })));
-  rows.forEach(([lab, len], r) => {
-    const y = 244 + r * 24;
-    body.push(cap(52, y + 13, lab, { size: 9.5 }));
-    for (let i = 0; i < 8; i++) {
-      if (i < len) body.push(iterCell(colX(i), y, 'useful'));
-    }
-    if (len < 8) body.push(cap(colX(len) + 4, y + 13, '离开 ↩ 块回池', { size: 8, color: 'var(--seal-deep)' }));
-  });
-  body.push(cap(52, 351, 'R5 ↓iter3 到达', { size: 9.5, color: 'var(--seal-deep)' }));
-  for (let i = 2; i < 8; i++) body.push(iterCell(colX(i), 338, 'join', { lit: 0.4 + (i - 2) * 0.2 }));
-  body.push(cap(colX(2) + 150, 368, '立即补位（R1 腾出的 slot）', { size: 8.5, anchor: 'middle', color: 'var(--seal-deep)' }));
-  body.push('</g>');
+  body.push(zone({ x: G.zoneX, y: G.cZoneY, w: G.zoneW, h: G.cZoneH, tone: 'seal',
+    label: mobile ? 'continuous：完成即离开、到达即补位' : 'continuous batching：每个 iteration 重选 batch —— 完成即离开、到达即补位' }));
+  headers(G.cHeadY);
+  rows(G.cRowY, data.continuousRows);
+  body.push(cap(G.labelX, G.cR5Y + G.cellH - 4, 'R5', { size: G.textSize, color: 'var(--seal-deep)' }));
+  for (let i = 2; i < 8; i++) body.push(iterCell(G.colX(i), G.cR5Y, i < n ? 'join' : 'future', { w: G.cellW, h: G.cellH }));
+  if (!mobile) body.push(cap(G.colX(7) + G.cellW + 8, G.cR5Y + G.cellH - 4, '← 立即补位', { size: 9, color: 'var(--seal-deep)' }));
 
-  /* ---- 底部双面板：利用率 + 吞吐增益（条按数值比例） ---- */
-  // 这是另一组 8 条同时到达请求的聚合计算，不是上方 mini 时间线（R1–R5）的统计。
-  body.push('<g role="group" aria-label="另一组 8 条请求的聚合示例：8 条同时到达，输出 7×64 + 512">');
-  body.push(gradCard(UID, 'warm', 36, 388, 316, 84, '#cbb98d'));
-  body.push(cap(52, 410, '聚合示例：slot 利用率 η（式 1）', { size: 11, weight: '650' }));
-  body.push(cap(336, 410, '960 / 4096 ≈ 23.4%', { mono: true, size: 10, anchor: 'end', color: 'var(--seal-deep)' }));
-  body.push(`<rect x="52" y="420" width="284" height="14" rx="3" fill="none" stroke="var(--rule)" stroke-dasharray="3 3"/>`);
-  body.push(`<rect class="sig-bar" style="--i:0" x="52" y="420" width="66.6" height="14" rx="3" fill="var(--ink)"/>`);
-  body.push(cap(52, 452, '有用 960 slot-步（实）vs 空转 3136（虚）', { size: 9, color: 'var(--ink-faint)' }));
-  body.push(cap(52, 466, '另一组 8 条请求（同时到达）：输出 7×64 + 512', { size: 8.5, color: 'var(--ink-faint)' }));
+  /* ---- static 计数（仅 R1–R4）+ 边界说明 ---- */
+  if (mobile) {
+    t(G.zoneX, G.acctY, `static 有用 ${useful} · 空转 ${idle}`, { color: 'var(--ink-soft)' });
+    t(G.zoneX, G.acctY + 16, `利用率 ${ratio}（仅 R1–R4）`, { color: 'var(--ink-soft)' });
+    t(G.zoneX, G.noteY, 'R5 长度未给出，不算 continuous 利用率', { color: 'var(--ink-faint)' });
+    t(G.zoneX, G.noteY + 16, '聚合利用率属另一组 workload（§1 静态例）', { color: 'var(--ink-faint)' });
+  } else {
+    t(G.zoneX, G.acctY, `static（R1–R4）：有用 ${useful} · 空转 ${idle} · 利用率 ${ratio}`, { size: 10, color: 'var(--ink-soft)' });
+    t(G.zoneX, G.noteY, 'R5 输出长度未给出，continuous 利用率不计算；聚合利用率属另一组 workload（§1 静态例），不在本图。', { size: 9, color: 'var(--ink-faint)' });
+  }
 
-  body.push(gradCard(UID, 'ok', 368, 388, 316, 84, '#a9bfa9'));
-  body.push(cap(384, 410, '吞吐增益 = 1/η（式 4）', { size: 11, weight: '650' }));
-  body.push(cap(668, 410, '4.27×', { mono: true, size: 11, anchor: 'end', color: 'var(--seal-deep)', weight: '650' }));
-  body.push(cap(384, 429, 'static 2.62 s', { mono: true, size: 8 }));
-  body.push(`<rect class="sig-bar" style="--i:0.2" x="470" y="420" width="196.5" height="12" rx="3" fill="#c9c4b8"/>`);
-  body.push(cap(384, 447, 'continuous 0.62 s', { mono: true, size: 8 }));
-  body.push(`<rect class="sig-bar" style="--i:0.4" x="470" y="438" width="46.5" height="12" rx="3" fill="url(#${UID}-seal)"/>`);
-  body.push(cap(524, 448, '366 → 1561 tokens/s', { mono: true, size: 8.5 }));
-  body.push(cap(384, 466, '饱和到达 + 等步时 + 纯 decode；条按时间比例', { size: 8.5, color: 'var(--ink-faint)' }));
-  body.push('</g>');
+  /* ---- 图例 ---- */
+  const legend = [['useful', '有用计算'], ['idle', '空转'], ['done', '完成离开'], ['join', '补位'], ['future', '未揭示']];
+  if (mobile) {
+    let x = G.zoneX;
+    legend.forEach(([kind, lab], i) => {
+      const y = i < 3 ? G.legendY : G.legendY + 18;
+      if (i === 3) x = G.zoneX;
+      body.push(iterCell(x, y - 11, kind, { w: 14, h: 12 }));
+      body.push(cap(x + 18, y, lab, { size: G.textSize, color: 'var(--ink-soft)' }));
+      x += 18 + lab.length * G.textSize + 14;
+    });
+  } else {
+    let x = G.zoneX;
+    legend.forEach(([kind, lab]) => {
+      body.push(iterCell(x, G.legendY - 11, kind, { w: 16, h: 12 }));
+      body.push(cap(x + 22, G.legendY, lab, { size: 9, color: 'var(--ink-soft)' }));
+      x += 22 + lab.length * 9 + 26;
+    });
+  }
 
-  body.push(sealCallout(486, 'padding 是另一项浪费（式 2）：7×512 + 1×2048 补齐到 8×2048 → 浪费 10752 token（65.6%），大半算力花在 pad 上'));
-  body.push(cap(36, 530, 'Orca 实测 36.9× 是系统级对比（含 padding / 队头阻塞 / 预留压低并发），不能与 4.27× 直接画等号；FCFS 约束服务顺序而非完成顺序', { size: 9, color: 'var(--ink-faint)' }));
-
-  return scene(720, 544, body, { label: '机制示意（mini 时间线）：static batching 短请求完成后空转、新请求等整批，continuous batching 完成即离开、到达即补位；下方是另一组 8 条请求的聚合示例，利用率 960 / 4096 约 23.4%，吞吐增益 4.27 倍，padding 浪费 65.6%' }).svg();
+  // 外层 scene aria-label 承担 mini 区分（根 role="img" 下不做 per-panel AT 声称）；
+  // 文字等价态在原生 details 中完整可达。
+  const label = `机制示意 mini 时间线（iteration ${n}/8）：R1–R4 输出 2/4/3/8 token。static batching 完成后 slot 仍占着（空转 ${idle}），R5 ${r5StaticText}；continuous batching 完成即离开、到达即补位，R5 ${r5ContinuousText}。static 有用 ${useful}、利用率 ${ratio}（仅 R1–R4，R5 不计）。聚合利用率属另一组 workload，不在本图。`;
+  return scene(G.W, G.H, body, { label }).svg();
 }
 
 /* ============================================================
@@ -1503,9 +1546,16 @@ export const FIGURES = [
     dim: 'inference',
     slug: '04-scheduling-and-batching/01-continuous-batching',
     replacesBlock: 0,
-    title: 'static vs continuous 时间线：空转/队头阻塞 vs 完成即离开、到达即补位（η=23.4% → 增益 4.27×）',
+    title: 'static vs continuous mini 时间线：空转/队头阻塞 vs 完成即离开、到达即补位（R1–R4 + iter3 到达的 R5）',
     presentation: 'hero',
     svg: staticVsContinuous,
+    learning: {
+      kind: 'stepper',
+      initial: 'iter-3',
+      states: continuousMiniStates,
+      compute: computeContinuousMini,
+      question: 'R5 为什么不能进入 static batch？',
+    },
   },
   {
     dim: 'inference',

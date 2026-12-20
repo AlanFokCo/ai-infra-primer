@@ -8,7 +8,7 @@
 
 | Figure | Anchor | Presentation | Workload / role |
 | --- | --- | --- | --- |
-| `staticVsContinuous` | `replacesBlock:0` | `hero` | interim figure also contains separate aggregate/gain/padding/system-comparison panels; Task 2 will replace it with the mini-only learning figure |
+| `staticVsContinuous` | `replacesBlock:0` | `hero` | W-F1 Task 2 final: mini-only interactive learning figure. Shared compute `site/scripts/lib/figures/learning/continuous-batching.mjs`; stepper `iter-0…iter-8`, default `iter-3`; desktop+mobile SVGs and all textual states pre-rendered at build time, client only toggles serialized states. Aggregate/gain/padding/system-comparison panels removed from the figure and kept as static Markdown examples. |
 | `orcaIteration` | `afterHeading /^## 2\. /` | `reference` | Orca loop, FCFS, reservation lookup |
 | `selectiveBatching` | `replacesBlock:1` | `support` | 7-token Split/Attention/Merge mechanism |
 | `stepLoop` | `replacesBlock:2` | `support` | waiting/running and schedule→execute→update |
@@ -74,6 +74,7 @@ The machine-readable inventory below is complete for all correctness premises, s
 - Load-bearing blank lines in 总结: there must be **no** blank line between the closing 总结 prose (`…供查阅。`) and `<details>`; that adjacency keeps the native wrapper in conserved block `总结:2`. There **must** be a blank line between `<p>本章论断与公式索引</p>` and the `| 论断 | 回指 |` header so Markdown parses the table while the raw `<details>` is open. A formatter that inserts a line before `<details>` splits `总结:2` into new prose/table blocks and fails the fixed gate; one that removes the line before the table renders literal pipes. This dependency is protected by `site/tests/wf-inference-pilot.test.mjs`.
 - Ruling: opening mini prose and premise comments are new prose blocks allowed by the gate. All 94 old blocks are mapped exactly once; no `duplicate-of` is used.
 - Explanatory inline addition: `$7×64+512$` restates the existing aggregate output configuration in the static example; it is registered exactly in `explanatoryMath`.
+- Ruling (W-F1 Task 2): the hero is upgraded in place (same `replacesBlock:0` anchor, single registration) to a mini-only stepper consuming the shared compute. Mini static accounting is `17/32` over R1–R4 only (R5 excluded, no reported R5 output length, no continuous utilization); the aggregate `960/4096≈23.4%`, `1/η` gain and padding figures never appear in the figure or its serialized spec. Per the ARIA debt ruling, the outer `role="img"` scene label carries the mini distinction per state; no per-panel AT label is claimed, and the native-details textual equivalents carry all nine states.
 
 ## Machine-readable conservation ledger
 
