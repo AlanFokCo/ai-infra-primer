@@ -3,11 +3,12 @@
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
-import { readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { emitLearningFigure } from './lib/learning-figure.mjs';
 import { renderRegisteredFigure } from './lib/figure-routing.mjs';
+import { computeFaTileBudgetState } from './lib/figures/learning/fa-tile-budget.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url)).replace(/\/scripts$/, '');
 const args = process.argv.slice(2);
@@ -23,15 +24,38 @@ function check(phase, name, ok, detail = '') {
   }
 }
 
-// ---- W-F1 Task 2: real-route gate for the inference continuous-batching pilot ----
+// ---- W-F1 real-route gates for the two learning-figure pilots ----
 // Serves the built site (site/dist) under its GitHub-Pages base and exercises the
-// upgraded mini-only learning figure on the actual chapter route. The dummy fixture
-// flow below remains the default when --route is absent.
+// upgraded learning figure on its actual chapter route. Registered pilots:
+//   - inference 4.1 continuous batching (stepper, mini-only);
+//   - gpu 6.3 FlashAttention tile budget (parameters, four discrete presets).
+// The dummy fixture flow below remains the default when --route is absent.
 const routeArg = args.find((arg) => arg.startsWith('--route='));
+
+const PILOT_ROUTES = {
+  '/ai-infra-primer/inference/04-scheduling-and-batching/01-continuous-batching/': {
+    kind: 'stepper',
+    initial: 'iter-3',
+    states: ['iter-0', 'iter-1', 'iter-2', 'iter-3', 'iter-4', 'iter-5', 'iter-6', 'iter-7', 'iter-8'],
+    shotPrefix: 'wf1-pilot',
+  },
+  '/ai-infra-primer/gpu/06-low-precision-attention-kernels/03-flashattention-kernel/': {
+    kind: 'parameters',
+    initial: 'tm128-tn64',
+    states: ['tm64-tn64', 'tm128-tn64', 'tm192-tn64', 'tm128-tn128'],
+    shotPrefix: 'wf1-gpu-pilot',
+    caveatCount: 22,
+  },
+};
 
 async function runRouteChecks(route) {
   const BASE = '/ai-infra-primer';
   const dist = path.join(SITE, 'dist');
+  const config = PILOT_ROUTES[route];
+  if (!config) {
+    console.error(`[learning] unregistered pilot route ${route}; registered: ${Object.keys(PILOT_ROUTES).join(' , ')}`);
+    process.exit(2);
+  }
   if (!route.startsWith(BASE)) {
     console.error(`[learning] --route must start with ${BASE}; got ${route}`);
     process.exit(2);
@@ -40,6 +64,13 @@ async function runRouteChecks(route) {
   const entry = path.join(dist, rel, 'index.html');
   if (!existsSync(entry)) {
     console.error(`[learning] NOT VERIFIED: built route missing (${entry}). Run \`npm --prefix site run build:content && npm --prefix site run build\` first.`);
+    process.exit(2);
+  }
+  // Fresh-evidence guard: figures are baked into generated Markdown by build:content,
+  // so a built page older than its generated chapter is stale (astro build alone is not enough).
+  const generated = path.join(SITE, 'src/generated/chapters', `${rel.replace(/^\/|\/$/g, '')}.md`);
+  if (existsSync(generated) && statSync(generated).mtimeMs > statSync(entry).mtimeMs) {
+    console.error('[learning] NOT VERIFIED: STALE DIST — generated chapter is newer than the built page; run `npm --prefix site run build:content && npm --prefix site run build` first.');
     process.exit(2);
   }
   const MIME = {
@@ -76,12 +107,18 @@ async function runRouteChecks(route) {
     page.on('pageerror', (error) => pageErrors.push(String(error)));
     page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   };
-  const FIG = '.fig-learning[data-learning-kind="stepper"]';
+  const isStepper = config.kind === 'stepper';
+  const FIG = `.fig-learning[data-learning-kind="${config.kind}"]`;
   const active = (page) => page.locator(FIG).getAttribute('data-active');
   const playBtn = (page) => page.locator(`${FIG} [data-learning-action="play"]`);
   const range = (page) => page.locator(`${FIG} input[type="range"]`);
   const click = (page, action) => page.locator(`${FIG} [data-learning-action="${action}"]`).click();
-  const STATES = ['iter-0', 'iter-1', 'iter-2', 'iter-3', 'iter-4', 'iter-5', 'iter-6', 'iter-7', 'iter-8'];
+  const STATES = config.states;
+  const INITIAL = config.initial;
+  const LAST = STATES[STATES.length - 1];
+  const FIRST = STATES[0];
+  const shot = (name) => path.join(SITE, `qa/${config.shotPrefix}-${name}.png`);
+  const panelText = (page, state, layout = 'desktop') => page.locator(`${FIG} [data-state="${state}"][data-layout="${layout}"]`).textContent();
 
   mkdirSync(path.join(SITE, 'qa'), { recursive: true });
   try {
@@ -91,74 +128,177 @@ async function runRouteChecks(route) {
     observe(page);
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForTimeout(600);
-    check('A', 'exactly one learning stepper on the pilot route', await page.locator(FIG).count() === 1);
-    check('A', 'default is iteration 3 with no autoplay', await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
+    check('A', isStepper ? 'exactly one learning stepper on the pilot route' : 'exactly one learning parameters figure on the pilot route',
+      await page.locator(FIG).count() === 1);
     check('A', 'controls opt in only with JS', await page.locator(`${FIG} [data-learning-controls]`).isVisible());
-    check('A', '9 states × 2 layouts pre-rendered', await page.locator(`${FIG} .fig-learning-state`).count() === 18);
+    check('A', `${STATES.length} states × 2 layouts pre-rendered`, await page.locator(`${FIG} .fig-learning-state`).count() === STATES.length * 2);
     check('A', 'initial desktop panel visible, later hidden',
-      await page.locator(`${FIG} [data-state="iter-3"][data-layout="desktop"]`).isVisible()
-      && !(await page.locator(`${FIG} [data-state="iter-8"][data-layout="desktop"]`).isVisible()));
+      await page.locator(`${FIG} [data-state="${INITIAL}"][data-layout="desktop"]`).isVisible()
+      && !(await page.locator(`${FIG} [data-state="${LAST}"][data-layout="desktop"]`).isVisible()));
     const heading = await page.locator(FIG).evaluate((figure) => {
       const tag = figure.querySelector('.fig-tag').getBoundingClientRect();
       const question = figure.querySelector('.fig-learning-question').getBoundingClientRect();
       return { tagBottom: tag.bottom, questionTop: question.top };
     });
     check('A', 'figure tag and question do not overlap', heading.tagBottom <= heading.questionTop, JSON.stringify(heading));
-    await click(page, 'next');
-    check('A', 'next advances to iter-4', await active(page) === 'iter-4');
-    await click(page, 'previous');
-    check('A', 'previous returns to iter-3', await active(page) === 'iter-3');
-    check('A', 'reset control is labelled 回到默认', (await page.locator(`${FIG} [data-learning-action="reset"]`).textContent()).trim() === '回到默认');
-    await click(page, 'reset');
-    check('A', 'reset restores iter-3 default', await active(page) === 'iter-3');
-    await range(page).focus();
-    await page.keyboard.press('End');
-    check('A', 'End selects iter-8', await active(page) === 'iter-8');
-    check('A', 'iter-8 next disabled (upper boundary)', await page.locator(`${FIG} [data-learning-action="next"]`).isDisabled());
-    check('A', 'iter-8 shows mini static accounting 17/32',
-      (await page.locator(`${FIG} [data-state="iter-8"][data-layout="desktop"]`).textContent()).includes('17/32'));
-    await page.keyboard.press('Home');
-    check('A', 'Home selects iter-0', await active(page) === 'iter-0');
-    check('A', 'iter-0 previous disabled (lower boundary)', await page.locator(`${FIG} [data-learning-action="previous"]`).isDisabled());
-    await page.keyboard.press('ArrowRight');
-    check('A', 'ArrowRight selects iter-1', await active(page) === 'iter-1');
-    await page.keyboard.press('ArrowLeft');
-    check('A', 'ArrowLeft selects iter-0', await active(page) === 'iter-0');
-    await click(page, 'reset');
-    await playBtn(page).click();
-    await page.waitForTimeout(100);
-    await playBtn(page).click();
-    const paused = await active(page);
-    await page.waitForTimeout(1150);
-    check('A', 'play then pause stops advancement', paused === 'iter-3' && await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
-    await playBtn(page).click();
-    await page.waitForFunction((sel) => document.querySelector(sel).dataset.active === 'iter-8', FIG, { timeout: 8000 });
-    await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 3000 });
-    check('A', 'play advances and stops at iter-8', await active(page) === 'iter-8');
-    const figText = await page.locator(FIG).textContent();
-    check('A', 'no visible aggregate 23.4 / 960 / 4096 in the stepper', !/23\.4|960\s*\/\s*4096/.test(figText));
-    await page.screenshot({ path: path.join(SITE, 'qa/wf1-pilot-desktop.png'), fullPage: false });
 
-    // B: offscreen playback pauses.
-    await click(page, 'reset');
-    await playBtn(page).click();
-    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-    await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 2500 });
-    const offscreen = await active(page);
-    await page.waitForTimeout(1150);
-    check('B', 'offscreen playback pauses without hidden advancement', await active(page) === offscreen && (await playBtn(page).textContent()) === '播放');
+    if (isStepper) {
+      check('A', 'default is iteration 3 with no autoplay', await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
+      await click(page, 'next');
+      check('A', 'next advances to iter-4', await active(page) === 'iter-4');
+      await click(page, 'previous');
+      check('A', 'previous returns to iter-3', await active(page) === 'iter-3');
+      check('A', 'reset control is labelled 回到默认', (await page.locator(`${FIG} [data-learning-action="reset"]`).textContent()).trim() === '回到默认');
+      await click(page, 'reset');
+      check('A', 'reset restores iter-3 default', await active(page) === 'iter-3');
+      await range(page).focus();
+      await page.keyboard.press('End');
+      check('A', 'End selects iter-8', await active(page) === 'iter-8');
+      check('A', 'iter-8 next disabled (upper boundary)', await page.locator(`${FIG} [data-learning-action="next"]`).isDisabled());
+      check('A', 'iter-8 shows mini static accounting 17/32',
+        (await page.locator(`${FIG} [data-state="iter-8"][data-layout="desktop"]`).textContent()).includes('17/32'));
+      await page.keyboard.press('Home');
+      check('A', 'Home selects iter-0', await active(page) === 'iter-0');
+      check('A', 'iter-0 previous disabled (lower boundary)', await page.locator(`${FIG} [data-learning-action="previous"]`).isDisabled());
+      await page.keyboard.press('ArrowRight');
+      check('A', 'ArrowRight selects iter-1', await active(page) === 'iter-1');
+      await page.keyboard.press('ArrowLeft');
+      check('A', 'ArrowLeft selects iter-0', await active(page) === 'iter-0');
+      await click(page, 'reset');
+      await playBtn(page).click();
+      await page.waitForTimeout(100);
+      await playBtn(page).click();
+      const paused = await active(page);
+      await page.waitForTimeout(1150);
+      check('A', 'play then pause stops advancement', paused === 'iter-3' && await active(page) === 'iter-3' && (await playBtn(page).textContent()) === '播放');
+      await playBtn(page).click();
+      await page.waitForFunction((sel) => document.querySelector(sel).dataset.active === 'iter-8', FIG, { timeout: 8000 });
+      await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 3000 });
+      check('A', 'play advances and stops at iter-8', await active(page) === 'iter-8');
+      const figText = await page.locator(FIG).textContent();
+      check('A', 'no visible aggregate 23.4 / 960 / 4096 in the stepper', !/23\.4|960\s*\/\s*4096/.test(figText));
+      await page.screenshot({ path: shot('desktop'), fullPage: false });
+
+      // B: offscreen playback pauses.
+      await click(page, 'reset');
+      await playBtn(page).click();
+      await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+      await page.waitForFunction((sel) => document.querySelector(`${sel} [data-learning-action="play"]`).textContent === '播放', FIG, { timeout: 2500 });
+      const offscreen = await active(page);
+      await page.waitForTimeout(1150);
+      check('B', 'offscreen playback pauses without hidden advancement', await active(page) === offscreen && (await playBtn(page).textContent()) === '播放');
+    } else {
+      // Parameters pilot (gpu 6.3 tile budget): discrete presets only, native range + reset.
+      check('A', 'default is the book preset tm128-tn64', await active(page) === INITIAL);
+      const defaultText = await panelText(page, INITIAL);
+      check('A', 'default 128×64 shows 64 KiB / 252 / 余 3',
+        defaultText.includes('64 KiB') && defaultText.includes('252') && defaultText.includes('余 3'), defaultText.slice(0, 120));
+      check('A', 'R_aux=28 visible in the default SVG with disclosures closed', defaultText.includes('R_aux=28'));
+      check('A', 'no stepper transport buttons (parameters uses range + reset)',
+        await page.locator(`${FIG} [data-learning-action="play"], ${FIG} [data-learning-action="previous"], ${FIG} [data-learning-action="next"]`).count() === 0);
+      check('A', 'reset control is labelled 回到默认', (await page.locator(`${FIG} [data-learning-action="reset"]`).textContent()).trim() === '回到默认');
+      const desktopFont = await page.locator(FIG).evaluate((figure) => {
+        const svg = figure.querySelector(`[data-state="${figure.dataset.active}"][data-layout="desktop"] .fig-svg`);
+        const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+        return Math.min(...[...svg.querySelectorAll('text')].map((node) => parseFloat(getComputedStyle(node).fontSize) * scale));
+      });
+      check('A', 'desktop effective rendered font is at least 11px', desktopFont >= 11, `min=${desktopFont}`);
+      // Serialized spec and textual equivalents must equal a fresh shared-compute call.
+      const specAgreement = await page.locator(FIG).evaluate((figure) => {
+        const spec = JSON.parse(figure.querySelector('script[data-learning-spec]').textContent);
+        const rows = {};
+        for (const section of figure.querySelectorAll('[data-text-state]')) {
+          rows[section.dataset.textState] = [...section.querySelectorAll('tr')].map((tr) => [...tr.querySelectorAll('td')].map((td) => td.textContent));
+        }
+        return { spec, rows };
+      });
+      let specOk = specAgreement.spec.initial === INITIAL && specAgreement.spec.states.length === STATES.length;
+      let textOk = true;
+      for (const stateId of STATES) {
+        const fresh = computeFaTileBudgetState(stateId);
+        const entry = specAgreement.spec.states.find((s) => s.id === stateId);
+        if (!entry || JSON.stringify(entry.data) !== JSON.stringify(fresh)) specOk = false;
+        if (JSON.stringify(specAgreement.rows[stateId]) !== JSON.stringify(fresh.values)) textOk = false;
+      }
+      check('A', 'serialized spec equals fresh shared compute for all 4 presets', specOk);
+      check('A', 'textual equivalent tables equal fresh shared compute for all 4 presets', textOk);
+      const caveats = await page.evaluate(() => {
+        const els = [...document.querySelectorAll('[data-caveat-id]')];
+        return { count: els.length, visible: els.every((el) => el.checkVisibility()), inDetails: els.filter((el) => el.closest('details')).length };
+      });
+      check('A', '22 correctness premises visible on the route, none in disclosures',
+        caveats.count === config.caveatCount && caveats.visible && caveats.inDetails === 0, JSON.stringify(caveats));
+      // Keyboard on the native range: Home/End/arrows select discrete presets.
+      await range(page).focus();
+      await page.keyboard.press('End');
+      check('A', 'End selects tm128-tn128', await active(page) === LAST);
+      const wideText = await panelText(page, LAST);
+      check('A', '128×128 shows 96 KiB / 348 / 超限 93 / 不可行',
+        wideText.includes('96 KiB') && wideText.includes('348') && wideText.includes('超限 93') && wideText.includes('不可行'));
+      await page.keyboard.press('Home');
+      check('A', 'Home selects tm64-tn64', await active(page) === FIRST);
+      const smallText = await panelText(page, FIRST);
+      check('A', '64×64 shows 48 KiB / 140 / 余 115 / 可行',
+        smallText.includes('48 KiB') && smallText.includes('140') && smallText.includes('余 115') && smallText.includes('可行'));
+      await page.keyboard.press('ArrowRight');
+      check('A', 'ArrowRight selects tm128-tn64', await active(page) === 'tm128-tn64');
+      await page.keyboard.press('ArrowLeft');
+      check('A', 'ArrowLeft selects tm64-tn64', await active(page) === FIRST);
+      await range(page).fill('2');
+      check('A', 'range selects tm192-tn64', await active(page) === 'tm192-tn64');
+      const tallText = await panelText(page, 'tm192-tn64');
+      check('A', '192×64 shows 80 KiB / 364 / 超限 109 / 不可行',
+        tallText.includes('80 KiB') && tallText.includes('364') && tallText.includes('超限 109') && tallText.includes('不可行'));
+      // The emitter namespaces ids to hex tokens, so match the pattern element and any
+      // url(#…)-filled rect (the hatch is the only url fill in this figure).
+      const hatch = await page.locator(`${FIG} [data-state="tm192-tn64"][data-layout="desktop"] pattern`).count();
+      const hatchUse = await page.locator(`${FIG} [data-state="tm192-tn64"][data-layout="desktop"] rect[fill^="url(#"]`).count();
+      check('A', 'over-limit segment uses hatch secondary encoding (not color alone)', hatch >= 1 && hatchUse >= 1, `pattern=${hatch} urlFill=${hatchUse}`);
+      const liveSummary = await page.locator(`${FIG} [data-learning-summary]`).textContent();
+      check('A', 'aria-live summary updates with the selected preset', liveSummary.includes('364') && liveSummary.includes('不可行'), liveSummary.slice(0, 80));
+      await click(page, 'reset');
+      check('A', 'reset restores the book default tm128-tn64', await active(page) === INITIAL);
+      // Legacy support/reference figures on the same route keep their static path.
+      const legacy = await page.evaluate(() => ({
+        sig: document.querySelectorAll('figure.fig-sig').length,
+        reference: document.querySelectorAll('details.fig-reference figure.fig').length,
+        learning: document.querySelectorAll('figure.fig-learning').length,
+      }));
+      check('A', 'legacy figures intact: 4 static + 1 reference disclosure + 1 learning',
+        legacy.sig === 4 && legacy.reference === 1 && legacy.learning === 1, JSON.stringify(legacy));
+      // Per-state desktop evidence (all four presets, real route). Center the figure
+      // and shoot the SVG body so the sticky site header cannot cover the panel titles.
+      for (let i = 0; i < STATES.length; i += 1) {
+        await range(page).fill(String(i));
+        await page.waitForTimeout(120);
+        await page.locator(FIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await page.locator(`${FIG} .fig-body`).screenshot({ path: shot(`desktop-${STATES[i]}`) });
+      }
+      await click(page, 'reset');
+      await page.screenshot({ path: shot('desktop'), fullPage: false });
+    }
     await context.close();
 
-    // C: reduced motion disables play but keeps manual states and all text.
+    // C: reduced motion disables play (stepper) but keeps manual states and all text.
     const reduced = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
     const reducedPage = await reduced.newPage();
     observe(reducedPage);
     await reducedPage.goto(url, { waitUntil: 'load' });
-    check('C', 'reduced-motion disables play', await playBtn(reducedPage).isDisabled());
-    await click(reducedPage, 'next');
-    check('C', 'reduced-motion keeps manual switching', await active(reducedPage) === 'iter-4');
+    if (isStepper) {
+      check('C', 'reduced-motion disables play', await playBtn(reducedPage).isDisabled());
+      await click(reducedPage, 'next');
+      check('C', 'reduced-motion keeps manual switching', await active(reducedPage) === 'iter-4');
+    } else {
+      check('C', 'reduced-motion parameters figure has no play control', await reducedPage.locator(`${FIG} [data-learning-action="play"]`).count() === 0);
+      await range(reducedPage).focus();
+      await reducedPage.keyboard.press('ArrowRight');
+      check('C', 'reduced-motion keeps manual preset switching', await active(reducedPage) === 'tm192-tn64');
+      await click(reducedPage, 'reset');
+      check('C', 'reduced-motion reset restores the book default', await active(reducedPage) === INITIAL);
+      check('C', 'reduced-motion learning SVG has no SMIL', await reducedPage.locator(`${FIG} animate, ${FIG} animateMotion, ${FIG} animateTransform, ${FIG} set`).count() === 0);
+    }
     await reducedPage.locator(`${FIG} .fig-learning-equivalent > summary`).click();
-    check('C', 'reduced-motion retains all 9 textual states', await reducedPage.locator(`${FIG} [data-text-state]`).count() === 9);
+    check('C', `reduced-motion retains all ${STATES.length} textual states`, await reducedPage.locator(`${FIG} [data-text-state]`).count() === STATES.length);
     await reduced.close();
 
     // D: 390px mobile pre-render, font floor, overflow, duplicate IDs.
@@ -166,29 +306,47 @@ async function runRouteChecks(route) {
     const mobilePage = await mobile.newPage();
     observe(mobilePage);
     await mobilePage.goto(url, { waitUntil: 'load' });
-    const layout = await mobilePage.evaluate((sel) => {
+    const layout = await mobilePage.evaluate(({ sel, initial }) => {
       const figure = document.querySelector(sel);
       const body = figure.querySelector('.fig-body');
-      const visibleSvg = figure.querySelector('[data-state="iter-3"][data-layout="mobile"] .fig-svg');
+      const visibleSvg = figure.querySelector(`[data-state="${initial}"][data-layout="mobile"] .fig-svg`);
       const text = [...visibleSvg.querySelectorAll('text')];
       const scale = visibleSvg.getBoundingClientRect().width / visibleSvg.viewBox.baseVal.width;
       const ids = [...document.querySelectorAll('[id]')].map((element) => element.id);
+      const legacySvg = document.querySelector('figure.fig-sig .fig-svg');
       return {
         mobileVisible: visibleSvg.checkVisibility(),
-        desktopHidden: !figure.querySelector('[data-state="iter-3"][data-layout="desktop"]').checkVisibility(),
+        desktopHidden: !figure.querySelector(`[data-state="${initial}"][data-layout="desktop"]`).checkVisibility(),
         figureOverflow: body.scrollWidth - body.clientWidth,
         documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         minEffectiveFont: Math.min(...text.map((node) => parseFloat(getComputedStyle(node).fontSize) * scale)),
         compressedText: figure.querySelectorAll('[textLength],[lengthAdjust]').length,
         duplicateIds: ids.length - new Set(ids).size,
+        legacyMinWidth: legacySvg ? getComputedStyle(legacySvg).minWidth : null,
+        legacyScrollable: legacySvg ? legacySvg.closest('.fig-body').scrollWidth > legacySvg.closest('.fig-body').clientWidth : null,
       };
-    }, FIG);
+    }, { sel: FIG, initial: INITIAL });
     check('D', '390px selects pre-rendered mobile SVG', layout.mobileVisible && layout.desktopHidden, JSON.stringify(layout));
     check('D', '390px learning figure has no horizontal scroll', layout.figureOverflow <= 1 && layout.documentOverflow <= 1, JSON.stringify(layout));
     check('D', 'effective rendered font is at least 11px', layout.minEffectiveFont >= 11, `min=${layout.minEffectiveFont}`);
     check('D', 'no secondary horizontal compression', layout.compressedText === 0);
     check('D', 'dual pre-render creates no duplicate DOM IDs', layout.duplicateIds === 0);
-    await mobilePage.screenshot({ path: path.join(SITE, 'qa/wf1-pilot-mobile-390.png'), fullPage: false });
+    if (!isStepper) {
+      check('D', 'legacy 640px minimum and local scrolling remain on the pilot route',
+        layout.legacyMinWidth === '640px' && layout.legacyScrollable, JSON.stringify({ minWidth: layout.legacyMinWidth, scrollable: layout.legacyScrollable }));
+      const mobileDefaultText = await panelText(mobilePage, INITIAL, 'mobile');
+      check('D', '390px default mobile panel shows 64 KiB / 252 / 余 3 / R_aux=28',
+        mobileDefaultText.includes('64 KiB') && mobileDefaultText.includes('252') && mobileDefaultText.includes('余 3') && mobileDefaultText.includes('R_aux=28'));
+      // Per-state mobile evidence (all four presets, real 390px route), SVG body centered.
+      for (let i = 0; i < STATES.length; i += 1) {
+        await range(mobilePage).fill(String(i));
+        await mobilePage.waitForTimeout(120);
+        await mobilePage.locator(FIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await mobilePage.locator(`${FIG} .fig-body`).screenshot({ path: shot(`mobile-${STATES[i]}`) });
+      }
+      await click(mobilePage, 'reset');
+    }
+    await mobilePage.screenshot({ path: shot('mobile-390'), fullPage: false });
     await mobile.close();
 
     // E: no-JS initial state, details, print equivalence.
@@ -206,46 +364,46 @@ async function runRouteChecks(route) {
     }, FIG);
     check('E', 'real-route closed details hides textual states on screen', closedScreen.open === false && closedScreen.visibleText === 0, JSON.stringify(closedScreen));
     await nojsPage.emulateMedia({ media: 'print' });
-    const printClosed = await nojsPage.evaluate((sel) => {
+    const printClosed = await nojsPage.evaluate(({ sel, initial }) => {
       const details = document.querySelector(`${sel} .fig-learning-equivalent`);
       return {
         open: details.open,
         visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
-        activeSvgVisible: document.querySelector(`${sel} [data-state="iter-3"][data-layout="mobile"]`).checkVisibility(),
+        activeSvgVisible: document.querySelector(`${sel} [data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
       };
-    }, FIG);
-    check('E', 'real-route print from closed details exposes all 9 textual states', printClosed.open === false && printClosed.visibleText === 9 && printClosed.activeSvgVisible, JSON.stringify(printClosed));
+    }, { sel: FIG, initial: INITIAL });
+    check('E', `real-route print from closed details exposes all ${STATES.length} textual states`, printClosed.open === false && printClosed.visibleText === STATES.length && printClosed.activeSvgVisible, JSON.stringify(printClosed));
     await nojsPage.emulateMedia({ media: 'screen' });
-    const nojsState = await nojsPage.evaluate((sel) => {
+    const nojsState = await nojsPage.evaluate(({ sel, initial, last }) => {
       const figure = document.querySelector(sel);
       const details = figure.querySelector('.fig-learning-equivalent');
       details.open = true;
       return {
         active: figure.dataset.active,
-        mobileVisible: figure.querySelector('[data-state="iter-3"][data-layout="mobile"]').checkVisibility(),
-        laterHidden: !figure.querySelector('[data-state="iter-8"][data-layout="mobile"]').checkVisibility(),
+        mobileVisible: figure.querySelector(`[data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
+        laterHidden: !figure.querySelector(`[data-state="${last}"][data-layout="mobile"]`).checkVisibility(),
         controlsHidden: !figure.querySelector('[data-learning-controls]').checkVisibility(),
         textStates: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length,
       };
-    }, FIG);
-    check('E', 'no-JS shows initial mobile iter-3 and hides later SVG', nojsState.active === 'iter-3' && nojsState.mobileVisible && nojsState.laterHidden, JSON.stringify(nojsState));
-    check('E', 'no-JS controls hidden and all 9 text states reachable', nojsState.controlsHidden && nojsState.textStates === 9, JSON.stringify(nojsState));
+    }, { sel: FIG, initial: INITIAL, last: LAST });
+    check('E', `no-JS shows initial mobile ${INITIAL} and hides later SVG`, nojsState.active === INITIAL && nojsState.mobileVisible && nojsState.laterHidden, JSON.stringify(nojsState));
+    check('E', `no-JS controls hidden and all ${STATES.length} text states reachable`, nojsState.controlsHidden && nojsState.textStates === STATES.length, JSON.stringify(nojsState));
     await nojsPage.emulateMedia({ media: 'print' });
-    await nojsPage.waitForFunction((sel) => [...document.querySelectorAll(`${sel} [data-text-state]`)].filter((node) => node.checkVisibility()).length === 9, FIG, { timeout: 3000 });
+    await nojsPage.waitForFunction(({ sel, count }) => [...document.querySelectorAll(`${sel} [data-text-state]`)].filter((node) => node.checkVisibility()).length === count, { sel: FIG, count: STATES.length }, { timeout: 3000 });
     const openedPrint = await nojsPage.evaluate((sel) => {
       const details = document.querySelector(`${sel} .fig-learning-equivalent`);
       return { open: details.open, visibleText: [...details.querySelectorAll('[data-text-state]')].filter((node) => node.checkVisibility()).length };
     }, FIG);
-    check('E', 'no-JS print exposes all 9 textual states (details opened)', openedPrint.open === true && openedPrint.visibleText === 9, JSON.stringify(openedPrint));
+    check('E', `no-JS print exposes all ${STATES.length} textual states (details opened)`, openedPrint.open === true && openedPrint.visibleText === STATES.length, JSON.stringify(openedPrint));
     await nojsPage.emulateMedia({ media: 'screen' });
     await nojsPage.setViewportSize({ width: 1440, height: 900 });
-    const nojsDesktop = await nojsPage.evaluate((sel) => {
+    const nojsDesktop = await nojsPage.evaluate(({ sel, initial }) => {
       const figure = document.querySelector(sel);
       return {
-        desktopVisible: figure.querySelector('[data-state="iter-3"][data-layout="desktop"]').checkVisibility(),
-        mobileHidden: !figure.querySelector('[data-state="iter-3"][data-layout="mobile"]').checkVisibility(),
+        desktopVisible: figure.querySelector(`[data-state="${initial}"][data-layout="desktop"]`).checkVisibility(),
+        mobileHidden: !figure.querySelector(`[data-state="${initial}"][data-layout="mobile"]`).checkVisibility(),
       };
-    }, FIG);
+    }, { sel: FIG, initial: INITIAL });
     check('E', 'no-JS desktop selects the desktop pre-render', nojsDesktop.desktopVisible && nojsDesktop.mobileHidden, JSON.stringify(nojsDesktop));
     await nojs.close();
 
@@ -256,6 +414,13 @@ async function runRouteChecks(route) {
     await darkPage.goto(url, { waitUntil: 'load' });
     const darkInk = await darkPage.evaluate((sel) => getComputedStyle(document.querySelector(sel)).getPropertyValue('--fig-ink').trim(), FIG);
     check('F', 'dark mode inherits independently selected figure tokens', darkInk === '#f5f5f7', darkInk);
+    if (!isStepper) {
+      await darkPage.locator(FIG).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await darkPage.locator(`${FIG} .fig-body`).screenshot({ path: shot('dark-default') });
+      await range(darkPage).fill('2');
+      await darkPage.waitForTimeout(120);
+      await darkPage.locator(`${FIG} .fig-body`).screenshot({ path: shot('dark-tm192-tn64') });
+    }
     await dark.close();
   } catch (error) {
     check('Z', 'browser flow completes', false, error.stack?.split('\n').slice(0, 3).join(' | ') ?? String(error));
@@ -266,7 +431,7 @@ async function runRouteChecks(route) {
 
   check('Z', 'no uncaught page errors', pageErrors.length === 0, pageErrors.join(' | '));
   check('Z', 'no console errors', consoleErrors.length === 0, consoleErrors.join(' | '));
-  const report = { tool: 'qa-learning-figure', fixture: 'real-route', route, url, checks, failures, pageErrors, consoleErrors };
+  const report = { tool: 'qa-learning-figure', fixture: 'real-route', route, kind: config.kind, url, checks, failures, pageErrors, consoleErrors };
   if (outArg) {
     const out = path.resolve(process.cwd(), outArg.slice('--out='.length));
     mkdirSync(path.dirname(out), { recursive: true });
