@@ -66,7 +66,7 @@ Full reports: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pil
 | S2-4 | `重置` returned to iter-3, not iter-0 | Generic control renamed `回到默认`; default remains `iter-3`; no second timeline. | Emitter test, route QA label check, capture screenshot. |
 | S2-5 | Mobile 390×844 cut the second prose sentence at the fold | Narrow-phone (`max-width: 30rem`) chapter-head spacing tightened: head/breadcrumb/subtitle/ledger margins, hook margin, reference-layer padding, and h2 bottom margin. Desktop rules untouched. | Committed capture asserts the first **two prose blocks are fully inside** 390×844; geometry still passes. |
 | S2-6 | 120-step example could read as eight-request completion latency | The §4 example now states 120 steps is the saturated steady-state equivalent step count for 960 useful tokens with later arrivals refilling freed slots, not the completion latency of the same eight requests; a new prose block after display (4) states the comparison is same useful-token output and same B with a non-empty waiting queue. | Gate/lint. **Constraint:** the symbol paragraph after display (4) is byte-pinned by the fixed gate (`display symbol-table attachment changed` on any edit), so the clarification is immediately after it rather than inside it. Formulas/numbers unchanged. |
-| S2-7 | Verification falsely claimed no baseline artifact existed | Corrected: `site/qa/fig-review-inference/t027-norm-t3500.png` (+ `index.json` i:27) is the 2026-11-23 pre-pilot interim mixed-workload crop; `site/qa/figs-inference-part04/fig-0.png` was the pre-Task-3 mini render (11/12 with `仅 R1–R4`, old idle encoding). Only a matched pre-W-F1 **full-page** capture is absent. | `site/qa/wf1-pilot-before-fig0-c90848e.png` regenerated from HEAD `c90848e` after this round's `fig-check` overwrote `fig-0.png`; byte size 175239 matches the review-era artifact. |
+| S2-7 | Verification falsely claimed no baseline artifact existed | Corrected: `site/qa/fig-review-inference/t027-norm-t3500.png` (+ `index.json` i:27) is the 2026-11-23 pre-pilot interim mixed-workload crop; `site/qa/figs-inference-part04/fig-0.png` was the pre-Task-3 mini render (11/12 with `仅 R1–R4`, old idle encoding). A matched pre-W-F1 **full-page** capture was absent before this closing wave and is now supplied by the new old/new captures. | `site/qa/wf1-pilot-before-fig0-c90848e.png` regenerated from HEAD `c90848e` after this round's `fig-check` overwrote `fig-0.png`; byte size 175239 matches the review-era artifact. |
 
 S3 status — closed (confirmed by the clean gates):
 
@@ -165,7 +165,7 @@ Geometry transparency: during round 1, the first geometry invocation failed the 
 
 - `site/qa/fig-review-inference/t027-norm-t3500.png` and `index.json` entry `i:27`: 2026-11-23 audit crop of `04-scheduling-and-batching/01-continuous-batching#block0` showing the **interim mixed-workload** pre-pilot figure. This is the pre-pilot before-state.
 - `site/qa/figs-inference-part04/fig-0.png`: pre-Task-3 mini render (ratio `11/12（仅 R1–R4）`, old empty-outline idle encoding), cited by the engineering review at 20:21. This round's `fig-check` overwrote it at 20:57 with the after render. A byte-size-matching pre-Task-3 render was regenerated from committed HEAD `c90848e` in an isolated temp worktree and preserved as `site/qa/wf1-pilot-before-fig0-c90848e.png`.
-- Only a matched **pre-W-F1 full-page** before/after capture is absent; none was fabricated.
+- A matched **pre-W-F1 full-page** before/after capture was absent before this closing wave and is now supplied by `site/qa/wf1-old-{desktop,mobile}-full.png` / `wf1-new-{desktop,mobile}-full.png`; no baseline was fabricated.
 
 ### Committed reproducible capture
 
@@ -260,7 +260,7 @@ No score-superiority, causal, or real-user claim. The new normal log **predates 
 Presentation/learning-path comparison (visually evidenced, not measured benefit):
 
 - **Old:** aggregate/formula first, static composite figure at §1 end; figure title implies η=23.4%/4.27× while drawn rows are R1–R4 (17/32), requiring the reader to infer workload separation; no stepper; mobile first screen dominated by expanded metadata and aggregate prose.
-- **New:** mechanism-first mini example → hero stepper → static definition → explicitly separated aggregate example; workload reconciliation in text and figure; 9-state stepper with text equivalents; mobile first screen shows hook, §1 heading, both opening paragraphs, and hero.
+- **New:** mechanism-first mini example → hero stepper → static definition → explicitly separated aggregate example; workload reconciliation in text and figure; 9-state stepper with text equivalents; mobile first screen shows hook, §1 heading, and both opening paragraphs; the hero follows below the fold.
 - **Unchanged:** four reference/support figure roles and anchors.
 
 Independent teaching verdict: **the V2.1 old-render comparison requirement is closed**, with the stated limitations (n=1 per side, different agent readers, content tie 8/8, new log pre-fix).
