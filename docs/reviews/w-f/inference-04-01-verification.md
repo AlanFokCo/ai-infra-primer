@@ -1,11 +1,12 @@
 # inference 4.1 continuous batching — W-F1 Task 3 verification evidence
 
-- Status: Task 3 + independent-review fix rounds 1–2 complete. Round 1 `ec3556f`, round 2 `141f2e9`; this final pass is documentation-only. Teaching round 1, factual round 2, and engineering round 2 are **CLEAN**; no open S1/S2. No push.
+- Status: Task 3 + independent-review fix rounds 1–2 complete. Commits `ec3556f`, `141f2e9`, `fce3c96`; this evidence-closing pass is documentation/setup only. Teaching round 1, factual round 2, and engineering round 2 are **CLEAN**; no open S1/S2. No push.
 - Branch: `wf/learning-experience`
 - Task 3 BASE: `c90848e5b05708b8b2ccb6b7bfc46e27aa3214ee`
+- Current HEAD at this pass: `fce3c96`; the evidence-closing commit is the commit containing this updated file (its SHA is assigned at commit time; published history is not amended).
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
 - Verification date: 2026-12-20
-- Scope: inference `04-scheduling-and-batching/01-continuous-batching` pilot only. No other chapter, new dependency, rollout, or push.
+- Scope: inference `04-scheduling-and-batching/01-continuous-batching` pilot only; no other chapter content changed. One global `≤30rem` chapter-head spacing rule affects all chapters on narrow phones; the full 203×2 geometry gate is clean. No new dependency, rollout, or push.
 
 This document records actual commands and limitations. It does not authorize W-F2/W-F3.
 
@@ -76,7 +77,7 @@ S3 status — closed (confirmed by the clean gates):
 - Leakage wording narrowed to **no aggregate numeric values** (`23.4`, `960/4096`, `4.27`, bare `960`/`4096`); the intentional scope pointer `聚合利用率属另一组 workload（§1 静态例）` is disclosed, not denied.
 - Ledger 4:17 comparison-block identity, C7/C9 ranges, and `ΣT_o,i`/B caveat wording synced; proof sketch says `不加隔离 mask 时`.
 
-S3 deferred (still open; not claimed closed): persistent completion outlines; static R5 row column alignment; pre-arrival annotations; optional aggregate workload naming in the figure-only pointer; desktop/mobile ARIA duplication; **`1561` tokens/s rounding from displayed `0.62 s`** (deliberately not changed in this docs-only pass).
+S3 deferred / explicitly out of this wave (still open; not claimed closed): pinned `同一 workload` residual with immediate disambiguation; scoped re-review artifact locations; persistent completion outlines; static R5 row column alignment; pre-arrival annotations; optional aggregate workload naming in the figure-only pointer; desktop/mobile ARIA duplication; **`1561` tokens/s rounding from displayed `0.62 s`**; double raw-parse cost; dual-location overlap premise. No new implementation redesign in this wave.
 
 Out-of-scope S3 notes for final review:
 
@@ -223,3 +224,54 @@ Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible). Round-2
 ## Working tree at finalization
 
 Code/chapter work is committed in `ec3556f` and `141f2e9`. This final pass is documentation-only (verification, ledger errata notes, gitignored task report); no chapter, figure, runtime, test, or build change.
+
+## Final whole-branch review — old/new teaching comparison (phase A setup)
+
+Baseline rendered at fixed SHA `7aadeb7a0d811a236cf440fa2574dd157828721a` in an isolated worktree (`$CLAUDE_JOB_DIR/tmp/wf1-base-7aadeb7`), current branch HEAD untouched. Baseline build log: `site/qa/wf1-final-baseline-build.log` (265 pages, Complete). Old page is served by the baseline preview on port 4323:
+
+- URL: `http://localhost:4323/ai-infra-primer/inference/04-scheduling-and-batching/01-continuous-batching/`
+- Preview process/task: PID `63636`, background task `b74tijouk`; log `site/qa/wf1-final-baseline-preview.log`. The preview was stopped after capture; the baseline worktree and all old/new evidence are retained for the final reviewer.
+
+Comparable full-page evidence (`site/scripts/qa-wf1-old-new-capture.mjs`, Chrome 159.0.8154.112):
+
+| Side | Viewport | Page size | Stepper present | Evidence |
+| --- | --- | --- | --- | --- |
+| old (`7aadeb7`) | 1440×900 | 1440×17577 | no | `site/qa/wf1-old-desktop-full.png` |
+| old (`7aadeb7`) | 390×844 | 390×26286 | no | `site/qa/wf1-old-mobile-full.png` |
+| new (`fce3c96` + this pass) | 1440×900 | 1440×17419 | yes | `site/qa/wf1-new-desktop-full.png` |
+| new (`fce3c96` + this pass) | 390×844 | 390×26192 | yes | `site/qa/wf1-new-mobile-full.png` |
+
+Capture metadata: `site/qa/wf1-old-new-capture.json`. No baseline was fabricated; the old page is the actual fixed-SHA build.
+
+### Fresh old-page reader and same-rubric score — COMPLETE
+
+Fresh-context Chrome reader log: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pilot/cold-reader-old.md`. Independent teaching comparison: `old-new-teaching-comparison.md`. Same four questions, one explicit 0/1/2 rubric applied identically; no weight tuning after answers.
+
+| Rubric item | Old reader | New normal reader (`cold-reader-1.md`) |
+| --- | --- | --- |
+| Q1 R5 iter3 vs static | **2** | **2** |
+| Q2 mini 23.4% / named workload | **2** | **2** |
+| Q3 three 1/η assumptions | **2** | **2** |
+| Q4 attention/KV normalization | **2** | **2** |
+| **Total** | **8/8** | **8/8 — tie** |
+
+No score-superiority, causal, or real-user claim. The new normal log **predates the final S2 fixes**, so it is not a fresh post-fix reader and cannot establish post-fix superiority.
+
+Presentation/learning-path comparison (visually evidenced, not measured benefit):
+
+- **Old:** aggregate/formula first, static composite figure at §1 end; figure title implies η=23.4%/4.27× while drawn rows are R1–R4 (17/32), requiring the reader to infer workload separation; no stepper; mobile first screen dominated by expanded metadata and aggregate prose.
+- **New:** mechanism-first mini example → hero stepper → static definition → explicitly separated aggregate example; workload reconciliation in text and figure; 9-state stepper with text equivalents; mobile first screen shows hook, §1 heading, both opening paragraphs, and hero.
+- **Unchanged:** four reference/support figure roles and anchors.
+
+Independent teaching verdict: **the V2.1 old-render comparison requirement is closed**, with the stated limitations (n=1 per side, different agent readers, content tie 8/8, new log pre-fix).
+
+### Fresh final-dist link/Pagefind evidence
+
+```bash
+node site/scripts/check-links.mjs
+# 265 pages / 11003 internal references / OK
+cd site && npx pagefind --site dist
+# 203 pages / 137793 words
+```
+
+These replace the pre-corrective-build links/pagefind evidence. Timestamped logs: `site/qa/wf1-final-links-20261220-214654.log`, `site/qa/wf1-final-pagefind-20261220-214655.log`.

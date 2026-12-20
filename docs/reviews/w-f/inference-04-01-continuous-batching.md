@@ -19,7 +19,7 @@ Automatic figures: **0**. `source-only` entries: **0**. Duplicate registrations:
 
 | Claim | Content | old → new | Source | Figure / workload / default | Caveats | Check |
 | --- | --- | --- | --- | --- | --- | --- |
-| C1 | mini timeline 与三种浪费图示 | 1:12–13 → 1:4–5；新增解释 1:1–3 | Yu et al. 2022 [B]；ASCII fence 原文 | staticVsContinuous / mini / hero | cb-mini-workload-scope | fence 0 原文与序号；两句先于图 |
+| C1 | mini timeline 与空转/队头阻塞图示 | 1:12–13 → 1:4–5；新增解释 1:1–3 | Yu et al. 2022 [B]；ASCII fence 原文 | staticVsContinuous / mini / hero | cb-mini-workload-scope | fence 0 原文与序号；两句先于图 |
 | C2 | static 定义与三类浪费 | 1:2–3 → 1:6–7 | 原 prose/list，无新增证据 | staticVsContinuous 提供观察背景 | — | 逐块语义复核 |
 | C3 | aggregate slot 利用率 | 1:1,1:4–7 → 1:8–14 | 原式 (1)、命题 1 与数值 | 静态 Markdown；不新增图 | cb-aggregate-workload-scope; cb-eta-slot-accounting | 960/4096≈23.4%；display+符号不拆 |
 | C4 | padding 独立配置与折算 | 1:8–10 → 1:15–20 | 原式 (2)、NVIDIA [C]、原数值 | 无新图 | cb-padding-workload-scope; cb-padding-flops-approximation; cb-padding-hardware-example | 式 (2) 原文；数值/引用多重集 |
