@@ -129,7 +129,7 @@ attention 则逐序列私有——KV 与 causal mask 按序列定义，必须拆
 
 **命题 2**（selective batching 等价性）：设算子 $F$ 是 position-wise 的（输出每行只依赖输入对应行），则对输入行的任意划分，分块计算再拼接的结果与整批计算逐行相等；attention 不是 position-wise 的，跨序列合并且不加隔离 mask 时会改变输出；若显式使用 block-diagonal（或 varlen）mask 保持每条序列的可见集与 softmax 归一化域不变，则合批 attention 可与逐序列计算等价——attention 并非绝对不能合批。
 
-**证明**（要点）：position-wise 情形由行独立性直接得——每行的计算不读其他行，划分不改变任何行的输入；attention 情形，合并后 token 的可见集扩到另一序列的 KV，softmax 归一化域改变，输出随之改变（前缀不可变命题保证逐序列计算本身正确，models 2.4）。完整证明留作练习 2。
+**证明**（要点）：position-wise 情形由行独立性直接得——每行的计算不读其他行，划分不改变任何行的输入；attention 情形，不加隔离 mask 时合并后 token 的可见集扩到另一序列的 KV，softmax 归一化域改变，输出随之改变（前缀不可变命题保证逐序列计算本身正确，models 2.4）。完整证明留作练习 2。
 
 <!-- premise:cb-selective-kv-isolation -->
 

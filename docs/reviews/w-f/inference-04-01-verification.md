@@ -1,6 +1,6 @@
 # inference 4.1 continuous batching — W-F1 Task 3 verification evidence
 
-- Status: Task 3 + independent-review fix round 1 implemented. **Independent re-review has NOT run and is pending.** No push.
+- Status: Task 3 + independent-review fix rounds 1–2 implemented. Round 1 committed as `ec3556f`; round 2 commit follows this document update. **Engineering re-review of round 2 is pending.** No push.
 - Branch: `wf/learning-experience`
 - Task 3 BASE: `c90848e5b05708b8b2ccb6b7bfc46e27aa3214ee`
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
@@ -8,6 +8,28 @@
 - Scope: inference `04-scheduling-and-batching/01-continuous-batching` pilot only. No other chapter, new dependency, rollout, or push.
 
 This document records actual commands and limitations. It does not authorize W-F2/W-F3.
+
+## Review verdicts and round-2 engineering finding
+
+- **Teaching review: CLEAN** (no S1; S2 findings closed in round 1). W-E cross-style verdict PASS with the fixes.
+- **Factual review: CLEAN** (no S1; arithmetic `17/32`, `960/4096`, `1/η`, padding, fences, and caveats independently recomputed; S2/S3 items closed in round 1).
+- **Engineering initial review**: found verification-baseline S2-7 plus S3s, fixed in round 1. **Engineering round 2 found one new S2**: the built page lagged final figure source.
+
+### Engineering round-2 root cause: stale dist, not figure overflow
+
+Observed on the round-1 build:
+
+- Built `site/dist/.../01-continuous-batching/index.html` mtime `20:58:03`; generated chapter `site/src/generated/chapters/.../01-continuous-batching.md` mtime `20:58:09`.
+- Built page contained the **old long** selective-batching callout; its first line measured `x=48, width=687.6, right=735.6` against `viewBox` width 720.
+- `fig-check` (direct figure source render) already fit because it bypassed generated content.
+
+Root cause: `build-content.mjs` bakes registered figures (including this callout) into generated Markdown. An edit to `inference-part04.mjs` requires `build:content` *before* `astro build`. The round-1 sequence ran `build:content` at `20:56:35`, edited the figure at `20:57:34`, then ran only `npm run build` at `20:58:03`. Later, `npm test` ran `build-content.test.mjs`, regenerating generated Markdown at `20:58:09`. Capture and route QA then served the stale dist built from the long callout.
+
+Round-2 correction (no figure change to hide the bug):
+
+1. `npm --prefix site run build:content && npm --prefix site run build` in that order; verified generated `21:12:22` ≤ dist `21:12:52`.
+2. Built-page bbox after rebuild: first line `right=633.4`, second `right=512.8`, both ≤ 720; text is the final short callout.
+3. `qa-wf1-pilot-capture.mjs` now fails closed when generated Markdown is newer than dist, and asserts the built callout is the final short version and fits `viewBox` 720 on the actual page.
 
 ## Figure map
 
@@ -105,6 +127,11 @@ node site/scripts/qa-chapter-geometry.mjs --expect=new \
   --out=site/qa/wf1-pilot-geometry.json
 # desktop 1440×900 ok; mobile 390×844 ok; 2 measurements / 0 retries / 0 structural failures / 0 console errors
 
+node site/scripts/qa-chapter-geometry.mjs --expect=new \
+  --out=site/qa/wf-geometry-wf1-round2.json
+# full gate after fresh build: 203 chapters / 406 measurements / 0 retries / 0 structural failures
+# firstParagraphVisible=false=78 and consoleErrorCount=178 are the pre-existing W-F0 debt, not new failures
+
 cd site && node scripts/qa-search-details.mjs --out=qa/wf1-search-details.json
 # 25 checks / 0 failures / 0 uncaught / 0 console errors
 
@@ -122,7 +149,7 @@ cd site && node scripts/qa-print-details.mjs --browser=firefox --out=qa/wf1-prin
 # Firefox 159.0: 15 checks / 0 failures
 ```
 
-Geometry transparency: the first geometry invocation failed the desktop attempt with a 20 s `page.goto` harness timeout while two preview servers were live on 4321/4322. Both were killed and one clean preview restarted on 4321; the rerun passed both viewports with 0 retries. The failure was environmental, but it is recorded rather than hidden.
+Geometry transparency: during round 1, the first geometry invocation failed the desktop attempt with a 20 s `page.goto` harness timeout while two preview servers were live on 4321/4322. Both were killed and one clean preview restarted on 4321; the rerun passed. The round-2 full gate ran on one clean preview: 203 chapters / 406 measurements / 0 retries / 0 structural failures, with the same 78 first-paragraph and 178 console-error debt as W-F0.
 
 ## Step 2 — rendered before/after evidence
 
@@ -136,15 +163,16 @@ Geometry transparency: the first geometry invocation failed the desktop attempt 
 
 ```bash
 node site/scripts/qa-wf1-pilot-capture.mjs --out=site/qa/wf1-pilot-capture.json
-# checks=32 failures=0 (Chrome 159.0.8154.112)
+# checks=36 failures=0 (Chrome 159.0.8154.112); JSON contains all 36 names
 ```
 
-It serves `site/dist` under `/ai-infra-primer` and asserts, at 1440×900 and 390×844:
+It serves `site/dist` under `/ai-infra-primer`, refuses a dist older than generated Markdown, and asserts, at 1440×900 and 390×844:
 
-- First section heading visible; the **first two prose blocks are fully inside the viewport** (mobile fix).
+- First section heading visible; §1's **two specific opening paragraphs** (`先看 mini timeline…`, `R5 在 iter3 到达…`) are fully inside the viewport (mobile fix).
+- The built `selectiveBatching` callout is the final short version and both measured lines fit `viewBox` 720 (after: 633.4 / 512.8; before: 735.6).
 - Default stepper state `iter-3`; no horizontal overflow.
 - Exactly 20 `[data-caveat-id]` premises CSS-visible, 0 inside `<details>`.
-- Stepper contains no aggregate numeric values (`23.4`, `960/4096`, `4.27`); textual equivalents closed by default.
+- Stepper text and serialized spec contain no aggregate numeric values: `23.4`, `4.27`, and bare `960`/`4096` are all checked; textual equivalents closed by default.
 - Aggregate static example contains `960`, `4096`, `23.4%` and has no `.fig-learning` ancestor.
 - Reduced motion: play disabled, manual switching works, 9 text states, no SMIL.
 - No-JS: iter-3, controls hidden, closed details show 0 text states; print media shows all 9 with `details.open === false`.
@@ -165,7 +193,7 @@ Evidence paths (all `site/qa/`, gitignored):
 | Capture JSON | `site/qa/wf1-pilot-capture.json` |
 | Geometry / route / search / print JSON | `site/qa/wf1-pilot-geometry.json`, `wf1-pilot-learning.json`, `wf1-search-details.json`, `wf1-print-{chromium,firefox}.json` |
 
-Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible).
+Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible). Round-2 full geometry JSON: `site/qa/wf-geometry-wf1-round2.json`.
 
 ## Ratio and encoding evidence
 
@@ -183,7 +211,7 @@ Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible).
 ## Step 3 / Step 4 status
 
 - Cold readers: **RUN** (two readers; logs summarized above). The normal-page reader answered all four; the figure-only reader correctly reported Q2–Q4 as not derivable from the isolated hero. Figure-only scope adjudication accepted; no topic was added to the hero.
-- Independent teaching/factual/engineering reviews: **initial round RUN**; all seven S2 and listed S3 fixes implemented above. **Re-review of this fix round is PENDING — NOT CLAIMED.**
+- Independent reviews: teaching **CLEAN**, factual **CLEAN**, engineering initial round found S2-7 (fixed) and engineering round 2 found the stale-dist S2 (fixed above). **Engineering re-review of round 2 is PENDING — NOT CLAIMED.**
 - All S1/S2 must be closed in re-review before the joint W-F1 user gate.
 
 ## Working tree at checkpoint (uncommitted at time of writing)

@@ -25,9 +25,9 @@ Automatic figures: **0**. `source-only` entries: **0**. Duplicate registrations:
 | C4 | padding 独立配置与折算 | 1:8–10 → 1:15–20 | 原式 (2)、NVIDIA [C]、原数值 | 无新图 | cb-padding-workload-scope; cb-padding-flops-approximation; cb-padding-hardware-example | 式 (2) 原文；数值/引用多重集 |
 | C5 | aggregate 队头等待 | 1:11 → 1:22 | 原 §4 式 (3) 回指 | mini 不用于证明此数值 | cb-hol-aggregate-step-time | 512×5.13 ms≈2.6 s；scope 重读 |
 | C6 | Orca 迭代调度、FCFS 与预留 | 2:1–10 → 2:1–12 | Yu et al. 2022 [B]；原论文条款 | orcaIteration / mini+reservation / reference | cb-orca-fcfs-service-order; cb-orca-reservation; cb-orca-os-analogy(audit) | 引用守恒；前提默认可见 |
-| C7 | selective batching 等价性与流量 | 3:1–12 → 3:1–14 | Orca [B]、models 2.4、原几何 | selectiveBatching / 7-token 例 / support | cb-selective-position-wise; cb-selective-kv-isolation; cb-selective-gemm-example(audit) | fence 1 原文；命题与反例保留 |
+| C7 | selective batching 条件等价性与流量 | 3:1–12 → 3:1–14 | Orca [B]、models 2.4、原几何 | selectiveBatching / 7-token 例 / support | cb-selective-position-wise; cb-selective-kv-isolation; cb-selective-gemm-example(audit) | fence 1 原文；命题与反例保留；不加隔离 mask 才改变输出，显式 mask 下可等价合批 |
 | C8 | continuous 每步机制与步时 | 4:1–10 → 4:1–12 | 原式 (3)、vLLM 配置与 1.2 回指 | stepLoop / mechanism / support | cb-step-bandwidth-bound; cb-step-geometry-example | fence 2 原文；5.13 ms 口径重读 |
-| C9 | 1/η、aggregate 增益与 Orca 校准 | 4:11–17 → 4:13–23 | Yu et al. 2022 [B]；原式 (4) | 静态 prose；不新增控制 | cb-eta-assumptions; cb-aggregate-gain-example; cb-orca-system-comparison; cb-equal-step | 1/0.234≈4.27；36.9× 系统级 |
+| C9 | 1/η、aggregate 增益与 Orca 校准 | 4:11–17 → 4:13–24 | Yu et al. 2022 [B]；原式 (4) | 静态 prose；不新增控制；新增 4:17 比较范围块 | cb-eta-assumptions; cb-aggregate-gain-example; cb-orca-system-comparison; cb-equal-step | 1/0.234≈4.27；36.9× 系统级；同一有用 token 产出量与同一 B（队列非空） |
 | C10 | vLLM V1 代码主路径 | 5:1–11 → 5:1–11 | vLLM repo [A]；2026-11-23 main | stepLoop 的机制对照 | cb-vllm-source-version(audit); cb-vllm-async-variant(audit); cb-overlap-semantics | Python fence 3 与 file:line 全部保留 |
 | C11 | SGLang 两批对象与 overlap | 6:1–9 → 6:1–11 | SGLang repo [A]；2026-11-23 main | stepLoop 的机制对照 | cb-sglang-chunked-merge; cb-overlap-semantics; cb-sglang-source-version(audit) | Python fence 4 与表格保留 |
 | C12 | 迭代级调度边界 | 7:1–3 → 7:1–4 | 原跨章指针 | 无图 | cb-iteration-limits; cb-speculative-verify-pointer(audit) | 三项边界与 verify 指针展开 |
@@ -48,14 +48,14 @@ The machine-readable inventory below is complete for all correctness premises, s
 | `cb-hol-aggregate-step-time` | correctness-premise | old=1:11; new=1:22; visible; claim=C5. 512 步与约 2.6 s 队头等待只属于 aggregate workload，并沿用 §4 的 5.13 ms/步教学步时。 |
 | `cb-orca-fcfs-service-order` | correctness-premise | old=2:6; new=2:7; visible; claim=C6. iteration-level FCFS 约束获得服务的顺序，不保证早到请求先完成。 |
 | `cb-orca-reservation` | correctness-premise | old=2:7–9; new=2:8–11; visible; claim=C6. Orca 按 max_tokens 一次性预留以避免死锁；输出远短于预留时 reservation 浪费压低并发，paged 按需加抢占是另一路线。 |
-| `cb-selective-position-wise` | correctness-premise | old=3:8; new=3:9; visible; claim=C7. 命题 2 的等价性只对 position-wise 算子成立；attention 不在此前提内。 |
+| `cb-selective-position-wise` | correctness-premise | old=3:8; new=3:9; visible; claim=C7. 命题 2 的等价性由行独立性保证；attention 需显式隔离 mask 保持逐序列可见集，才能等价合批。 |
 | `cb-selective-kv-isolation` | correctness-premise | old=3:10; new=3:12; visible; claim=C7. 跨序列 attention 必须隔离 KV 与 causal mask，否则可见集和 softmax 归一化域改变并泄漏内容。 |
 | `cb-step-bandwidth-bound` | correctness-premise | old=4:9; new=4:10; visible; claim=C8. 式 (3) 是忽略 attention 计算与 kernel 开销的带宽下界；等步时近似在平均序列长漂移时失效。 |
 | `cb-step-geometry-example` | correctness-premise | old=4:10; new=4:12; visible; claim=C8. 5.13 ms 使用原章 Llama-3.1-8B 几何、bf16、H100 HBM 与平均在批序列长的教学设定。 |
-| `cb-eta-assumptions` | correctness-premise | old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在同一 workload、同一 B、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。 |
-| `cb-aggregate-gain-example` | correctness-premise | old=4:14; new=4:18; visible; claim=C9. 4.27×、2.62/0.62 s 与 366/1561 tokens/s 是 §1 aggregate workload 在上述前提下的结构例，不是 mini 实测。 |
-| `cb-orca-system-comparison` | correctness-premise | old=4:15–16; new=4:19–21; visible; claim=C9. Orca 36.9× 是同延迟下对 FasterTransformer 的系统级比较，含其他机制与浪费，不能与式 (4) 直接画等号。 |
-| `cb-equal-step` | correctness-premise | old=4:17; new=4:23; visible; claim=C9. 序列长方差大时等步时近似失效，式 (4) 可偏乐观或偏悲观，精确估计需逐步更新组成与步时。 |
+| `cb-eta-assumptions` | correctness-premise | old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在产出同一有用 token、同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。 |
+| `cb-aggregate-gain-example` | correctness-premise | old=4:14; new=4:19; visible; claim=C9. 4.27×、2.62/0.62 s 与 366/1561 tokens/s 是 §1 aggregate workload 在上述前提下的结构例，不是 mini 实测。 |
+| `cb-orca-system-comparison` | correctness-premise | old=4:15–16; new=4:20–22; visible; claim=C9. Orca 36.9× 是同延迟下对 FasterTransformer 的系统级比较，含其他机制与浪费，不能与式 (4) 直接画等号。 |
+| `cb-equal-step` | correctness-premise | old=4:17; new=4:24; visible; claim=C9. 序列长方差大时等步时近似失效，式 (4) 可偏乐观或偏悲观，精确估计需逐步更新组成与步时。 |
 | `cb-sglang-chunked-merge` | correctness-premise | old=6:4; new=6:5; visible; claim=C11. SGLang prefill 批合入 running 时，未完成的 chunked 请求是明确例外。 |
 | `cb-overlap-semantics` | correctness-premise | old=5:9,6:8; new=5:9,6:10; visible; claim=C10,C11. async/overlap 只改变调度与前向的时序重叠，不改变每步重选 batch 的迭代级语义。 |
 | `cb-iteration-limits` | correctness-premise | old=7:2; new=7:3; visible; claim=C12. 迭代级调度仍不消除长 prefill 独占、CPU 调度开销与 prefill/decode 结构资源竞争。 |
@@ -654,7 +654,7 @@ The machine-readable inventory below is complete for all correctness premises, s
     {
       "id": "cb-selective-position-wise",
       "classification": "correctness-premise",
-      "text": "old=3:8; new=3:9; visible; claim=C7. 命题 2 的等价性只对 position-wise 算子成立；attention 不在此前提内。"
+      "text": "old=3:8; new=3:9; visible; claim=C7. 命题 2 的等价性由行独立性保证；attention 需显式隔离 mask 保持逐序列可见集，才能等价合批。"
     },
     {
       "id": "cb-selective-kv-isolation",
@@ -674,22 +674,22 @@ The machine-readable inventory below is complete for all correctness premises, s
     {
       "id": "cb-eta-assumptions",
       "classification": "correctness-premise",
-      "text": "old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在同一 workload、同一 B、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。"
+      "text": "old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在产出同一有用 token、同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。"
     },
     {
       "id": "cb-aggregate-gain-example",
       "classification": "correctness-premise",
-      "text": "old=4:14; new=4:18; visible; claim=C9. 4.27×、2.62/0.62 s 与 366/1561 tokens/s 是 §1 aggregate workload 在上述前提下的结构例，不是 mini 实测。"
+      "text": "old=4:14; new=4:19; visible; claim=C9. 4.27×、2.62/0.62 s 与 366/1561 tokens/s 是 §1 aggregate workload 在上述前提下的结构例，不是 mini 实测。"
     },
     {
       "id": "cb-orca-system-comparison",
       "classification": "correctness-premise",
-      "text": "old=4:15–16; new=4:19–21; visible; claim=C9. Orca 36.9× 是同延迟下对 FasterTransformer 的系统级比较，含其他机制与浪费，不能与式 (4) 直接画等号。"
+      "text": "old=4:15–16; new=4:20–22; visible; claim=C9. Orca 36.9× 是同延迟下对 FasterTransformer 的系统级比较，含其他机制与浪费，不能与式 (4) 直接画等号。"
     },
     {
       "id": "cb-equal-step",
       "classification": "correctness-premise",
-      "text": "old=4:17; new=4:23; visible; claim=C9. 序列长方差大时等步时近似失效，式 (4) 可偏乐观或偏悲观，精确估计需逐步更新组成与步时。"
+      "text": "old=4:17; new=4:24; visible; claim=C9. 序列长方差大时等步时近似失效，式 (4) 可偏乐观或偏悲观，精确估计需逐步更新组成与步时。"
     },
     {
       "id": "cb-sglang-chunked-merge",
