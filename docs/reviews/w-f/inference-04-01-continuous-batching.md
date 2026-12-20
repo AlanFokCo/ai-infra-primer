@@ -52,7 +52,7 @@ The machine-readable inventory below is complete for all correctness premises, s
 | `cb-selective-kv-isolation` | correctness-premise | old=3:10; new=3:12; visible; claim=C7. 跨序列 attention 必须隔离 KV 与 causal mask，否则可见集和 softmax 归一化域改变并泄漏内容。 |
 | `cb-step-bandwidth-bound` | correctness-premise | old=4:9; new=4:10; visible; claim=C8. 式 (3) 是忽略 attention 计算与 kernel 开销的带宽下界；等步时近似在平均序列长漂移时失效。 |
 | `cb-step-geometry-example` | correctness-premise | old=4:10; new=4:12; visible; claim=C8. 5.13 ms 使用原章 Llama-3.1-8B 几何、bf16、H100 HBM 与平均在批序列长的教学设定。 |
-| `cb-eta-assumptions` | correctness-premise | old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在产出同一有用 token、同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。 |
+| `cb-eta-assumptions` | correctness-premise | old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在同一有用 token 产出量（ΣT_o,i）与同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。 |
 | `cb-aggregate-gain-example` | correctness-premise | old=4:14; new=4:19; visible; claim=C9. 4.27×、2.62/0.62 s 与 366/1561 tokens/s 是 §1 aggregate workload 在上述前提下的结构例，不是 mini 实测。 |
 | `cb-orca-system-comparison` | correctness-premise | old=4:15–16; new=4:20–22; visible; claim=C9. Orca 36.9× 是同延迟下对 FasterTransformer 的系统级比较，含其他机制与浪费，不能与式 (4) 直接画等号。 |
 | `cb-equal-step` | correctness-premise | old=4:17; new=4:24; visible; claim=C9. 序列长方差大时等步时近似失效，式 (4) 可偏乐观或偏悲观，精确估计需逐步更新组成与步时。 |
@@ -80,7 +80,7 @@ The machine-readable inventory below is complete for all correctness premises, s
 
 - **Attention condition (S2-1).** 命题 2, 总结, the summary table, and the `selectiveBatching` support callout now condition the changed-output claim on **不加隔离 mask**, and state that an explicit block-diagonal / varlen mask preserving each sequence's visible set lets batched attention match per-sequence computation. Formulas, citations, and numeric identities are unchanged.
 - **`1/η` premise (S2-3).** The “先给结论” sentence now names 等步时近似 alongside 同一有用 token 产出量、同一 batch 内请求数、饱和到达 and 纯 decode.
-- **120-step scope (S2-6).** The §4 example now says 120 steps is the saturated steady-state equivalent step count for producing 960 useful tokens with later arrivals refilling freed slots; it is not the completion latency of the same eight requests (512-token request alone needs 512 decode steps). The gate-pinned symbol paragraph after display (4) is byte-unchanged; the comparison-scope clarification is a new prose block immediately after it (`4:14`), so old blocks `4:14–4:17` shift to new `4:19/4:20/4:22/4:24`.
+- **120-step scope (S2-6).** The §4 example now says 120 steps is the saturated steady-state equivalent step count for producing 960 useful tokens with later arrivals refilling freed slots; it is not the completion latency of the same eight requests (512-token request alone needs 512 decode steps). The gate-pinned symbol paragraph after display (4) is byte-unchanged; the comparison-scope clarification is a new prose block immediately after it (`4:17`), so old blocks `4:14–4:17` shift to new `4:19/4:20/4:22/4:24`.
 - **Rendered wording / counts.** The stale “ASCII 重绘 / 三种浪费” sentence is replaced with rendered-SVG legend wording; useful/idle counts are labelled as revealed-window values alongside the ratio; the generic reset control is renamed `回到默认` without changing the approved `iter-3` default.
 
 ## Machine-readable conservation ledger
@@ -674,7 +674,7 @@ The machine-readable inventory below is complete for all correctness premises, s
     {
       "id": "cb-eta-assumptions",
       "classification": "correctness-premise",
-      "text": "old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在产出同一有用 token、同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。"
+      "text": "old=4:11–13; new=4:13–16; visible; claim=C9. 1/η 仅在同一有用 token 产出量（ΣT_o,i）与同一 B（等待队列由后续请求保持非空）、饱和到达、等步时近似、纯 decode 且两边同略 prefill 步时成立。"
     },
     {
       "id": "cb-aggregate-gain-example",

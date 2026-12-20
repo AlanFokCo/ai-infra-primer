@@ -1,6 +1,6 @@
 # inference 4.1 continuous batching — W-F1 Task 3 verification evidence
 
-- Status: Task 3 + independent-review fix rounds 1–2 implemented. Round 1 committed as `ec3556f`; round 2 commit follows this document update. **Engineering re-review of round 2 is pending.** No push.
+- Status: Task 3 + independent-review fix rounds 1–2 complete. Round 1 `ec3556f`, round 2 `141f2e9`; this final pass is documentation-only. Teaching round 1, factual round 2, and engineering round 2 are **CLEAN**; no open S1/S2. No push.
 - Branch: `wf/learning-experience`
 - Task 3 BASE: `c90848e5b05708b8b2ccb6b7bfc46e27aa3214ee`
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
@@ -11,9 +11,9 @@ This document records actual commands and limitations. It does not authorize W-F
 
 ## Review verdicts and round-2 engineering finding
 
-- **Teaching review: CLEAN** (no S1; S2 findings closed in round 1). W-E cross-style verdict PASS with the fixes.
-- **Factual review: CLEAN** (no S1; arithmetic `17/32`, `960/4096`, `1/η`, padding, fences, and caveats independently recomputed; S2/S3 items closed in round 1).
-- **Engineering initial review**: found verification-baseline S2-7 plus S3s, fixed in round 1. **Engineering round 2 found one new S2**: the built page lagged final figure source.
+- **Teaching review (round 1): CLEAN.** No S1; S2 findings closed. W-E cross-style verdict PASS with the fixes.
+- **Factual review (round 2): CLEAN.** No S1/S2; independently recomputed `17/32`, `960/4096`, `1/η`, padding, fences, caveats, and the rebuilt callout. Three S3 residuals were sent back and are fixed in the docs (ledger 4:14→4:17 narrative, `ΣT_o,i`/B caveat wording, S2-vs-S3 closure language).
+- **Engineering review (round 2): CLEAN.** Round 1 found verification-baseline S2-7 plus S3s; round 2 found the stale-dist S2 below and confirmed closure after the correct-order rebuild. Independent checks: rebuilt callout lines `633.4`/`512.8` ≤ 720; full gate `203 chapters / 406 measurements / 0 structural failures / 0 retries`; pre-existing debt unchanged at `78` first-paragraph and `178` console-error cases.
 
 ### Engineering round-2 root cause: stale dist, not figure overflow
 
@@ -55,7 +55,7 @@ Figure-only adjudication: Q2–Q4 are legitimate scope boundaries, not wrong ans
 
 ## Independent-review initial findings and implemented fixes
 
-Full reports: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pilot/{teaching,factual,engineering}-review.md`; consolidated: `task-3-review.md`. No S1. Seven S2 and the listed S3 were addressed below. **Re-review is pending.**
+Full reports: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pilot/{teaching,factual,engineering}-review.md`; consolidated: `task-3-review.md`. No S1. **All seven S2 are closed by the three clean gates.** S3 status is mixed: the closed items are listed below; the deferred list remains open and visible. **Do not read “S3” here as all closed.**
 
 | ID | Finding | Implemented fix | Verification |
 | --- | --- | --- | --- |
@@ -67,16 +67,23 @@ Full reports: `.superpowers/sdd/2026-12-14-wf1-inference-continuous-batching-pil
 | S2-6 | 120-step example could read as eight-request completion latency | The §4 example now states 120 steps is the saturated steady-state equivalent step count for 960 useful tokens with later arrivals refilling freed slots, not the completion latency of the same eight requests; a new prose block after display (4) states the comparison is same useful-token output and same B with a non-empty waiting queue. | Gate/lint. **Constraint:** the symbol paragraph after display (4) is byte-pinned by the fixed gate (`display symbol-table attachment changed` on any edit), so the clarification is immediately after it rather than inside it. Formulas/numbers unchanged. |
 | S2-7 | Verification falsely claimed no baseline artifact existed | Corrected: `site/qa/fig-review-inference/t027-norm-t3500.png` (+ `index.json` i:27) is the 2026-11-23 pre-pilot interim mixed-workload crop; `site/qa/figs-inference-part04/fig-0.png` was the pre-Task-3 mini render (11/12 with `仅 R1–R4`, old idle encoding). Only a matched pre-W-F1 **full-page** capture is absent. | `site/qa/wf1-pilot-before-fig0-c90848e.png` regenerated from HEAD `c90848e` after this round's `fig-check` overwrote `fig-0.png`; byte size 175239 matches the review-era artifact. |
 
-Small S3 closures:
+S3 status — closed (confirmed by the clean gates):
 
 - Stale “ASCII 重绘 / 三种浪费” sentence replaced with rendered-SVG wording (“空转与队头阻塞的时间线对照如上…图例见 SVG”).
-- Intermediate useful/idle counts now carry the same revealed-window qualifier as the ratio, and the figure accounting line groups `static（…窗口）：有用 … · 空转（占用）… · 利用率 …`.
+- Intermediate useful/idle counts carry the same revealed-window qualifier as the ratio; the accounting line groups scope + useful + idle + ratio.
 - The previously vacuous `check(..., true)` after print wait now measures `open` and `visibleText === 9` and asserts them.
-- Capture moved from `/tmp/wf1/capture.mjs` to committed `site/scripts/qa-wf1-pilot-capture.mjs` with deterministic paths and a JSON report.
-- Leakage wording narrowed to **no aggregate numeric values** (`23.4`, `960/4096`, `4.27`); the intentional scope pointer `聚合利用率属另一组 workload（§1 静态例）` is disclosed, not denied.
-- Task report and this document now record initial findings/fixes without claiming re-review closure.
+- Capture moved from `/tmp/wf1/capture.mjs` to committed `site/scripts/qa-wf1-pilot-capture.mjs` with deterministic paths, a full `checkLog`, try/finally cleanup, and a stale-dist mtime guard.
+- Leakage wording narrowed to **no aggregate numeric values** (`23.4`, `960/4096`, `4.27`, bare `960`/`4096`); the intentional scope pointer `聚合利用率属另一组 workload（§1 静态例）` is disclosed, not denied.
+- Ledger 4:17 comparison-block identity, C7/C9 ranges, and `ΣT_o,i`/B caveat wording synced; proof sketch says `不加隔离 mask 时`.
 
-Deferred S3 observations (final whole-branch review): persistent completion outlines; static R5 row column alignment; pre-arrival annotations; optional aggregate workload naming in the figure-only pointer; desktop/mobile ARIA duplication; `1561` tokens/s rounding from displayed `0.62 s`.
+S3 deferred (still open; not claimed closed): persistent completion outlines; static R5 row column alignment; pre-arrival annotations; optional aggregate workload naming in the figure-only pointer; desktop/mobile ARIA duplication; **`1561` tokens/s rounding from displayed `0.62 s`** (deliberately not changed in this docs-only pass).
+
+Out-of-scope S3 notes for final review:
+
+- Route QA reads `site/dist` but has no generated-vs-dist freshness guard; only the committed capture script fails closed on a stale dist.
+- Capture pass-time bbox values are asserted (`≤ 720`) but not written into the JSON on success; the exact `633.4`/`512.8` numbers come from a separate one-off built-page measurement.
+- The capture’s “final short callout” check couples to exact copy substrings; a future copy edit must update both figure and assertion.
+- The ≤30rem chapter-head CSS is global. The full 203×2 gate is clean (`0` structural failures, `0` retries), but the debt counts (`78` first-paragraph, `178` console errors) remain the pre-existing W-F0 baseline.
 
 ## Step 1 — fixed-base gate, lint, tests, build, figure/browser QA
 
@@ -211,9 +218,8 @@ Logs: `/tmp/wf1/*.log` (ephemeral; all commands above are reproducible). Round-2
 ## Step 3 / Step 4 status
 
 - Cold readers: **RUN** (two readers; logs summarized above). The normal-page reader answered all four; the figure-only reader correctly reported Q2–Q4 as not derivable from the isolated hero. Figure-only scope adjudication accepted; no topic was added to the hero.
-- Independent reviews: teaching **CLEAN**, factual **CLEAN**, engineering initial round found S2-7 (fixed) and engineering round 2 found the stale-dist S2 (fixed above). **Engineering re-review of round 2 is PENDING — NOT CLAIMED.**
-- All S1/S2 must be closed in re-review before the joint W-F1 user gate.
+- Independent reviews: teaching round 1 **CLEAN**, factual round 2 **CLEAN**, engineering round 2 **CLEAN**; no open S1/S2. Round-2 engineering closure covers the stale-dist build-order fix, rebuilt callout `633.4`/`512.8`, and full `406/406` geometry with unchanged `78`/`178` debt.
 
-## Working tree at checkpoint (uncommitted at time of writing)
+## Working tree at finalization
 
-Modified: chapter, ledger, figure compute/renderer, learning-figure emitter, route QA, chapter CSS, focused tests. Created: `site/scripts/qa-wf1-pilot-capture.mjs`, this verification document. Gitignored: `task-1-report.md` (host-count correction), `task-3-report.md`.
+Code/chapter work is committed in `ec3556f` and `141f2e9`. This final pass is documentation-only (verification, ledger errata notes, gitignored task report); no chapter, figure, runtime, test, or build change.
