@@ -192,7 +192,7 @@ static constexpr bool UseSchedulerBarrier = (IntraWGOverlap
 
 <!-- premise:fa-sfu-tc-teaching -->
 
-**为什么必须重叠：SFU/TC 比值计算**。每 KV tile 迭代（ $T_M = T_N$ = 128）：exp2 次数 $T_M T_N = 16384$，SFU 吞吐 16 results/cycle/SM（1.2 Table 5 已介绍）→ 1024 cycles = 559.6 ns @1.83 GHz；S GEMM FLOPs $2 \times 128 \times 128 \times 128 = 4.19$ MFLOP，每 SM 7.496 TFLOPS → 559.5 ns，PV 同值，TC 合计 1119 ns。**SFU 时间 = TC 时间的 50%**（rescale 乘、max/sum 归约、P 转换等 CUDA core 项为低阶，教学设定略）。若串行执行，利用率上限 $1119/(1119+559.6) \approx 0.667$（66.7%）——低于 FA3 报告的 74.8%（740/989.5，inference 3.1 已回顾）。差额只能来自重叠：pingpong 把 WG1 的 SFU 相位藏进 WG2 的 TC 相位，IntraWGOverlap 再藏一层。这是「调度收益」的定量下界：**不重叠，H100 上 FA 的 util 天花板就是 2/3**。
+**为什么必须重叠：SFU/TC 比值计算**。每 KV tile 迭代（ $T_M = T_N$ = 128）：exp2 次数 $T_M T_N = 16384$，SFU 吞吐 16 results/cycle/SM（1.2 Table 5 已介绍）→ 1024 cycles = 559.6 ns @1.83 GHz；S GEMM FLOPs $2 \times 128 \times 128 \times 128 = 4.19$ MFLOP，每 SM 7.496 TFLOPS → 559.5 ns，PV 同值，TC 合计 1119 ns。**SFU 时间 = TC 时间的 50%**（rescale 乘、max/sum 归约、P 转换等 CUDA core 项为低阶，教学设定略）。若串行执行，利用率上限 $1119/(1119+559.6) \approx 0.667$（66.7%）——低于 FA3 报告的 74.8%（740/989.5，外部报告对照，非本章测量；inference 3.1 已回顾）。报告值高于串行教学上限，说明串行不够：pingpong 把 WG1 的 SFU 相位藏进 WG2 的 TC 相位，IntraWGOverlap 再藏一层，**重叠是超过该串行上限的必要条件**；本章不分解 74.8% 的其余差额（TMA/barrier/epilogue/测量方式），也不把报告值当作新的推导值。注意 66.7% 是本教学设定（只计 SFU/TC，忽略 rescale/max/sum/P 转换等 CUDA-core 项）下的串行 TC 利用率上限，**不是 H100 的硬件上限**；真实上限还受这些被略去项与实现细节影响。
 
 <!-- premise:fa-fp8-rs -->
 

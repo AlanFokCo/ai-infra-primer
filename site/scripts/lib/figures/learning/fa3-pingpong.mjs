@@ -58,12 +58,12 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs), sfu('SFU softmax(n)', t.sfuNs)] },
       { wg: 'WG2', role: 'mma', cells: [idle('未交错'), idle('未交错')] },
     ],
-    summary: (t) => `串行对照（无重叠）：WG1 先做 TC S+PV（${t.tcNs.toFixed(1)} ns）再做 SFU softmax（${t.sfuNs.toFixed(1)} ns），WG2 空闲。SFU 相位里 TC 空转，利用率上限 ${t.tcNs.toFixed(1)}/(${t.tcNs.toFixed(1)}+${t.sfuNs.toFixed(1)})=${t.serialCeiling}%，低于报告 ${t.reportedUtil}%（740/989.5，对照）。`,
+    summary: (t) => `串行对照（无重叠）：WG1 先做 TC S+PV（${t.tcNs.toFixed(1)} ns）再做 SFU softmax（${t.sfuNs.toFixed(1)} ns），WG2 空闲。SFU 相位里 TC 空转，本教学设定（只计 SFU/TC、忽略 CUDA-core 项）的串行利用率上限 ${t.tcNs.toFixed(1)}/(${t.tcNs.toFixed(1)}+${t.sfuNs.toFixed(1)})=${t.serialCeiling}%，低于外部报告 ${t.reportedUtil}%（740/989.5，对照）。`,
     extraValues: () => [
       ['WG0（TMA producer）', '装载 K/V（横跨两相位）'],
       ['WG1（MMA）', 'TC S+PV → SFU softmax（顺序，无重叠）'],
       ['WG2（MMA）', '空闲（未交错：SFU 相位无人接 TC）'],
-      ['本态结论', '串行 util 上限 66.7% < 报告 74.8% —— 重叠是必需'],
+      ['本态结论', '串行教学上限 66.7% < 外部报告 74.8% —— 重叠是必需'],
     ],
   },
   {
@@ -129,10 +129,10 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs), tc('TC S+PV(n)', t.tcNs)] },
       { wg: 'WG2', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs), sfu('SFU softmax(n)', t.sfuNs)] },
     ],
-    summary: (t) => `静态总结：串行天花板 ${t.serialCeiling}% < 报告 ${t.reportedUtil}%（740/989.5，对照非新测量）。差额只能来自重叠——pingpong（UseSchedulerBarrier 门控 WG 间 token 环）把 SFU 相位藏进另一个 WG 的 TC 相位，IntraWGOverlap（模板参数）在 WG 内再藏一层。不重叠，H100 上 FA 的 util 天花板就是 2/3。`,
+    summary: (t) => `静态总结：串行教学上限 ${t.serialCeiling}% < 外部报告 ${t.reportedUtil}%（740/989.5，对照非新测量）。报告值高于串行教学上限，说明串行不够：pingpong（UseSchedulerBarrier 门控 WG 间 token 环）把 SFU 相位藏进另一个 WG 的 TC 相位，IntraWGOverlap（模板参数）在 WG 内再藏一层，重叠是超过该上限的必要条件。本章不分解其余差额（TMA/barrier/epilogue/测量方式）；66.7% 只计 SFU/TC、忽略 CUDA-core 项，不是 H100 硬件上限。`,
     extraValues: (t) => [
-      ['差额来源', 'pingpong 藏 SFU 进另一 WG 的 TC；IntraWGOverlap WG 内再藏一层'],
-      ['结论', `不重叠 util 上限 ${t.serialCeiling}%（2/3）；重叠是必需不是打磨`],
+      ['差额来源', '重叠是超过串行教学上限的必要条件；本章不分解其余差额（TMA/barrier/epilogue/测量方式）'],
+      ['结论', `本教学设定（只计 SFU/TC、忽略 CUDA-core 项）串行上限 ${t.serialCeiling}%（2/3）；重叠是必需不是打磨；非 H100 硬件上限`],
     ],
   },
 ];

@@ -4,6 +4,8 @@
 // implementation. SVG/text/spec values must equal a fresh computeFa3Phase call.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   computeFa3Phase,
   fa3PhaseStates,
@@ -72,6 +74,18 @@ test('the 74.8% report is framed as a comparison, not a new measurement', () => 
     assert.ok(/740\/989\.5/.test(reportRow[1]) || /740\/989\.5/.test(reportRow[0]), `${id} report shows 740/989.5`);
     assert.ok(/对照|非新测量|报告/.test(reportRow[0]), `${id} report labelled as comparison`);
     assert.ok(d.values.some(([name, value]) => /串行天花板/.test(name) && value.includes('66.7')), `${id} serial ceiling row`);
+  }
+});
+
+test('overlap prose/exhibit qualify the teaching scope and external report (no universal H100 ceiling)', () => {
+  const chapter = readFileSync(fileURLToPath(new URL('../../gpu/06-low-precision-attention-kernels/03-flashattention-kernel.md', import.meta.url)), 'utf8');
+  const blob = JSON.stringify([computeFa3Phase('serial'), computeFa3Phase('summary')]);
+  for (const text of [chapter, blob]) {
+    assert.ok(/外部报告|非本章测量/.test(text), '74.8% marked as an external report comparison');
+    assert.ok(/CUDA-core/.test(text), 'omitted CUDA-core terms named');
+    assert.ok(/不是 H100/.test(text), 'teaching ceiling explicitly not a universal H100 ceiling');
+    assert.ok(!/差额只能来自重叠/.test(text), 'whole residual must not be attributed solely to overlap');
+    assert.ok(!/H100 上 FA 的 util 天花板就是 2\/3/.test(text), 'no universal H100 ceiling claim');
   }
 });
 
