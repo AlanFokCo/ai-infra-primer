@@ -1,9 +1,9 @@
 # gpu 6.3 FlashAttention kernel — W-F1 Task 4 verification evidence
 
-- Status: Task 4 fix round 1 complete. All three cold-reader logs and all three independent specialist reviews are on disk; the S2 findings from those reviews are addressed in the Task 4 verification/fix commit. Scoped re-review may still be requested by the controller. No push.
+- Status: **Task 4 fix rounds 1–2 complete; teaching, factual, and engineering scoped re-reviews are CLEAN.** All three cold-reader logs and the three initial specialist reports are on disk; the S2 findings were closed in the fix commits and confirmed by scoped re-review. No push.
 - Branch: `wf/learning-experience`
 - Task 4 BASE: `9b8377a52ce98b7455e0e5653b3efa73737bb394`
-- Commits: `8e0fb10` factual errata (overlap scope + external report comparison); the Task 4 verification/fix commits contain this document, the two capture scripts, the state-neutral visible tile tag with the legacy anchor title preserved, duplicate-summary removal, and QA/test hardening (later SHAs are assigned at commit time).
+- Commits: `8e0fb10` factual errata (overlap scope + external report comparison); `f821297` verification/fix hardening; `8cf0cc4` legacy anchor restoration + fresh evidence. This document is finalized by the docs-only Task 4 closing commit (SHA assigned at commit time).
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
 - Verification date: 2026-12-21
 - Scope: gpu `06-low-precision-attention-kernels/03-flashattention-kernel` pilot only. No other chapter, global CSS, implementation redesign, push, or subagent dispatch.
@@ -38,7 +38,7 @@ bash scripts/lint-chapter.sh gpu/06-low-precision-attention-kernels/03-flashatte
 # LINT OK, exit 0
 
 npm --prefix site test
-# tests 175 / pass 175 / fail 0 (duration ~95.6 s)
+# tests 176 / pass 176 / fail 0 (duration ~97.1 s)
 
 npm --prefix site run build:content
 # models 51/10, training 39/9, inference 37/9, gpu 41/11, cluster 35/10
@@ -217,13 +217,15 @@ Rubric (applied identically after the logs were read; 0 wrong/missing, 1 partly 
 
 Comparison record: `.superpowers/.../old-new-teaching-comparison.md` (dated 2026-12-21; reader logs predate errata commit `8e0fb10`). Limitations retained: different agents, **n=1 per side**, no real-user research, no causal-gain claim, old reader was 1440-only, and **Q3 was answered on the pre-errata page** (the later errata qualified the ceiling wording but did not change the 66.7% math); **Q4–Q5 source wording is unchanged**, so those answers are within reader variance rather than evidence of a page fix. Do not claim all of Q3–Q5 were unchanged after the errata. The old desktop dossier dominates the first screen and the old mobile screen does not reach §1; the new page puts §1 plus two complete sentences on both first screens (mobile second sentence near the fold), while the mobile 14.2× payoff remains below the fold.
 
-### Independent specialist reviews (initial reports complete)
+### Independent specialist reviews (initial reports + scoped re-review CLEAN)
 
-| Review | Log | Verdict | Disposition |
+| Review | Log | Initial verdict | Scoped re-review |
 | --- | --- | --- | --- |
-| Teaching | `.superpowers/.../teaching-review.md` | No S1; three S2 (tile tag, overlap overclaim, stale verification status); physical-object sequencing and W-E voice pass; first-screen requirement passes | All three S2 addressed in this fix round; scoped re-review may follow |
-| Factual | `.superpowers/.../factual-review.md` | No S1; no chapter numeric/formula error; S2 capture-guard and stale-reader-status findings | Guard added; reader statuses updated; scoped re-review may follow |
-| Engineering | `.superpowers/.../engineering-review.md` | No S1; no S1/S2 in product code; one S2 full-page capture guard | Guard/count/SHA assertions added; focused tests added; scoped re-review may follow |
+| Teaching | `.superpowers/.../teaching-review.md` | No S1; three S2 (tile tag, overlap overclaim, stale verification status); physical-object sequencing and W-E voice pass; first-screen requirement passes | **CLEAN** |
+| Factual | `.superpowers/.../factual-review.md` | No S1; no chapter numeric/formula error; S2 capture-guard and stale-reader-status findings | **CLEAN** |
+| Engineering | `.superpowers/.../engineering-review.md` | No S1; no S1/S2 in product code; one S2 full-page capture guard | **CLEAN** |
+
+The scoped re-reviews independently confirmed the exact tile/FA3 `data-fig` anchors on the built page, the qualified FA3 visible band/aria, the full-capture fail-closed guard/counts/SHA pins, and the fresh-build evidence rather than inherited logs.
 
 ### S2 findings and closures in this round
 
@@ -234,7 +236,7 @@ Comparison record: `.superpowers/.../old-new-teaching-comparison.md` (dated 2026
 | S2-3 | Overlap prose overclaimed causality and a universal H100 ceiling | Separate factual errata commit `8e0fb10`; see `docs/reviews/w-f/gpu-06-03-errata-overlap-scope.md`. Formulas/numeric identities unchanged; gate remains green. |
 | S2-4 | Verification still said readers/reviews NOT RUN and had no rubric | This section records complete logs, paths, old 9/10 vs new 10/10, and the limitations. |
 
-No S1 was found. This document records the implementation closure; it does not claim that a post-fix scoped re-review has already occurred.
+No S1 was found. The implementation closure is recorded here and the three specialist scoped re-reviews are **CLEAN**; no open S1/S2 remains.
 
 ### Deferred S3 / accepted scope boundaries (still visible)
 
