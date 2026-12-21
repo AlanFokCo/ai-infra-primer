@@ -2,7 +2,7 @@
 
 - Task BASE: `99d02699ed526a65ae95ed199452a116150b638d`.
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`.
-- Scope: only `gpu/06-low-precision-attention-kernels/03-flashattention-kernel.md`, the five existing `presentation` fields in `site/scripts/lib/figures/gpu-p06.mjs`, `site/tests/wf-gpu-pilot.test.mjs`, and this ledger. No interaction, no other chapter, no global CSS, no book-wide rollout. This static commit exposes no factual error and opens no errata.
+- Scope: only `gpu/06-low-precision-attention-kernels/03-flashattention-kernel.md`, the five `gpu-p06.mjs` figure registrations (none carried a `presentation` field at the fixed base; this pilot adds the classification), `site/tests/wf-gpu-pilot.test.mjs`, and this ledger. No interaction, no other chapter, no global CSS, no book-wide rollout. This static commit exposed no factual error and opened no errata; the later Task 4 overlap-scope factual errata is recorded separately in `docs/reviews/w-f/gpu-06-03-errata-overlap-scope.md`.
 
 ## Figure map
 

@@ -1304,7 +1304,7 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 3\. /,
-    title: 'tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128',
+    title: 'tile 预算：Q/K/V shared 三份与每线程 register 两条上限',
     presentation: 'hero',
     svg: faTileBudget,
     learning: {

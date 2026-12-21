@@ -105,6 +105,8 @@ test('fa3PhaseStates pins the five brief states in order with consistent label/s
     const fresh = computeFa3Phase(state.id);
     assert.equal(state.summary, fresh.summary);
     assert.deepEqual(state.values, fresh.values);
+    // The emitter/runtime add the state label; the stored summary must not repeat it.
+    assert.ok(!state.summary.startsWith(`${state.label}：`), `${state.id} summary must not duplicate its label prefix`);
   }
 });
 

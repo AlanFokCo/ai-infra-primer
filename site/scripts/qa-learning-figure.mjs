@@ -203,6 +203,13 @@ async function runRouteChecks(route) {
       check('A', 'default 128×64 shows 64 KiB / 252 / 余 3',
         defaultText.includes('64 KiB') && defaultText.includes('252') && defaultText.includes('余 3'), defaultText.slice(0, 120));
       check('A', 'R_aux=28 visible in the default SVG with disclosures closed', defaultText.includes('R_aux=28'));
+      const isNeutralTag = (text) => /shared/.test(text) && /register/.test(text)
+        && !/64\/227|252\/255|T_M=128|64 KiB|252/.test(text);
+      const defaultTag = await page.locator(`${FIG} .fig-tag`).textContent();
+      check('A', 'tile fig-tag is state-neutral (no default-only numbers)', isNeutralTag(defaultTag), defaultTag);
+      const defaultLive = await page.locator(`${FIG} [data-learning-summary]`).textContent();
+      check('A', 'default live summary carries its state label exactly once',
+        defaultLive.startsWith(`${await page.locator(`${FIG} output`).textContent()}：`) && defaultLive.split('T_M=128 · T_N=64（书默认）').length - 1 === 1, defaultLive.slice(0, 90));
       check('A', 'no stepper transport buttons (parameters uses range + reset)',
         await page.locator(`${FIG} [data-learning-action="play"], ${FIG} [data-learning-action="previous"], ${FIG} [data-learning-action="next"]`).count() === 0);
       check('A', 'reset control is labelled 回到默认', (await page.locator(`${FIG} [data-learning-action="reset"]`).textContent()).trim() === '回到默认');
@@ -258,6 +265,8 @@ async function runRouteChecks(route) {
       const tallText = await panelText(page, 'tm192-tn64');
       check('A', '192×64 shows 80 KiB / 364 / 超限 109 / 不可行',
         tallText.includes('80 KiB') && tallText.includes('364') && tallText.includes('超限 109') && tallText.includes('不可行'));
+      const tallTag = await page.locator(`${FIG} .fig-tag`).textContent();
+      check('A', 'non-default 192×64 tag no longer claims T_M=128 / 64 KiB / 252', isNeutralTag(tallTag), tallTag);
       // The emitter namespaces ids to hex tokens, so match the pattern element and any
       // url(#…)-filled rect (the hatch is the only url fill in this figure).
       const hatch = await page.locator(`${FIG} [data-state="tm192-tn64"][data-layout="desktop"] pattern`).count();
@@ -265,8 +274,13 @@ async function runRouteChecks(route) {
       check('A', 'over-limit segment uses hatch secondary encoding (not color alone)', hatch >= 1 && hatchUse >= 1, `pattern=${hatch} urlFill=${hatchUse}`);
       const liveSummary = await page.locator(`${FIG} [data-learning-summary]`).textContent();
       check('A', 'aria-live summary updates with the selected preset', liveSummary.includes('364') && liveSummary.includes('不可行'), liveSummary.slice(0, 80));
+      check('A', 'live summary repeats the selected state label once, not twice', liveSummary.split('T_M=192 · T_N=64').length - 1 === 1, liveSummary.slice(0, 90));
       await click(page, 'reset');
       check('A', 'reset restores the book default tm128-tn64', await active(page) === INITIAL);
+      const resetTag = await page.locator(`${FIG} .fig-tag`).textContent();
+      const resetLive = await page.locator(`${FIG} [data-learning-summary]`).textContent();
+      check('A', 'reset restores default panel/summary and keeps the neutral tag',
+        isNeutralTag(resetTag) && resetLive.includes('64 KiB') && resetLive.split('T_M=128 · T_N=64（书默认）').length - 1 === 1, `${resetTag} | ${resetLive.slice(0, 80)}`);
       // Legacy support/reference figures on the same route keep their static path.
       const legacy = await page.evaluate(() => ({
         sig: document.querySelectorAll('figure.fig-sig').length,
@@ -496,6 +510,9 @@ async function runRouteChecks(route) {
         await spage.locator(`${SFIG} [data-state="${SINIT}"][data-layout="desktop"]`).isVisible()
         && !(await spage.locator(`${SFIG} [data-state="${SLAST}"][data-layout="desktop"]`).isVisible()));
       check('H', 'default is wg1-softmax with no autoplay', await sActive(spage) === SINIT && (await sPlay(spage).textContent()) === '播放');
+      const fa3Live = await spage.locator(`${SFIG} [data-learning-summary]`).textContent();
+      check('H', 'FA3 live summary carries its state label exactly once',
+        fa3Live.split('pingpong 相位 A：WG1 做 softmax').length - 1 === 1, fa3Live.slice(0, 100));
       await sClick(spage, 'next');
       check('H', 'next advances to wg2-softmax', await sActive(spage) === 'wg2-softmax');
       await sClick(spage, 'previous');

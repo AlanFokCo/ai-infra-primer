@@ -101,6 +101,18 @@ test('emitter pre-renders every state in both layouts with a no-JS initial state
   assert.deepEqual(spec.states.map((state) => state.data.count), [1, 2]);
 });
 
+test('emitted live summary adds exactly one state label prefix (no duplicated prefix)', () => {
+  const html = emitLearningFigure({ figure: dummyFigure(), dataFig: 'fixture#summary', recolor: identity });
+  const live = html.match(/<p class="fig-learning-summary"[^>]*data-learning-summary[^>]*>([^<]*)<\/p>/);
+  assert.ok(live, 'live summary missing');
+  assert.equal(live[1], '第一步：计数为一');
+  assert.equal(live[1].split('第一步').length - 1, 1);
+  const section = html.match(/<section data-text-state="start">([\s\S]*?)<\/section>/);
+  assert.ok(section, 'text state missing');
+  assert.match(section[1], /<h3>第一步<\/h3>\n<p>计数为一<\/p>/);
+  assert.equal((section[1].match(/第一步/g) || []).length, 1);
+});
+
 test('stepper and parameters use native discrete controls', () => {
   const stepper = emitLearningFigure({ figure: dummyFigure(), dataFig: 'fixture#stepper', recolor: identity });
   for (const action of ['previous', 'next', 'play', 'reset']) {

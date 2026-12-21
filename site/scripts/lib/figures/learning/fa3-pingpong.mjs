@@ -58,7 +58,7 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs), sfu('SFU softmax(n)', t.sfuNs)] },
       { wg: 'WG2', role: 'mma', cells: [idle('未交错'), idle('未交错')] },
     ],
-    summary: (t) => `串行对照（无重叠）：WG1 先做 TC S+PV（${t.tcNs.toFixed(1)} ns）再做 SFU softmax（${t.sfuNs.toFixed(1)} ns），WG2 空闲。SFU 相位里 TC 空转，本教学设定（只计 SFU/TC、忽略 CUDA-core 项）的串行利用率上限 ${t.tcNs.toFixed(1)}/(${t.tcNs.toFixed(1)}+${t.sfuNs.toFixed(1)})=${t.serialCeiling}%，低于外部报告 ${t.reportedUtil}%（740/989.5，对照）。`,
+    summary: (t) => `WG1 先做 TC S+PV（${t.tcNs.toFixed(1)} ns）再做 SFU softmax（${t.sfuNs.toFixed(1)} ns），WG2 空闲。SFU 相位里 TC 空转，本教学设定（只计 SFU/TC、忽略 CUDA-core 项）的串行利用率上限 ${t.tcNs.toFixed(1)}/(${t.tcNs.toFixed(1)}+${t.sfuNs.toFixed(1)})=${t.serialCeiling}%，低于外部报告 ${t.reportedUtil}%（740/989.5，对照）。`,
     extraValues: () => [
       ['WG0（TMA producer）', '装载 K/V（横跨两相位）'],
       ['WG1（MMA）', 'TC S+PV → SFU softmax（顺序，无重叠）'],
@@ -75,7 +75,7 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs)] },
       { wg: 'WG2', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs)] },
     ],
-    summary: (t) => `pingpong 相位 A：WG1 做 SFU softmax(n)（${t.sfuNs.toFixed(1)} ns），WG2 占 TC S+PV(n)（${t.tcNs.toFixed(1)} ns），WG0 预取 K/V(n+1)。同一时刻只有一个 WG 占 TC；SFU 相位藏进另一个 WG 的 TC 相位。`,
+    summary: (t) => `WG1 做 SFU softmax(n)（${t.sfuNs.toFixed(1)} ns），WG2 占 TC S+PV(n)（${t.tcNs.toFixed(1)} ns），WG0 预取 K/V(n+1)。同一时刻只有一个 WG 占 TC；SFU 相位藏进另一个 WG 的 TC 相位。`,
     extraValues: () => [
       ['WG0（TMA producer）', 'TMA K/V(n+1)（预取下一 tile）'],
       ['WG1（MMA）', 'SFU softmax(n)'],
@@ -92,7 +92,7 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs)] },
       { wg: 'WG2', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs)] },
     ],
-    summary: (t) => `pingpong 相位 B：token 环交接，WG2 做 SFU softmax(n)（${t.sfuNs.toFixed(1)} ns），WG1 占 TC S+PV(n)（${t.tcNs.toFixed(1)} ns）。与相位 A 互补：两个 WG 的 TC 相位交替，谁也不排队。`,
+    summary: (t) => `token 环交接，WG2 做 SFU softmax(n)（${t.sfuNs.toFixed(1)} ns），WG1 占 TC S+PV(n)（${t.tcNs.toFixed(1)} ns）。与相位 A 互补：两个 WG 的 TC 相位交替，谁也不排队。`,
     extraValues: () => [
       ['WG0（TMA producer）', 'TMA K/V(n+1)（继续）'],
       ['WG1（MMA）', 'TC S+PV(n)'],
@@ -112,7 +112,7 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [tc('TC S(n)+PV(n+1)', t.tcNs)] },
       { wg: 'WG2', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs)] },
     ],
-    summary: (t) => `下一 KV tile：IntraWGOverlap（bool 模板参数）在 WG 内再藏一层——fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n)：TC 嚼 n 与 n+1 的矩阵乘时，SFU 做 n 的 softmax。UseSchedulerBarrier（L352-355 门控式）管 WG 间 token 环是否启用——两个名字管两件事。`,
+    summary: (t) => `IntraWGOverlap（bool 模板参数）在 WG 内再藏一层——fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n)：TC 嚼 n 与 n+1 的矩阵乘时，SFU 做 n 的 softmax。UseSchedulerBarrier（L352-355 门控式）管 WG 间 token 环是否启用——两个名字管两件事。`,
     extraValues: () => [
       ['WG0（TMA producer）', 'TMA K/V(n+1)（预取）'],
       ['WG1（MMA）', 'TC S(n)+PV(n+1)（fwd_step 已发射对）'],
@@ -129,7 +129,7 @@ const STATE_DEFS = [
       { wg: 'WG1', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs), tc('TC S+PV(n)', t.tcNs)] },
       { wg: 'WG2', role: 'mma', cells: [tc('TC S+PV(n)', t.tcNs), sfu('SFU softmax(n)', t.sfuNs)] },
     ],
-    summary: (t) => `静态总结：串行教学上限 ${t.serialCeiling}% < 外部报告 ${t.reportedUtil}%（740/989.5，对照非新测量）。报告值高于串行教学上限，说明串行不够：pingpong（UseSchedulerBarrier 门控 WG 间 token 环）把 SFU 相位藏进另一个 WG 的 TC 相位，IntraWGOverlap（模板参数）在 WG 内再藏一层，重叠是超过该上限的必要条件。本章不分解其余差额（TMA/barrier/epilogue/测量方式）；66.7% 只计 SFU/TC、忽略 CUDA-core 项，不是 H100 硬件上限。`,
+    summary: (t) => `串行教学上限 ${t.serialCeiling}% < 外部报告 ${t.reportedUtil}%（740/989.5，对照非新测量）。报告值高于串行教学上限，说明串行不够：pingpong（UseSchedulerBarrier 门控 WG 间 token 环）把 SFU 相位藏进另一个 WG 的 TC 相位，IntraWGOverlap（模板参数）在 WG 内再藏一层，重叠是超过该上限的必要条件。本章不分解其余差额（TMA/barrier/epilogue/测量方式）；66.7% 只计 SFU/TC、忽略 CUDA-core 项，不是 H100 硬件上限。`,
     extraValues: (t) => [
       ['差额来源', '重叠是超过串行教学上限的必要条件；本章不分解其余差额（TMA/barrier/epilogue/测量方式）'],
       ['结论', `本教学设定（只计 SFU/TC、忽略 CUDA-core 项）串行上限 ${t.serialCeiling}%（2/3）；重叠是必需不是打磨；非 H100 硬件上限`],

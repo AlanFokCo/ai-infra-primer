@@ -143,6 +143,8 @@ test('faTileBudgetStates returns label/summary/values consistent with a fresh co
     const data = computeFaTileBudgetState(state.id);
     assert.equal(data.summary, state.summary);
     assert.deepEqual(data.values, state.values);
+    // The emitter/runtime add the state label; the stored summary must not repeat it.
+    assert.ok(!state.summary.startsWith(`${state.label}：`), `${state.id} summary must not duplicate its label prefix`);
     // R_aux=28 stays an explicit, visible teaching premise in the textual values.
     assert.ok(state.values.some(([name, value]) => name.includes('R_aux=28') && value === '28 regs/线程'), state.id);
     assert.ok(state.values.some(([name]) => /K\/V 分计/.test(name)), state.id);
@@ -170,6 +172,16 @@ test('faTileBudget is upgraded in place with the exact learning contract', () =>
   assert.equal(chapterFigures.length, 5);
   assert.equal(chapterFigures.filter((fig) => fig.learning).length, 2);
   assert.equal(chapterFigures.filter((fig) => fig.learning?.kind === 'parameters').length, 1);
+});
+
+test('fig-tag is state-neutral and never asserts default-only numbers', () => {
+  const html = renderRegisteredFigure(pilot, { dataFig: 'fixture#gpu-tile-tag', recolor: identity });
+  const tag = html.match(/<span class="fig-tag">([^<]*)<\/span>/)?.[1] ?? '';
+  assert.ok(tag.length > 0, 'fig-tag present');
+  assert.ok(/shared/.test(tag) && /register/.test(tag), 'tag names both budgets');
+  for (const stale of ['64/227', '252/255', 'T_M=128', '64 KiB', '252']) {
+    assert.ok(!tag.includes(stale), `state-neutral tag must not claim ${stale}: ${tag}`);
+  }
 });
 
 test('svg defaults to desktop tm128-tn64 and consumes the shared compute per state', () => {

@@ -25,13 +25,6 @@ const PRESETS = [
   { id: 'tm128-tn128', tm: 128, tn: 128 },
 ];
 
-const NOTES = {
-  'tm64-tn64': '小一档（非书默认）：',
-  'tm128-tn64': '书默认 FA2 配置（hdim128，4 warps）：',
-  'tm192-tn64': 'T_M 加大到 192：',
-  'tm128-tn128': 'T_N 加倍到 128：',
-};
-
 /**
  * Pure shared compute (式 (4)/(6) of chapter 6.3). Single source of every number the
  * figure and its textual equivalents show.
@@ -79,9 +72,10 @@ export function computeFaTileBudgetState(stateId) {
     ? `可行 · ${binding} 绑定：register ${regPct}% 对 shared ${sharedPct}%——增大 tile 先撞 ${binding === 'register' ? `${REG_LIMIT} regs/thread` : `${SHARED_KIB} KiB shared`}`
     : `不可行 · ${overs.join('；')}${sharedBytes <= SHARED_LIMIT ? `；shared ${sharedKiB} KiB（${sharedPct}%）仍松` : ''}——先撞 ${binding}`;
 
-  const summary = NOTES[preset.id] + (valid
+  const detail = valid
     ? `shared ${sharedKiB} KiB 占 ${sharedPct}%，register ${accumRegs}+${pRegs}+${auxRegs}=${totalRegs}/${REG_LIMIT} 余 ${remainingRegs}——${binding} 绑定，两预算都满足。`
-    : `shared ${sharedKiB} KiB 仍只占 ${sharedPct}%，register ${accumRegs}+${pRegs}+${auxRegs}=${totalRegs} 超限 ${-remainingRegs}——先撞 ${binding}，不可行。`);
+    : `shared ${sharedKiB} KiB 仍只占 ${sharedPct}%，register ${accumRegs}+${pRegs}+${auxRegs}=${totalRegs} 超限 ${-remainingRegs}——先撞 ${binding}，不可行。`;
+  const summary = preset.id === 'tm128-tn64' ? `FA2 配置（hdim128，4 warps）：${detail}` : detail;
 
   const values = [
     ['tile（T_M × T_N）', `${tm} × ${tn}`],
