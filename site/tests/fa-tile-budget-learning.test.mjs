@@ -174,10 +174,13 @@ test('faTileBudget is upgraded in place with the exact learning contract', () =>
   assert.equal(chapterFigures.filter((fig) => fig.learning?.kind === 'parameters').length, 1);
 });
 
-test('fig-tag is state-neutral and never asserts default-only numbers', () => {
-  const html = renderRegisteredFigure(pilot, { dataFig: 'fixture#gpu-tile-tag', recolor: identity });
+test('legacy full data-fig anchor is byte-exact while the visible tag is neutral', () => {
+  const LEGACY_ANCHOR = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128';
+  assert.equal(pilot.title, 'tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128');
+  const html = renderRegisteredFigure(pilot, { dataFig: LEGACY_ANCHOR, recolor: identity });
+  assert.ok(html.includes(`data-fig="${LEGACY_ANCHOR}"`), 'legacy full data-fig anchor must be preserved byte-for-byte');
   const tag = html.match(/<span class="fig-tag">([^<]*)<\/span>/)?.[1] ?? '';
-  assert.ok(tag.length > 0, 'fig-tag present');
+  assert.equal(tag, 'tile 预算：Q/K/V shared 三份与每线程 register 两条上限');
   assert.ok(/shared/.test(tag) && /register/.test(tag), 'tag names both budgets');
   for (const stale of ['64/227', '252/255', 'T_M=128', '64 KiB', '252']) {
     assert.ok(!tag.includes(stale), `state-neutral tag must not claim ${stale}: ${tag}`);

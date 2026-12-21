@@ -199,6 +199,8 @@ async function runRouteChecks(route) {
     } else {
       // Parameters pilot (gpu 6.3 tile budget): discrete presets only, native range + reset.
       check('A', 'default is the book preset tm128-tn64', await active(page) === INITIAL);
+      const TILE_ANCHOR = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128';
+      check('A', 'legacy full data-fig anchor is byte-exact', await page.locator(FIG).getAttribute('data-fig') === TILE_ANCHOR, await page.locator(FIG).getAttribute('data-fig'));
       const defaultText = await panelText(page, INITIAL);
       check('A', 'default 128×64 shows 64 KiB / 252 / 余 3',
         defaultText.includes('64 KiB') && defaultText.includes('252') && defaultText.includes('余 3'), defaultText.slice(0, 120));
@@ -501,6 +503,10 @@ async function runRouteChecks(route) {
       await spage.goto(url, { waitUntil: 'load' });
       await spage.waitForTimeout(600);
       check('H', 'exactly one FA3 learning stepper on the route', await spage.locator(SFIG).count() === 1);
+      const FA3_ANCHOR = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%';
+      check('H', 'FA3 legacy full data-fig anchor is byte-exact', await spage.locator(SFIG).getAttribute('data-fig') === FA3_ANCHOR, await spage.locator(SFIG).getAttribute('data-fig'));
+      check('H', 'FA3 visible tag uses the qualified comparison',
+        (await spage.locator(`${SFIG} .fig-tag`).textContent()) === 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 本教学设定串行上限 66.7% < 外部报告 74.8%', await spage.locator(`${SFIG} .fig-tag`).textContent());
       check('H', 'no duplicate FA3 figure (one stepper + one parameters)',
         await spage.locator('.fig-learning').count() === 2
         && await spage.locator('.fig-learning[data-learning-kind="parameters"]').count() === 1);

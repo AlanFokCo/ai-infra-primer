@@ -335,16 +335,20 @@ async function run() {
   const canonical = (html.match(/S-GEMM\(n\)\+PV-GEMM\(n\+1\)/g) ?? []).length;
   const swapped = (html.match(/S-GEMM\(n\+1\)\+PV-GEMM\(n\)/g) ?? []).length;
   check('built page: canonical FA3 pairing present, swapped indexing absent', canonical > 0 && swapped === 0, JSON.stringify({ canonical, swapped }));
+  const TILE_ANCHOR = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128';
+  const FA3_ANCHOR = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%';
+  check('built page: legacy tile and FA3 data-fig anchors are byte-exact',
+    html.includes(`data-fig="${TILE_ANCHOR}"`) && html.includes(`data-fig="${FA3_ANCHOR}"`), JSON.stringify({ TILE_ANCHOR, FA3_ANCHOR }));
   check('built page: tile and FA3 questions/titles are the final copy',
     html.includes('增大 tile 会先撞哪条资源上限？')
     && html.includes('为什么串行执行到不了报告的 74.8%？')
     && html.includes('tile 预算：Q/K/V shared 三份与每线程 register 两条上限')
-    && html.includes('串行天花板 66.7% &#x3C; 74.8%'), 'final callout copy');
+    && html.includes('本教学设定串行上限 66.7% &#x3C; 外部报告 74.8%'), 'final callout copy');
   for (const token of ['64 KiB', '252 / 255', '559.6', '1119.0', '66.7%', '74.8%', '对照，非新测量']) {
     check(`built page: final text contains ${token}`, html.includes(token));
   }
   check('built page: stale default tag and overlap overclaims are absent',
-    !html.includes('shared 松（64/227 KB）')
+    !html.includes('<span class="fig-tag">tile 预算：shared 松（64/227 KB）')
     && !html.includes('差额只能来自重叠')
     && !html.includes('H100 上 FA 的 util 天花板就是 2/3'), 'stale copy absent');
 }

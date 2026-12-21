@@ -3,7 +3,7 @@
 - Status: factual errata applied as a standalone commit. No formula or numeric identity changed.
 - Branch: `wf/learning-experience`; task BASE `9b8377a52ce98b7455e0e5653b3efa73737bb394`; fixed conservation baseline `7aadeb7a0d811a236cf440fa2574dd157828721a`.
 - Date: 2026-12-21
-- Finding: independent factual/teaching review S2-2 (`.superpowers/sdd/2026-12-14-wf1-gpu-flashattention-pilot/{factual,teaching}-review.md`).
+- Finding: consolidated Task 4 review S2-3 (independent factual/teaching reports in `.superpowers/sdd/2026-12-14-wf1-gpu-flashattention-pilot/{factual,teaching}-review.md`).
 
 ## Defect
 

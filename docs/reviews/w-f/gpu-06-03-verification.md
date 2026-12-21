@@ -3,7 +3,7 @@
 - Status: Task 4 fix round 1 complete. All three cold-reader logs and all three independent specialist reviews are on disk; the S2 findings from those reviews are addressed in the Task 4 verification/fix commit. Scoped re-review may still be requested by the controller. No push.
 - Branch: `wf/learning-experience`
 - Task 4 BASE: `9b8377a52ce98b7455e0e5653b3efa73737bb394`
-- Commits: `8e0fb10` factual errata (overlap scope + external report comparison); the Task 4 verification/fix commit contains this document, the two capture scripts, the state-neutral tile tag, duplicate-summary removal, and QA/test hardening (SHA assigned at commit time).
+- Commits: `8e0fb10` factual errata (overlap scope + external report comparison); the Task 4 verification/fix commits contain this document, the two capture scripts, the state-neutral visible tile tag with the legacy anchor title preserved, duplicate-summary removal, and QA/test hardening (later SHAs are assigned at commit time).
 - Fixed conservation baseline: `7aadeb7a0d811a236cf440fa2574dd157828721a`
 - Verification date: 2026-12-21
 - Scope: gpu `06-low-precision-attention-kernels/03-flashattention-kernel` pilot only. No other chapter, global CSS, implementation redesign, push, or subagent dispatch.
@@ -73,7 +73,7 @@ cd site && node scripts/qa-print-details.mjs --browser=firefox --out=qa/wf1-gpu-
 cd site && node scripts/qa-learning-figure.mjs \
   --route=/ai-infra-primer/gpu/06-low-precision-attention-kernels/03-flashattention-kernel/ \
   --out=qa/wf1-gpu-task4-route.json
-# checks=116 failures=0 (tile parameters + FA3 stepper, both layouts, keyboard, reduced motion, no-JS/print, dark, intermediate widths, neutral tag/reset, single summary label)
+# checks=119 failures=0 (tile parameters + FA3 stepper, both layouts, keyboard, reduced motion, no-JS/print, dark, intermediate widths, neutral tag/reset, single summary label)
 cd site && node scripts/qa-learning-figure.mjs \
   --route=/ai-infra-primer/inference/04-scheduling-and-batching/01-continuous-batching/ \
   --out=qa/wf1-gpu-inference-regression.json
@@ -94,7 +94,7 @@ Geometry debt is reported, not hidden: **78** first-paragraph-not-fully-visible 
 
 ```bash
 node site/scripts/qa-wf1-gpu-capture.mjs --out=site/qa/wf1-gpu-capture.json
-# checks=66 failures=0 (Chrome 159.0.8154.112)
+# checks=67 failures=0 (Chrome 159.0.8154.112)
 ```
 
 The script serves `site/dist` under `/ai-infra-primer`, refuses stale dist, and asserts at 1440×900 and 390×844:
@@ -130,7 +130,7 @@ All four values were asserted in both the desktop and mobile pre-rendered panels
 
 | State | Asserted text |
 | --- | --- |
-| `serial` | `559.6 ns`, `1119.0 ns`, `66.7%`, `74.8%`, `串行对照（无重叠）`, `空闲`, `本教学设定`, `外部报告` |
+| `serial` | **SVG panel:** `559.6 ns`, `1119.0 ns`, `66.7%`, `74.8%`, `本教学设定`, `外部报告`, `空闲`. **Text-equivalent/live state label:** `串行对照（无重叠）` (the label is not repeated in the SVG summary after de-duplication). |
 | `wg1-softmax` | `559.6 ns`, `1119.0 ns`, `66.7%`, `74.8%`, `softmax(n)`, `S+PV(n)` |
 | `wg2-softmax` | `559.6 ns`, `1119.0 ns`, `66.7%`, `74.8%`, `softmax(n)`, `S+PV(n)` |
 | `next-tile` | `S-GEMM(n)+PV-GEMM(n+1)`, `softmax(n)`, `IntraWGOverlap`, `wg_wait=-1` |
@@ -143,7 +143,8 @@ The serial state shows WG2 idle (hatched) in its SFU phase; pingpong states keep
 - Reduced motion: tile has no play control and 4 text states; FA3 play disabled, 5 text states, manual next works, no SMIL in either figure.
 - No-JS: closed details expose 0 textual states on screen; controls hidden; defaults `tm128-tn64` / `wg1-softmax`; mobile pre-renders selected.
 - Print from closed details: `details.open === false` while all 4 tile and all 5 FA3 textual states become visible.
-- Built-page final callouts: tile question `增大 tile 会先撞哪条资源上限？`, FA3 question `为什么串行执行到不了报告的 74.8%？`, state-neutral tile tag, canonical pairing 18 / swapped 0, final text values `64 KiB`, `252 / 255`, `559.6`, `1119.0`, `66.7%`, `74.8%`, `对照，非新测量`, and no stale `差额只能来自重叠` / universal-ceiling copy.
+- Built-page final callouts: tile question `增大 tile 会先撞哪条资源上限？`, FA3 question `为什么串行执行到不了报告的 74.8%？`, state-neutral tile tag, FA3 visible tag/band `本教学设定串行上限 66.7% < 外部报告 74.8%`, canonical pairing 18 / swapped 0, final text values `64 KiB`, `252 / 255`, `559.6`, `1119.0`, `66.7%`, `74.8%`, `对照，非新测量`, and no stale `差额只能来自重叠` / universal-ceiling copy.
+- Legacy anchors are byte-exact: tile `#sig-tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128` and FA3 `#sig-FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%`. The visible tile tag comes from a separate `visibleTitle` field, so the neutral copy does not change anchor generation.
 
 ## Step 3 — screenshots and evidence paths (all `site/qa/`, gitignored)
 
@@ -170,8 +171,8 @@ node site/scripts/qa-wf1-gpu-new-full-capture.mjs --expect-branch=$(git rev-pars
 # fails closed on generated-vs-dist mtime, non-200, or wrong learning-figure counts
 # validates current HEAD is a descendant of Task 4 base 9b8377a
 # validates old metadata baselineSha === 7aadeb7
-# desktop 1440x25344, 29 chunks, status 200, errors 0, stepper=1 parameters=1
-# mobile  390x40789, 49 chunks, status 200, errors 0, stepper=1 parameters=1
+# desktop 1440x25362, 29 chunks, status 200, errors 0, stepper=1 parameters=1
+# mobile  390x40806, 49 chunks, status 200, errors 0, stepper=1 parameters=1
 # metadata → site/qa/wf1-gpu-new-capture.json (taskBaseSha + branchSha recorded)
 # merged   → site/qa/wf1-gpu-old-new-capture.json
 ```
@@ -180,10 +181,10 @@ node site/scripts/qa-wf1-gpu-new-full-capture.mjs --expect-branch=$(git rev-pars
 | --- | --- | --- | --- | --- | --- |
 | old (`7aadeb7`) | 1440×900 | 1440×26890 | 0 | 0 | `wf1-gpu-old-desktop-full.png` |
 | old (`7aadeb7`) | 390×844 | 390×44163 | 0 | 0 | `wf1-gpu-old-mobile-full.png` |
-| new (`8e0fb10` + Task 4 working tree) | 1440×900 | 1440×25344 | 1 parameters + 1 stepper | 0 | `wf1-gpu-new-desktop-full.png` |
-| new (`8e0fb10` + Task 4 working tree) | 390×844 | 390×40789 | 1 parameters + 1 stepper | 0 | `wf1-gpu-new-mobile-full.png` |
+| new (Task 4 HEAD; exact SHA in JSON) | 1440×900 | 1440×25362 | 1 parameters + 1 stepper | 0 | `wf1-gpu-new-desktop-full.png` |
+| new (Task 4 HEAD; exact SHA in JSON) | 390×844 | 390×40806 | 1 parameters + 1 stepper | 0 | `wf1-gpu-new-mobile-full.png` |
 
-Old/new height deltas: desktop **−1546 px**, mobile **−3374 px**; document scroll width unchanged (1440 and 390). Height changes reflect the new pilot layout and are not a quality metric. `wf1-gpu-new-capture.json` records `taskBaseSha=9b8377a…`, `branchSha=8e0fb10…` (HEAD at capture; the Task 4 commit follows), and zero capture errors.
+Old/new height deltas: desktop **−1528 px**, mobile **−3357 px**; document scroll width unchanged (1440 and 390). Height changes reflect the new pilot layout and are not a quality metric. `wf1-gpu-new-capture.json` records `taskBaseSha` and the exact `branchSha` at capture time (inspect the JSON; no SHA is hardcoded here), and zero capture errors. The script's meaningful pins are the Task-base ancestor check and the old-baseline `7aadeb7` check; `--expect-branch=$(git rev-parse HEAD)` is a self-check, not an independent pin.
 
 Capture limitations, stated honestly:
 
@@ -193,7 +194,7 @@ Capture limitations, stated honestly:
 
 ## Step 5 — cold readers, old/new rubric, and independent reviews (RUN)
 
-All readers and reviewers ran in fresh contexts under the controller; none read source Markdown or writer notes. The logs are complete. This document records their outcomes without claiming causal learning gains.
+All three cold readers ran in fresh, source-blind contexts under the controller (no source Markdown or writer notes). The specialist reviewers read the source/code and evidence as required. The logs are complete. This document records their outcomes without claiming causal learning gains.
 
 ### New-page cold readers (two, fresh context)
 
@@ -214,7 +215,7 @@ Rubric (applied identically after the logs were read; 0 wrong/missing, 1 partly 
 | New page, :4321 | `.superpowers/.../cold-reader-1.md` | 2 | 2 | 2 | 2 | 2 | **10 / 10** |
 | New figure-only scope test | `.superpowers/.../cold-reader-2.md` | 2 | 2 | 2 | scope | scope | not scored |
 
-Comparison record: `.superpowers/.../old-new-teaching-comparison.md`. Limitations retained: different agents, **n=1 per side**, no real-user research, no causal-gain claim, old reader was 1440-only, and Q3–Q5 source wording is unchanged by the pilot, so their clean answers are within reader variance rather than evidence of a page fix. The old desktop dossier dominates the first screen and the old mobile screen does not reach §1; the new page puts §1 plus two complete sentences on both first screens (mobile second sentence near the fold), while the mobile 14.2× payoff remains below the fold.
+Comparison record: `.superpowers/.../old-new-teaching-comparison.md` (dated 2026-12-21; reader logs predate errata commit `8e0fb10`). Limitations retained: different agents, **n=1 per side**, no real-user research, no causal-gain claim, old reader was 1440-only, and **Q3 was answered on the pre-errata page** (the later errata qualified the ceiling wording but did not change the 66.7% math); **Q4–Q5 source wording is unchanged**, so those answers are within reader variance rather than evidence of a page fix. Do not claim all of Q3–Q5 were unchanged after the errata. The old desktop dossier dominates the first screen and the old mobile screen does not reach §1; the new page puts §1 plus two complete sentences on both first screens (mobile second sentence near the fold), while the mobile 14.2× payoff remains below the fold.
 
 ### Independent specialist reviews (initial reports complete)
 
@@ -229,7 +230,7 @@ Comparison record: `.superpowers/.../old-new-teaching-comparison.md`. Limitation
 | ID | Finding | Closure |
 | --- | --- | --- |
 | S2-1 | New full-page capture lacked STALE DIST, HTTP 200 and figure-count assertions, and SHA validation | Added generated-vs-dist guard, `status===200`, `learningSpec=2 / stepper=1 / parameters=1`, Task-base ancestor check, old-baseline SHA check, and recorded `branchSha`. |
-| S2-2 | Static tile `fig-tag` kept default numbers after selecting 192×64 | Tag is now state-neutral (`tile 预算：Q/K/V shared 三份与每线程 register 两条上限`); route QA proves 192×64 has no `T_M=128`/`64 KiB`/`252` and reset restores the default panel/summary. |
+| S2-2 | Static tile `fig-tag` kept default numbers after selecting 192×64 | Tag is now state-neutral via a separate `visibleTitle` (`tile 预算：Q/K/V shared 三份与每线程 register 两条上限`) while the exact legacy title/anchor is preserved; route/capture QA prove 192×64 has no `T_M=128`/`64 KiB`/`252`, reset restores the default panel/summary, and both tile/FA3 `data-fig` anchors are byte-exact. |
 | S2-3 | Overlap prose overclaimed causality and a universal H100 ceiling | Separate factual errata commit `8e0fb10`; see `docs/reviews/w-f/gpu-06-03-errata-overlap-scope.md`. Formulas/numeric identities unchanged; gate remains green. |
 | S2-4 | Verification still said readers/reviews NOT RUN and had no rubric | This section records complete logs, paths, old 9/10 vs new 10/10, and the limitations. |
 

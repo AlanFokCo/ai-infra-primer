@@ -145,7 +145,7 @@ export function renderRegisteredFigure(figure, { dataFig, recolor }) {
       ].join('\n');
   return presentFigure(html, {
     presentation: figure.presentation,
-    summary: figure.title,
+    summary: figure.visibleTitle ?? figure.title,
   });
 }
 

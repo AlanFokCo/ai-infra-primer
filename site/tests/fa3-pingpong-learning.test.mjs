@@ -231,6 +231,20 @@ test('svg defaults to desktop wg1-softmax and consumes the shared compute per st
   }
 });
 
+test('FA3 registration title/anchor stays exact while the visible tag states the qualified comparison', () => {
+  const title = 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%';
+  const anchor = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%';
+  const anchorHtml = '06-low-precision-attention-kernels/03-flashattention-kernel#sig-FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% &lt; 74.8%';
+  assert.equal(pilot.title, title);
+  const html = renderRegisteredFigure(pilot, { dataFig: anchor, recolor: identity });
+  assert.ok(html.includes(`data-fig="${anchorHtml}"`), 'FA3 full data-fig anchor (HTML-escaped) must stay exact');
+  assert.ok(html.includes('<span class="fig-tag">FA3 pingpong：WG 间 TC/SFU 相位交错 —— 本教学设定串行上限 66.7% &lt; 外部报告 74.8%</span>'));
+  for (const layout of ['desktop', 'mobile']) {
+    const out = pilot.svg({ layout, state: 'serial' });
+    assert.ok(out.includes('本教学设定串行上限 66.7% &lt; 外部报告 74.8%') || out.includes('本教学设定串行上限 66.7% < 外部报告 74.8%'), `${layout} visible comparison band`);
+  }
+});
+
 test('the figure preserves the IntraWGOverlap vs UseSchedulerBarrier distinction (no conflation)', () => {
   for (const id of STATES) {
     for (const layout of ['desktop', 'mobile']) {

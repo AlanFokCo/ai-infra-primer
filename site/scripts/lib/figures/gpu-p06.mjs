@@ -928,8 +928,8 @@ function fa3Pingpong(options = {}) {
   body.push(cap(mx + maxBarW + 8, barY + (mobile ? 33 : 36), `TC ${d.tcNs.toFixed(1)} ns`, { mono: true, size: S, color: 'var(--ink-soft)' }));
   y = barY + (mobile ? 36 : 40);
 
-  // ---- 串行天花板 vs 报告（对照，非新测量）----
-  const compText = `串行天花板 ${d.serialCeiling}% < 报告 ${d.reportedUtil}%（740/989.5，对照非新测量）—— 重叠是必需，不是打磨。`;
+  // ---- 串行教学上限 vs 外部报告（对照，非新测量）----
+  const compText = `本教学设定串行上限 ${d.serialCeiling}% < 外部报告 ${d.reportedUtil}%（740/989.5，对照非新测量）—— 重叠是必需，不是打磨。`;
   const compLines = wrap(compText, S, usable - 24);
   const compY = y + (mobile ? 14 : 16);
   const compH = compLines.length * lineH + (mobile ? 12 : 14);
@@ -957,7 +957,7 @@ function fa3Pingpong(options = {}) {
 
   const laneDesc = d.lanes.map((l) => `${l.wg} ${l.cells.map((c) => unitDisp[c.unit]).join('/')}`).join('，');
   return scene(W, Math.ceil(y), body, {
-    label: `FA3 相位步进（${d.id}）：${laneDesc}。SFU ${d.sfuNs.toFixed(1)} ns 对 TC ${d.tcNs.toFixed(1)} ns（SFU/TC ${d.sfuTcPct}%），串行天花板 ${d.serialCeiling}% 低于报告 ${d.reportedUtil}%（740/989.5，对照）。IntraWGOverlap 管 WG 内流水，UseSchedulerBarrier 管 WG 间 token 环。`,
+    label: `FA3 相位步进（${d.id}）：${laneDesc}。SFU ${d.sfuNs.toFixed(1)} ns 对 TC ${d.tcNs.toFixed(1)} ns（SFU/TC ${d.sfuTcPct}%），本教学设定串行上限 ${d.serialCeiling}% < 外部报告 ${d.reportedUtil}%（740/989.5，对照）。IntraWGOverlap 管 WG 内流水，UseSchedulerBarrier 管 WG 间 token 环。`,
   }).svg();
 }
 
@@ -1304,7 +1304,8 @@ export const FIGURES = [
     dim: 'gpu',
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 3\. /,
-    title: 'tile 预算：Q/K/V shared 三份与每线程 register 两条上限',
+    title: 'tile 预算：shared 松（64/227 KB）/ register 紧（252/255）→ T_M=128',
+    visibleTitle: 'tile 预算：Q/K/V shared 三份与每线程 register 两条上限',
     presentation: 'hero',
     svg: faTileBudget,
     learning: {
@@ -1328,6 +1329,7 @@ export const FIGURES = [
     slug: '06-low-precision-attention-kernels/03-flashattention-kernel',
     afterHeading: /^## 5\. /,
     title: 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 串行天花板 66.7% < 74.8%',
+    visibleTitle: 'FA3 pingpong：WG 间 TC/SFU 相位交错 —— 本教学设定串行上限 66.7% < 外部报告 74.8%',
     presentation: 'hero',
     svg: fa3Pingpong,
     learning: {

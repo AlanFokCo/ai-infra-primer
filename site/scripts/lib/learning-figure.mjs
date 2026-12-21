@@ -146,7 +146,7 @@ export function emitLearningFigure({ figure, dataFig, recolor }) {
   }
   const html = [
     `<figure class="fig fig-learning" data-fig="${escapeHtml(dataFig)}" data-responsive data-learning-kind="${figure.learning.kind}" data-active="${escapeHtml(initial.id)}">`,
-    `<span class="fig-tag">${escapeHtml(figure.title ?? '学习图')}</span>`,
+    `<span class="fig-tag">${escapeHtml(figure.visibleTitle ?? figure.title ?? '学习图')}</span>`,
     figure.learning.question ? `<p class="fig-learning-question">${escapeHtml(figure.learning.question)}</p>` : '',
     '<div class="fig-body">',
     ...panels,
