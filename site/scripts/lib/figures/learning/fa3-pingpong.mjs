@@ -103,18 +103,21 @@ const STATE_DEFS = [
   {
     id: 'next-tile',
     label: '下一 KV tile：WG 内再藏一层',
-    columns: () => [{ label: '下一 tile（快照）' }],
+    columns: () => [{ label: 'fwd_step 快照（WG 内重叠）' }],
+    // Canonical fwd_step (chapter §5 / mainloop L1199): issue S-GEMM(n)+PV-GEMM(n+1)
+    // (wg_wait=-1), then softmax(n). The TC lane holds that issued pair (PV leads one
+    // block); the SFU lane does softmax(n) — never the swapped S(n+1)/PV(n) pairing.
     lanes: (t) => [
-      { wg: 'WG0', role: 'load', cells: [tma('TMA K/V(n+2)', '预取')] },
-      { wg: 'WG1', role: 'mma', cells: [tc('TC S+PV(n+1)', t.tcNs)] },
-      { wg: 'WG2', role: 'mma', cells: [sfu('SFU softmax(n+1)', t.sfuNs)] },
+      { wg: 'WG0', role: 'load', cells: [tma('TMA K/V(n+1)', '预取')] },
+      { wg: 'WG1', role: 'mma', cells: [tc('TC S(n)+PV(n+1)', t.tcNs)] },
+      { wg: 'WG2', role: 'mma', cells: [sfu('SFU softmax(n)', t.sfuNs)] },
     ],
-    summary: (t) => `下一 KV tile（n+1）：token 环继续交替，WG1 占 TC S+PV(n+1)，WG2 做 SFU softmax(n+1)。IntraWGOverlap（bool 模板参数）在 WG 内再藏一层：fwd_step 发 S-GEMM(n+1)+PV-GEMM(n)（wg_wait=-1）后做 softmax(n)；UseSchedulerBarrier（L352-355 门控式）管 WG 间 token 环是否启用——两个名字管两件事。`,
+    summary: (t) => `下一 KV tile：IntraWGOverlap（bool 模板参数）在 WG 内再藏一层——fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n)：TC 嚼 n 与 n+1 的矩阵乘时，SFU 做 n 的 softmax。UseSchedulerBarrier（L352-355 门控式）管 WG 间 token 环是否启用——两个名字管两件事。`,
     extraValues: () => [
-      ['WG0（TMA producer）', 'TMA K/V(n+2)'],
-      ['WG1（MMA）', 'TC S+PV(n+1)'],
-      ['WG2（MMA）', 'SFU softmax(n+1)'],
-      ['IntraWGOverlap（模板参数）', 'WG 内 fwd_step 发 S-GEMM(n+1)+PV-GEMM(n)（wg_wait=-1）后做 softmax(n)'],
+      ['WG0（TMA producer）', 'TMA K/V(n+1)（预取）'],
+      ['WG1（MMA）', 'TC S(n)+PV(n+1)（fwd_step 已发射对）'],
+      ['WG2（MMA）', 'SFU softmax(n)'],
+      ['IntraWGOverlap（模板参数）', 'WG 内 fwd_step 发 S-GEMM(n)+PV-GEMM(n+1)（wg_wait=-1）后做 softmax(n)'],
     ],
   },
   {

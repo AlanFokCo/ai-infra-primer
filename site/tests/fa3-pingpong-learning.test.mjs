@@ -280,3 +280,47 @@ test('serialized spec island equals fresh compute for every state (client toggle
   const standalone = emitLearningFigure({ figure: pilot, dataFig: 'fixture#gpu-fa3', recolor: identity });
   assert.equal((standalone.match(/<svg\b/g) || []).length, 10);
 });
+
+/* ---- fix round 1: canonical S/PV index order + wrap integrity ---- */
+
+test('next-tile uses canonical S-GEMM(n)+PV-GEMM(n+1) then softmax(n), never the swapped pairing', () => {
+  const d = computeFa3Phase('next-tile');
+  const blob = JSON.stringify(d);
+  assert.ok(blob.includes('S-GEMM(n)+PV-GEMM(n+1)'), 'canonical issued pair present');
+  assert.ok(!blob.includes('S-GEMM(n+1)+PV-GEMM(n)'), 'swapped S/PV pairing forbidden');
+  assert.ok(d.summary.includes('softmax(n)'), 'summary softmax(n)');
+  assert.ok(!d.summary.includes('softmax(n+1)'), 'summary must not lag softmax to n+1');
+  // Lane model consistent with the canonical pairing: SFU does softmax(n).
+  const sfuCell = d.lanes[2].cells[0];
+  assert.equal(sfuCell.unit, 'sfu');
+  assert.ok(sfuCell.label.includes('softmax(n)') && !sfuCell.label.includes('softmax(n+1)'));
+  const tcCell = d.lanes[1].cells[0];
+  assert.equal(tcCell.unit, 'tc');
+  assert.ok(tcCell.label.includes('S(n)+PV(n+1)'), 'TC lane holds the issued S(n)+PV(n+1) pair');
+  // Rendered SVG (both layouts) carries canonical, not swapped.
+  for (const layout of ['desktop', 'mobile']) {
+    const out = pilot.svg({ layout, state: 'next-tile' });
+    assert.ok(out.includes('S-GEMM(n)+PV-GEMM(n+1)'), `${layout} canonical in SVG`);
+    assert.ok(!out.includes('S-GEMM(n+1)+PV-GEMM(n)'), `${layout} swapped forbidden in SVG`);
+  }
+  // Emitted text/spec artifacts carry canonical, not swapped.
+  const html = renderRegisteredFigure(pilot, { dataFig: DATA_FIG, recolor: identity });
+  assert.ok(html.includes('S-GEMM(n)+PV-GEMM(n+1)'));
+  assert.ok(!html.includes('S-GEMM(n+1)+PV-GEMM(n)'));
+});
+
+test('wrap keeps code identifiers atomic (no mid-token breaks) and glues number/unit with NBSP', () => {
+  const textNodes = (svg) => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+  for (const layout of ['desktop', 'mobile']) {
+    const nodes = textNodes(pilot.svg({ layout, state: 'next-tile' }));
+    for (const ident of ['S-GEMM(n)+PV-GEMM(n+1)', 'wg_wait=-1', 'L352-355']) {
+      assert.ok(nodes.some((t) => t.includes(ident)), `${layout} identifier ${ident} must stay whole in one text node`);
+    }
+    for (const t of nodes) {
+      assert.ok(!/(PV-|wg_wait=|L352|S-GEMM\(n\)\+)$/.test(t), `${layout} line ends mid-identifier: ${t}`);
+      assert.ok(!/^(GEMM|-1）|-355)/.test(t), `${layout} line starts with identifier tail: ${t}`);
+    }
+    const wnodes = textNodes(pilot.svg({ layout, state: 'wg1-softmax' }));
+    assert.ok(wnodes.some((t) => t.includes('559.6\u00A0ns')), `${layout} number/unit glued with NBSP`);
+  }
+});

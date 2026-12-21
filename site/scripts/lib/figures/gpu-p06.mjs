@@ -796,23 +796,36 @@ function fa3Pingpong(options = {}) {
   const mobile = layout === 'mobile';
   const body = [];
 
-  // 估宽换行（CJK/全角=1em，ASCII=0.62em，空格 0.32em）；数字+单位 glue 成整体不拆。
-  const CJK = /[⺀-鿿-﫿＀-￯—①-⑳]/;
+  // 估宽换行（CJK/全角=1em，ASCII=0.62em，空格/NBSP 0.32em）。
+  // CJK 类用显式码点区间，绝不包含 ASCII 连字符/等号（旧范围误吞 '-' 会把
+  // S-GEMM(n+1)+PV-GEMM(n)、wg_wait=-1、L352-355 拦腰拆行）。
+  const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F\u2014\u2460-\u2473]/;
+  // 代码标识符（含 - = + / ( ) . 与 NBSP）整体原子，不在内部断行。
+  const IDENT = /[A-Za-z0-9_][A-Za-z0-9_+\-=/().\u00A0]*/y;
+  const NBSP = '\u00A0';
   const wrap = (text, size, budget) => {
-    const glued = text.replace(/(\d)\s+(KiB|regs\/thread|regs|ns|B|%)/g, '$1 $2');
-    const widthOf = (s) => [...s].reduce((w, ch) => w + (CJK.test(ch) ? size : ch === ' ' || ch === ' ' ? size * 0.32 : size * 0.62), 0);
+    // 数字+单位用 NBSP glue 成不可拆整体。
+    const glued = text.replace(/(\d)\s+(KiB|regs\/thread|regs|ns|B|%)/g, `$1${NBSP}$2`);
+    const widthOf = (s) => [...s].reduce((w, ch) => w + (CJK.test(ch) ? size : ch === ' ' || ch === NBSP ? size * 0.32 : size * 0.62), 0);
     const units = [];
-    glued.split(' ').forEach((token, ti) => {
-      const sep = ti === 0 ? '' : ' ';
-      if (!CJK.test(token)) { units.push({ text: token, sep }); return; }
-      let run = ''; let first = true;
-      for (const ch of token) {
+    glued.split(' ').forEach((word, wi) => {
+      const sep = wi === 0 ? '' : ' ';
+      if (!word) return;
+      if (!CJK.test(word)) { units.push({ text: word, sep }); return; }
+      let first = true; let pos = 0;
+      const push = (t) => { units.push({ text: t, sep: first ? sep : '' }); first = false; };
+      while (pos < word.length) {
+        const ch = word[pos];
         if (CJK.test(ch)) {
-          if (run) { units.push({ text: run, sep: first ? sep : '' }); run = ''; first = false; }
-          units.push({ text: ch, sep: first ? sep : '' }); first = false;
-        } else run += ch;
+          if (ch === '—') { let j = pos; while (word[j] === '—') j += 1; push(word.slice(pos, j)); pos = j; }
+          else { push(ch); pos += 1; }
+        } else {
+          IDENT.lastIndex = pos;
+          const m = IDENT.exec(word);
+          if (m && m.index === pos && m[0]) { push(m[0]); pos += m[0].length; }
+          else { push(ch); pos += 1; }
+        }
       }
-      if (run) units.push({ text: run, sep: first ? sep : '' });
     });
     const lines = []; let line = '';
     for (const u of units) {
